@@ -2878,7 +2878,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     if (s.is_bundle) {
       // The frame detector on the black-subtracted mosaic of the first frame, with its default parameters, as
       // negicc-station runs it for the film base (CapturedImage::film_frame_detection).
-      FrameDetection base_det;
+      FrameDetection mosaic_det;
       FilmImage mosaic;
       const float no_black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
       // A Bayer mosaic: LibRaw's filters is a 2x2 bitmask above 1000 (9 is X-Trans).
@@ -2890,12 +2890,12 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       FrameDetectionParams base_params;
       if (o.film_format_given) base_params.format = o.film_format;  // else every format, as the station
       if (has_det) {
-        detect_film_frame(mosaic, base_params, base_det);
+        detect_film_frame(mosaic, base_params, mosaic_det);
         scan.base_det_format = base_params.format;
       }
-      detect_base(full_half_view, has_det ? &base_det : nullptr, src_w, src_h, cfa_white_level);
+      detect_base(full_half_view, has_det ? &mosaic_det : nullptr, src_w, src_h, cfa_white_level);
       if (has_det) {
-        floor_det = base_det;
+        floor_det = mosaic_det;
         has_floor_det = true;
       }
     }

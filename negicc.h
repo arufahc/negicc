@@ -57,8 +57,8 @@
 // ====================================================================================================================
 
 // The film-base balance of the white-light decode: gains on the camera's own channels, applied to the mosaic before
-// the camera matrix. Header-only, so that neg_process (np_input.cc, load_raw) and negicc-station (its CapturedImage
-// decode) compile the same code and balance a scan the same way.
+// the camera matrix. Defined inline here; neg_process (np_input.cc, load_raw) and the companion application (its
+// CapturedImage decode) balance a scan the same way because both use this code.
 
 namespace negicc {
 
