@@ -2570,6 +2570,10 @@ struct Options {
   bool no_metadata = false;
 };
 
+// The arguments of a run that decide its result, normalised so that spelling and order do not matter (neg_process.cc,
+// beside parse_options; a previous run's sidecar is reused only when its argv gives the same, pipeline.cc).
+std::vector<std::string> result_args(const std::vector<std::string>& argv);
+
 // ====================================================================================================================
 // Output: declarations
 // ====================================================================================================================
