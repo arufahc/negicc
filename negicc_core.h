@@ -1394,7 +1394,8 @@ int apply_default_thread_count();
 // the cLUT and the output curves are unchanged. White light only: with a crosstalk matrix the film base does not mark
 // the dark end of every channel.
 //
-// Header-only: neg_process and negicc-station compile the same code, so both front ends fit the same curves.
+// Defined inline here. neg_process and the companion application fit the same curves because both use this
+// library's code, not because it is in a header: it could move to a source of the library.
 
 namespace negicc {
 
