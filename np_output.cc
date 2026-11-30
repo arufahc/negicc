@@ -1276,6 +1276,458 @@ bool write_json_sidecar(const Sidecar& sc) {
   return true;
 }
 
+static bool extract_cli_egb(const nlohmann::ordered_json& cli, float& e_out, float& g_out, float& b_out) {
+  if (!cli.is_array()) return false;
+  bool got_e = false, got_g = false, got_b = false;
+  for (size_t i = 0; i + 1 < cli.size(); ++i) {
+    if (!cli[i].is_string() || !cli[i + 1].is_string()) continue;
+    const std::string flag = cli[i].get<std::string>();
+    const std::string val_str = cli[i + 1].get<std::string>();
+    char* end = nullptr;
+    const float v = std::strtof(val_str.c_str(), &end);
+    if (!end || *end != '\0' || !std::isfinite(v)) continue;
+    if (flag == "-E" || flag == "--exposure_comp") {
+      e_out = v;
+      got_e = true;
+      ++i;
+    } else if (flag == "--gain_g") {
+      g_out = v;
+      got_g = true;
+      ++i;
+    } else if (flag == "--gain_b") {
+      b_out = v;
+      got_b = true;
+      ++i;
+    }
+  }
+  return got_e && got_g && got_b;
+}
+
+// Whether two argument tokens are the same number (1 and 1.0, 0.5 and .5): a finite number in full on both sides.
+static bool same_number(const std::string& a, const std::string& b) {
+  char* ea = nullptr;
+  char* eb = nullptr;
+  const double va = std::strtod(a.c_str(), &ea);
+  const double vb = std::strtod(b.c_str(), &eb);
+  return !a.empty() && !b.empty() && ea && *ea == '\0' && eb && *eb == '\0' && std::isfinite(va) &&
+         std::isfinite(vb) && va == vb;
+}
+
+// Whether the previous run (its sidecar's argv) was given the same arguments as this one, apart from the output and the
+// knobs: the same normalised arguments (result_args), a number also matching the same number written otherwise (1 and
+// 1.0) and a path the same existing file. Any option that changes the result (the profile, the flat field, -r/-g/-b,
+// -E, --target, the gains, --roi, --film_format, -P, --fit_curves, -q, --no_crop, --dino, --dino_iters ...) must
+// therefore be the same. A sidecar without an argv array matches nothing.
+static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, const Options& o, std::string& why) {
+  if (!argv_json.is_array()) {
+    why = "it records no argv";
+    return false;
+  }
+  std::vector<std::string> prev, cur;
+  for (const auto& a : argv_json) {
+    if (!a.is_string()) {
+      why = "its argv is not a list of strings";
+      return false;
+    }
+    prev.push_back(a.get<std::string>());
+  }
+  // This run's arguments as the sidecar would record them (utf8_replaced), as the previous run's were.
+  for (int i = 0; i < o.argc; ++i) cur.push_back(utf8_replaced(o.argv[i]));
+  const std::vector<std::string> pa = result_args(prev), ca = result_args(cur);
+  if (pa.size() != ca.size()) {
+    why = "it was given other arguments";
+    return false;
+  }
+  for (size_t i = 0; i < pa.size(); ++i) {
+    if (pa[i] != ca[i] && !same_number(pa[i], ca[i]) &&
+        !(is_regular_file(pa[i]) && is_regular_file(ca[i]) && paths_match(pa[i], ca[i]))) {
+      why = "it was given " + pa[i] + " where this run has " + ca[i];
+      return false;
+    }
+  }
+  return true;
+}
+
+// A previous run's print, for a run that reuses its sidecar: profile.print's A and its search's record; a knob run's
+// sidecar records the A before the knobs (knobs.base.a), which the reusing run starts from.
+static void read_cached_print(const nlohmann::ordered_json& j, CachedSidecar& c) {
+  const nlohmann::ordered_json none;
+  const auto& prof = j.contains("profile") && j["profile"].is_object() ? j["profile"] : none;
+  const auto& print = prof.is_object() && prof.contains("print") && prof["print"].is_object() ? prof["print"] : none;
+  if (print.is_object() && print.contains("a") && print["a"].is_number()) {
+    c.print_a = print["a"].get<double>();
+    if (print.contains("search") && print["search"].is_object()) c.print_search_json_str = print["search"].dump();
+  }
+  const auto& knobs = j.contains("knobs") && j["knobs"].is_object() ? j["knobs"] : none;
+  const auto& base = knobs.is_object() && knobs.contains("base") && knobs["base"].is_object() ? knobs["base"] : none;
+  if (base.is_object() && base.contains("a") && base["a"].is_number()) c.print_a = base["a"].get<double>();
+}
+
+// Recorded G and B input curves (--fit_curves ref:..., or a previous run's sidecar) on the bracket profile pd they are
+// composed into: the shape the fit holds every curve to (held at or below ref, monotonic and within max_dev_stops of
+// the base TRC over the whole input table, curve_shape_ok). Numbers typed by hand, or edited, could step the table at
+// ref, fold it over or move it arbitrarily far from the bracket's TRC; a fit's own numbers (written to 9 significant
+// digits, which round-trip a float) pass. -1 when both pass, else the channel that does not (0 G, 1 B).
+int recorded_curve_off_shape(const negicc::InputCurves& c, const ProfileData& pd) {
+  const float dev = negicc::CurveFitOptions().max_dev_stops;
+  for (int i = 0; i < 2; ++i) {
+    if (!negicc::curve_shape_ok(c.a[i], c.k[i], c.u_med[i], c.ref[i], pd.in_trc_size[i + 1], dev, c.u_hold(i))) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+// The checks and the reading of a previous run's sidecar j (try_load_cached_sidecar); false with why when it does not
+// serve this conversion.
+static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why,
+                                bool search_on_gpu) {
+  if (j.value("schema", "") != "negicc.neg_process.sidecar/1") return why = "it has another schema", false;
+  // The same build: another neg_process may convert the same arguments differently.
+  if (!j.contains("tool") || !j["tool"].is_object() ||
+      j["tool"].value("version", "") != std::string(neg_process_version())) {
+    return why = std::string("it was written by another neg_process build (this one is ") + neg_process_version() + ")",
+           false;
+  }
+  if (!argv_matches_except_knobs(j.value("argv", nlohmann::ordered_json()), o, why)) return false;
+  // --check_renderer checks the search's passes, so it runs them. A search's result depends on where its passes ran
+  // (the GPU's and the CPU's differ in their last digits): the sidecar's must have run where this run's would.
+  if (o.check_renderer) return why = "--check_renderer runs the search", false;
+  if (j.contains("auto") && j["auto"].is_object()) {
+    const std::string ran = j["auto"].value("renderer", std::string("cpu"));
+    const bool ran_on_gpu = ran == "gpu";   // "cpu, compared with the gpu": the search read the CPU's passes
+    if (ran_on_gpu != search_on_gpu) {
+      return why = std::string("its search's passes ran on the ") + (ran_on_gpu ? "GPU" : "CPU") +
+                   " and this run's run on the " + (ran_on_gpu ? "CPU" : "GPU"), false;
+    }
+  }
+
+  if (!j.contains("inputs") || !j["inputs"].is_object() || !j["inputs"].contains("raw_files") ||
+      !j["inputs"]["raw_files"].is_array()) {
+    return why = "it records no inputs", false;
+  }
+  const auto& raw_files = j["inputs"]["raw_files"];
+  if (raw_files.size() != o.files.size()) return why = "it converted another number of files", false;
+  for (size_t i = 0; i < o.files.size(); ++i) {
+    if (!raw_files[i].is_string() || !paths_match(raw_files[i].get<std::string>(), o.files[i])) {
+      return why = "it converted other files", false;
+    }
+  }
+  // The same files, not only the same names: a capture saved again under the same name has another size or CRC-32.
+  // (Not the modification time: a file copied or downloaded again, as negicc-web stages its inputs, keeps its content.)
+  const auto& stats = j["inputs"].value("raw_file_stats", nlohmann::ordered_json());
+  if (!stats.is_array() || stats.size() != o.files.size()) {
+    return why = "it records no input file sizes and CRCs", false;
+  }
+  s.input_fingerprints.assign(o.files.size(), FileFingerprint{});
+  for (size_t i = 0; i < o.files.size(); ++i) {
+    FileFingerprint& fp = s.input_fingerprints[i];
+    fp.ok = file_fingerprint(o.files[i], fp.size, fp.crc);
+    const auto& st = stats[i];
+    // Both recorded, as unsigned integers: a missing key must not read as 0 and match an empty file's CRC.
+    if (!st.is_object() || !st.contains("size") || !st["size"].is_number_unsigned() || !st.contains("crc32") ||
+        !st["crc32"].is_number_unsigned()) {
+      return why = "it records no size and CRC-32 for " + o.files[i], false;
+    }
+    if (!fp.ok || st["size"].get<uintmax_t>() != fp.size || st["crc32"].get<uint32_t>() != fp.crc) {
+      return why = o.files[i] + " is not the file it converted", false;
+    }
+  }
+
+  // The files the options name (a bundle, a flat field, an output profile, a print, a head): the same files, unchanged.
+  // A sidecar written before they were recorded is not reused: what it converted with cannot be told.
+  {
+    const auto& was = j["inputs"].value("option_files", nlohmann::ordered_json());
+    if (!was.is_array()) return why = "it does not record the files its options name", false;
+    const nlohmann::ordered_json now =
+        option_files_json(o.argc, o.argv, o.files, o.output, s.is_bundle ? bundle_side_files(s.bundle) : std::vector<std::string>{});
+    bool same = was.size() == now.size();
+    for (size_t i = 0; same && i < now.size(); ++i) {
+      same = was[i].is_object() && was[i].value("arg", nlohmann::ordered_json()).is_string() &&
+             paths_match(was[i]["arg"].get<std::string>(), now[i]["arg"].get<std::string>()) &&
+             was[i].value("size", nlohmann::ordered_json()) == now[i]["size"] && !now[i]["size"].is_null() &&
+             was[i].value("crc32", nlohmann::ordered_json()) == now[i]["crc32"];
+      if (!same) return why = now[i]["arg"].get<std::string>() + " is not the file it converted with", false;
+    }
+    if (!same) return why = "its options name other files", false;
+  }
+
+  // A film base capture is part of what was converted: the same file, not only the same name.
+  if (!o.film_base_file.empty()) {
+    const auto fbj = j.value("film_base", nlohmann::ordered_json());
+    const auto cap = fbj.is_object() ? fbj.value("capture", nlohmann::ordered_json()) : nlohmann::ordered_json();
+    const auto cf = cap.is_object() ? cap.value("file", nlohmann::ordered_json()) : nlohmann::ordered_json();
+    uintmax_t size = 0;
+    uint32_t crc = 0;
+    if (!cf.is_object() || !cf.contains("size") || !cf["size"].is_number_unsigned() || !cf.contains("crc32") ||
+        !cf["crc32"].is_number_unsigned() || !file_fingerprint(o.film_base_file, size, crc) ||
+        cf["size"].get<uintmax_t>() != size || cf["crc32"].get<uint32_t>() != crc) {
+      return why = o.film_base_file + " is not the film base capture it converted with", false;
+    }
+  }
+
+  if (!j.contains("profile") || !j["profile"].is_object()) return false;
+  const auto& prof = j["profile"];
+  const std::string prof_type = prof.value("type", "");
+  const std::string prof_path = prof.value("path", "");
+  if (s.is_bundle) {
+    if (prof_type != "bundle") return false;
+    if (!paths_match(prof_path, s.bundle.path)) return false;
+    if (prof.value("input_space", "") != std::string(to_string(s.bundle.input_space))) return false;
+  } else {
+    if (prof_type != "icc") return false;
+    if (!paths_match(prof_path, s.film_prof_arg) && !paths_match(prof_path, resolve_profile_path(s.film_prof_arg))) {
+      return false;
+    }
+  }
+
+  if (!j.contains("geometry") || !j["geometry"].is_object()) return false;
+  const auto& geom = j["geometry"];
+  if (!geom.contains("rot_cw") || !geom["rot_cw"].is_number_integer() || geom["rot_cw"].get<int>() != o.rot_cw) {
+    return false;
+  }
+  if (!geom.contains("hflip") || !geom["hflip"].is_boolean() || geom["hflip"].get<bool>() != o.hflip) return false;
+  if (!geom.contains("vflip") || !geom["vflip"].is_boolean() || geom["vflip"].get<bool>() != o.vflip) return false;
+  const std::string roi_source = geom.value("roi_source", "");
+  if (o.roi_auto) {
+    if (roi_source != "auto" && roi_source != "auto_fallback") return false;
+    if (j.contains("frame_detection") && j["frame_detection"].is_object()) {
+      // The format the detector found (with --film_format auto it records what it found, not "auto").
+      if (o.film_format != FILM_FORMAT_AUTO &&
+          j["frame_detection"].value("film_format", "") != std::string(film_format_name(o.film_format))) {
+        return false;
+      }
+    }
+  } else if (o.has_roi) {
+    if (roi_source != "cli" || !geom.contains("roi") || !geom["roi"].is_array() || geom["roi"].size() != 4) {
+      return false;
+    }
+    for (int k = 0; k < 4; ++k) {
+      if (!geom["roi"][k].is_number_integer() || geom["roi"][k].get<int>() != o.roi[k]) return false;
+    }
+  } else {
+    if (roi_source != "none") return false;
+  }
+
+  if (!j.contains("matrix") || !j["matrix"].is_object() || !j["matrix"].contains("pins") ||
+      !j["matrix"]["pins"].is_object()) {
+    return false;
+  }
+  const bool saved_pin_e = j["matrix"]["pins"].value("e", false);
+  if (saved_pin_e != s.exposure_given) return false;
+
+  // Match either a previous bundle Auto run ("auto") or a previous single-bracket run on an ICC profile ("dino").
+  if (s.is_bundle && (!s.exposure_given || s.pinned_search) && j.contains("auto") && j["auto"].is_object()) {
+    const auto& a = j["auto"];
+    if (!a.contains("target_idx") || !a["target_idx"].is_number_integer()) return false;
+    const int tgt_idx = a["target_idx"].get<int>();
+    if (tgt_idx < 0 || tgt_idx >= (int)s.bundle.targets.size()) return false;
+    if (s.manual_target_idx >= 0 && s.manual_target_idx != tgt_idx) return false;
+    if (a.value("target", "") != s.bundle.targets[tgt_idx].name) return false;
+    if (!a.contains("e") || !a["e"].is_number() || !a.contains("g") || !a["g"].is_number() || !a.contains("b") ||
+        !a["b"].is_number()) {
+      return false;
+    }
+    const float base_e = a["e"].get<float>();
+    const float base_g = a["g"].get<float>();
+    const float base_b = a["b"].get<float>();
+    auto positive = [](float v) { return std::isfinite(v) && v > 0.0f; };
+    if (!positive(base_e) || !positive(base_g) || !positive(base_b))
+      return why = "its Auto result is not positive", false;
+
+    s.has_cached_sidecar = true;
+    s.bundle_search = true;
+    s.cached_sidecar.is_auto = true;
+    read_cached_print(j, s.cached_sidecar);
+    s.cached_sidecar.target_idx = tgt_idx;
+    s.cached_sidecar.target_name = s.bundle.targets[tgt_idx].name;
+    s.cached_sidecar.base_e = base_e;
+    s.cached_sidecar.base_g = base_g;
+    s.cached_sidecar.base_b = base_b;
+    s.cached_sidecar.auto_json_str = a.dump();
+    s.dino_path = a.value("model", "");
+    s.cached_sidecar.dino_backend = a.value("backend", o.dino_backend);
+    // Fitted G/B input curves of the previous run (the curve fit's): the knobs act on its result (the
+    // re-metered E and the fit's g, b) through the same combined profile, so the curves are replayed, not refitted.
+    // A fit that fell back (applied false, channels null) has no curves to replay, but its re-metered values are the
+    // base all the same.
+    const bool no_curves = j.contains("input_curves") && j["input_curves"].is_object() &&
+                           j["input_curves"].value("applied", true) == false &&
+                           j["input_curves"].value("channels", nlohmann::ordered_json()).is_null();
+    // The re-metered values replace the checked ones: checked again (a remeter.e of -1 aborted solve_grey_knobs).
+    auto read_remeter = [&](const nlohmann::ordered_json& ic) {
+      if (!ic.contains("remeter") || !ic["remeter"].is_object()) return true;
+      const auto& rm = ic["remeter"];
+      s.cached_sidecar.base_e = rm.value("e", base_e);
+      s.cached_sidecar.base_g = rm.value("g", base_g);
+      s.cached_sidecar.base_b = rm.value("b", base_b);
+      return positive(s.cached_sidecar.base_e) && positive(s.cached_sidecar.base_g) &&
+             positive(s.cached_sidecar.base_b);
+    };
+    if (no_curves) {
+      s.cached_sidecar.input_curves_json_str = j["input_curves"].dump();
+      if (!read_remeter(j["input_curves"])) return why = "its re-metered values are not positive", false;
+    }
+    if (j.contains("input_curves") && j["input_curves"].is_object() && !no_curves) {
+      const auto& ic = j["input_curves"];
+      negicc::InputCurves c;
+      bool ok = ic.contains("channels") && ic["channels"].is_object() && ic.value("target_idx", -1) == tgt_idx;
+      const char* names[2] = {"G", "B"};
+      for (int i = 0; ok && i < 2; ++i) {
+        const auto& ch = ic["channels"].value(names[i], nlohmann::ordered_json());
+        ok = ch.is_object() && ch.contains("a") && ch.contains("k") && ch.contains("ref") && ch.contains("u_med");
+        if (!ok) break;
+        c.a[i] = ch["a"].get<float>();
+        c.k[i] = ch["k"].get<float>();
+        c.ref[i] = ch["ref"].get<float>();
+        c.u_med[i] = ch["u_med"].get<float>();
+        if (ch.contains("u_lo")) c.u_lo[i] = ch["u_lo"].get<float>();
+      }
+      c.hold = ic.value("hold", false);
+      if (c.hold && !(ic["channels"]["G"].contains("u_lo") && ic["channels"]["B"].contains("u_lo"))) ok = false;
+      for (int i = 0; ok && i < 2; ++i) {
+        ok = std::isfinite(c.a[i]) && std::isfinite(c.k[i]) && std::isfinite(c.u_med[i]) && std::isfinite(c.u_lo[i]);
+      }
+      if (!ok || !positive(c.ref[0]) || !positive(c.ref[1])) return why = "its input curves are not valid", false;
+      if (recorded_curve_off_shape(c, s.bundle.targets[tgt_idx].film_prof.data) >= 0) {
+        return why = "its input curves are held above ref, are not monotonic, or depart too far from the bracket's "
+                     "input TRC", false;
+      }
+      s.cached_sidecar.has_curves = true;
+      s.cached_sidecar.curves = c;
+      s.cached_sidecar.curves_source = ic.value("source", "fit");
+      s.cached_sidecar.input_curves_json_str = ic.dump();
+      if (!read_remeter(ic)) return why = "its re-metered values are not positive", false;
+    }
+    if (j.contains("intent_field") && j["intent_field"].is_object()) {
+      s.cached_sidecar.intent_field_json_str = j["intent_field"].dump();
+    }
+    if (j.contains("heads") && j["heads"].is_object()) s.cached_sidecar.heads_json_str = j["heads"].dump();
+    // The tone curve it applied: replayed as recorded (the knobs act on top).
+    if (j.contains("tone_stage") && j["tone_stage"].is_object() && j["tone_stage"].value("applied", false)) {
+      const auto& cv = j["tone_stage"].value("curve", nlohmann::ordered_json());
+      double q[4];
+      const char* keys[4] = {"black", "white", "gamma", "contrast"};
+      bool ok = cv.is_object();
+      for (int i = 0; ok && i < 4; ++i) {
+        ok = cv.contains(keys[i]) && cv[keys[i]].is_number();
+        if (ok) q[i] = cv[keys[i]].get<double>();
+      }
+      if (!ok) return why = "its tone curve is not valid", false;
+      ToneCurve& tc = s.cached_sidecar.tone_curve;
+      tc.black = q[0];
+      tc.white = q[1];
+      tc.gamma = q[2];
+      tc.contrast = q[3];
+      if (!tone_curve_ok(tc)) return why = "its tone curve is not one the tone stage makes", false;
+      s.cached_sidecar.has_tone = true;
+    }
+    return true;
+  }
+
+  if (!s.is_bundle && j.contains("dino") && j["dino"].is_object()) {
+    const auto& d = j["dino"];
+    float base_e = 0.0f, base_g = 0.0f, base_b = 0.0f;
+    if (j.contains("knobs") && j["knobs"].is_object() && j["knobs"].contains("base") &&
+        j["knobs"]["base"].is_object()) {
+      const auto& kb = j["knobs"]["base"];
+      if (!kb.contains("e") || !kb["e"].is_number() || !kb.contains("g") || !kb["g"].is_number() ||
+          !kb.contains("b") || !kb["b"].is_number()) {
+        return false;
+      }
+      base_e = kb["e"].get<float>();
+      base_g = kb["g"].get<float>();
+      base_b = kb["b"].get<float>();
+    } else if (!j.contains("cli_equivalent") || !extract_cli_egb(j["cli_equivalent"], base_e, base_g, base_b)) {
+      return false;
+    }
+    if (!std::isfinite(base_e) || !std::isfinite(base_g) || !std::isfinite(base_b) || !(base_e > 0.0f) ||
+        !(base_g > 0.0f) || !(base_b > 0.0f)) {
+      return why = "its result is not positive", false;
+    }
+    if (s.exposure_given && std::fabs(base_e - o.exposure_comp) > 1e-4f * std::max(1.0f, std::fabs(o.exposure_comp))) {
+      return false;
+    }
+
+    s.has_cached_sidecar = true;
+    s.cached_sidecar.is_auto = false;
+    read_cached_print(j, s.cached_sidecar);
+    s.cached_sidecar.target_idx = -1;
+    s.cached_sidecar.base_e = base_e;
+    s.cached_sidecar.base_g = base_g;
+    s.cached_sidecar.base_b = base_b;
+    s.cached_sidecar.dino_json_str = d.dump();
+    if (j.contains("intent_field") && j["intent_field"].is_object()) {
+      s.cached_sidecar.intent_field_json_str = j["intent_field"].dump();
+    }
+    s.dino_path = d.value("model", "");
+    s.cached_sidecar.dino_backend = d.value("backend", o.dino_backend);
+    if (j.contains("timings_ms") && j["timings_ms"].is_object()) {
+      const auto& tm = j["timings_ms"];
+      if (tm.contains("dino_views") && tm["dino_views"].is_number()) {
+        s.cached_sidecar.t_dino_views_ms = tm["dino_views"].get<double>();
+      }
+      if (tm.contains("dino_render") && tm["dino_render"].is_number()) {
+        s.cached_sidecar.t_dino_render_ms = tm["dino_render"].get<double>();
+      }
+      if (tm.contains("dino_inference") && tm["dino_inference"].is_number()) {
+        s.cached_sidecar.t_dino_infer_ms = tm["dino_inference"].get<double>();
+      }
+      if (tm.contains("dino_search") && tm["dino_search"].is_number()) {
+        s.cached_sidecar.t_dino_search_ms = tm["dino_search"].get<double>();
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
+
+// Checks whether <output>.json exists and was written by this build for the same inputs and arguments (apart from the
+// output and the knobs), so --brightness, --tint and --warmth move its Auto or DINOv3 result instead of searching
+// again.
+// Anything unreadable or different refuses the reuse, says why, and leaves s as it was.
+bool try_load_cached_sidecar(const Options& o, Setup& s, bool search_on_gpu) {
+  const std::string sidecar_path = o.output + ".json";
+  if (!is_regular_file(sidecar_path)) return false;
+  std::ifstream ifs(sidecar_path);
+  if (!ifs.is_open()) return false;
+  const nlohmann::ordered_json j = nlohmann::ordered_json::parse(ifs, nullptr, false);
+  const bool had = s.has_cached_sidecar, had_search = s.bundle_search;
+  const CachedSidecar had_cache = s.cached_sidecar;
+  const std::string had_dino_path = s.dino_path;
+  std::string why = "it does not match this conversion";
+  bool ok = false;
+  if (s.density && !o.prints.empty()) {
+    // The knobs move each material's print search (density_print_searches), which runs again for them.
+    why = "a density output's knobs move its print searches, which run again";
+  } else if (!j.is_object()) {
+    why = "it is not JSON";
+  } else {
+    try {
+      ok = load_cached_sidecar(j, o, s, why, search_on_gpu);
+    } catch (const std::exception& e) {  // a field of the wrong type
+      why = std::string("it cannot be read (") + e.what() + ")";
+      ok = false;
+    }
+    // A print's knobs move the print's A: a sidecar without it, or with one outside this print's range (another
+    // bundle's curve), has no print result to move.
+    if (ok && !s.print_profs.empty() &&
+        !(s.cached_sidecar.print_a >= s.print_cont.a_lo() && s.cached_sidecar.print_a <= s.print_cont.a_hi())) {
+      why = "it records no print mid grey A (profile.print.a) within this print's range";
+      ok = false;
+    }
+  }
+  if (!ok) {
+    s.has_cached_sidecar = had;
+    s.bundle_search = had_search;
+    s.cached_sidecar = had_cache;
+    s.dino_path = had_dino_path;
+    log_info("Not reusing %s: %s; converting from scratch\n", sidecar_path.c_str(), why.c_str());
+  }
+  return ok;
+}
+
 // ---- The density file (TIFF or DPX) and the print's CLFs ------------------------------------------------------------
 
 namespace {
