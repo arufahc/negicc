@@ -344,7 +344,7 @@ bool paths_match(const std::string& recorded, const std::string& path) {
 
 // Whether the search's passes run on the GPU: a USE_CUDA=1 build with a device that runs its kernels, unless
 // --dino_backend cpu or --check_renderer (the CPU's, counted, and compared with the GPU's where it can run them).
-static bool search_runs_on_gpu(const Options& o) { return device_allowed(o) && negicc::gpu_device_available(); }
+bool search_runs_on_gpu(const Options& o) { return device_allowed(o) && negicc::gpu_device_available(); }
 
 // The paper's white is the display's white: a print profile made media-relative, as the ICC defines it (ICC.1:2022
 // 6.3.2.2: each of X, Y and Z scaled by the PCS white's over the medium's), as an eye adapted to the paper sees it.
@@ -868,7 +868,7 @@ int prepare(const Options& o, Setup& s) {
   // base the knobs move, so neither the backbone nor the search runs again; its fitted curves are replayed on its
   // bracket.
   // Not with --probe_intent, which needs the search to run.
-  if (o.knobs_given && s.use_dino && o.probe_intent.empty() && try_load_cached_sidecar(o, s, search_runs_on_gpu(o))) {
+  if (o.knobs_given && s.use_dino && o.probe_intent.empty() && try_load_cached_sidecar(o, s)) {
     log_info("Reusing cached metadata from %s (base E %.4f g %.4f b %.4f%s%s%s)\n", (o.output + ".json").c_str(),
              s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b,
              s.is_bundle ? ", target " : "", s.is_bundle ? s.cached_sidecar.target_name.c_str() : "",

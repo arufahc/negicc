@@ -1380,8 +1380,7 @@ int recorded_curve_off_shape(const negicc::InputCurves& c, const ProfileData& pd
 
 // The checks and the reading of a previous run's sidecar j (try_load_cached_sidecar); false with why when it does not
 // serve this conversion.
-static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why,
-                                bool search_on_gpu) {
+static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why) {
   if (j.value("schema", "") != "negicc.neg_process.sidecar/1") return why = "it has another schema", false;
   // The same build: another neg_process may convert the same arguments differently.
   if (!j.contains("tool") || !j["tool"].is_object() ||
@@ -1396,7 +1395,7 @@ static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& 
   if (j.contains("auto") && j["auto"].is_object()) {
     const std::string ran = j["auto"].value("renderer", std::string("cpu"));
     const bool ran_on_gpu = ran == "gpu";   // "cpu, compared with the gpu": the search read the CPU's passes
-    if (ran_on_gpu != search_on_gpu) {
+    if (ran_on_gpu != search_runs_on_gpu(o)) {
       return why = std::string("its search's passes ran on the ") + (ran_on_gpu ? "GPU" : "CPU") +
                    " and this run's run on the " + (ran_on_gpu ? "CPU" : "GPU"), false;
     }
@@ -1687,7 +1686,7 @@ static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& 
 // output and the knobs), so --brightness, --tint and --warmth move its Auto or DINOv3 result instead of searching
 // again.
 // Anything unreadable or different refuses the reuse, says why, and leaves s as it was.
-bool try_load_cached_sidecar(const Options& o, Setup& s, bool search_on_gpu) {
+bool try_load_cached_sidecar(const Options& o, Setup& s) {
   const std::string sidecar_path = o.output + ".json";
   if (!is_regular_file(sidecar_path)) return false;
   std::ifstream ifs(sidecar_path);
@@ -1705,7 +1704,7 @@ bool try_load_cached_sidecar(const Options& o, Setup& s, bool search_on_gpu) {
     why = "it is not JSON";
   } else {
     try {
-      ok = load_cached_sidecar(j, o, s, why, search_on_gpu);
+      ok = load_cached_sidecar(j, o, s, why);
     } catch (const std::exception& e) {  // a field of the wrong type
       why = std::string("it cannot be read (") + e.what() + ")";
       ok = false;
