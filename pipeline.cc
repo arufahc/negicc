@@ -49,6 +49,11 @@
 nlohmann::ordered_json option_files_json(int argc, char** argv, const std::vector<std::string>& inputs,
                                          const std::string& output, const std::vector<std::string>& bundle_files);
 
+// What the conversion used, logged once and written to the sidecar as "used", and the search's shadow alternative with
+// the choice between the two candidates, as the sidecar records them (defined in np_output.cc).
+nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const Scan& scan, const Conversion& c);
+nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, const ShadowChoice& ch);
+
 // ====================================================================================================================
 // Pipeline: code
 // The backends, and the stages main runs in turn: prepare, decode, finish_search_passes, begin_conversion, render,
@@ -3801,211 +3806,6 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   return 0;
 }
 
-// What the conversion used, logged once per conversion as a block and written to the sidecar as "used", in the
-// pipeline's order: the profile (a bundle: its key, where it was read and the camera models it lists), the camera, the
-// decode, the flat field, the crop, the crosstalk correction, the film base, and the ICC profiles the picture renders
-// through (the bracket's, or a print's). The strings from the input and the command line (the camera, paths, names
-// taken from file names) need not be UTF-8: the block and "used" both carry them as the sidecar records them, each
-// byte that is not UTF-8 as U+FFFD (utf8_replaced). The bundle's own strings are read as JSON and are UTF-8.
-static nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const Scan& scan, const Conversion& c) {
-  using nlohmann::ordered_json;
-  const ProfileBundle& bundle = s.bundle;
-  ordered_json u;
-  log_info("Used:\n");
-  const std::string camera_make = utf8_replaced(scan.camera_make), camera_model = utf8_replaced(scan.camera_model);
-  const std::string bundle_key = utf8_replaced(bundle.key), bundle_path = utf8_replaced(bundle.path);
-
-  // The camera: the one the bundle records (camera_name, as stored) and this scan's (make and model); a narrow-band
-  // bundle also lists the models its crosstalk matrix holds for, compared with the scan's model (decode). A bundle
-  // without a matrix (white light) is not compared.
-  std::string scan_camera = camera_model;
-  if (!camera_make.empty() && camera_model.rfind(camera_make, 0) != 0)
-    scan_camera = camera_make + (camera_model.empty() ? "" : " " + camera_model);
-  u["camera"] = {{"scan", scan_camera.empty() ? ordered_json(nullptr) : ordered_json(scan_camera)},
-                 {"scan_model", camera_model.empty() ? ordered_json(nullptr) : ordered_json(camera_model)},
-                 {"bundle", s.is_bundle ? ordered_json(bundle.camera_name) : ordered_json(nullptr)}};
-  if (s.is_bundle) {
-    const bool built_in = bundle.path.rfind("[built-in] ", 0) == 0;
-    u["profile_bundle"] = {{"key", bundle_key},
-                           {"path", bundle_path},
-                           {"built_in", built_in},
-                           {"camera_models", bundle.has_camera_models ? ordered_json(bundle.camera_models)
-                                                                      : ordered_json(nullptr)}};
-    log_info("  Profile bundle: %s, %s\n", bundle_key.c_str(), built_in ? "built in" : ("from " + bundle_path).c_str());
-  } else {
-    u["profile_bundle"] = nullptr;
-    log_info("  Profile bundle: none%s\n", s.film_prof_arg.empty() ? "" : " (an ICC profile)");
-  }
-  log_info("  Camera: %s%s\n", scan_camera.empty() ? "the scan states none" : ("this scan's " + scan_camera).c_str(),
-           s.is_bundle ? ("; the bundle records " + bundle.camera_name).c_str() : "");
-  if (s.is_bundle && !s.white_light) {
-    std::string models;
-    for (const std::string& m : bundle.camera_models) models += (models.empty() ? "" : ", ") + m;
-    u["camera"]["compared"] = scan.camera_compared;
-    u["camera"]["listed"] = scan.camera_compared ? ordered_json(scan.camera_listed) : ordered_json(nullptr);
-    log_info("  Camera models the crosstalk matrix holds for: %s; %s\n",
-             !bundle.has_camera_models ? "no list (a bundle from before camera_models)"
-             : models.empty()          ? "none"
-                                       : models.c_str(),
-             !bundle.has_camera_models    ? "not compared, the bundle's correction applies"
-             : camera_model.empty()       ? "the camera is not stated by the input: not compared, the bundle's "
-                                            "correction applies"
-             : scan.camera_listed         ? ("this scan's model " + camera_model + " is on the list").c_str()
-                                          : ("this scan's model " + camera_model + " is not on the list").c_str());
-  } else {
-    u["camera"]["compared"] = false;
-    u["camera"]["listed"] = nullptr;
-  }
-
-  std::string decode, decode_text;
-  if (o.input_mode == InputMode::kRgbFile) {
-    decode = s.camera_rgb_input ? "camera_rgb" : "rec2020";
-    decode_text = s.camera_rgb_input ? "a TIFF of linear camera RGB" : "an RGB file converted to linear Rec.2020";
-  } else if (o.input_mode == InputMode::kThreeShot) {
-    decode = "camera_rgb";
-    decode_text = "camera RGB of three captures, one channel from each";
-  } else if (o.files.size() == 4) {
-    decode = "camera_rgb";
-    decode_text = "camera RGB of the pixel shift's four captures, merged";
-  } else if (s.raw_decode == RawDecode::kCameraRgb) {
-    decode = "camera_rgb";
-    decode_text = "camera RGB (black subtracted, no white balance)";
-  } else if (s.raw_decode == RawDecode::kWhiteLight) {
-    decode = "white_light_rec2020";
-    decode_text = "LibRaw's white-light decode to linear Rec.2020";
-  } else {
-    decode = "rec2020";
-    decode_text = "LibRaw's decode to linear Rec.2020";
-  }
-  u["decode"] = {{"space", decode}, {"input", scan.input_source}};
-  log_info("  Decode: %s; input %s\n", decode_text.c_str(), scan.input_source.c_str());
-  // Where the full-size steps ran: on the device where make_backend allows it and one runs this build's kernels.
-  u["full_size"] = {{"decode", scan.full_size_decode}, {"conversion", scan.full_size_conversion}};
-  log_info("  Full-size steps: decode on the %s, conversion on the %s\n", scan.full_size_decode,
-           scan.full_size_conversion);
-
-  if (o.flat.empty()) {
-    u["flat_field"] = nullptr;
-    log_info("  Flat field: none\n");
-  } else {
-    // The id is the flat field's record's, else its folder's name.
-    const std::string flat = utf8_replaced(o.flat), id = utf8_replaced(s.flat_field ? s.flat_field->id() : "");
-    u["flat_field"] = {{"path", flat}, {"id", id}};
-    log_info("  Flat field: %s (id %s)\n", flat.c_str(), id.empty() ? "none recorded" : id.c_str());
-  }
-
-  // The crop in sensor pixels: --roi (given, or --roi auto's), else a single RAW's or three captures' inset crop
-  // unless --no_crop, else the whole image; clamped to the image as the decode clamps it.
-  int crop[4] = {0, 0, scan.orig_w, scan.orig_h};
-  std::string crop_source = "whole image";
-  const bool inset_applies = !o.no_crop && scan.has_inset &&
-                             (o.input_mode == InputMode::kThreeShot ||
-                              (o.files.size() == 1 &&
-                               (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)));
-  if (scan.has_roi) {
-    std::copy(scan.roi, scan.roi + 4, crop);
-    crop_source = !o.roi_auto ? "given" : scan.frame_det.conf < kLowFrameConfidence ? "whole image (--roi auto found "
-                                                                                      "no frame)"
-                                                                                    : "detected";
-  } else if (inset_applies) {
-    std::copy(scan.inset, scan.inset + 4, crop);
-    crop_source = "the RAW's inset crop";
-  }
-  crop[2] = std::min(crop[2], scan.orig_w - crop[0]);
-  crop[3] = std::min(crop[3], scan.orig_h - crop[1]);
-  u["crop"] = {{"region", {crop[0], crop[1], crop[2], crop[3]}}, {"source", crop_source}};
-  log_info("  Crop: x %d y %d, %dx%d sensor pixels, %s\n", crop[0], crop[1], crop[2], crop[3], crop_source.c_str());
-
-  if (!s.has_crosstalk) {
-    const char* why = s.white_light ? "not applicable (white-light decode to linear Rec.2020)"
-                                    : "none (no TriLED bundle and no -r, -g or -b)";
-    u["crosstalk"] = {{"matrix", nullptr}, {"rows", nullptr}, {"off", why}};
-    log_info("  Crosstalk correction: %s\n", why);
-  } else {
-    double m[9];
-    const std::vector<float>* rows[3] = {&s.r_coeff, &s.g_coeff, &s.b_coeff};
-    for (int i = 0; i < 9; ++i) m[i] = s.is_bundle ? bundle.crosstalk_matrix_d[i] : (double)(*rows[i / 3])[i % 3];
-    ordered_json mj = ordered_json::array(), rj = ordered_json::array();
-    for (int i = 0; i < 9; ++i) mj.push_back(m[i]);
-    for (int r = 0; r < 3; ++r) rj.push_back(s.crosstalk_row_source[r]);
-    std::string off = utf8_replaced(s.crosstalk_off);   // it can name the scan's camera
-    if (off.empty() && o.input_mode == InputMode::kThreeShot && s.is_bundle)
-      off = "three captures, one per light, have no crosstalk between the lights";
-    u["crosstalk"] = {{"matrix", mj}, {"rows", rj}, {"off", off.empty() ? ordered_json(nullptr) : ordered_json(off)}};
-    const std::string* src = s.crosstalk_row_source;
-    std::string from;
-    if (src[0] == src[1] && src[1] == src[2]) {
-      from = src[0] == "bundle" ? "the bundle's" : src[0] == "given" ? "given (-r, -g, -b)" : "the identity";
-    } else {
-      from = "R " + src[0] + ", G " + src[1] + ", B " + src[2];
-    }
-    if (!off.empty()) from += (s.crosstalk_off.empty() ? ": " : "; the bundle's is off: ") + off;
-    log_info("  Crosstalk correction: %s\n    [%.9g %.9g %.9g; %.9g %.9g %.9g; %.9g %.9g %.9g]\n", from.c_str(), m[0],
-             m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
-  }
-
-  if (!s.is_bundle) {
-    u["film_base"] = nullptr;
-    log_info("  Film base: none (no profile bundle)\n");
-  } else {
-    const bool found = scan.film_base.found;
-    const double* fb = found ? scan.film_base.rgb : bundle.film_base_avg_d;
-    const std::string src = found ? scan.film_base.source : "bundle";
-    u["film_base"] = {{"rgb", {fb[0], fb[1], fb[2]}}, {"source", src}};
-    log_info("  Film base: R=%.1f G=%.1f B=%.1f (%s%s)\n", fb[0], fb[1], fb[2], src.c_str(),
-             found ? "" : ", at the bundle's own exposure");
-  }
-
-  ordered_json bracket = nullptr, print = nullptr;
-  const bool has_target = s.is_bundle && c.bundle_target_idx >= 0 && c.bundle_target_idx < (int)bundle.targets.size();
-  if (!s.has_profile) {
-    log_info("  Profile: none\n");
-  } else if (!s.is_bundle) {
-    const std::string icc = utf8_replaced(s.film_prof_arg);
-    bracket = {{"icc", icc}};
-    log_info("  ICC profile: %s\n", icc.c_str());
-  } else if (s.density) {
-    log_info("  Bracket ICC: none (a density output, -P %s, through the bundle's density matrix)\n",
-             utf8_replaced(o.colorspace).c_str());
-    if (!o.prints.empty()) {
-      std::string list;
-      ordered_json clfs = ordered_json::array();
-      for (const std::string& p : o.prints) {
-        list += (list.empty() ? "" : ", ") + utf8_replaced(p);
-        clfs.push_back(utf8_replaced(p));
-      }
-      print = {{"clfs", clfs}};
-      log_info("  Prints: a CLF for each of %s\n", list.c_str());
-    }
-  } else if (has_target) {
-    const BundleTarget& t = bundle.targets[c.bundle_target_idx];
-    const std::string file = t.icc_file.empty() ? "inline in the bundle" : t.icc_file;
-    if (s.print_id.empty()) {
-      bracket = {{"target", t.name}, {"icc", file}};
-      log_info("  Bracket: %s, ICC %s\n", t.name.c_str(), file.c_str());
-    } else {
-      bracket = {{"target", t.name}, {"icc", nullptr}};
-      log_info("  Bracket: %s (the print's; its chart ICC %s is not used)\n", t.name.c_str(), file.c_str());
-    }
-  }
-  if (!s.print_id.empty() && !s.density) {
-    std::string icc;
-    if (s.print_from_bundle) {
-      for (const BundlePrint& p : bundle.prints)
-        if (p.id == s.print_id) icc = p.icc_file.empty() ? "inline in the bundle" : p.icc_file;
-    }
-    const std::string id = utf8_replaced(s.print_id), file = utf8_replaced(s.print_file);
-    print = {{"id", id},
-             {"icc", s.print_from_bundle ? ordered_json(icc) : ordered_json(nullptr)},
-             {"computed_from", s.print_from_bundle ? ordered_json(nullptr) : ordered_json(file)}};
-    log_info("  Print ICC: %s (%s), %s\n", id.c_str(), utf8_replaced(s.print_name).c_str(),
-             s.print_from_bundle ? ("the bundle's " + icc).c_str() : ("computed by neg_process from " + file).c_str());
-  }
-  u["bracket"] = bracket;
-  u["print"] = print;
-  return u;
-}
-
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   LibRaw* proc = scan.proc.get();
   const std::string& attach_profile = c.out.attach_profile;
@@ -4203,45 +4003,8 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   if (o.dino_backend != "auto") sc.dino_backend_arg = o.dino_backend;
   sc.dino_iters = o.dino_iters;
   sc.auto_res = scan.has_auto_res && !s.has_cached_sidecar ? &scan.auto_res : nullptr;
-  if (sc.auto_res && scan.shadow_search.ran) {
-    // The search's shadow alternative (ParamSearchResult::shadow) and the choice (solve): each screened bracket's
-    // shares in the clip pass, the bracket it chose and why there was none, and the two candidates' shares on the tone
-    // stage's clip check sample.
-    const ShadowAlternative& sa = scan.shadow_search;
-    const ShadowChoice& ch = scan.shadow_choice;
-    nlohmann::ordered_json j, rows = nlohmann::ordered_json::array();
-    for (const ShadowBracketRow& r : sa.rows)
-      rows.push_back({{"target_idx", r.target_idx}, {"white_pct", (double)(r.white)},
-                      {"black_pct", (double)(r.black)}});
-    j["clip_pass"] = rows;
-    j["result_white_pct"] = (double)(sa.result_white);
-    j["result_black_pct"] = (double)(sa.result_black);
-    j["bracket"] = sa.picked >= 0 ? nlohmann::ordered_json(sa.picked) : nlohmann::ordered_json(nullptr);
-    j["none"] = sa.none ? nlohmann::ordered_json(sa.none) : nlohmann::ordered_json(nullptr);
-    j["chosen_within_allowance"] = sa.chosen_within_allowance;
-    if (sa.result) {
-      const ParamSearchResult& b = *sa.result;
-      j["alternative"] = {{"target_idx", b.target_idx}, {"e", (double)(b.params.e)}, {"g", (double)(b.params.g)},
-                          {"b", (double)(b.params.b)}, {"residual", (double)(b.residual)},
-                          {"reused_tournament_run", sa.reused_run}};
-      auto shares = [](const double* v) {
-        return nlohmann::ordered_json{{"white_before", (double)(v[0])}, {"black_before", (double)(v[1])},
-                                      {"white_after", (double)(v[2])}, {"black_after", (double)(v[3])}};
-      };
-      j["checked"] = ch.checked;
-      if (ch.checked) {
-        j["result_sample"] = shares(ch.result);
-        j["alternative_sample"] = shares(ch.alternative);
-      } else {
-        j["not_checked"] = ch.not_checked ? nlohmann::ordered_json(ch.not_checked) : nlohmann::ordered_json(nullptr);
-      }
-      j["kept"] = ch.kept_alternative ? "alternative" : "result";
-    }
-    j["inferences"] = sa.inferences;
-    j["time_ms"] = {{"search_step", (double)(sa.ms)}, {"stages", (double)(ch.stages_ms)},
-                    {"check", (double)(ch.check_ms)}};
-    sc.shadow_json_str = j.dump();
-  }
+  if (sc.auto_res && scan.shadow_search.ran)
+    sc.shadow_json_str = shadow_alternative_json(scan.shadow_search, scan.shadow_choice).dump();
   if (s.has_cached_sidecar) {
     // The previous run's search records, its intent field and its curves' record carry over unchanged.
     if (s.cached_sidecar.is_auto) {
