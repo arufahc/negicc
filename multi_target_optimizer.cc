@@ -1586,419 +1586,6 @@ float knob_grey_miss_stops(float brightness_stops, float grey_L) {
   return (float)std::log2(Y(grey_L) / Y(lstar_after_stops(50.0f, brightness_stops)));
 }
 
-namespace {
-// Inside an entry point of the bundle search, process-wide, so that a pass started on another thread (which the
-// contract does not allow) is counted too.
-std::atomic<int> g_audit_depth{0};
-thread_local bool t_in_renderer = false;  // inside PassThroughRenderer's forwarding, on this thread
-struct AuditScope {
-  AuditScope() { ++g_audit_depth; }
-  ~AuditScope() { --g_audit_depth; }
-};
-// Marks PassThroughRenderer's forwarding, and clears the mark when the forwarded pass returns or throws.
-struct InRenderer {
-  InRenderer() { t_in_renderer = true; }
-  ~InRenderer() { t_in_renderer = false; }
-};
-}  // namespace
-
-PassAudit& pass_audit() {
-  static PassAudit a;
-  return a;
-}
-
-void audit_cpu_pass(int kind) {
-  (void)kind;
-  if (g_audit_depth.load() > 0 && !t_in_renderer) pass_audit().outside++;
-}
-
-void PassThroughRenderer::bind_frame(const negicc::RgbView& frame) {
-  (void)frame;
-  pass_audit().binds++;
-}
-void PassThroughRenderer::render(const negicc::RenderArgs& a) {
-  pass_audit().renders++;
-  const InRenderer in_renderer;
-  negicc::cpu_render(a);
-}
-void PassThroughRenderer::highlight_clip(const negicc::HighlightClipArgs& a) {
-  pass_audit().clips++;
-  const InRenderer in_renderer;
-  negicc::cpu_highlight_clip(a);
-}
-
-// ---- The GPU renderer (negicc.h GpuRenderer) -----------------------------------------------------------------------
-
-namespace {
-
-// A device buffer that grows, freed with the renderer.
-struct DeviceBuffer {
-  void* ptr = nullptr;
-  size_t size = 0;
-  void* get(size_t bytes) {
-    if (bytes > size) {
-      negicc::gpu_free(ptr);
-      ptr = nullptr;
-      size = 0;
-      ptr = negicc::gpu_malloc(bytes);
-      size = bytes;
-    }
-    return ptr;
-  }
-  void release() {
-    negicc::gpu_free(ptr);
-    ptr = nullptr;
-    size = 0;
-  }
-  ~DeviceBuffer() { negicc::gpu_free(ptr); }
-};
-
-// One table on the device, with the host contents it was copied from (compared on every call).
-struct DeviceTable {
-  DeviceBuffer buf;
-  std::vector<float> host;
-  const float* sync(const float* src, int n) {
-    if (!src || n <= 0) return nullptr;
-    if ((int)host.size() != n || std::memcmp(host.data(), src, (size_t)n * sizeof(float)) != 0) {
-      host.assign(src, src + n);
-      negicc::gpu_upload(buf.get((size_t)n * sizeof(float)), src, (size_t)n * sizeof(float));
-    }
-    return static_cast<const float*>(buf.ptr);
-  }
-};
-
-struct DeviceProfile {
-  DeviceTable clut, out_trc[3], in_trc[3];
-};
-
-bool same_view(const negicc::RgbView& a, const negicc::RgbView& b) {
-  return a.width == b.width && a.height == b.height && a.r_ptr == b.r_ptr && a.g_ptr == b.g_ptr &&
-         a.g2_ptr == b.g2_ptr && a.b_ptr == b.b_ptr && a.pitch == b.pitch && a.stride == b.stride &&
-         a.flat.gain == b.flat.gain && a.flat.ax_i == b.flat.ax_i && a.flat.ay_i == b.flat.ay_i;
-}
-
-}  // namespace
-
-struct GpuRenderer::Impl {
-  negicc::RgbView frame;            // the bound frame, as given
-  bool bound = false;
-  const uint16_t* dev_frame = nullptr;
-  bool copied = false;              // dev_frame is the renderer's copy: contiguous, frame.width x frame.height
-  DeviceBuffer frame_copy, out;
-  DeviceTable tone;
-  // Per profile, keyed by its cLUT and first output table, which the search keeps for its whole run.
-  std::map<std::pair<const float*, const float*>, std::unique_ptr<DeviceProfile>> profiles;
-
-  // The pass's view on the device: the bound frame or an upright crop inside it with the same layout, at its offset.
-  // The crop's origin is found from byte addresses, so a view of another buffer is refused without comparing pointers
-  // into different allocations.
-  negicc::RgbView device_view(const negicc::RgbView* v) const {
-    if (!bound) throw negicc::GpuError("GPU renderer: a pass before bind_frame");
-    if (!v || !v->valid()) throw negicc::GpuError("GPU renderer: a pass without a view of the bound frame");
-    if (v->pitch != frame.pitch || v->stride != frame.stride || (v->g2_ptr != nullptr) != (frame.g2_ptr != nullptr) ||
-        v->flat.gain != frame.flat.gain)
-      throw negicc::GpuError("GPU renderer: a view that is not an upright crop of the bound frame");
-    auto addr = [](const uint16_t* p) { return (long long)reinterpret_cast<uintptr_t>(p); };
-    const long long off = addr(v->r_ptr) - addr(frame.r_ptr), es = (long long)sizeof(uint16_t);
-    const bool same_layout = off % es == 0 && addr(v->g_ptr) - addr(frame.g_ptr) == off &&
-                             addr(v->b_ptr) - addr(frame.b_ptr) == off &&
-                             (!v->g2_ptr || addr(v->g2_ptr) - addr(frame.g2_ptr) == off);
-    // The origin (x, y) with off / es = y * stride + x * pitch, the crop inside the frame.
-    long long ox = -1, oy = -1;
-    if (same_layout && frame.pitch != 0) {
-      const long long e = off / es;
-      for (long long y = 0; y + v->height <= frame.height; ++y) {
-        const long long rem = e - y * (long long)frame.stride;
-        if (rem % frame.pitch != 0) continue;
-        const long long x = rem / frame.pitch;
-        if (x < 0 || x + v->width > frame.width) continue;
-        ox = x;
-        oy = y;
-        break;
-      }
-    }
-    if (ox < 0) throw negicc::GpuError("GPU renderer: a view that is not inside the bound frame");
-    negicc::RgbView d = *v;
-    d.g2_ptr = nullptr;
-    d.flat = negicc::FlatSampleArgs{};
-    d.flat_tables.reset();
-    if (!copied) {   // the caller's frame on the device, in its own layout
-      d.r_ptr = dev_frame + (oy * frame.stride + ox * frame.pitch);
-    } else {         // the copy: contiguous, frame.width x frame.height
-      d.r_ptr = dev_frame + ((size_t)oy * frame.width + (size_t)ox) * 3;
-      d.pitch = 3;
-      d.stride = 3 * (ptrdiff_t)frame.width;
-    }
-    d.g_ptr = d.r_ptr + 1;
-    d.b_ptr = d.r_ptr + 2;
-    return d;
-  }
-
-  negicc::PipelineConfig device_config(const negicc::PipelineConfig& c) {
-    negicc::PipelineConfig d = c;
-    const negicc::ProfileData& p = c.profile;
-    if (p.has_profile) {
-      auto& dp = profiles[{p.clut, p.out_trc[0]}];
-      if (!dp) dp = std::make_unique<DeviceProfile>();
-      d.profile.clut = dp->clut.sync(p.clut, p.clut_dim[0] * p.clut_dim[1] * p.clut_dim[2] * 3);
-      for (int ch = 0; ch < 3; ++ch) {
-        d.profile.out_trc[ch] = dp->out_trc[ch].sync(p.out_trc[ch], p.out_trc_size[ch]);
-        d.profile.in_trc[ch] = dp->in_trc[ch].sync(p.in_trc[ch], p.in_trc_size[ch]);
-      }
-    }
-    if (c.tone.lut && c.tone.n > 0) d.tone.lut = tone.sync(c.tone.lut, c.tone.n + 1);
-    return d;
-  }
-};
-
-GpuRenderer::GpuRenderer() : impl_(std::make_unique<Impl>()) {
-  if (!negicc::gpu_device_available()) throw negicc::GpuError("no CUDA device that runs this build's GPU passes");
-}
-GpuRenderer::~GpuRenderer() = default;
-
-void GpuRenderer::bind_frame(const negicc::RgbView& frame) {
-  ++binds;
-  Impl& m = *impl_;
-  if (m.bound && same_view(m.frame, frame)) return;   // the same frame again (each roll-off measurement binds it)
-  m.frame = frame;
-  m.bound = false;
-  const uint16_t* given = device_frame ? device_frame(frame) : nullptr;
-  if (given) {
-    if (frame.g2_ptr || frame.flat.gain || frame.g_ptr != frame.r_ptr + 1 || frame.b_ptr != frame.r_ptr + 2)
-      throw negicc::GpuError("GPU renderer: a frame read in place must be interleaved RGB without a flat field");
-    m.dev_frame = given;
-    m.copied = false;
-  } else {
-    const int w = frame.width, h = frame.height;
-    const size_t bytes = (size_t)w * h * 3 * sizeof(uint16_t);
-    void* dev = m.frame_copy.get(bytes);
-    // A frame bound for one render over it (render_over_frame) that is already the copy's layout, 3 samples a pixel
-    // row after row with no flat field, is uploaded as it is. Any other frame is first read through its view into
-    // such a picture on the host.
-    const bool as_it_is = render_over_frame && !frame.g2_ptr && !frame.flat.gain && frame.g_ptr == frame.r_ptr + 1 &&
-                          frame.b_ptr == frame.r_ptr + 2 && frame.pitch == 3 && frame.stride == (ptrdiff_t)w * 3;
-    if (as_it_is) {
-      negicc::gpu_upload(dev, frame.r_ptr, bytes);
-    } else {
-      std::vector<uint16_t> host((size_t)w * h * 3);
-#pragma omp parallel for schedule(static)
-      for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) frame.sample(x, y, host.data() + ((size_t)y * w + x) * 3);
-      negicc::gpu_upload(dev, host.data(), bytes);
-    }
-    m.dev_frame = static_cast<const uint16_t*>(dev);
-    m.copied = true;
-  }
-  m.bound = true;
-}
-
-void GpuRenderer::render(const negicc::RenderArgs& a) {
-  ++renders;
-  Impl& m = *impl_;
-  const negicc::RgbView view = m.device_view(a.in_view);
-  negicc::RenderArgs d = a;
-  d.in = nullptr;
-  d.in_view = &view;
-  d.cfg = m.device_config(a.cfg);
-  const size_t elem = a.out_type == 1 ? 1 : a.out_type == 0 ? 2 : 4;
-  const size_t bytes = (size_t)a.width * a.height * 3 * elem;
-  if (bytes == 0) return;
-  // Over the renderer's own copy when asked (render_over_frame): the copy is 3 samples a pixel, row after row.
-  const bool over = render_over_frame && m.copied && a.out_type == 0 && view.r_ptr == m.dev_frame &&
-                    a.width == m.frame.width && a.height == m.frame.height;
-  d.out = over ? const_cast<uint16_t*>(m.dev_frame) : m.out.get(bytes);
-  negicc::gpu_render(d);
-  negicc::gpu_download(a.out, d.out, bytes);
-  if (over) release_frame();   // the copy now holds the render, not the frame
-}
-
-void GpuRenderer::release_frame() {
-  Impl& m = *impl_;
-  m.bound = false;
-  m.dev_frame = nullptr;
-  m.copied = false;
-  m.frame_copy.release();
-  m.out.release();
-}
-
-void GpuRenderer::highlight_clip(const negicc::HighlightClipArgs& a) {
-  ++clips;
-  Impl& m = *impl_;
-  const negicc::RgbView view = m.device_view(a.in_view);
-  negicc::HighlightClipArgs d = a;
-  d.in = nullptr;
-  d.in_view = &view;
-  d.cfg = m.device_config(a.cfg);
-  negicc::gpu_highlight_clip(d);
-}
-
-// ---- The comparison (negicc.h CompareRenderer) ----------------------------------------------------------------------
-
-void CompareRenderer::bind_frame(const negicc::RgbView& frame) {
-  PassThroughRenderer::bind_frame(frame);
-  gpu.bind_frame(frame);
-}
-
-namespace {
-// One compared quantity of a pass: the difference, counted as differing when above 0 and as not finite when either
-// side is not (NaN or infinite), which within_tolerance refuses.
-double compared(CompareRenderer::Pass& p, double cpu, double gpu) {
-  const double diff = std::fabs(cpu - gpu);
-  if (!std::isfinite(diff)) {
-    ++p.nonfinite;
-    ++p.differing;
-    return 0.0;
-  }
-  if (diff > 0.0) ++p.differing;
-  return diff;
-}
-}  // namespace
-
-void CompareRenderer::render(const negicc::RenderArgs& a) {
-  PassThroughRenderer::render(a);
-  const size_t elem = a.out_type == 1 ? 1 : a.out_type == 0 ? 2 : 4;
-  const size_t n = (size_t)a.width * a.height * 3;
-  std::vector<uint8_t> other(n * elem);
-  negicc::PositiveStats other_stats{};
-  negicc::RenderArgs g = a;
-  g.out = other.data();
-  g.stats = a.stats ? &other_stats : nullptr;
-  gpu.render(g);
-  Pass p;
-  p.render = true;
-  p.values = (long long)n;
-  auto value = [&](const void* buf, size_t i) -> double {
-    if (elem == 1) return static_cast<const uint8_t*>(buf)[i];
-    if (elem == 2) return static_cast<const uint16_t*>(buf)[i];
-    return static_cast<const float*>(buf)[i];
-  };
-  // Each pixel at the output's full scale (255, 65535, or 1 for a float render), read in the render's encoding.
-  const double full = elem == 1 ? 255.0 : elem == 2 ? 65535.0 : 1.0;
-  const bool linear = a.cfg.encoding == negicc::ENCODE_SRGB_LINEAR;
-  auto lstar = [&](const void* buf, size_t i) {
-    const negicc::Rgb v = {(float)(value(buf, i) / full), (float)(value(buf, i + 1) / full),
-                           (float)(value(buf, i + 2) / full)};
-    return (double)(linear ? negicc::linear_srgb_to_lab(v) : negicc::srgb_to_lab(v)).L;
-  };
-  double sum_dl = 0.0;
-  for (size_t i = 0; i + 2 < n; i += 3) {
-    bool same = true;
-    for (size_t k = i; k < i + 3; ++k) {
-      const long long before = p.differing;
-      p.max_abs = std::max(p.max_abs, compared(p, value(a.out, k), value(other.data(), k)));
-      same = same && p.differing == before;
-    }
-    if (same) continue;
-    const double dl = std::fabs(lstar(a.out, i) - lstar(other.data(), i));   // the pixel's values were counted above
-    if (!std::isfinite(dl)) {
-      ++p.nonfinite;
-      continue;
-    }
-    sum_dl += dl;
-    p.max_dl = std::max(p.max_dl, dl);
-  }
-  if (n) p.mean_dl = sum_dl / (double)(n / 3);
-  if (a.stats) {
-    p.stats = true;
-    const negicc::PositiveStats& c = *a.stats;
-    const negicc::PositiveStats& q = other_stats;
-    const negicc::InnerCrop crop = (a.stats_crop.w > 0 && a.stats_crop.h > 0)
-                                       ? a.stats_crop
-                                       : negicc::InnerCrop{0, 0, a.width, a.height};
-    const double pct = 100.0 / std::max(1.0, (double)crop.w * crop.h);   // a count as a share of the crop's pixels
-    p.max_share = std::max(compared(p, c.white_clip, q.white_clip), compared(p, c.black_clip, q.black_clip));
-    for (int ch = 0; ch < 3; ++ch)
-      for (int k = 0; k < 256; ++k)
-        p.max_hist = std::max(p.max_hist, compared(p, c.hist_rgb[ch][k], q.hist_rgb[ch][k]) * pct);
-    for (int k = 0; k < negicc::kLabBins; ++k)
-      p.max_hist = std::max(p.max_hist, compared(p, c.hist_L[k], q.hist_L[k]) * pct);
-    const float zc[6] = {c.mid_a, c.mid_b, c.hi_a, c.hi_b, c.sh_a, c.sh_b};
-    const float zq[6] = {q.mid_a, q.mid_b, q.hi_a, q.hi_b, q.sh_a, q.sh_b};
-    for (int k = 0; k < 6; ++k) p.max_zone = std::max(p.max_zone, compared(p, zc[k], zq[k]));
-    p.values += 2 + 3 * 256 + negicc::kLabBins + 6;
-  }
-  passes.push_back(p);
-}
-
-void CompareRenderer::highlight_clip(const negicc::HighlightClipArgs& a) {
-  PassThroughRenderer::highlight_clip(a);
-  std::vector<float> out((size_t)a.n * 5);
-  std::vector<uint64_t> hist(a.max_hist ? (size_t)a.n * negicc::kMaxHistBins : 0);
-  negicc::HighlightClipArgs g = a;
-  g.out = out.data();
-  g.max_hist = a.max_hist ? hist.data() : nullptr;
-  std::vector<float> black_g(a.black_out ? (size_t)a.n : 0);  // the GPU's own, compared as a clip share
-  g.black_out = a.black_out ? black_g.data() : nullptr;
-  gpu.highlight_clip(g);
-  Pass p;
-  p.values = (long long)a.n * 5 + (long long)hist.size() + (long long)black_g.size();
-  for (size_t c = 0; c < black_g.size(); ++c) {
-    const double diff = compared(p, a.black_out[c], black_g[c]);
-    p.max_abs = std::max(p.max_abs, diff);
-    p.max_share = std::max(p.max_share, diff);
-  }
-  for (int c = 0; c < a.n; ++c)
-    for (int k = 0; k < 5; ++k) {
-      const double diff = compared(p, a.out[c * 5 + k], out[c * 5 + k]);
-      p.max_abs = std::max(p.max_abs, diff);
-      if (k < 4) p.max_share = std::max(p.max_share, diff);
-      else p.max_median_l = std::max(p.max_median_l, diff);
-    }
-  const negicc::InnerCrop crop = (a.crop.w > 0 && a.crop.h > 0) ? a.crop : negicc::InnerCrop{0, 0, a.width, a.height};
-  const double pct = 100.0 / std::max(1.0, (double)crop.w * crop.h);
-  for (size_t i = 0; i < hist.size(); ++i)
-    p.max_hist = std::max(p.max_hist, compared(p, (double)a.max_hist[i], (double)hist[i]) * pct);
-  passes.push_back(p);
-}
-
-bool CompareRenderer::within_tolerance() const {
-  for (const Pass& p : passes) {
-    if (p.nonfinite) return false;
-    if (p.render && p.mean_dl > kCompareMeanDL) return false;
-    if (p.max_zone > kCompareMeanDL) return false;
-    if (p.max_share > kCompareShare || p.max_hist > kCompareShare) return false;
-    if (p.max_median_l > kCompareMedianL + 1e-9) return false;
-  }
-  return !passes.empty();
-}
-
-std::string CompareRenderer::summary() const {
-  long renders = 0, renders_diff = 0, with_stats = 0, clips = 0, clips_diff = 0;
-  long long nonfinite = 0;
-  double mean_dl = 0.0, max_dl = 0.0, max_code = 0.0, r_share = 0.0, r_hist = 0.0, zone = 0.0, share = 0.0,
-         median = 0.0, hist = 0.0;
-  for (const Pass& p : passes) {
-    nonfinite += p.nonfinite;
-    if (p.render) {
-      ++renders;
-      renders_diff += p.differing > 0;
-      with_stats += p.stats;
-      mean_dl = std::max(mean_dl, p.mean_dl);
-      max_dl = std::max(max_dl, p.max_dl);
-      max_code = std::max(max_code, p.max_abs);
-      r_share = std::max(r_share, p.max_share);
-      r_hist = std::max(r_hist, p.max_hist);
-      zone = std::max(zone, p.max_zone);
-    } else {
-      ++clips;
-      clips_diff += p.differing > 0;
-      share = std::max(share, p.max_share);
-      median = std::max(median, p.max_median_l);
-      hist = std::max(hist, p.max_hist);
-    }
-  }
-  std::ostringstream s;
-  s << std::setprecision(3) << renders << " renders (" << renders_diff << " differ; largest mean change " << mean_dl
-    << " L*, largest pixel change " << max_dl << " L*, largest value difference " << max_code;
-  if (with_stats)
-    s << "; " << with_stats << " with statistics: clip shares " << r_share << " %, histogram bins " << r_hist
-      << " %, zone means " << zone;
-  s << "), " << clips << " clip passes (" << clips_diff << " differ; shares " << share << " %, median " << median
-    << " L*, max-channel histogram bins " << hist << " %)";
-  if (nonfinite) s << "; " << nonfinite << " values not finite";
-  return s.str();
-}
-
 // For --probe_intent: the mean of a flat (c0, c1, c2) cell vector per channel, and writing the probe file.
 static std::vector<double> probe_mean3(const std::vector<float>& v) {
   double s[3] = {0, 0, 0};
@@ -2883,6 +2470,862 @@ static void plan_tone_on_render(SearchFrame& fr, const ProfileData& pd, const Co
     tp.preview.swap(pv);
   }
 }
+
+namespace negicc {
+
+// ---- The joint fit -------------------------------------------------------------------------------------------
+//
+// g, b and the G and B curves' bend a_G, a_B (k is 0) in one Levenberg-Marquardt solve, with E tied to the lightness
+// constraint: each candidate is scored at the E that renders the grid's median L* at target_L (Auto's), so the fit
+// chooses its colour at the lightness the export will have. It sets both the scene-neutral balance (the neutral head's
+// anchors) and the overall magenta-green balance (the search's intent field), on nine residuals:
+//   r0, r1: the anchors' mean a* and b* toward (1 - w) of Auto's, w = m / (m + kEvidenceHalfMass) the evidence
+//           shrinkage (m the sum of p^2 over the cells in range); r0 is divided by the anchors' mean a*'s standard
+//           deviation, sqrt((h^2 + m) / (m + h)) kHeadSystematicSd (h = kEvidenceHalfMass), so that at high evidence
+//           the anchors are trusted only as far as the head's systematic error allows;
+//   r2, r3: the anchors' slopes of a* and b* over L* toward (1 - w s) of Auto's, s the slope shrink's share
+//           (kSlopeSpanL), weighted 1/2 sqrt(vL / (vL + 100));
+//   r4:     the intent field's mean a* residual, weighted by each cell's 1 / sigma_a^2 over every fit cell, less the
+//           share a slope change moves it by (the field's mean L* sits away from the anchors'), less kGreenLeanSe of
+//           its standard error (block sums over 4 x 4 cells, detrended in L*); divided by sqrt(se^2 +
+//           kHeadSystematicSd^2);
+//   r5, r6: the never-greener guard's hinges, on the guarded pass only (JointFitGuard);
+//   r7, r8: sqrt(CurveFitOptions::joint_lambda) times a_G and a_B.
+// r0, r1 and r4 carry the factor 1/1.5 the residuals have always had (so the damping and the guard weight keep their
+// scale). The fit is evaluated on a per-cell model:
+//   - each cell's three matrix rows are taken once (merged · rgb), and a candidate's (e, g, b) only scales them;
+//   - the curve is applied to each cell's G and B value analytically, in(curve(v)), in place of composing the two
+//     4096-entry tables per candidate (the export's tables sample the same function at their entries);
+//   - E is solved within [e_lo, e_hi] by secant steps on log E warm-started from the previous candidate's E (one to
+//     three grid renders), with a bracketed bisection as the fallback; a candidate whose E would leave the bounds is
+//     not one (the export could not render it at target_L there);
+//   - the solver has a forward-difference Jacobian, box bounds by projection and the shape (curve_shape_ok over the
+//     whole table, at each candidate's anchor) by cutting a step back to the furthest point that keeps it.
+// The result's curves are anchored at its E, g and b; the caller re-meters E on the real combined tables, which moves
+// it by the small difference between the model and the tables.
+class JointCurveModel {
+ public:
+  JointCurveModel(const PipelineConfig& cfg, const CurveFrame& f, const float* = nullptr, const float* = nullptr)
+      : cfg_(cfg), f_(f), rows_(3 * f.n), L_(f.n), ug_(f.n), ub_(f.n) {
+    for (int i = 0; i < f.n; ++i) {
+      const Rgb x = load_u16(f.grid + 3 * i);
+      for (int r = 0; r < 3; ++r)
+        rows_[3 * i + r] = f.merged[3 * r] * x.r + f.merged[3 * r + 1] * x.g + f.merged[3 * r + 2] * x.b;
+    }
+    for (int r = 0; r < 3; ++r)
+      fb_[r] = (f.merged[3 * r] * f.film_base[0] + f.merged[3 * r + 1] * f.film_base[1] +
+                f.merged[3 * r + 2] * f.film_base[2]) / 65535.0f;
+  }
+
+  // The curves of shape (its a and k) anchored at (e, g, b), as anchor_curves anchors them.
+  InputCurves anchored(const InputCurves& shape, float e, float g, float b) {
+    InputCurves c = shape;
+    const float refs[2] = {knee_compress(e * g * fb_[1], f_.knee), knee_compress(e * b * fb_[2], f_.knee)};
+    for (int i = 0; i < f_.n; ++i) {
+      const float vg = std::max(knee_compress(e * g * rows_[3 * i + 1], f_.knee), 1e-12f);
+      const float vb = std::max(knee_compress(e * b * rows_[3 * i + 2], f_.knee), 1e-12f);
+      ug_[i] = std::min(std::log2(vg / std::max(refs[0], 1e-12f)), 0.0f);
+      ub_[i] = std::min(std::log2(vb / std::max(refs[1], 1e-12f)), 0.0f);
+    }
+    c.ref[0] = refs[0];
+    c.ref[1] = refs[1];
+    c.u_lo[0] = f_.n ? *std::min_element(ug_.begin(), ug_.end()) : 0.0f;
+    c.u_lo[1] = f_.n ? *std::min_element(ub_.begin(), ub_.end()) : 0.0f;
+    c.u_med[0] = median(ug_);
+    c.u_med[1] = median(ub_);
+    return c;
+  }
+
+  // One cell through the pipeline with the curves applied to its G and B value (c anchored).
+  Lab cell_lab(int i, float e, float g, float b, const InputCurves& c) const {
+    Rgb v = {knee_compress(e * rows_[3 * i], f_.knee), knee_compress(e * g * rows_[3 * i + 1], f_.knee),
+             knee_compress(e * b * rows_[3 * i + 2], f_.knee)};
+    v.g = clamp01(input_curve(v.g, c.ref[0], c.u_med[0], c.a[0], c.k[0], c.u_hold(0)));
+    v.b = clamp01(input_curve(v.b, c.ref[1], c.u_med[1], c.a[1], c.k[1], c.u_hold(1)));
+    return linear_srgb_to_lab(to_display(cfg_, pcs_to_linear_srgb_pre_shoulder(apply_profile(cfg_.profile, v))));
+  }
+
+  float median_L(float e, float g, float b, const InputCurves& shape) {
+    const InputCurves c = anchored(shape, e, g, b);
+    for (int i = 0; i < f_.n; ++i) L_[i] = cell_lab(i, e, g, b, c).L;
+    std::nth_element(L_.begin(), L_.begin() + f_.n / 2, L_.end());
+    return L_[f_.n / 2];
+  }
+
+  // Slope shrink: s0 of sd^2 / (sd^2 + s0^2), in L*; most of a slope measured over an L* spread well under s0 is kept.
+  static constexpr float kSlopeSpanL = 6.0f;
+  // Evidence shrinkage: the evidence mass (sum of p^2) at which the anchors' pull is half its full strength
+  // (w = m / (m + this), inside the fit's residuals), so that a correction resting on very little neutral evidence is
+  // not trusted. A policy value, not derived.
+  // TODO: the value was checked on few low-evidence frames; re-check it on the scans that arrive through the web
+  // portal as they accumulate (their evidence distribution, and the corrections of low-evidence scans at 6, 12, 24
+  // and 48).
+  static constexpr double kEvidenceHalfMass = 12.0;
+  static double shrink_weight(double evidence) { return evidence / (evidence + kEvidenceHalfMass); }
+
+  // The scene-neutral anchors for the sidecar's neutral statistics (neutral_stats_on): every cell Auto renders with
+  // 2 < L* < 92 and p(neutral) > 0, weighted by p^2 normalised to sum to 1. Without the head's p, with fewer than 8
+  // finite cells in range, or when every p^2 is 0, there are none (has_anchors() false).
+  void set_scene_neutral(float e0, float g0, float b0) {
+    neu_idx_.clear();
+    neu_w_.clear();
+    has_anchors_ = false;
+    if (f_.n <= 0 || !f_.neutral_p) return;
+
+    const InputCurves zero_c{};
+    std::vector<Lab> lab0(f_.n);
+    std::vector<float> c0(f_.n);
+    for (int i = 0; i < f_.n; ++i) {
+      lab0[i] = cell_lab(i, e0, g0, b0, zero_c);
+      const float c = std::hypot(lab0[i].a, lab0[i].b);
+      c0[i] = std::isfinite(c) && std::isfinite(lab0[i].L) ? c : INFINITY;
+    }
+
+    // The cells in range, collected by lightness band ((2, 22], (22, 45], (45, 70], (70, 92)) and used together: the
+    // bands balance nothing; they only fix the order of the anchors and so of every sum over them (collecting them in
+    // grid order instead moves 28 of 29 test frames by rounding).
+    std::vector<int> bands[4];
+    int total = 0;
+    for (int i = 0; i < f_.n; ++i) {
+      if (!std::isfinite(c0[i])) continue;
+      const float L = lab0[i].L;
+      if (L > 2.0f && L < 92.0f) {
+        if (L <= 22.0f) bands[0].push_back(i);
+        else if (L <= 45.0f) bands[1].push_back(i);
+        else if (L <= 70.0f) bands[2].push_back(i);
+        else bands[3].push_back(i);
+        ++total;
+      }
+    }
+    if (total < 8) return;
+
+    std::vector<int> b_sel[4];
+    std::vector<float> pw(f_.n, 0.0f);  // p^2 per cell
+    for (int b = 0; b < 4; ++b) {
+      for (int i : bands[b]) {
+        const float p = std::clamp(f_.neutral_p[i], 0.0f, 1.0f);
+        pw[i] = p * p;
+        if (pw[i] > 0.0f) b_sel[b].push_back(i);
+      }
+    }
+
+    float w_sum = 0.0f;
+    for (int b = 0; b < 4; ++b) {
+      for (int i : b_sel[b]) {
+        neu_idx_.push_back(i);
+        neu_w_.push_back(pw[i]);
+        w_sum += pw[i];
+      }
+    }
+    if (!(w_sum > 0.0f)) {
+      neu_idx_.clear();
+      neu_w_.clear();
+      return;
+    }
+    for (float& w : neu_w_) w /= w_sum;
+    has_anchors_ = true;
+  }
+
+  // set_scene_neutral found anchors (the head's p, with some evidence).
+  bool has_anchors() const { return has_anchors_; }
+
+  NeutralStats neutral_stats_on(const PipelineConfig& cfg, float e, float g, float b) const {
+    NeutralStats st;
+    st.m = (int)neu_idx_.size();
+    if (st.m <= 0) return st;
+    float m[9];
+    candidate_matrix(f_.merged, e, g, b, m);
+    std::vector<Lab> labs(st.m);
+    double sL = 0.0, sa = 0.0, sb = 0.0;
+    for (int k = 0; k < st.m; ++k) {
+      const int i = neu_idx_[k];
+      const double w = neu_w_[k];
+      labs[k] = linear_srgb_to_lab(to_display(cfg, convert_pixel_linear(cfg, m, f_.grid + 3 * i)));
+      sL += w * labs[k].L;
+      sa += w * labs[k].a;
+      sb += w * labs[k].b;
+    }
+    return compute_neutral_moments(labs, sL, sa, sb, st);
+  }
+
+  // E with the grid's median L* at target_L within [e_lo, e_hi] (a larger E renders darker: the median falls with log
+  // E, each cell's L* does). Secant steps on log E from e_warm (clamped into the bounds), each new point kept in a
+  // bracket of the two nearest points either side of the target; where the secant leaves the bracket or stalls, the
+  // bounds the bracket lacks are tested and the bracket bisected. False when the target lies outside the bounds (the
+  // median at one bound is already past it): e is that bound, and the point is not one the export can render at
+  // target_L.
+  bool solve_e(float g, float b, const InputCurves& shape, float target_L, float e_warm, float e_lo, float e_hi,
+               float tol, int& renders, float& e) {
+    const float lo_t = std::log(e_lo), hi_t = std::log(e_hi);
+    auto f = [&](float t) {
+      ++renders;
+      return median_L(std::exp(t), g, b, shape) - target_L;
+    };
+    // The bracket: ta the largest log E seen with the median above the target (f > 0), tc the smallest below it.
+    bool has_a = false, has_c = false;
+    float ta = lo_t, tc = hi_t;
+    auto note = [&](float t, float ft) {
+      if (ft > 0.0f) {
+        if (!has_a || t > ta) ta = t;
+        has_a = true;
+      } else {
+        if (!has_c || t < tc) tc = t;
+        has_c = true;
+      }
+    };
+    auto at = [&](float t, bool reached) {
+      e = std::exp(t);
+      return reached;
+    };
+    float t0 = std::min(hi_t, std::max(lo_t, std::log(e_warm))), f0 = f(t0);
+    if (std::fabs(f0) <= tol) return at(t0, true);
+    note(t0, f0);
+    // The second point: 0.05 in log E towards the target. Where t0 sits on the bound that step would cross, the
+    // target is beyond the bound (the median is monotonic in log E): not reachable.
+    const float d = f0 > 0.0f ? 0.05f : -0.05f;
+    const float t_bound = d > 0.0f ? hi_t : lo_t;
+    if (t0 == t_bound) return at(t0, false);
+    float t1 = (d > 0.0f) ? std::min(hi_t, t0 + d) : std::max(lo_t, t0 + d), f1 = f(t1);
+    if (std::fabs(f1) <= tol) return at(t1, true);
+    note(t1, f1);
+    if (t1 == t_bound && (f1 > 0.0f) == (f0 > 0.0f)) return at(t1, false);  // still short at the bound
+    for (int it = 0; it < 8; ++it) {
+      if (f1 == f0) break;
+      const float t2 = t1 - f1 * (t1 - t0) / (f1 - f0);
+      const float b_lo = has_a ? ta : lo_t, b_hi = has_c ? tc : hi_t;
+      if (!(t2 > b_lo && t2 < b_hi)) break;  // outside the bracket (or the bounds): bisect instead
+      t0 = t1;
+      f0 = f1;
+      t1 = t2;
+      f1 = f(t1);
+      if (std::fabs(f1) <= tol) return at(t1, true);
+      note(t1, f1);
+    }
+    // The bisection needs both sides: test the bound the bracket lacks (the target beyond it: not reachable).
+    if (!has_a) {
+      const float fl = f(lo_t);
+      if (std::fabs(fl) <= tol) return at(lo_t, true);
+      if (fl < 0.0f) return at(lo_t, false);
+      note(lo_t, fl);
+    }
+    if (!has_c) {
+      const float fh = f(hi_t);
+      if (std::fabs(fh) <= tol) return at(hi_t, true);
+      if (fh > 0.0f) return at(hi_t, false);
+      note(hi_t, fh);
+    }
+    for (int it = 0; it < 40 && tc - ta > 1e-6f; ++it) {
+      const float mid = 0.5f * (ta + tc), fm = f(mid);
+      if (std::fabs(fm) <= tol) return at(mid, true);
+      note(mid, fm);
+    }
+    e = std::exp(0.5f * (ta + tc));
+    return true;
+  }
+
+ private:
+  NeutralStats compute_neutral_moments(const std::vector<Lab>& labs, double sL, double sa, double sb,
+                                       NeutralStats& st) const {
+    double vL = 0.0, sLa = 0.0, sLb = 0.0;
+    for (int k = 0; k < st.m; ++k) {
+      const double w = neu_w_[k];
+      const double dL = labs[k].L - sL;
+      vL += w * dL * dL;
+      sLa += w * dL * (labs[k].a - sa);
+      sLb += w * dL * (labs[k].b - sb);
+    }
+    const double ka = 50.0 * sLa / (vL + 25.0);
+    const double kb = 50.0 * sLb / (vL + 25.0);
+    st.a_bar = (float)sa;
+    st.b_bar = (float)sb;
+    st.k_a = (float)ka;
+    st.k_b = (float)kb;
+    return st;
+  }
+
+  static float median(std::vector<float> v) {
+    if (v.empty()) return 0.0f;
+    const size_t h = v.size() / 2;
+    std::nth_element(v.begin(), v.begin() + h, v.end());
+    const float hi = v[h];
+    if (v.size() % 2) return hi;
+    return 0.5f * (*std::max_element(v.begin(), v.begin() + h) + hi);
+  }
+
+  PipelineConfig cfg_;
+  CurveFrame f_;
+  float fb_[3] = {0.0f, 0.0f, 0.0f};
+  std::vector<float> rows_, L_, ug_, ub_;
+  std::vector<int> neu_idx_;
+  std::vector<float> neu_w_;
+  bool has_anchors_ = false;
+};
+
+// The shadow exemption's weight w_s = 1 - smoothstep((L*_Auto - kGreenGuardShadowL0) / kGreenGuardShadowWidth + 0.5):
+// 1 in the deep shadows, 0.5 at L* 15, 0 above L* 20. smoothstep(x) = 3x^2 - 2x^3 on [0, 1], the cubic Hermite step.
+constexpr double kGreenGuardShadowL0 = 15.0;
+constexpr double kGreenGuardShadowWidth = 10.0;
+// A cell's a* as the guard's means count it: a_Auto + d, d = a - a_Auto, with a negative d (the cell greener than at
+// Auto) scaled by 1 - w_s, w_s the shadow weight of the cell's L* at Auto.
+inline double green_guard_cell_a(double a, double a_auto, double L_auto) {
+  if (!std::isfinite(a) || !std::isfinite(a_auto)) return a;
+  const double d = a - a_auto;
+  if (d >= 0.0) return a;
+  const double x = std::clamp((L_auto - kGreenGuardShadowL0) / kGreenGuardShadowWidth + 0.5, 0.0, 1.0);
+  const double ws = 1.0 - x * x * (3.0 - 2.0 * x);
+  return a_auto + (1.0 - ws) * d;
+}
+constexpr float kGreenGuardWeight = 4.0f;
+constexpr double kGreenGuardMinCells = 8.0;
+constexpr double kGreenGuardMinMass = 2.0;
+
+// The never-greener guard on one pass of the joint fit: its cells (Auto's render at L* 2..92), their p^2, Auto's a*
+// and L* per cell, Auto's two means (ref) and which of them count. set_cells() takes the cells from Auto's render once
+// Auto's E is solved; means() gives a candidate's two means; hinge() a mean's excess as the residual the guarded pass
+// adds; binds() whether a result breaks the bound.
+struct JointFitGuard {
+  std::vector<char> in;
+  std::vector<double> pw, auto_a, auto_L;  // p^2; Auto's a* (a cell a candidate renders non-finite counts at it) and L*
+  double ref[2] = {0.0, 0.0};
+  bool counted[2] = {false, false};
+
+  // lab_auto(i): cell i's Lab on Auto's render; neutral_p: the head's p per cell, or null.
+  template <typename AutoLab>
+  void set_cells(int n, AutoLab lab_auto, const float* neutral_p) {
+    in.assign(n, 0);
+    pw.assign(n, 0.0);
+    auto_a.assign(n, 0.0);
+    auto_L.assign(n, 0.0);
+    double na = 0.0, wp = 0.0;
+    for (int i = 0; i < n; ++i) {
+      const Lab l = lab_auto(i);
+      if (!std::isfinite(l.L) || !std::isfinite(l.a) || !(l.L > 2.0f && l.L < 92.0f)) continue;
+      in[i] = 1;
+      auto_a[i] = l.a;
+      auto_L[i] = l.L;
+      const double p = neutral_p ? std::clamp((double)neutral_p[i], 0.0, 1.0) : 0.0;
+      pw[i] = p * p;
+      na += 1.0;
+      wp += pw[i];
+    }
+    counted[0] = na >= kGreenGuardMinCells;
+    counted[1] = wp >= kGreenGuardMinMass;
+  }
+  // a_of(i): the candidate's a* of cell i. v: the mean over the guard's cells and the p^2-weighted mean, each cell's
+  // a* as green_guard_cell_a counts it.
+  template <typename CellA>
+  void means(CellA a_of, double v[2]) const {
+    double sa = 0.0, na = 0.0, sp = 0.0, wp = 0.0;
+    for (int i = 0; i < (int)in.size(); ++i) {
+      if (!in[i]) continue;
+      // The same cells for every candidate (the ones set_cells counted): a cell a candidate renders non-finite counts
+      // at Auto's a*, so the two means never compare different populations.
+      double a = a_of(i);
+      if (!std::isfinite(a)) a = auto_a[i];
+      a = green_guard_cell_a(a, auto_a[i], auto_L[i]);
+      sa += a;
+      na += 1.0;
+      sp += pw[i] * a;
+      wp += pw[i];
+    }
+    v[0] = na > 0 ? sa / na : 0.0;
+    v[1] = wp > 0 ? sp / wp : 0.0;
+  }
+  double hinge(int k, const double v[2]) const {
+    return counted[k] ? (double)kGreenGuardWeight * std::max(0.0, ref[k] - kGreenGuardTolAb - v[k]) : 0.0;
+  }
+  bool binds(int k, const double v[2]) const { return counted[k] && ref[k] - kGreenGuardTolAb - v[k] > 0.0; }
+};
+
+// The fifth residual's two stated constants (not derived, not tuned). kHeadSystematicSd: each head's frame-level
+// systematic error on the overall a*, taken equal (1 a*) for the neutral head's anchors and the intent field; it caps
+// how far either is trusted at high evidence, so their disagreement is split. kGreenLeanSe: the intent residual's
+// target leans toward magenta by this many of its standard errors (a slightly magenta frame is preferred to a
+// slightly green one).
+constexpr double kHeadSystematicSd = 1.0;
+constexpr double kGreenLeanSe = 1.0;
+
+// The joint fit's Levenberg-Marquardt loop on a residual function of (p, e): forward differences, box bounds by
+// projection, the shape (curve_shape_ok at each candidate's anchor) by cutting a step back, E solved at each point.
+using JointResid = std::function<void(const float* p, float e, std::vector<double>& r)>;
+struct JointLM {
+  JointCurveModel* model;
+  float g0, b0, e0, target_L, e_lo, e_hi;
+  const int* table_n;
+  CurveFitOptions o;
+  float lo[4] = {}, hi[4] = {};
+  int iters = 0, evaluations = 0, renders = 0;
+  bool settled_all = true;
+
+  InputCurves shape_of(const float* p) const {
+    InputCurves c;
+    c.hold = o.hold_slope;
+    c.a[0] = p[2];
+    c.a[1] = p[3];
+    return c;
+  }
+  // g in [g0 * 2^-s, g0 * 2^s] and b alike (floored at kGainFloor), |a| <= curve_bound.
+  void bounds() {
+    const float g_lo = g0 * std::exp2(-o.g_bound_stops), g_hi = g0 * std::exp2(o.g_bound_stops);
+    const float b_lo = b0 * std::exp2(-o.b_bound_stops), b_hi = b0 * std::exp2(o.b_bound_stops);
+    const float l[4] = {std::max(kGainFloor, g_lo), std::max(kGainFloor, b_lo), -o.curve_bound, -o.curve_bound};
+    const float h[4] = {g_hi, b_hi, o.curve_bound, o.curve_bound};
+    std::copy(l, l + 4, lo);
+    std::copy(h, h + 4, hi);
+  }
+  bool solve_point(const float* p, float e_warm, float& e, bool check_shape) {
+    const InputCurves shape = shape_of(p);
+    if (o.solve_e) {
+      if (!model->solve_e(p[0], p[1], shape, target_L, e_warm, e_lo, e_hi, o.e_tol_L, renders, e)) return false;
+    } else {
+      e = e0;
+    }
+    if (!check_shape) return true;
+    const InputCurves c = model->anchored(shape, e, p[0], p[1]);
+    return curve_shape_ok(c.a[0], c.k[0], c.u_med[0], c.ref[0], table_n[0], o.max_dev_stops, c.u_hold(0)) &&
+           curve_shape_ok(c.a[1], c.k[1], c.u_med[1], c.ref[1], table_n[1], o.max_dev_stops, c.u_hold(1));
+  }
+  bool evaluate(const JointResid& R, const float* p, float e_warm, float& e, std::vector<double>& r, double& cost,
+                bool check_shape) {
+    ++evaluations;
+    if (!solve_point(p, e_warm, e, check_shape)) return false;
+    R(p, e, r);
+    double s = 0.0;
+    for (double v : r) s += v * v;
+    cost = s;
+    return std::isfinite(cost);
+  }
+  float cut_back(const float* p, const float* q, float e, float& e_t) {
+    float t_ok = 0.0f, t_bad = 1.0f;
+    e_t = e;
+    for (int it = 0; it < 10; ++it) {
+      const float t = 0.5f * (t_ok + t_bad);
+      float qt[4];
+      for (int j = 0; j < 4; ++j) qt[j] = p[j] + t * (q[j] - p[j]);
+      float et = e;
+      if (solve_point(qt, e, et, true)) {
+        t_ok = t;
+        e_t = et;
+      } else {
+        t_bad = t;
+      }
+    }
+    return t_ok;
+  }
+  // p in/out (start / result), e in/out. False when the start is infeasible.
+  bool run(const JointResid& R, float* p, float& e) {
+    std::vector<double> r, rt, rj;
+    double cost = 0.0;
+    float e_s = e;
+    if (!evaluate(R, p, e_s, e, r, cost, true)) return false;
+    const int m = 4;
+    double lambda = 1e-3;
+    bool settled = cost <= 1e-12;
+    for (int iter = 0; iter < 25 && !settled; ++iter) {
+      const size_t nr = r.size();
+      std::vector<double> J(nr * m, 0.0);
+      for (int j = 0; j < m; ++j) {
+        float q[4];
+        std::copy(p, p + 4, q);
+        const float h = (q[j] + 1e-3f <= hi[j]) ? 1e-3f : -1e-3f;
+        q[j] += h;
+        float ej = e;
+        double cj = 0.0;
+        if (!evaluate(R, q, e, ej, rj, cj, false) || rj.size() != nr) continue;
+        for (size_t k = 0; k < nr; ++k) J[k * m + j] = (rj[k] - r[k]) / h;
+      }
+      double A[4][4] = {}, gvec[4] = {};
+      for (size_t k = 0; k < nr; ++k)
+        for (int a = 0; a < m; ++a) {
+          gvec[a] += J[k * m + a] * r[k];
+          for (int bb = a; bb < m; ++bb) A[a][bb] += J[k * m + a] * J[k * m + bb];
+        }
+      for (int a = 0; a < m; ++a)
+        for (int bb = 0; bb < a; ++bb) A[a][bb] = A[bb][a];
+      for (int a = 0; a < m; ++a)
+        if ((p[a] <= lo[a] + 1e-5f && gvec[a] > 0.0) || (p[a] >= hi[a] - 1e-5f && gvec[a] < 0.0)) {
+          for (int bb = 0; bb < m; ++bb) A[a][bb] = A[bb][a] = 0.0;
+          A[a][a] = 1.0;
+          gvec[a] = 0.0;
+        }
+      bool accepted = false;
+      for (int tries = 0; tries < 10 && !accepted; ++tries) {
+        double M[4][5];
+        for (int a = 0; a < m; ++a) {
+          for (int bb = 0; bb < m; ++bb) M[a][bb] = A[a][bb] + (a == bb ? lambda * std::max(A[a][a], 1e-6) : 0.0);
+          M[a][4] = -gvec[a];
+        }
+        for (int c = 0; c < m; ++c) {
+          int piv = c;
+          for (int rr = c + 1; rr < m; ++rr)
+            if (std::fabs(M[rr][c]) > std::fabs(M[piv][c])) piv = rr;
+          for (int cc = 0; cc < 5; ++cc) std::swap(M[c][cc], M[piv][cc]);
+          if (std::fabs(M[c][c]) < 1e-300) M[c][c] = 1e-300;
+          for (int rr = c + 1; rr < m; ++rr) {
+            const double fct = M[rr][c] / M[c][c];
+            for (int cc = c; cc < 5; ++cc) M[rr][cc] -= fct * M[c][cc];
+          }
+        }
+        double delta[4];
+        for (int c = m - 1; c >= 0; --c) {
+          double sum = M[c][4];
+          for (int cc = c + 1; cc < m; ++cc) sum -= M[c][cc] * delta[cc];
+          delta[c] = sum / M[c][c];
+        }
+        float step = 0.0f;
+        for (int j = 0; j < m; ++j)
+          step = std::max(step, std::fabs(std::min(hi[j], std::max(lo[j], p[j] + (float)delta[j])) - p[j]));
+        if (step < 1e-5f) {
+          settled = true;
+          break;
+        }
+        float q[4], eq = e;
+        double cq = 0.0;
+        bool feasible = false;
+        for (float step_s : {1.0f, 0.5f, 0.25f, 0.1f, 0.05f}) {
+          float qt[4];
+          for (int j = 0; j < m; ++j) qt[j] = std::min(hi[j], std::max(lo[j], p[j] + step_s * (float)delta[j]));
+          float eq_t = e;
+          double cq_t = 0.0;
+          bool ok = evaluate(R, qt, e, eq_t, rt, cq_t, true);
+          if (!ok && step_s == 1.0f) {
+            float e_t = e;
+            const float t_ok = cut_back(p, qt, e, e_t);
+            if (t_ok > 0.0f) {
+              for (int j = 0; j < m; ++j) qt[j] = p[j] + t_ok * (qt[j] - p[j]);
+              ok = evaluate(R, qt, e_t, eq_t, rt, cq_t, true);
+            }
+          }
+          if (ok && cq_t < cost) {
+            std::copy(qt, qt + 4, q);
+            eq = eq_t;
+            cq = cq_t;
+            feasible = true;
+            break;
+          }
+        }
+        if (feasible) {
+          const double gain = cost - cq;
+          std::copy(q, q + 4, p);
+          e = eq;
+          r.swap(rt);
+          cost = cq;
+          lambda = std::max(lambda / 3.0, 1e-9);
+          accepted = true;
+          ++iters;
+          if (gain < 1e-6 * std::max(1.0, cost) || cost < 1e-8) settled = true;
+        } else {
+          lambda *= 4.0;
+        }
+      }
+      if (!accepted && !settled) break;
+    }
+    settled_all = settled_all && settled;
+    return true;
+  }
+};
+
+// Weighted moments over a cell set: mean L*, a*, b*, the L* variance and the slopes 50 cov / (var + 25).
+struct JointMoments {
+  double L = 0, a = 0, b = 0, vL = 0, ka = 0, kb = 0;
+};
+inline JointMoments joint_moments(const std::vector<Lab>& labs, const std::vector<int>& idx,
+                                  const std::vector<double>& w) {
+  JointMoments m;
+  double ws = 0;
+  for (size_t k = 0; k < idx.size(); ++k) {
+    const Lab& l = labs[idx[k]];
+    ws += w[k];
+    m.L += w[k] * l.L;
+    m.a += w[k] * l.a;
+    m.b += w[k] * l.b;
+  }
+  if (!(ws > 0)) return m;
+  m.L /= ws;
+  m.a /= ws;
+  m.b /= ws;
+  double sLa = 0, sLb = 0;
+  for (size_t k = 0; k < idx.size(); ++k) {
+    const Lab& l = labs[idx[k]];
+    const double dL = l.L - m.L, wk = w[k] / ws;
+    m.vL += wk * dL * dL;
+    sLa += wk * dL * (l.a - m.a);
+    sLb += wk * dL * (l.b - m.b);
+  }
+  m.ka = 50.0 * sLa / (m.vL + 25.0);
+  m.kb = 50.0 * sLb / (m.vL + 25.0);
+  return m;
+}
+
+// The joint fit: g, b, a_G and a_B in one Levenberg-Marquardt solve, E tied to Auto's median L*, on five residuals
+// and the curve damping (see the section comment above). ok false: fewer than 8 cells in range, or no feasible start;
+// the caller then keeps Auto's colour. The fit runs without the never-greener guard first; when its result is greener
+// than Auto's (deep shadows exempt) it runs again from the start with the guard's hinges.
+JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame& f, const JointFitField& fi, float e0,
+                                     float g0, float b0, float target_L, const int table_n[2], const CurveFitOptions& o,
+                                     float e_lo, float e_hi) {
+  JointCurveFit out;
+  out.ok = false;
+  const int n = f.n;
+  JointCurveModel model(cfg, f);
+  if (!(e_lo > 0.0f)) e_lo = e0 * 0.25f;
+  if (!(e_hi > e_lo)) e_hi = std::max(e_lo, e0 * 4.0f);
+  JointLM lm{&model, g0, b0, e0, target_L, e_lo, e_hi, table_n, o};
+  lm.bounds();
+  const double sqrt_lambda = std::sqrt(std::max(0.0, (double)o.joint_lambda));
+  auto labs_at = [&](const float* p, float e, std::vector<Lab>& labs) {
+    const InputCurves c = model.anchored(lm.shape_of(p), e, p[0], p[1]);
+    labs.resize(n);
+    for (int i = 0; i < n; ++i) labs[i] = model.cell_lab(i, e, p[0], p[1], c);
+  };
+
+  // Auto: E solved, its cells; the cells in range (2 < L* < 92 at Auto) and their p^2, whose sum is the evidence m.
+  const float p0[4] = {g0, b0, 0.0f, 0.0f};
+  float eA = e0;
+  if (!lm.solve_point(p0, e0, eA, true)) {
+    out.skipped = "start";
+    return out;
+  }
+  std::vector<Lab> lab0;
+  labs_at(p0, eA, lab0);
+  std::vector<int> B;
+  std::vector<double> p2;
+  double m = 0.0;
+  for (int i = 0; i < n; ++i) {
+    const Lab& l = lab0[i];
+    if (!std::isfinite(l.L) || !std::isfinite(l.a) || !std::isfinite(l.b) || !(l.L > 2.0f && l.L < 92.0f)) continue;
+    B.push_back(i);
+    const double p = f.neutral_p ? std::clamp((double)f.neutral_p[i], 0.0, 1.0) : 0.0;
+    p2.push_back(p * p);
+    m += p * p;
+  }
+  out.evidence = (float)m;
+  if ((int)B.size() < 8) {
+    out.skipped = "cells";
+    return out;
+  }
+
+  JointFitGuard guard;
+  auto guard_means = [&](const float* p, float e, double v[2]) {
+    const InputCurves c = model.anchored(lm.shape_of(p), e, p[0], p[1]);
+    guard.means([&](int i) { return (double)model.cell_lab(i, e, p[0], p[1], c).a; }, v);
+  };
+  {
+    const InputCurves c = model.anchored(InputCurves{}, eA, g0, b0);
+    guard.set_cells(n, [&](int i) { return model.cell_lab(i, eA, g0, b0, c); }, f.neutral_p);
+    guard_means(p0, eA, guard.ref);
+  }
+  for (int k = 0; k < 2; ++k) {
+    out.guard.counted[k] = guard.counted[k];
+    out.guard.auto_a[k] = (float)guard.ref[k];
+  }
+
+  // The anchors' weights: p^2, plus kAnchorEps spread evenly so that a frame without evidence still has defined
+  // moments (they then carry no weight in the residuals: w = 0).
+  constexpr double kAnchorEps = 1e-3;
+  const double w = JointCurveModel::shrink_weight(m);
+  std::vector<double> om(B.size());
+  for (size_t k = 0; k < B.size(); ++k) om[k] = (p2[k] + kAnchorEps / B.size()) / (m + kAnchorEps);
+  const JointMoments M0 = joint_moments(lab0, B, om);
+  const double slope_share = M0.vL / (M0.vL + (double)JointCurveModel::kSlopeSpanL * JointCurveModel::kSlopeSpanL);
+  const double w_slope = 0.5 * std::sqrt(M0.vL / (M0.vL + 100.0));
+  // The anchors' mean a*: a noise term over m anchors plus the head's systematic error (kHeadSystematicSd, in units
+  // of the noise), sigma = sqrt((h^2 + m) / (m + h)), h = kEvidenceHalfMass.
+  constexpr double h = JointCurveModel::kEvidenceHalfMass;
+  const double sig_anc = std::sqrt((h * h + m) / (m + h)) * kHeadSystematicSd;
+  const double kt_a = (1.0 - w * slope_share) * M0.ka, kt_b = (1.0 - w * slope_share) * M0.kb;
+
+  // The intent field's precision weights (1 / sigma_a^2) over every fit cell, normalised. Without a field (no mu or
+  // sigma, or block indices that do not cover the cells) or with no precision at all, the fifth residual is absent
+  // and the fit is the four-residual fit.
+  bool intent = fi.mu && fi.sigma && fi.nbx > 0 && (int)fi.bx.size() == n && (int)fi.by.size() == n;
+  // Each cell's block within the field: 0 <= bx < nbx, and 0 <= by < n (a block row holds at least one cell).
+  for (int i = 0; intent && i < n; ++i) intent = fi.bx[i] >= 0 && fi.bx[i] < fi.nbx && fi.by[i] >= 0 && fi.by[i] < n;
+  std::vector<double> al(n, 0.0);
+  double asum = 0;
+  if (intent) {
+    for (int i = 0; i < n; ++i) {
+      const double s = std::max((double)fi.sigma[3 * i + 1], 1e-3);
+      al[i] = 1.0 / (s * s);
+      if (!std::isfinite(lab0[i].a)) al[i] = 0.0;
+      asum += al[i];
+    }
+    intent = asum > 0.0;
+  }
+  double se = 0.0, dL50 = 0.0;
+  if (intent) {
+    for (double& v : al) v /= asum;
+    double La = 0;
+    for (int i = 0; i < n; ++i) La += al[i] * lab0[i].L;
+    // The standard error of the field's mean a* residual at Auto: block sums over 4 x 4 cell blocks of the residual,
+    // linearly detrended in L*.
+    std::vector<double> d0(n);
+    double dbar = 0;
+    for (int i = 0; i < n; ++i) {
+      d0[i] = al[i] > 0 ? fi.mu[3 * i + 1] - lab0[i].a : 0.0;
+      dbar += al[i] * d0[i];
+    }
+    double szz = 0, szd = 0;
+    for (int i = 0; i < n; ++i) {
+      const double z = (lab0[i].L - La) / 50.0;
+      szz += al[i] * z * z;
+      szd += al[i] * z * (d0[i] - dbar);
+    }
+    const double kd = szz > 0 ? szd / szz : 0.0;
+    std::vector<double> bs((size_t)fi.nbx * (1 + *std::max_element(fi.by.begin(), fi.by.end())), 0.0);
+    for (int i = 0; i < n; ++i) {
+      const double dt = (d0[i] - dbar) - kd * (lab0[i].L - La) / 50.0;
+      bs[(size_t)fi.by[i] * fi.nbx + fi.bx[i]] += al[i] * dt;
+    }
+    double se2 = 0;
+    for (double v : bs) se2 += v * v;
+    se = std::sqrt(se2);
+    // The lever arm: the field's weighted mean L* sits away from the anchors', so a slope change moves the field's
+    // mean a*; (k_a - kt_a) dL50 removes that share, dL50 = (L_field - L_anchors) / 50 x (vL + 25) / max(vL, 25)
+    // (k_a is the slope damped by vL / (vL + 25); below vL = 25, anchors on one object of nearly one lightness, the
+    // undamping stops at 2 so a slope measured over a narrow span is not amplified).
+    dL50 = (La - M0.L) / 50.0 * (M0.vL + 25.0) / std::max(M0.vL, 25.0);
+  }
+  constexpr double c_res = 1.0 / 1.5;   // the factor 1/1.5 of r0, r1 and r4 (the joint fit's notes above)
+  const double r4_scale = c_res / std::sqrt(se * se + kHeadSystematicSd * kHeadSystematicSd);
+  bool guard_path = false;
+  std::vector<Lab> labs;
+  auto r4_of = [&](const std::vector<Lab>& L, const JointMoments& Mp) {
+    if (!intent) return 0.0;
+    // A cell the candidate renders non-finite is skipped without renormalising the weights (the sum shrinks a little).
+    double s = 0;
+    for (int i = 0; i < n; ++i)
+      if (al[i] > 0 && std::isfinite(L[i].a)) s += al[i] * (L[i].a - fi.mu[3 * i + 1]);
+    return r4_scale * (s - (Mp.ka - kt_a) * dL50 - kGreenLeanSe * se);
+  };
+  const JointResid R = [&](const float* q, float eq, std::vector<double>& r) {
+    labs_at(q, eq, labs);
+    const JointMoments Mp = joint_moments(labs, B, om);
+    r.assign(9, 0.0);
+    r[0] = c_res / sig_anc * (Mp.a - (1.0 - w) * M0.a);
+    r[1] = c_res * (Mp.b - (1.0 - w) * M0.b);
+    r[2] = w_slope * (Mp.ka - kt_a);
+    r[3] = w_slope * (Mp.kb - kt_b);
+    r[4] = r4_of(labs, Mp);
+    if (guard_path) {
+      double v[2];
+      guard.means([&](int i) { return (double)labs[i].a; }, v);
+      r[5] = guard.hinge(0, v);
+      r[6] = guard.hinge(1, v);
+    }
+    r[7] = sqrt_lambda * q[2];
+    r[8] = sqrt_lambda * q[3];
+  };
+  auto loss_at = [&](const float* q, float eq) {
+    std::vector<double> r;
+    R(q, eq, r);
+    double s = 0.0;
+    for (int k = 0; k < 5; ++k) s += r[k] * r[k];
+    return s;
+  };
+  out.shrink = (float)w;
+  out.slope_share = (float)slope_share;
+  out.span_L = (float)std::sqrt(M0.vL);
+  out.anchor_sd = (float)sig_anc;
+  out.intent_se = (float)se;
+  out.intent_auto = intent ? (float)(r4_of(lab0, M0) / r4_scale) : 0.0f;
+  out.loss_before = loss_at(p0, eA);
+
+  float p[4];
+  float e = eA;
+  std::copy(p0, p0 + 4, p);
+  lm.run(R, p, e);  // cannot fail here: its start, Auto's point, was solved above
+  {
+    double v[2];
+    guard_means(p, e, v);
+    out.guard.free_fit_a[0] = (float)v[0];
+    out.guard.free_fit_a[1] = (float)v[1];
+    if (guard.binds(0, v) || guard.binds(1, v)) {
+      guard_path = true;
+      std::copy(p0, p0 + 4, p);
+      e = eA;
+      lm.run(R, p, e);
+      out.guard.refit = true;
+    }
+  }
+  {
+    double v[2];
+    guard_means(p, e, v);
+    for (int k = 0; k < 2; ++k) {
+      out.guard.fit_a[k] = (float)v[k];
+      if (guard.binds(k, v)) out.guard.binding = true;
+    }
+  }
+  guard_path = false;
+  labs_at(p, e, labs);
+  out.intent_after = intent ? (float)(r4_of(labs, joint_moments(labs, B, om)) / r4_scale) : 0.0f;
+  out.loss_after = loss_at(p, e);
+  out.ok = true;
+  out.feasible = true;
+  out.converged = lm.settled_all;
+  out.iterations = lm.iters;
+  out.evaluations = lm.evaluations;
+  out.renders = lm.renders;
+  out.g = p[0];
+  out.b = p[1];
+  out.e = e;
+  out.curves = model.anchored(lm.shape_of(p), e, p[0], p[1]);
+  return out;
+}
+
+// The grid's median L* through cfg at (e, g, b) (nearest rank over the cells).
+inline float grid_median_L(const PipelineConfig& cfg, const float* merged, float e, float g, float b,
+                           const uint16_t* grid, int n) {
+  if (n <= 0) return 0.0f;
+  float m[9];
+  candidate_matrix(merged, e, g, b, m);
+  std::vector<float> L(n);
+  for (int i = 0; i < n; ++i) L[i] = linear_srgb_to_lab(to_display(cfg, convert_pixel_linear(cfg, m, grid + 3 * i))).L;
+  std::nth_element(L.begin(), L.begin() + n / 2, L.end());
+  return L[n / 2];
+}
+
+// E re-metered so the grid's median L* through the combined profile at the fitted g, b equals target_L (Auto's): a
+// bisection in log E (a larger E renders darker), the curves (shape's a and k) anchored at each E it tries, so the
+// profile it measures is the one the export renders at that E. cfg carries the bracket's own profile. The bisection
+// runs over [e_centre / 2, 2 e_centre] within [e_lo, e_hi] when the target lies there (both ends tested first), else
+// over [e_lo, e_hi]; where the target lies outside those too, *clipped is set and E is the bound it reached. It is used
+// instead of a fixed point on E, g and b after the fit, which would follow its own darker render.
+inline float solve_e_for_median_L(PipelineConfig cfg, const CurveFrame& f, const InputCurves& shape, float e_centre,
+                                  float e_lo, float e_hi, float g, float b, float target_L, bool* clipped = nullptr,
+                                  int iters = 40) {
+  const ProfileData base = cfg.profile;
+  CombinedProfile comb;
+  auto median_at = [&](float e) {
+    comb.build(base, anchor_curves(shape, f, e, g, b));
+    cfg.profile = comb.data;
+    return grid_median_L(cfg, f.merged, e, g, b, f.grid, f.n);
+  };
+  if (clipped) *clipped = false;
+  float lo = std::max(e_lo, e_centre * 0.5f), hi = std::min(e_hi, e_centre * 2.0f);
+  const bool enclosed = lo < hi && median_at(lo) >= target_L && median_at(hi) <= target_L;
+  if (!enclosed) {
+    lo = e_lo;
+    hi = e_hi;
+    const float L_lo = median_at(lo), L_hi = median_at(hi);
+    const bool dark_at_lo = L_lo + 0.05f < target_L;  // darker than the target even at the lowest E
+                                                      // (0.05 L* LUT tolerance)
+    if (dark_at_lo || L_hi - 0.05f > target_L) {      // or lighter even at the highest
+      if (clipped) *clipped = true;
+      return L_lo < target_L ? lo : hi;
+    }
+    if (L_lo <= target_L) return lo;
+    if (L_hi >= target_L) return hi;
+  }
+  for (int i = 0; i < iters; ++i) {
+    const float mid = std::sqrt(lo * hi);
+    if (median_at(mid) < target_L) hi = mid;
+    else lo = mid;
+  }
+  return std::sqrt(lo * hi);
+}
+
+}  // namespace negicc
 
 // The white-light fit on plain data (fit_white_light_curves): the steps after the frame and its intent field are
 // known, in the order run() takes them, and the state they share. neg_process's WhiteLightFit and negicc-station

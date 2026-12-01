@@ -393,9 +393,9 @@ vectors and checks as they stood against `47a187d` are in this branch's history 
   green points `compute_frame_stats`, `u16_percentile_linear`, `bracket_enclosure`, `pull_centre`,
   `frame_scale`'s `e_norm`; a bracket's green range and exposure as the loader derives them).
 - **The white-light curve fit and the re-anchoring after the knobs** (DESIGN 4.3; `negicc_core.h`:
-  the anchors `input_curve_reference`, the shape test `curve_shape_ok`, the per-cell model, the `E`
-  solve, the moments, the never-greener guard, the Levenberg-Marquardt solve, the re-meter;
-  `multi_target_optimizer.cc`: the fit's target clamp, `fallback_picture_cells`, `curve_frame_of`,
+  the anchors `input_curve_reference`, the shape test `curve_shape_ok`; `multi_target_optimizer.cc`:
+  the per-cell model, the `E` solve, the moments, the never-greener guard, the Levenberg-Marquardt
+  solve, the re-meter, the fit's target clamp, `fallback_picture_cells`, `curve_frame_of`,
   `reanchor_input_curves`, `shape_scale_of`).
 
 The refusals of the code that this document leaves out (each is a check on the input before any
