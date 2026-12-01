@@ -494,8 +494,8 @@ ICC profile (`-p file.icc`) has no chart readings to meter with: there `-E` or n
 result afterwards, in stops of the reference grey's luminance and in its `a*` and `b*`.
 
 **Where the passes run.** Every preview and clip pass of the search, the print's search, the curve fit and the tone
-plan goes through one renderer (`negicc.h`: `PreviewRenderer`): on a USE_CUDA=1 build with a CUDA
-device that runs its kernels the GPU's (`GpuRenderer`, `gpu_passes.cu`), else the CPU's; `--dino_backend cpu` keeps
+plan goes through one renderer (`negicc.h`: `PreviewRenderer`; `renderers.cc`): on a USE_CUDA=1 build with a
+CUDA device that runs its kernels the GPU's (`GpuRenderer`, `gpu_passes.cu`), else the CPU's; `--dino_backend cpu` keeps
 the passes, the network and the full-size steps (4.1) on the CPU. The GPU runs the same per-pixel pipeline (`negicc_core.h`) with fused
 multiply-add off on both sides, but the two round `powf`, `tanhf` and `cbrtf` differently in the last place, so a
 preview can differ by one code and a result in its last digits. The sidecar's `auto` block records `renderer`: `gpu`,
@@ -570,10 +570,10 @@ the target toward magenta by one standard error. The 1 under the root and the 1 
 estimate's systematic error in `a*`.
 
 **The solve.** One Levenberg-Marquardt solve over four numbers, the green and blue gains and the green and blue slope
-terms (`negicc_core.h`: `fit_input_curves_joint`). Its residuals are the anchor term, the anchors' `b̄` against its
-target, the two trends `k_a` and `k_b` against theirs (weighted by `0.5 sqrt(var_ω(L*) / (var_ω(L*) + 100))`), the
-intent term and a ridge on the slope terms; the `a*` and `b*` terms are divided by 1.5. `E` is re-solved at every
-step so the median lightness stays where Auto put it.
+terms (`multi_target_optimizer.cc`: `fit_input_curves_joint`). Its residuals are the anchor term, the anchors' `b̄`
+against its target, the two trends `k_a` and `k_b` against theirs (weighted by
+`0.5 sqrt(var_ω(L*) / (var_ω(L*) + 100))`), the intent term and a ridge on the slope terms; the `a*` and `b*` terms
+are divided by 1.5. `E` is re-solved at every step so the median lightness stays where Auto put it.
 
 **The never-greener guard.** The fit may not end greener than Auto's render. It runs freely first; only if its
 result is greener does it run again with the excess green penalised (weight 4).
