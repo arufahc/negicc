@@ -1415,6 +1415,762 @@ static void print_frame_detection(const Setup& s, const Scan& scan) {
   }
 }
 
+namespace {
+
+// decode's locals that its functions share (the film base's reading, the frame finders, the analysis), held by
+// decode and passed to them.
+struct DecodeShared {
+  // The frame detection the film base reads with a given --roi on the white-light decode (find_frame, below).
+  FrameDetection base_det;
+  bool has_base_det = false;
+  // The size of the mosaic the frame detector ran on (its boxes are in those pixels), for the base patch's scale.
+  int det_sensor_w = 0, det_sensor_h = 0;
+  // Whether the search looks for a shadow alternative (decode sets it before the search).
+  bool shadow_possible = false;
+  // --roi auto's frame detection parameters (decode sets them).
+  FrameDetectionParams det_params;
+};
+
+}  // namespace
+
+// The bracket's final E, g, b: Auto's (or the curve fit's) or the given values, moved by --brightness, --tint and
+// --warmth when given (grey-point knobs, solved on the bracket's profile, combined when curves apply); then the
+// highlight roll-off measured at them.
+static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
+                                    double scan_shutter_s, double scan_iso) {
+  ProfileBundle& bundle = s.bundle;
+  const int target_idx = scan.has_auto_res ? scan.auto_res.target_idx : given_target_idx(s);
+  const float base_e = scan.has_auto_res ? scan.params().e : o.exposure_comp;
+  const float base_g = scan.has_auto_res ? scan.params().g : o.gain_g;
+  const float base_b = scan.has_auto_res ? scan.params().b : o.gain_b;
+  float e = base_e, g = base_g, b = base_b;
+  // Why solve_grey_knobs failed on bracket target_idx's profile (combined: with the fitted input curves).
+  auto knob_failure = [&](const KnobSolveResult& r, bool combined) {
+    const char* name = bundle.targets[target_idx].name.c_str();
+    if (!(base_e > 0.0f) || !(base_g > 0.0f) || !(base_b > 0.0f)) {
+      log_error("--brightness, --tint and --warmth move E, g and b from the bracket's, and %s's are not all positive "
+                "(E %g g %g b %g)\n", name, base_e, base_g, base_b);
+      return;
+    }
+    log_error("--brightness, --tint and --warmth move the grey that %s renders as neutral L* 50, and none was found "
+              "on its profile%s: the grey-point solve ended %.2f dE76 from L* 50 a* 0 b* 0. Convert without the "
+              "knobs%s\n", name, combined ? " combined with the fitted input curves" : "", r.grey_miss,
+              combined ? ", or with --fit_curves off" : "");
+  };
+  // On a print the knobs act on the print's own A, g and b, solved on its profile; E held.
+  // A density output's knobs move its print CLFs (density_print_searches), not its suggested balance.
+  const bool knobs_here = o.knobs_given && !s.density;
+  if (knobs_here && !s.print_profs.empty() && std::isfinite(s.print_a) && target_idx >= 0 &&
+      target_idx < (int)s.print_profs.size()) {
+    scan.knob_base[0] = base_e;
+    scan.knob_base[1] = base_g;
+    scan.knob_base[2] = base_b;
+    scan.knob_base_a = s.print_a;
+    auto print_at = [&](double a, double g, double b, ParsedFilmProfile& prof) {
+      prof = s.print_profs[target_idx];
+      prof.rebind_pointers();
+      const double gains[3] = {1.0, g, b};
+      s.print_cont.set_curves_at(a, prof, gains);
+    };
+    PrintKnobResult pk;
+    if (!solve_print_knobs(print_at, s.print_a, base_g, base_b, s.print_cont.a_lo(), s.print_cont.a_hi(),
+                           o.brightness, o.tint, o.warmth, pk)) {
+      log_error("Failed to solve the knobs on the print\n");
+      return false;
+    }
+    s.print_a = pk.a;
+    scan.knob_res.e = base_e;
+    scan.knob_res.g = pk.g;
+    scan.knob_res.b = pk.b;
+    scan.knob_res.limited = pk.limited;
+    for (int i = 0; i < 3; ++i) scan.knob_res.grey_lab[i] = pk.grey_lab[i];
+    scan.has_knob_res = true;
+    scan.has_plain = s.tone_active && !s.has_cached_sidecar;  // the print without them: knob_base_a, base g, b
+    log_info("Knobs on the print: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f (E %.4f held); the grey L* %.3f "
+             "a* %.3f b* %.3f%s\n", scan.knob_base_a, pk.a, base_g, pk.g, base_b, pk.b, base_e, pk.grey_lab[0],
+             pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
+    return true;
+  }
+  if (knobs_here && target_idx >= 0 && target_idx < (int)bundle.targets.size()) {
+    // Where the tone stage runs and no record is replayed, the conversion without the knobs (Scan::has_plain),
+    // which its clip check is made on: the roll-off as a run without them measures it, and the bracket's profile
+    // before the knobs re-anchor its curves in place.
+    if (s.tone_active && !s.has_cached_sidecar && s.print_id.empty()) {
+      if (scan.has_curve_params && s.curve_fit.rolloff_measured) {
+        scan.plain_x_hi = s.curve_fit.x_hi;
+        scan.plain_q995 = s.curve_fit.x_hi_q995;
+      } else {
+        scan.plain_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, base_e, base_g,
+                                               base_b, ParamSearchOptions{}.crop_ratio, &scan.plain_q995,
+                                               scan.film_base_rgb(), search_renderer(o, s));
+      }
+      scan.has_plain_prof = target_idx == s.curves_base_idx && s.input_curves.active();
+      if (scan.has_plain_prof) {
+        scan.plain_prof = bundle.targets[target_idx].film_prof;
+        scan.plain_prof.rebind_pointers();
+      }
+      scan.has_plain = true;
+    }
+    scan.knob_base[0] = base_e;
+    scan.knob_base[1] = base_g;
+    scan.knob_base[2] = base_b;
+    if (!solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness, o.tint,
+                          o.warmth, scan.knob_res)) {
+      // The bracket the curves apply to renders through its combined profile here.
+      knob_failure(scan.knob_res, target_idx == s.curves_base_idx && s.input_curves.active());
+      return false;
+    }
+    scan.has_knob_res = true;
+    e = scan.knob_res.e;
+    g = scan.knob_res.g;
+    b = scan.knob_res.b;
+    // The knobs moved E, g and b off the anchor of the curves the bracket renders through (fitted, recorded or a
+    // previous run's): re-anchor them there and compose the bracket's input tables again from its un-curved ones, so
+    // the curves stay on the film densities they were fitted to.
+    //
+    // The knobs were solved on the profile at the base's anchor, and the re-anchored curves change it: the grey then
+    // missed its target (on two white-LED frames up to 0.08 stop and 5 a* for a 0.5 stop brightness). So, until the
+    // gains hold still (each within kKnobTol of the previous pass, at most kMaxKnobPasses): the knobs solved on the
+    // re-anchored profile for the same grey (the one the base's profile renders as neutral L* 50), and the curves
+    // re-anchored at that result. Each pass cuts the miss about fourfold.
+    const bool curves_here = target_idx == s.curves_base_idx && s.input_curves.active();
+    if (curves_here) {
+      constexpr int kMaxKnobPasses = 8;
+      constexpr float kKnobTol = 1e-4f;
+      ParsedFilmProfile& prof = bundle.targets[target_idx].film_prof;
+      ParsedFilmProfile grey_prof = prof;  // at the base's anchor: its neutral L* 50 is the grey
+      grey_prof.rebind_pointers();
+      ParamSearchOptions ro;
+      ro.film_base_rgb_d = scan.film_base_rgb();
+      ro.film_base_from_scan = ro.film_base_rgb_d != nullptr;
+      set_fit_frame(o, scan, ro);
+      const float from[3] = {base_e, base_g, base_b};
+      float scale[2] = {1.0f, 1.0f};
+      auto reanchor_at = [&](const float to[3]) {
+        if (!reanchor_input_curves(bundle, s.engine, target_idx, frame, scan_shutter_s, scan_iso, ro,
+                                   s.input_curves, from, to, negicc::CurveFitOptions().max_dev_stops,
+                                   scan.knob_curves, scale)) {
+          return false;
+        }
+        apply_input_curves(prof, s.curves_base_prof, scan.knob_curves);
+        return true;
+      };
+      const float to1[3] = {e, g, b};
+      if (!reanchor_at(to1)) return false;
+      float lab1[3];
+      knob_grey_lab(grey_prof.data, prof.data, from, to1, lab1);
+      KnobSolveResult k2 = scan.knob_res;
+      int passes = 0;
+      for (bool moved = true; moved && passes < kMaxKnobPasses; ++passes) {
+        const float prev[3] = {k2.e, k2.g, k2.b};
+        if (!solve_grey_knobs(prof.data, base_e, base_g, base_b, o.brightness, o.tint, o.warmth, k2,
+                              &grey_prof.data)) {
+          knob_failure(k2, true);
+          return false;
+        }
+        const float to2[3] = {k2.e, k2.g, k2.b};
+        if (!reanchor_at(to2)) return false;
+        moved = false;
+        for (int i = 0; i < 3; ++i) moved = moved || std::fabs(to2[i] - prev[i]) > kKnobTol * prev[i];
+      }
+      const float to2[3] = {k2.e, k2.g, k2.b};
+      knob_grey_lab(grey_prof.data, prof.data, from, to2, k2.grey_lab);
+      scan.knob_res = k2;
+      e = k2.e;
+      g = k2.g;
+      b = k2.b;
+      scan.has_knob_curves = true;
+      log_info("Input tables re-anchored at the knobs' E %.4f g %.4f b %.4f (refG %.6g refB %.6g%s); the grey "
+               "L* %.3f a* %.3f b* %.3f, %+.4f stop from the target after %d more solves (L* %.3f a* %.3f b* %.3f, "
+               "%+.4f stop, before them)\n",
+               e, g, b, scan.knob_curves.ref[0], scan.knob_curves.ref[1],
+               scale[0] < 1.0f || scale[1] < 1.0f ? ", scaled to keep the shape" : "", k2.grey_lab[0],
+               k2.grey_lab[1], k2.grey_lab[2], knob_grey_miss_stops(o.brightness, k2.grey_lab[0]), passes, lab1[0],
+               lab1[1], lab1[2], knob_grey_miss_stops(o.brightness, lab1[0]));
+    }
+  }
+  // A print keeps no highlight shoulder (solve: the paper rolls the highlights off), so no roll-off is measured.
+  if (!s.print_id.empty()) return true;
+  if (!scan.has_knob_res && scan.has_curve_params && s.curve_fit.rolloff_measured) {
+    // The curve fit measured the roll-off on this frame, at these E, g and b, on this combined profile, as below
+    // (its last re-meter pass): the same numbers, not measured a third time.
+    scan.rolloff_x_hi = s.curve_fit.x_hi;
+    scan.rolloff_q995 = s.curve_fit.x_hi_q995;
+  } else {
+    scan.rolloff_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, e, g, b,
+                                             ParamSearchOptions{}.crop_ratio, &scan.rolloff_q995,
+                                             scan.film_base_rgb(), search_renderer(o, s));
+  }
+  scan.has_rolloff = true;
+  return true;
+}
+
+// A density run with --print, on either light: each material's own print search, so that its CLF prints the frame
+// as the picture conversion would (DensityRecord::print_search). The scene's search before it gives the file's
+// suggested balance: on TriLED as without --print; on white light the search's own, where without --print it is the
+// curve fit's (with --print no fit runs).
+static bool density_print_searches(const Options& o, Setup& s, const negicc::RgbView& frame, double scan_shutter_s,
+                                   double scan_iso, const ParamSearchOptions& opts) {
+  ProfileBundle& bundle = s.bundle;
+  // In density_prints' order, which writes the CLFs: the built-in materials asked for (or all), then the files in
+  // command-line order; a material id met twice keeps its first search, as its first CLF.
+  const bool all = std::find(o.prints.begin(), o.prints.end(), "all") != o.prints.end();
+  std::vector<std::string> ids;
+  for (const PrintMaterial& m : builtin_print_materials(&bundle))
+    if (all || std::find(o.prints.begin(), o.prints.end(), m.id) != o.prints.end()) ids.push_back(m.id);
+  for (const std::string& id : o.prints)
+    if (is_print_file(id)) ids.push_back(id);
+  // A bundle without the film's grey balance curve has no print search: its CLFs take the scene search's bracket
+  // and slopes (frame_print). Any other failure is the material's, and fails the run as on a picture output.
+  if (!bundle.grey_balance.present) {
+    log_warn("No print search for the CLFs: the profile bundle has no grey_balance_curves; they take the scene "
+             "search's bracket\n");
+    return true;
+  }
+  // Each material's print profile and continuum, then the searches of all of them (search_print_continuous, which
+  // reads the frame once for them), then each one's record. At fixed addresses: the searches point at them.
+  struct Material {
+    BracketPrints prints;
+    ParsedFilmProfile prof;
+    ContinuousPrint in;
+    ParamSearchResult res;
+    ContinuousPrintResult cr;
+  };
+  std::vector<std::unique_ptr<Material>> materials;
+  for (const std::string& id : ids) {
+    auto m = std::make_unique<Material>();
+    BracketPrints& prints = m->prints;
+    std::string why;
+    if (!bracket_print_profiles(bundle, id, prints, why)) {
+      log_error("--print %s: %s\n", id.c_str(), why.c_str());
+      return false;
+    }
+    if (s.density_print_search.count(prints.id) ||
+        std::any_of(materials.begin(), materials.end(),
+                    [&](const std::unique_ptr<Material>& o) { return o->prints.id == prints.id; })) {
+      continue;
+    }
+    std::vector<uint8_t>& icc = prints.icc[prints.icc.size() / 2];
+    cmsHPROFILE h = cmsOpenProfileFromMem(icc.data(), (cmsUInt32Number)icc.size());
+    ParsedFilmProfile& prof = m->prof;
+    const bool ok = h && parse_film_profile_pipeline(h, prof);
+    if (h) cmsCloseProfile(h);
+    if (!ok) {
+      log_error("--print %s: its print ICC cannot be read\n", id.c_str());
+      return false;
+    }
+    prof.rebind_pointers();
+    to_paper_white(prof);
+    const PrintContinuum& pc = prints.continuum;
+    m->in.trc_at = [&pc](double a, const double gains[3], std::vector<float> trc[3]) { pc.trc_at(a, gains, trc); };
+    m->in.a_lo = pc.a_lo();
+    m->in.a_hi = pc.a_hi();
+    m->in.a_mid = pc.a_mid;
+    materials.push_back(std::move(m));
+  }
+  std::vector<PrintMaterialSearch> searches;
+  for (const std::unique_ptr<Material>& m : materials) searches.push_back({&m->prof, &m->in, &m->res, &m->cr});
+  if (!search_print_continuous(bundle, searches, s.engine, frame, scan_shutter_s, scan_iso, opts)) return false;
+  for (const std::unique_ptr<Material>& m : materials) {
+    const BracketPrints& prints = m->prints;
+    const ParsedFilmProfile& prof = m->prof;
+    const PrintContinuum& pc = prints.continuum;
+    const ParamSearchResult& res = m->res;
+    const ContinuousPrintResult& cr = m->cr;
+    DensityRecord::PrintSearch ps;
+    ps.a = cr.a;
+    ps.e = res.params.e;
+    ps.g = res.params.g;
+    ps.b = res.params.b;
+    ps.bracket = res.target_name;
+    ps.converged = cr.converged;
+    ps.steps = cr.steps;
+    for (int c = 0; c < 3; ++c) ps.last_move[c] = cr.last_move[c];
+    ps.above_knee = cr.above_knee;
+    for (int c = 0; c < 3; ++c) ps.past_knee[c] = cr.past_knee[c], ps.past_cut[c] = cr.past_cut[c];
+    ps.stopped_by = cr.stopped_by;
+    ps.a0 = cr.a0;
+    ps.target_l = cr.target_mean_l;
+    for (int c = 0; c < 3; ++c) {
+      ps.above_white[c] = cr.above_white[c];
+      ps.at_white[c] = cr.at_white[c];
+    }
+    if (o.knobs_given) {
+      // The knobs on this print as on the picture (solve_knobs_and_rolloff): A, g and b moved on its profile, E held.
+      auto print_at = [&](double a, double g, double b, ParsedFilmProfile& p) {
+        p = prof;
+        p.rebind_pointers();
+        const double gains[3] = {1.0, g, b};
+        pc.set_curves_at(a, p, gains);
+      };
+      PrintKnobResult pk;
+      if (!solve_print_knobs(print_at, cr.a, res.params.g, res.params.b, pc.a_lo(), pc.a_hi(), o.brightness, o.tint,
+                             o.warmth, pk)) {
+        log_error("Failed to solve the knobs on the print %s\n", prints.id.c_str());
+        return false;
+      }
+      ps.knobs = true;
+      ps.knobs_limited = pk.limited;
+      ps.knob_base_a = ps.a;
+      ps.knob_base_g = ps.g;
+      ps.knob_base_b = ps.b;
+      ps.knob_given[0] = o.brightness;
+      ps.knob_given[1] = o.tint;
+      ps.knob_given[2] = o.warmth;
+      for (int c = 0; c < 3; ++c) ps.knob_grey_lab[c] = pk.grey_lab[c];
+      ps.a = pk.a;
+      ps.g = pk.g;
+      ps.b = pk.b;
+      // The bracket is the one nearest the moved A, as the search names the one nearest its own (the CLF is computed
+      // at A from the curve; the bracket only names it).
+      ps.bracket = bundle.targets[nearest_bracket(pc.a_mid, ps.a)].name;
+      log_info("Knobs on %s's CLF: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f; the grey L* %.3f a* %.3f "
+               "b* %.3f%s\n",
+               prints.id.c_str(), ps.knob_base_a, ps.a, ps.knob_base_g, ps.g, ps.knob_base_b, ps.b, pk.grey_lab[0],
+               pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
+    }
+    s.density_print_search[prints.id] = ps;
+    log_info("Print for %s's CLF: A %.4f (nearest %s), g %.4f, b %.4f%s\n", prints.id.c_str(), ps.a,
+             ps.bracket.c_str(), ps.g, ps.b, ps.knobs ? ", the search's moved by the knobs" : "");
+  }
+  return true;
+}
+
+// The bundle search: on a print (--print with a picture output) the print's own search, the scene's otherwise.
+static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame, double scan_shutter_s,
+                          double scan_iso, const ParamSearchOptions& opts) {
+  ProfileBundle& bundle = s.bundle;
+  if (s.print_profs.empty()) {
+    if (!search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.auto_res))
+      return false;
+    if (s.density && !o.prints.empty() && !scan.auto_res.probed &&
+        !density_print_searches(o, s, frame, scan_shutter_s, scan_iso, opts)) {
+      return false;
+    }
+    return true;
+  }
+  const PrintMaterialSearch print_search{&s.print_profs[s.print_profs.size() / 2], &s.print_in, &scan.auto_res,
+                                         &s.print_res};
+  if (!search_print_continuous(bundle, {print_search}, s.engine, frame, scan_shutter_s, scan_iso, opts)) {
+    return false;
+  }
+  s.print_a = s.print_res.a;
+  s.print_searched = true;
+  {
+    // The print's level is relative to the film base (E where the base reads n0): an estimated base moves it and puts
+    // the frame's thin film past the knee or the cut. Said as the density output says it, with what it does here.
+    // Also whatever the base's source: a rebate read on clipped film (a long scan) is a measured base in name only,
+    // and film thinner than the base passes the knee at E. kPrintCutWarnShare: the share of the crop past the cut in
+    // a channel from which the print says so, 1 %. It lies between the two cases: a print with a captured base, or on
+    // a base held no darker than the thinnest film, stays below it (the gains act after the knee), while a print
+    // crushed by an estimated base taken as it is has tens of percent of the crop past the knee.
+    constexpr double kPrintCutWarnShare = 0.01;
+    int c = 0;
+    for (int k = 1; k < 3; ++k) {
+      if (s.print_res.past_cut[k] > s.print_res.past_cut[c] ||
+          (s.print_res.past_cut[k] == s.print_res.past_cut[c] &&
+           s.print_res.past_knee[k] > s.print_res.past_knee[c])) {
+        c = k;
+      }
+    }
+    const char* name = c == 0 ? "red" : c == 1 ? "green" : "blue";
+    const char* remedy = s.white_light ? "crop so that the frame shows some rebate (--roi)" : triled_base_remedy(o);
+    const bool bundle_base = !scan.film_base.found || scan.film_base.source == "bundle";
+    const bool estimate = bundle_base || scan.film_base.source == "statistics";
+    char raised[160] = "";
+    if (scan.print_floor_applied && scan.print_floor_k > 1.0f)
+      std::snprintf(raised, sizeof raised, ", raised %.3fx to be no darker than the picture's thinnest film",
+                    scan.print_floor_k);
+    if (estimate) {
+      // With no --roi the shares are of the search's crop, the RAW's inset crop or the whole scan (said above).
+      log_warn("the print's level is relative to the film base, and this one is %s%s: %.2f %% of the %s is past the "
+               "knee and %.2f %% past the cut (no detail kept) in %s at the print's settings; %s\n",
+               bundle_base ? "the profile bundle's own, not this roll's"
+                           : "estimated from the thinnest film on this frame, which shows no rebate",
+               raised, 100.0 * s.print_res.past_knee[c],
+               scan.has_roi           ? "crop"
+               : scan.frame_is_whole ? "search's crop (the whole scan)"
+                                     : "search's crop (the RAW's inset crop)",
+               100.0 * s.print_res.past_cut[c], name, remedy);
+    } else {
+      // The base was read (a rebate, or a capture on TriLED), so a crop does not help: the cause these two name is a
+      // scan long enough to clip unexposed film. On white light the remedy is a shorter scan; on TriLED a capture
+      // (triled_base_remedy).
+      const char* read_remedy = s.white_light ? "scan with a shorter exposure, so that unexposed film does not clip"
+                                              : triled_base_remedy(o);
+      if (raised[0]) {   // a rebate read and raised: a rebate on clipped film reads darker than the film
+        log_warn("the print's film base is the scan's %s%s: the film reads thinner than it in places, so it is not "
+                 "the base (a long scan clips unexposed film); %s\n",
+                 scan.film_base.source.c_str(), raised, read_remedy);
+      } else if (scan.has_roi && s.print_res.past_cut[c] >= kPrintCutWarnShare) {
+        log_warn("%.2f %% of the crop is past the cut (no detail kept) in %s at the print's settings, with the film "
+                 "base from %s: a rebate read on a scan long enough to clip unexposed film is not the base; if this "
+                 "one is not, %s\n",
+                 100.0 * s.print_res.past_cut[c], name, scan.film_base.source.c_str(), read_remedy);
+      }
+    }
+  }
+  log_info("Print search: A0 %.4f -> A %.4f (nearest %s), g %.4f, b %.4f, %d steps%s; lightness target L* %.2f; "
+           "%.2f %% of the crop above the knee at E = 1\n", s.print_res.a0, s.print_res.a,
+           scan.auto_res.target_name.c_str(), scan.auto_res.params.g, scan.auto_res.params.b, s.print_res.steps,
+           s.print_res.converged ? "" : ", not converged", s.print_res.target_mean_l, 100.0 * s.print_res.above_knee);
+  return true;
+}
+
+// A print on a base that is not a capture: the base held no darker than the picture's thinnest film
+// (print_floor_factor), on the frame the search crops. The raised base replaces the found one for the whole
+// conversion (the print's search, given values, the density file, its print searches and CLFs), so a replay
+// derives the same; a capture (given, or a capture's values kept from an earlier run) is taken as it is, and so is
+// any base without --print. Called once per conversion, with the frame, before the search.
+//
+// The floor reads the picture's frame: the search's frame when a --roi is given (or --roi auto's), else the frame
+// detector's crop of the half-size image |half| when the detection ran and is at or above kBaseMinFrameConf (the
+// level the film base takes the detector's patch at), else the search's frame: the RAW's inset crop, or the whole
+// scan. Without a frame the scan's bare light
+// (perforations, the holder's gaps, the strip's edges) lies in the floor's crop and reads as the thinnest film, which
+// can raise the factor by up to 2.5 times.
+// Light inside the frame is not masked; the record's factor and frame show what was read. The print's search itself
+// reads the search frame (without --roi, the RAW's inset crop or the whole scan). A caller that gains a print
+// (negicc-station) chooses the frame here, as this does.
+// |det| the detection the base read (its boxes in the pixels of a sensor_w x sensor_h mosaic), mapped onto |half| by
+// the two scales when they agree within 2 % (the base patch's own test, film_detector.cc: a decode turned
+// against the sensor does not map). A --roi auto that fell back to the whole image is the whole scan. frame_conf is
+// written only where the detection decided the frame.
+static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
+                              const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
+                              double scan_shutter_s, double scan_iso) {
+  const bool print = !s.print_profs.empty() || (s.density && !o.prints.empty());
+  // A print without --roi: its search reads the RAW's inset crop, or the whole scan (whatever the base, a capture
+  // included). Said once.
+  if (print && s.is_bundle && !scan.has_roi && !scan.print_floor_applied)
+    log_warn("no --roi: the print's search reads %s; give --roi or --roi auto\n",
+             scan.frame_is_whole ? "the whole scan" : "the RAW's inset crop");
+  // white light too (crosstalk: identity)
+  if (!s.is_bundle || !print || scan.has_given_base || scan.print_floor_applied)
+    return;
+  negicc::RgbView floor_frame = frame;
+  scan.print_floor_frame_conf = -1.0f;
+  if (scan.has_roi) {
+    const bool fell_back = o.roi_auto && scan.frame_det.conf < kLowFrameConfidence;
+    scan.print_floor_frame = fell_back ? "whole_scan" : "roi";
+    if (fell_back) scan.print_floor_frame_conf = scan.frame_det.conf;
+  } else {
+    scan.print_floor_frame = scan.frame_is_whole ? "whole_scan" : "inset_crop";
+    const double sx = sensor_w > 0 ? half.width / (double)sensor_w : 0.0,
+                 sy = sensor_h > 0 ? half.height / (double)sensor_h : 0.0;
+    const bool aligned = det && sx > 0.0 && sy > 0.0 && std::fabs(sx - sy) <= 0.02 * std::max(sx, sy);
+    if (aligned) scan.print_floor_frame_conf = det->conf;
+    if (aligned && det->ok && det->conf >= negicc::kBaseMinFrameConf) {
+      const int x0 = (int)(det->crop[0] * sx), y0 = (int)(det->crop[1] * sy);
+      int b[4] = {x0, y0, std::max(1, (int)((det->crop[0] + det->crop[2]) * sx) - x0),
+                  std::max(1, (int)((det->crop[1] + det->crop[3]) * sy) - y0)};
+      clamp_rect(b, half.width, half.height);
+      floor_frame = half.crop_and_orient(b[0], b[1], b[2], b[3], scan.rot_cw, scan.hflip, scan.vflip);
+      scan.print_floor_frame = "detected";
+    }
+  }
+  double fb[3], raised_rgb[3];
+  const std::string src = scan.film_base.found ? scan.film_base.source : "bundle";
+  const float k = raise_base_to_print_floor(s.bundle, floor_frame, ParamSearchOptions{}.crop_ratio,
+                                            scan.film_base.found ? scan.film_base.rgb : nullptr, scan_shutter_s,
+                                            scan_iso, fb, raised_rgb);
+  scan.print_floor_applied = true;
+  scan.print_floor_found_source = src;
+  scan.print_floor_k = k;
+  for (int c = 0; c < 3; ++c) scan.print_floor_found_rgb[c] = fb[c];
+  if (k > 1.0f) {
+    if (!scan.film_base.found) {
+      scan.film_base = negicc::FilmBaseDetection{};
+      scan.film_base.found = true;
+      scan.film_base.source = "bundle";
+    }
+    for (int c = 0; c < 3; ++c) scan.film_base.rgb[c] = raised_rgb[c];
+    log_info("Film base for the print: %s, raised %.4fx to be no darker than the picture's thinnest film "
+             "(R=%.1f G=%.1f B=%.1f)\n", src.c_str(), k, scan.film_base.rgb[0], scan.film_base.rgb[1],
+             scan.film_base.rgb[2]);
+  }
+}
+
+// The film base read from a half-size image (detect_base); gives the image as a view.
+static negicc::RgbView read_base(const Options& o, Setup& s, Scan& scan, DecodeShared& d, const LibRaw& raw) {
+  FrameDetection& base_det = d.base_det;
+  bool& has_base_det = d.has_base_det;
+  int& det_sensor_w = d.det_sensor_w;
+  int& det_sensor_h = d.det_sensor_h;
+  const int half_w = raw.imgdata.sizes.iwidth, half_h = raw.imgdata.sizes.iheight;
+  // A RAW decoded through LibRaw with a flat field: the half-size image is the mosaic as recorded (the flat divides
+  // it after this analysis, flat_after_half_size), read through the flat as on the CFA path.
+  std::shared_ptr<const negicc::FlatTables> half_flat;
+  if (s.flat_field && !s.white_light && o.input_mode == InputMode::kRaw && flat_after_half_size(raw))
+    half_flat = s.flat_field->tables(half_w, half_h, true);
+  negicc::RgbView half_view = negicc::RgbView::from_interleaved_rgb(
+      &raw.imgdata.image[0][0], half_w, half_h, 4, (ptrdiff_t)half_w * 4,
+      half_flat ? half_flat->host() : negicc::FlatSampleArgs{}, half_flat);
+  // The detector's boxes are in the mosaic's pixels: give its size, not the decode's (the half-size decode's
+  // own size put the base patch off the image, so neg_process fell back to the statistics).
+  // A single RAW's or linear DNG's detection (--roi auto's, or base_det with a given frame) ran on its raw data (a
+  // RAW's mosaic, a linear DNG's RGB) at the sensor's size, on either light, and runs for a given --roi too, so the
+  // replay reads the same base. An RGB file and three captures detect only for --roi auto's crop, on the assembled
+  // image: their base comes from the statistics, with no detection recorded for it.
+  const bool raw_det = o.files.size() == 1 &&
+                       (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng);
+  // The half-size image is black-subtracted (LibRaw's raw2image_ex, or the reader's for an RGB file or three
+  // captures), and its clip is imgdata.color.maximum; a flat field, where given, divided the mosaic before it.
+  detect_base(o, s, scan, half_view, (raw_det && o.roi_auto) ? &scan.frame_det : has_base_det ? &base_det : nullptr,
+              raw_det ? det_sensor_w : 0, raw_det ? det_sensor_h : 0, (float)raw.imgdata.color.maximum);
+  return half_view;
+}
+
+// The white-light decode's balance of the camera channels on the film base: the base read from its first half-size
+// decode is put on the bundle's (film_base_balance_gains). The analysis then reads the base again, balanced.
+static void balance(const Options& o, Setup& s, Scan& scan, DecodeShared& d, const LibRaw& raw, float k[3]) {
+  read_base(o, s, scan, d, raw);
+  if (scan.film_base.found)
+    negicc::film_base_balance_gains(raw, scan.film_base.rgb, s.bundle.profile_film_base_rgb, k);
+  std::copy(k, k + 3, scan.balance_gains);
+  log_info("Film-base balance before the camera matrix: camera channel gains %.6f %.6f %.6f\n", k[0], k[1], k[2]);
+}
+
+// What follows a finished bundle search, on either decode path: on white light the curve fit (with the tone stage's
+// plan on its result), elsewhere the tone stage's plan on the search's own result.
+static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
+                                double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
+  ProfileBundle& bundle = s.bundle;
+  const ToneHead* tone_head = s.tone_active && s.tone_head.loaded() ? &s.tone_head : nullptr;
+  if (s.fit_curves_active) {
+    // The curves on the bracket the search chose, then E re-metered on its combined profile to Auto's median
+    // L* (the station's Fit curves toggle); the conversion takes those (Scan::params). Auto: the same on every
+    // white-light bundle search.
+    negicc::CurveFitOptions fit_opts;  // the defaults (negicc_core.h); the sidecar records them
+    // The fit and the re-meter render the grid as the export will: -P's encoding (srgb or srgb-g10, prepare).
+    const int export_encoding = (o.colorspace == "srgb" || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+    s.curves_base_idx = scan.auto_res.target_idx;  // the fit composes the curves into it in place
+    s.curves_base_prof = bundle.targets[s.curves_base_idx].film_prof;
+    s.curves_base_prof.rebind_pointers();
+    ParamSearchOptions fit_search_opts = opts;
+    set_fit_frame(o, scan, fit_search_opts);
+    if (!run_white_light_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.auto_res,
+                             fit_opts, export_encoding, tone_head, s.curve_fit)) {
+      log_error("Fitting the input curves failed\n");
+      return false;
+    }
+    s.tone_stage = std::move(s.curve_fit.tone);
+    solve_tone_plan(s, fit_search_opts.verbose);
+    if (!s.curve_fit.neutral_anchors) {
+      log_info("Curves: %s; no scene-neutral anchors, the fit keeps Auto's colour\n",
+               s.neutral_head.empty() ? "no neutral head" : "no neutral evidence from the head");
+    }
+    s.input_curves = s.curve_fit.fit.curves;
+    s.input_curves_source = o.fit_curves == Options::kFitCurvesOn ? "fit" : "auto";
+    scan.has_curve_params = true;
+    scan.curve_params = s.curve_fit.params;
+  } else if (tone_head) {
+    // No curve fit (TriLED, whose curves are the measured ones, or --fit_curves off): the search's result stands
+    // and the tone stage is planned on its render (-P srgb, prepare).
+    if (!plan_auto_tone_stage(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.auto_res, ENCODE_SRGB,
+                              *tone_head, s.tone_stage)) {
+      log_error("Planning the tone stage failed\n");
+      return false;
+    }
+    solve_tone_plan(s, opts.verbose);
+  }
+  return true;
+}
+
+// With a shadow alternative (ParamSearchResult::shadow), the alternative's own stages after the search (the curve
+// fit on white light, the tone plan) and its roll-off, from the same state as the result's, kept in
+// scan.shadow_candidate for solve; the state is then the result's again, whose roll-off the caller measures.
+static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
+                              double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
+  ProfileBundle& bundle = s.bundle;
+  scan.shadow_search = scan.auto_res.shadow;
+  scan.shadow_candidate.reset();
+  scan.shadow_choice = ShadowChoice{};
+  const std::shared_ptr<ParamSearchResult> alt = scan.shadow_search.result;
+  scan.auto_res.shadow = ShadowAlternative{};
+  if (!alt) return stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts);
+  const double t0 = omp_get_wtime();
+  auto prof_of = [&](int idx) {
+    ParsedFilmProfile p = bundle.targets[idx].film_prof;
+    p.rebind_pointers();
+    return p;
+  };
+  const int ia = scan.auto_res.target_idx, ib = alt->target_idx;
+  ShadowCandidate a, b;
+  a.prof0 = prof_of(ia);
+  b.prof0 = prof_of(ib);
+  if (!stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
+  capture_candidate(s, scan, a);
+  bundle.targets[ia].film_prof = a.prof0;
+  bundle.targets[ia].film_prof.rebind_pointers();
+  s.curve_fit = WhiteLightFitResult{};
+  s.tone_stage = ToneStagePlan{};
+  s.tone_stage_ran = false;
+  s.tone_plan = TonePlanCurve{};
+  s.has_tone = false;
+  s.tone_curve = ToneCurve{};
+  s.input_curves = negicc::InputCurves{};
+  s.input_curves_source.clear();
+  s.curves_base_idx = -1;
+  scan.has_curve_params = false;
+  scan.has_rolloff = false;
+  scan.has_knob_res = false;
+  scan.has_knob_curves = false;
+  scan.knob_res = KnobSolveResult{};
+  scan.has_plain = false;
+  scan.has_plain_prof = false;
+  scan.auto_res = *alt;
+  log_info("The shadow alternative (%s): its stages after the search, the knobs and the roll-off:\n",
+           alt->target_name.c_str());
+  const bool ok = stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts) &&
+                  solve_knobs_and_rolloff(o, s, scan, frame, scan_shutter_s, scan_iso);
+  if (ok) {
+    capture_candidate(s, scan, b);
+    b.result_prof0 = a.prof0;
+    b.result_prof0.rebind_pointers();
+  } else {
+    log_warn("the shadow alternative's stages after the search failed; the search's result stands\n");
+  }
+  bundle.targets[ib].film_prof = b.prof0;  // the alternative's bracket as it was, then the result's state
+  bundle.targets[ib].film_prof.rebind_pointers();
+  restore_candidate(s, scan, a);
+  scan.has_rolloff = false;  // the result's, measured by the caller
+  if (ok) scan.shadow_candidate = std::make_shared<ShadowCandidate>(std::move(b));
+  else scan.shadow_choice.not_checked = "its stages after the search failed";
+  scan.shadow_choice.stages_ms = (omp_get_wtime() - t0) * 1000.0;
+  return true;
+}
+
+// The analysis of the half-size image on the LibRaw, TIFF, JPEG and three-capture paths: for every bundle conversion,
+// since every one reads the film base from it (the CFA path does that inline).
+static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, const LibRaw& raw) {
+  FrameDetection& base_det = d.base_det;
+  bool& has_base_det = d.has_base_det;
+  int& det_sensor_w = d.det_sensor_w;
+  int& det_sensor_h = d.det_sensor_h;
+  const bool shadow_possible = d.shadow_possible;
+  double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+  scan.scan_exposure(raw, scan_shutter_s, scan_iso);
+  // An RGB file or three captures with --roi auto: the detection ran on the whole image before this analysis,
+  // which sees the whole image too, so the frame is placed from it here (the RAW path's find_frame does so before
+  // the half-size decode). raw's rawdata sizes are the full image's (load_rgb_input).
+  if (o.roi_auto && !scan.has_roi &&
+      (o.input_mode == InputMode::kRgbFile || o.input_mode == InputMode::kThreeShot)) {
+    take_detected_frame(scan, raw.imgdata.rawdata.sizes.width, raw.imgdata.rawdata.sizes.height);
+  }
+  // The frame the output writes, halved, as the CFA path searches it: --roi (or --roi auto's); else, unless
+  // --no_crop, one RAW's inset crop (inset_crop) or three captures' (load_rgb_input gives it in raw's rawdata
+  // sizes); else the whole image.
+  const int half_w = raw.imgdata.sizes.iwidth, half_h = raw.imgdata.sizes.iheight;
+  int* bbox = scan.auto_frame_half;
+  bbox[0] = 0;
+  bbox[1] = 0;
+  bbox[2] = half_w;
+  bbox[3] = half_h;
+  const auto& inset = raw.imgdata.rawdata.sizes.raw_inset_crops[0];
+  int full_frame[4] = {inset.cleft, inset.ctop, inset.cwidth, inset.cheight};
+  bool cropped = o.input_mode == InputMode::kThreeShot && full_frame[2] > 0 && full_frame[3] > 0;
+  if (scan.has_roi)
+    std::copy(scan.roi, scan.roi + 4, full_frame);
+  else if (!o.roi_auto && !o.no_crop && (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng))
+    cropped = inset_crop(raw, full_frame);
+  if (scan.has_roi || cropped) {
+    // A frame past the image's right or bottom edge is cut there and keeps its x and y, as the output's crop is
+    // (load_raw, load_rgb_input, and the CFA path's cfa_rw, cfa_rh), so the search reads the frame the output
+    // writes. raw's rawdata sizes are the full image's (the RAW's as unpacked; load_rgb_input's).
+    full_frame[2] = std::min(full_frame[2], (int)raw.imgdata.rawdata.sizes.width - full_frame[0]);
+    full_frame[3] = std::min(full_frame[3], (int)raw.imgdata.rawdata.sizes.height - full_frame[1]);
+    bbox[0] = full_frame[0] / 2;
+    bbox[1] = full_frame[1] / 2;
+    bbox[2] = std::max(1, (full_frame[0] + full_frame[2]) / 2 - bbox[0]);
+    bbox[3] = std::max(1, (full_frame[1] + full_frame[3]) / 2 - bbox[1]);
+    clamp_rect(bbox, half_w, half_h);
+  }
+  scan.frame_is_whole = bbox[0] == 0 && bbox[1] == 0 && bbox[2] == half_w && bbox[3] == half_h;
+  // Step 3 & Step 4: zero-copy RgbView over the half-size image, cropped and oriented in place.
+  negicc::RgbView half_view = read_base(o, s, scan, d, raw);
+  negicc::RgbView frame =
+      half_view.crop_and_orient(bbox[0], bbox[1], bbox[2], bbox[3], scan.rot_cw, scan.hflip, scan.vflip);
+  // A single RAW's or linear DNG's base detection (find_frame, below) serves the floor as on the CFA path; TIFF,
+  // JPEG and three captures have no detection without --roi auto, so their floor reads the whole scan.
+  apply_print_floor(o, s, scan, frame, half_view, has_base_det ? &base_det : nullptr, det_sensor_w, det_sensor_h,
+                    scan_shutter_s, scan_iso);
+  if (s.bundle_search && s.has_cached_sidecar && s.cached_sidecar.is_auto) {
+    restore_cached_auto(s, scan);
+  } else if (s.bundle_search) {
+    // Auto's time (the sidecar's auto.time_ms): the search and the curve fit, as on the CFA path.
+    const double t_auto_0 = omp_get_wtime();
+    ParamSearchOptions opts;
+    opts.renderer = search_renderer(o, s);
+    if (o.dino_iters_given) opts.max_steps = o.dino_iters;
+    opts.film_base_rgb_d = scan.film_base_rgb();
+    opts.film_base_from_scan = opts.film_base_rgb_d != nullptr;
+    set_search_pins(o, s, opts);
+    opts.shadow_alternative = shadow_possible;
+    opts.probe_path = o.probe_intent;
+    opts.probe_params = o.probe_params;
+    opts.probe_stops = o.probe_stops;
+    if (!bundle_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) {
+      log_error("The conversion parameter search failed\n");
+      return false;
+    }
+    if (scan.auto_res.probed) {  // --probe_intent: the probe file is written and closed; nothing is converted
+      const int r = finish_search_passes(o, s);
+      std::fflush(stdout);
+      std::fflush(stderr);
+      std::_Exit(r);  // without static teardown: the inference engine's threads are still alive here
+    }
+    scan.has_auto_res = true;
+    if (!stages_and_shadow(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
+    scan.t_auto_ms = (omp_get_wtime() - t_auto_0) * 1000.0;
+  }
+  // The bracket analysis (timings_ms.analysis, not raw_decode): the knobs and the roll-off.
+  const double t_analysis_0 = omp_get_wtime();
+  if (!solve_knobs_and_rolloff(o, s, scan, frame, scan_shutter_s, scan_iso)) return false;
+  scan.t_analysis_ms += (omp_get_wtime() - t_analysis_0) * 1000.0;
+  return true;
+}
+
+static bool find_frame_given(const Options& o, Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
+  FrameDetection& base_det = d.base_det;
+  bool& has_base_det = d.has_base_det;
+  int& det_sensor_w = d.det_sensor_w;
+  int& det_sensor_h = d.det_sensor_h;
+  FilmImage mosaic;
+  if (film_image_from_raw(raw, mosaic)) {
+    FrameDetectionParams base_params;
+    if (o.film_format_given) base_params.format = o.film_format;  // else every format, as the station
+    detect_film_frame(mosaic, base_params, base_det);
+    has_base_det = true;
+    scan.base_det_format = base_params.format;
+    det_sensor_w = mosaic.width;
+    det_sensor_h = mosaic.height;
+  }
+  roi[0] = roi[1] = roi[2] = roi[3] = 0;   // only looked: the given roi stays
+  return true;
+}
+
+static bool find_frame_auto(Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
+  int& det_sensor_w = d.det_sensor_w;
+  int& det_sensor_h = d.det_sensor_h;
+  FrameDetectionParams& det_params = d.det_params;
+  const double t_det_0 = omp_get_wtime();
+  FilmImage mosaic;
+  if (!film_image_from_raw(raw, mosaic)) {
+    log_error("--roi auto needs a CFA RAW whose margins lie inside the raw buffer\n");
+    return false;
+  }
+  det_params.crop_align = mosaic.step;
+  detect_frame_or_fallback(mosaic, det_params, scan.frame_det);
+  scan.base_det_format = det_params.format;   // read_base takes this detection for the base
+  scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
+  det_sensor_w = mosaic.width;
+  det_sensor_h = mosaic.height;
+  take_detected_frame(scan, mosaic.width, mosaic.height);
+  for (int i = 0; i < 4; ++i) roi[i] = scan.roi[i];
+  return true;
+}
+
 int decode(const Options& o, Setup& s, Scan& scan) {
   ProfileBundle& bundle = s.bundle;
   std::copy(o.roi, o.roi + 4, scan.roi);
@@ -1557,698 +2313,22 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     load_sidecar_film_base(o, s, scan);
   }
 
-  // The bracket's final E, g, b: Auto's (or the curve fit's) or the given values, moved by --brightness, --tint and
-  // --warmth when given (grey-point knobs, solved on the bracket's profile, combined when curves apply); then the
-  // highlight roll-off measured at them.
-  auto solve_knobs_and_rolloff = [&](const negicc::RgbView& frame, double scan_shutter_s, double scan_iso) {
-    const int target_idx = scan.has_auto_res ? scan.auto_res.target_idx : given_target_idx(s);
-    const float base_e = scan.has_auto_res ? scan.params().e : o.exposure_comp;
-    const float base_g = scan.has_auto_res ? scan.params().g : o.gain_g;
-    const float base_b = scan.has_auto_res ? scan.params().b : o.gain_b;
-    float e = base_e, g = base_g, b = base_b;
-    // Why solve_grey_knobs failed on bracket target_idx's profile (combined: with the fitted input curves).
-    auto knob_failure = [&](const KnobSolveResult& r, bool combined) {
-      const char* name = bundle.targets[target_idx].name.c_str();
-      if (!(base_e > 0.0f) || !(base_g > 0.0f) || !(base_b > 0.0f)) {
-        log_error("--brightness, --tint and --warmth move E, g and b from the bracket's, and %s's are not all positive "
-                  "(E %g g %g b %g)\n", name, base_e, base_g, base_b);
-        return;
-      }
-      log_error("--brightness, --tint and --warmth move the grey that %s renders as neutral L* 50, and none was found "
-                "on its profile%s: the grey-point solve ended %.2f dE76 from L* 50 a* 0 b* 0. Convert without the "
-                "knobs%s\n", name, combined ? " combined with the fitted input curves" : "", r.grey_miss,
-                combined ? ", or with --fit_curves off" : "");
-    };
-    // On a print the knobs act on the print's own A, g and b, solved on its profile; E held.
-    // A density output's knobs move its print CLFs (density_print_searches), not its suggested balance.
-    const bool knobs_here = o.knobs_given && !s.density;
-    if (knobs_here && !s.print_profs.empty() && std::isfinite(s.print_a) && target_idx >= 0 &&
-        target_idx < (int)s.print_profs.size()) {
-      scan.knob_base[0] = base_e;
-      scan.knob_base[1] = base_g;
-      scan.knob_base[2] = base_b;
-      scan.knob_base_a = s.print_a;
-      auto print_at = [&](double a, double g, double b, ParsedFilmProfile& prof) {
-        prof = s.print_profs[target_idx];
-        prof.rebind_pointers();
-        const double gains[3] = {1.0, g, b};
-        s.print_cont.set_curves_at(a, prof, gains);
-      };
-      PrintKnobResult pk;
-      if (!solve_print_knobs(print_at, s.print_a, base_g, base_b, s.print_cont.a_lo(), s.print_cont.a_hi(),
-                             o.brightness, o.tint, o.warmth, pk)) {
-        log_error("Failed to solve the knobs on the print\n");
-        return false;
-      }
-      s.print_a = pk.a;
-      scan.knob_res.e = base_e;
-      scan.knob_res.g = pk.g;
-      scan.knob_res.b = pk.b;
-      scan.knob_res.limited = pk.limited;
-      for (int i = 0; i < 3; ++i) scan.knob_res.grey_lab[i] = pk.grey_lab[i];
-      scan.has_knob_res = true;
-      scan.has_plain = s.tone_active && !s.has_cached_sidecar;  // the print without them: knob_base_a, base g, b
-      log_info("Knobs on the print: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f (E %.4f held); the grey L* %.3f "
-               "a* %.3f b* %.3f%s\n", scan.knob_base_a, pk.a, base_g, pk.g, base_b, pk.b, base_e, pk.grey_lab[0],
-               pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
-      return true;
-    }
-    if (knobs_here && target_idx >= 0 && target_idx < (int)bundle.targets.size()) {
-      // Where the tone stage runs and no record is replayed, the conversion without the knobs (Scan::has_plain),
-      // which its clip check is made on: the roll-off as a run without them measures it, and the bracket's profile
-      // before the knobs re-anchor its curves in place.
-      if (s.tone_active && !s.has_cached_sidecar && s.print_id.empty()) {
-        if (scan.has_curve_params && s.curve_fit.rolloff_measured) {
-          scan.plain_x_hi = s.curve_fit.x_hi;
-          scan.plain_q995 = s.curve_fit.x_hi_q995;
-        } else {
-          scan.plain_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, base_e, base_g,
-                                                 base_b, ParamSearchOptions{}.crop_ratio, &scan.plain_q995,
-                                                 scan.film_base_rgb(), search_renderer(o, s));
-        }
-        scan.has_plain_prof = target_idx == s.curves_base_idx && s.input_curves.active();
-        if (scan.has_plain_prof) {
-          scan.plain_prof = bundle.targets[target_idx].film_prof;
-          scan.plain_prof.rebind_pointers();
-        }
-        scan.has_plain = true;
-      }
-      scan.knob_base[0] = base_e;
-      scan.knob_base[1] = base_g;
-      scan.knob_base[2] = base_b;
-      if (!solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness, o.tint,
-                            o.warmth, scan.knob_res)) {
-        // The bracket the curves apply to renders through its combined profile here.
-        knob_failure(scan.knob_res, target_idx == s.curves_base_idx && s.input_curves.active());
-        return false;
-      }
-      scan.has_knob_res = true;
-      e = scan.knob_res.e;
-      g = scan.knob_res.g;
-      b = scan.knob_res.b;
-      // The knobs moved E, g and b off the anchor of the curves the bracket renders through (fitted, recorded or a
-      // previous run's): re-anchor them there and compose the bracket's input tables again from its un-curved ones, so
-      // the curves stay on the film densities they were fitted to.
-      //
-      // The knobs were solved on the profile at the base's anchor, and the re-anchored curves change it: the grey then
-      // missed its target (on two white-LED frames up to 0.08 stop and 5 a* for a 0.5 stop brightness). So, until the
-      // gains hold still (each within kKnobTol of the previous pass, at most kMaxKnobPasses): the knobs solved on the
-      // re-anchored profile for the same grey (the one the base's profile renders as neutral L* 50), and the curves
-      // re-anchored at that result. Each pass cuts the miss about fourfold.
-      const bool curves_here = target_idx == s.curves_base_idx && s.input_curves.active();
-      if (curves_here) {
-        constexpr int kMaxKnobPasses = 8;
-        constexpr float kKnobTol = 1e-4f;
-        ParsedFilmProfile& prof = bundle.targets[target_idx].film_prof;
-        ParsedFilmProfile grey_prof = prof;  // at the base's anchor: its neutral L* 50 is the grey
-        grey_prof.rebind_pointers();
-        ParamSearchOptions ro;
-        ro.film_base_rgb_d = scan.film_base_rgb();
-        ro.film_base_from_scan = ro.film_base_rgb_d != nullptr;
-        set_fit_frame(o, scan, ro);
-        const float from[3] = {base_e, base_g, base_b};
-        float scale[2] = {1.0f, 1.0f};
-        auto reanchor_at = [&](const float to[3]) {
-          if (!reanchor_input_curves(bundle, s.engine, target_idx, frame, scan_shutter_s, scan_iso, ro,
-                                     s.input_curves, from, to, negicc::CurveFitOptions().max_dev_stops,
-                                     scan.knob_curves, scale)) {
-            return false;
-          }
-          apply_input_curves(prof, s.curves_base_prof, scan.knob_curves);
-          return true;
-        };
-        const float to1[3] = {e, g, b};
-        if (!reanchor_at(to1)) return false;
-        float lab1[3];
-        knob_grey_lab(grey_prof.data, prof.data, from, to1, lab1);
-        KnobSolveResult k2 = scan.knob_res;
-        int passes = 0;
-        for (bool moved = true; moved && passes < kMaxKnobPasses; ++passes) {
-          const float prev[3] = {k2.e, k2.g, k2.b};
-          if (!solve_grey_knobs(prof.data, base_e, base_g, base_b, o.brightness, o.tint, o.warmth, k2,
-                                &grey_prof.data)) {
-            knob_failure(k2, true);
-            return false;
-          }
-          const float to2[3] = {k2.e, k2.g, k2.b};
-          if (!reanchor_at(to2)) return false;
-          moved = false;
-          for (int i = 0; i < 3; ++i) moved = moved || std::fabs(to2[i] - prev[i]) > kKnobTol * prev[i];
-        }
-        const float to2[3] = {k2.e, k2.g, k2.b};
-        knob_grey_lab(grey_prof.data, prof.data, from, to2, k2.grey_lab);
-        scan.knob_res = k2;
-        e = k2.e;
-        g = k2.g;
-        b = k2.b;
-        scan.has_knob_curves = true;
-        log_info("Input tables re-anchored at the knobs' E %.4f g %.4f b %.4f (refG %.6g refB %.6g%s); the grey "
-                 "L* %.3f a* %.3f b* %.3f, %+.4f stop from the target after %d more solves (L* %.3f a* %.3f b* %.3f, "
-                 "%+.4f stop, before them)\n",
-                 e, g, b, scan.knob_curves.ref[0], scan.knob_curves.ref[1],
-                 scale[0] < 1.0f || scale[1] < 1.0f ? ", scaled to keep the shape" : "", k2.grey_lab[0],
-                 k2.grey_lab[1], k2.grey_lab[2], knob_grey_miss_stops(o.brightness, k2.grey_lab[0]), passes, lab1[0],
-                 lab1[1], lab1[2], knob_grey_miss_stops(o.brightness, lab1[0]));
-      }
-    }
-    // A print keeps no highlight shoulder (solve: the paper rolls the highlights off), so no roll-off is measured.
-    if (!s.print_id.empty()) return true;
-    if (!scan.has_knob_res && scan.has_curve_params && s.curve_fit.rolloff_measured) {
-      // The curve fit measured the roll-off on this frame, at these E, g and b, on this combined profile, as below
-      // (its last re-meter pass): the same numbers, not measured a third time.
-      scan.rolloff_x_hi = s.curve_fit.x_hi;
-      scan.rolloff_q995 = s.curve_fit.x_hi_q995;
-    } else {
-      scan.rolloff_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, e, g, b,
-                                               ParamSearchOptions{}.crop_ratio, &scan.rolloff_q995,
-                                               scan.film_base_rgb(), search_renderer(o, s));
-    }
-    scan.has_rolloff = true;
-    return true;
-  };
-  // A density run with --print, on either light: each material's own print search, so that its CLF prints the frame
-  // as the picture conversion would (DensityRecord::print_search). The scene's search before it gives the file's
-  // suggested balance: on TriLED as without --print; on white light the search's own, where without --print it is the
-  // curve fit's (with --print no fit runs).
-  auto density_print_searches = [&](const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
-                                    const ParamSearchOptions& opts) -> bool {
-    // In density_prints' order, which writes the CLFs: the built-in materials asked for (or all), then the files in
-    // command-line order; a material id met twice keeps its first search, as its first CLF.
-    const bool all = std::find(o.prints.begin(), o.prints.end(), "all") != o.prints.end();
-    std::vector<std::string> ids;
-    for (const PrintMaterial& m : builtin_print_materials(&bundle))
-      if (all || std::find(o.prints.begin(), o.prints.end(), m.id) != o.prints.end()) ids.push_back(m.id);
-    for (const std::string& id : o.prints)
-      if (is_print_file(id)) ids.push_back(id);
-    // A bundle without the film's grey balance curve has no print search: its CLFs take the scene search's bracket
-    // and slopes (frame_print). Any other failure is the material's, and fails the run as on a picture output.
-    if (!bundle.grey_balance.present) {
-      log_warn("No print search for the CLFs: the profile bundle has no grey_balance_curves; they take the scene "
-               "search's bracket\n");
-      return true;
-    }
-    // Each material's print profile and continuum, then the searches of all of them (search_print_continuous, which
-    // reads the frame once for them), then each one's record. At fixed addresses: the searches point at them.
-    struct Material {
-      BracketPrints prints;
-      ParsedFilmProfile prof;
-      ContinuousPrint in;
-      ParamSearchResult res;
-      ContinuousPrintResult cr;
-    };
-    std::vector<std::unique_ptr<Material>> materials;
-    for (const std::string& id : ids) {
-      auto m = std::make_unique<Material>();
-      BracketPrints& prints = m->prints;
-      std::string why;
-      if (!bracket_print_profiles(bundle, id, prints, why)) {
-        log_error("--print %s: %s\n", id.c_str(), why.c_str());
-        return false;
-      }
-      if (s.density_print_search.count(prints.id) ||
-          std::any_of(materials.begin(), materials.end(),
-                      [&](const std::unique_ptr<Material>& o) { return o->prints.id == prints.id; })) {
-        continue;
-      }
-      std::vector<uint8_t>& icc = prints.icc[prints.icc.size() / 2];
-      cmsHPROFILE h = cmsOpenProfileFromMem(icc.data(), (cmsUInt32Number)icc.size());
-      ParsedFilmProfile& prof = m->prof;
-      const bool ok = h && parse_film_profile_pipeline(h, prof);
-      if (h) cmsCloseProfile(h);
-      if (!ok) {
-        log_error("--print %s: its print ICC cannot be read\n", id.c_str());
-        return false;
-      }
-      prof.rebind_pointers();
-      to_paper_white(prof);
-      const PrintContinuum& pc = prints.continuum;
-      m->in.trc_at = [&pc](double a, const double gains[3], std::vector<float> trc[3]) { pc.trc_at(a, gains, trc); };
-      m->in.a_lo = pc.a_lo();
-      m->in.a_hi = pc.a_hi();
-      m->in.a_mid = pc.a_mid;
-      materials.push_back(std::move(m));
-    }
-    std::vector<PrintMaterialSearch> searches;
-    for (const std::unique_ptr<Material>& m : materials) searches.push_back({&m->prof, &m->in, &m->res, &m->cr});
-    if (!search_print_continuous(bundle, searches, s.engine, frame, scan_shutter_s, scan_iso, opts)) return false;
-    for (const std::unique_ptr<Material>& m : materials) {
-      const BracketPrints& prints = m->prints;
-      const ParsedFilmProfile& prof = m->prof;
-      const PrintContinuum& pc = prints.continuum;
-      const ParamSearchResult& res = m->res;
-      const ContinuousPrintResult& cr = m->cr;
-      DensityRecord::PrintSearch ps;
-      ps.a = cr.a;
-      ps.e = res.params.e;
-      ps.g = res.params.g;
-      ps.b = res.params.b;
-      ps.bracket = res.target_name;
-      ps.converged = cr.converged;
-      ps.steps = cr.steps;
-      for (int c = 0; c < 3; ++c) ps.last_move[c] = cr.last_move[c];
-      ps.above_knee = cr.above_knee;
-      for (int c = 0; c < 3; ++c) ps.past_knee[c] = cr.past_knee[c], ps.past_cut[c] = cr.past_cut[c];
-      ps.stopped_by = cr.stopped_by;
-      ps.a0 = cr.a0;
-      ps.target_l = cr.target_mean_l;
-      for (int c = 0; c < 3; ++c) {
-        ps.above_white[c] = cr.above_white[c];
-        ps.at_white[c] = cr.at_white[c];
-      }
-      if (o.knobs_given) {
-        // The knobs on this print as on the picture (solve_knobs_and_rolloff): A, g and b moved on its profile, E held.
-        auto print_at = [&](double a, double g, double b, ParsedFilmProfile& p) {
-          p = prof;
-          p.rebind_pointers();
-          const double gains[3] = {1.0, g, b};
-          pc.set_curves_at(a, p, gains);
-        };
-        PrintKnobResult pk;
-        if (!solve_print_knobs(print_at, cr.a, res.params.g, res.params.b, pc.a_lo(), pc.a_hi(), o.brightness, o.tint,
-                               o.warmth, pk)) {
-          log_error("Failed to solve the knobs on the print %s\n", prints.id.c_str());
-          return false;
-        }
-        ps.knobs = true;
-        ps.knobs_limited = pk.limited;
-        ps.knob_base_a = ps.a;
-        ps.knob_base_g = ps.g;
-        ps.knob_base_b = ps.b;
-        ps.knob_given[0] = o.brightness;
-        ps.knob_given[1] = o.tint;
-        ps.knob_given[2] = o.warmth;
-        for (int c = 0; c < 3; ++c) ps.knob_grey_lab[c] = pk.grey_lab[c];
-        ps.a = pk.a;
-        ps.g = pk.g;
-        ps.b = pk.b;
-        // The bracket is the one nearest the moved A, as the search names the one nearest its own (the CLF is computed
-        // at A from the curve; the bracket only names it).
-        ps.bracket = bundle.targets[nearest_bracket(pc.a_mid, ps.a)].name;
-        log_info("Knobs on %s's CLF: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f; the grey L* %.3f a* %.3f "
-                 "b* %.3f%s\n",
-                 prints.id.c_str(), ps.knob_base_a, ps.a, ps.knob_base_g, ps.g, ps.knob_base_b, ps.b, pk.grey_lab[0],
-                 pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
-      }
-      s.density_print_search[prints.id] = ps;
-      log_info("Print for %s's CLF: A %.4f (nearest %s), g %.4f, b %.4f%s\n", prints.id.c_str(), ps.a,
-               ps.bracket.c_str(), ps.g, ps.b, ps.knobs ? ", the search's moved by the knobs" : "");
-    }
-    return true;
-  };
-  // The bundle search: on a print (--print with a picture output) the print's own search, the scene's otherwise.
-  auto bundle_search = [&](const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
-                           const ParamSearchOptions& opts) -> bool {
-    if (s.print_profs.empty()) {
-      if (!search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.auto_res))
-        return false;
-      if (s.density && !o.prints.empty() && !scan.auto_res.probed &&
-          !density_print_searches(frame, scan_shutter_s, scan_iso, opts)) {
-        return false;
-      }
-      return true;
-    }
-    const PrintMaterialSearch print_search{&s.print_profs[s.print_profs.size() / 2], &s.print_in, &scan.auto_res,
-                                           &s.print_res};
-    if (!search_print_continuous(bundle, {print_search}, s.engine, frame, scan_shutter_s, scan_iso, opts)) {
-      return false;
-    }
-    s.print_a = s.print_res.a;
-    s.print_searched = true;
-    {
-      // The print's level is relative to the film base (E where the base reads n0): an estimated base moves it and puts
-      // the frame's thin film past the knee or the cut. Said as the density output says it, with what it does here.
-      // Also whatever the base's source: a rebate read on clipped film (a long scan) is a measured base in name only,
-      // and film thinner than the base passes the knee at E. kPrintCutWarnShare: the share of the crop past the cut in
-      // a channel from which the print says so, 1 %. It lies between the two cases: a print with a captured base, or on
-      // a base held no darker than the thinnest film, stays below it (the gains act after the knee), while a print
-      // crushed by an estimated base taken as it is has tens of percent of the crop past the knee.
-      constexpr double kPrintCutWarnShare = 0.01;
-      int c = 0;
-      for (int k = 1; k < 3; ++k) {
-        if (s.print_res.past_cut[k] > s.print_res.past_cut[c] ||
-            (s.print_res.past_cut[k] == s.print_res.past_cut[c] &&
-             s.print_res.past_knee[k] > s.print_res.past_knee[c])) {
-          c = k;
-        }
-      }
-      const char* name = c == 0 ? "red" : c == 1 ? "green" : "blue";
-      const char* remedy = s.white_light ? "crop so that the frame shows some rebate (--roi)" : triled_base_remedy(o);
-      const bool bundle_base = !scan.film_base.found || scan.film_base.source == "bundle";
-      const bool estimate = bundle_base || scan.film_base.source == "statistics";
-      char raised[160] = "";
-      if (scan.print_floor_applied && scan.print_floor_k > 1.0f)
-        std::snprintf(raised, sizeof raised, ", raised %.3fx to be no darker than the picture's thinnest film",
-                      scan.print_floor_k);
-      if (estimate) {
-        // With no --roi the shares are of the search's crop, the RAW's inset crop or the whole scan (said above).
-        log_warn("the print's level is relative to the film base, and this one is %s%s: %.2f %% of the %s is past the "
-                 "knee and %.2f %% past the cut (no detail kept) in %s at the print's settings; %s\n",
-                 bundle_base ? "the profile bundle's own, not this roll's"
-                             : "estimated from the thinnest film on this frame, which shows no rebate",
-                 raised, 100.0 * s.print_res.past_knee[c],
-                 scan.has_roi           ? "crop"
-                 : scan.frame_is_whole ? "search's crop (the whole scan)"
-                                       : "search's crop (the RAW's inset crop)",
-                 100.0 * s.print_res.past_cut[c], name, remedy);
-      } else {
-        // The base was read (a rebate, or a capture on TriLED), so a crop does not help: the cause these two name is a
-        // scan long enough to clip unexposed film. On white light the remedy is a shorter scan; on TriLED a capture
-        // (triled_base_remedy).
-        const char* read_remedy = s.white_light ? "scan with a shorter exposure, so that unexposed film does not clip"
-                                                : triled_base_remedy(o);
-        if (raised[0]) {   // a rebate read and raised: a rebate on clipped film reads darker than the film
-          log_warn("the print's film base is the scan's %s%s: the film reads thinner than it in places, so it is not "
-                   "the base (a long scan clips unexposed film); %s\n",
-                   scan.film_base.source.c_str(), raised, read_remedy);
-        } else if (scan.has_roi && s.print_res.past_cut[c] >= kPrintCutWarnShare) {
-          log_warn("%.2f %% of the crop is past the cut (no detail kept) in %s at the print's settings, with the film "
-                   "base from %s: a rebate read on a scan long enough to clip unexposed film is not the base; if this "
-                   "one is not, %s\n",
-                   100.0 * s.print_res.past_cut[c], name, scan.film_base.source.c_str(), read_remedy);
-        }
-      }
-    }
-    log_info("Print search: A0 %.4f -> A %.4f (nearest %s), g %.4f, b %.4f, %d steps%s; lightness target L* %.2f; "
-             "%.2f %% of the crop above the knee at E = 1\n", s.print_res.a0, s.print_res.a,
-             scan.auto_res.target_name.c_str(), scan.auto_res.params.g, scan.auto_res.params.b, s.print_res.steps,
-             s.print_res.converged ? "" : ", not converged", s.print_res.target_mean_l, 100.0 * s.print_res.above_knee);
-    return true;
-  };
-  // A print on a base that is not a capture: the base held no darker than the picture's thinnest film
-  // (print_floor_factor), on the frame the search crops. The raised base replaces the found one for the whole
-  // conversion (the print's search, given values, the density file, its print searches and CLFs), so a replay
-  // derives the same; a capture (given, or a capture's values kept from an earlier run) is taken as it is, and so is
-  // any base without --print. Called once per conversion, with the frame, before the search.
-  //
-  // The floor reads the picture's frame: the search's frame when a --roi is given (or --roi auto's), else the frame
-  // detector's crop of the half-size image |half| when the detection ran and is at or above kBaseMinFrameConf (the
-  // level the film base takes the detector's patch at), else the search's frame: the RAW's inset crop, or the whole
-  // scan. Without a frame the scan's bare light
-  // (perforations, the holder's gaps, the strip's edges) lies in the floor's crop and reads as the thinnest film, which
-  // can raise the factor by up to 2.5 times.
-  // Light inside the frame is not masked; the record's factor and frame show what was read. The print's search itself
-  // reads the search frame (without --roi, the RAW's inset crop or the whole scan). A caller that gains a print
-  // (negicc-station) chooses the frame here, as this does.
-  // |det| the detection the base read (its boxes in the pixels of a sensor_w x sensor_h mosaic), mapped onto |half| by
-  // the two scales when they agree within 2 % (the base patch's own test, film_detector.cc: a decode turned
-  // against the sensor does not map). A --roi auto that fell back to the whole image is the whole scan. frame_conf is
-  // written only where the detection decided the frame.
-  auto apply_print_floor = [&](const negicc::RgbView& frame, const negicc::RgbView& half, const FrameDetection* det,
-                               int sensor_w, int sensor_h, double scan_shutter_s, double scan_iso) {
-    const bool print = !s.print_profs.empty() || (s.density && !o.prints.empty());
-    // A print without --roi: its search reads the RAW's inset crop, or the whole scan (whatever the base, a capture
-    // included). Said once.
-    if (print && s.is_bundle && !scan.has_roi && !scan.print_floor_applied)
-      log_warn("no --roi: the print's search reads %s; give --roi or --roi auto\n",
-               scan.frame_is_whole ? "the whole scan" : "the RAW's inset crop");
-    // white light too (crosstalk: identity)
-    if (!s.is_bundle || !print || scan.has_given_base || scan.print_floor_applied)
-      return;
-    negicc::RgbView floor_frame = frame;
-    scan.print_floor_frame_conf = -1.0f;
-    if (scan.has_roi) {
-      const bool fell_back = o.roi_auto && scan.frame_det.conf < kLowFrameConfidence;
-      scan.print_floor_frame = fell_back ? "whole_scan" : "roi";
-      if (fell_back) scan.print_floor_frame_conf = scan.frame_det.conf;
-    } else {
-      scan.print_floor_frame = scan.frame_is_whole ? "whole_scan" : "inset_crop";
-      const double sx = sensor_w > 0 ? half.width / (double)sensor_w : 0.0,
-                   sy = sensor_h > 0 ? half.height / (double)sensor_h : 0.0;
-      const bool aligned = det && sx > 0.0 && sy > 0.0 && std::fabs(sx - sy) <= 0.02 * std::max(sx, sy);
-      if (aligned) scan.print_floor_frame_conf = det->conf;
-      if (aligned && det->ok && det->conf >= negicc::kBaseMinFrameConf) {
-        const int x0 = (int)(det->crop[0] * sx), y0 = (int)(det->crop[1] * sy);
-        int b[4] = {x0, y0, std::max(1, (int)((det->crop[0] + det->crop[2]) * sx) - x0),
-                    std::max(1, (int)((det->crop[1] + det->crop[3]) * sy) - y0)};
-        clamp_rect(b, half.width, half.height);
-        floor_frame = half.crop_and_orient(b[0], b[1], b[2], b[3], scan.rot_cw, scan.hflip, scan.vflip);
-        scan.print_floor_frame = "detected";
-      }
-    }
-    double fb[3], raised_rgb[3];
-    const std::string src = scan.film_base.found ? scan.film_base.source : "bundle";
-    const float k = raise_base_to_print_floor(s.bundle, floor_frame, ParamSearchOptions{}.crop_ratio,
-                                              scan.film_base.found ? scan.film_base.rgb : nullptr, scan_shutter_s,
-                                              scan_iso, fb, raised_rgb);
-    scan.print_floor_applied = true;
-    scan.print_floor_found_source = src;
-    scan.print_floor_k = k;
-    for (int c = 0; c < 3; ++c) scan.print_floor_found_rgb[c] = fb[c];
-    if (k > 1.0f) {
-      if (!scan.film_base.found) {
-        scan.film_base = negicc::FilmBaseDetection{};
-        scan.film_base.found = true;
-        scan.film_base.source = "bundle";
-      }
-      for (int c = 0; c < 3; ++c) scan.film_base.rgb[c] = raised_rgb[c];
-      log_info("Film base for the print: %s, raised %.4fx to be no darker than the picture's thinnest film "
-               "(R=%.1f G=%.1f B=%.1f)\n", src.c_str(), k, scan.film_base.rgb[0], scan.film_base.rgb[1],
-               scan.film_base.rgb[2]);
-    }
-  };
-
-
-  // The frame detection the film base reads with a given --roi on the white-light decode (find_frame, below).
-  FrameDetection base_det;
-  bool has_base_det = false;
+  // decode's locals that its functions share (DecodeShared, above).
+  DecodeShared d;
   // The CFA path's frame detection for the film base (below), kept for the print's floor (apply_print_floor).
   FrameDetection floor_det;
   bool has_floor_det = false;
-  // The size of the mosaic the frame detector ran on (its boxes are in those pixels), for the base patch's scale.
-  int det_sensor_w = 0, det_sensor_h = 0;
-  // The analysis of the half-size image on the LibRaw, TIFF, JPEG and three-capture paths: for every bundle conversion,
-  // since every one reads the film base from it (the CFA path does that inline).
-  // The film base read from a half-size image (detect_base); gives the image as a view.
-  auto read_base = [&](const LibRaw& raw) {
-    const int half_w = raw.imgdata.sizes.iwidth, half_h = raw.imgdata.sizes.iheight;
-    // A RAW decoded through LibRaw with a flat field: the half-size image is the mosaic as recorded (the flat divides
-    // it after this analysis, flat_after_half_size), read through the flat as on the CFA path.
-    std::shared_ptr<const negicc::FlatTables> half_flat;
-    if (s.flat_field && !s.white_light && o.input_mode == InputMode::kRaw && flat_after_half_size(raw))
-      half_flat = s.flat_field->tables(half_w, half_h, true);
-    negicc::RgbView half_view = negicc::RgbView::from_interleaved_rgb(
-        &raw.imgdata.image[0][0], half_w, half_h, 4, (ptrdiff_t)half_w * 4,
-        half_flat ? half_flat->host() : negicc::FlatSampleArgs{}, half_flat);
-    // The detector's boxes are in the mosaic's pixels: give its size, not the decode's (the half-size decode's
-    // own size put the base patch off the image, so neg_process fell back to the statistics).
-    // A single RAW's or linear DNG's detection (--roi auto's, or base_det with a given frame) ran on its raw data (a
-    // RAW's mosaic, a linear DNG's RGB) at the sensor's size, on either light, and runs for a given --roi too, so the
-    // replay reads the same base. An RGB file and three captures detect only for --roi auto's crop, on the assembled
-    // image: their base comes from the statistics, with no detection recorded for it.
-    const bool raw_det = o.files.size() == 1 &&
-                         (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng);
-    // The half-size image is black-subtracted (LibRaw's raw2image_ex, or the reader's for an RGB file or three
-    // captures), and its clip is imgdata.color.maximum; a flat field, where given, divided the mosaic before it.
-    detect_base(o, s, scan, half_view, (raw_det && o.roi_auto) ? &scan.frame_det : has_base_det ? &base_det : nullptr,
-                raw_det ? det_sensor_w : 0, raw_det ? det_sensor_h : 0, (float)raw.imgdata.color.maximum);
-    return half_view;
-  };
-  // The white-light decode's balance of the camera channels on the film base: the base read from its first half-size
-  // decode is put on the bundle's (film_base_balance_gains). The analysis then reads the base again, balanced.
   ChannelBalance balance;
   if (s.white_light && s.bundle.has_film_base) {
-    balance = [&](const LibRaw& raw, float k[3]) {
-      read_base(raw);
-      if (scan.film_base.found)
-        negicc::film_base_balance_gains(raw, scan.film_base.rgb, s.bundle.profile_film_base_rgb, k);
-      std::copy(k, k + 3, scan.balance_gains);
-      log_info("Film-base balance before the camera matrix: camera channel gains %.6f %.6f %.6f\n", k[0], k[1], k[2]);
-    };
+    balance = [&](const LibRaw& raw, float k[3]) { ::balance(o, s, scan, d, raw, k); };
   }
-  // What follows a finished bundle search, on either decode path: on white light the curve fit (with the tone stage's
-  // plan on its result), elsewhere the tone stage's plan on the search's own result.
-  auto stages_after_search = [&](const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
-                                 const ParamSearchOptions& opts) -> bool {
-    const ToneHead* tone_head = s.tone_active && s.tone_head.loaded() ? &s.tone_head : nullptr;
-    if (s.fit_curves_active) {
-      // The curves on the bracket the search chose, then E re-metered on its combined profile to Auto's median
-      // L* (the station's Fit curves toggle); the conversion takes those (Scan::params). Auto: the same on every
-      // white-light bundle search.
-      negicc::CurveFitOptions fit_opts;  // the defaults (negicc_core.h); the sidecar records them
-      // The fit and the re-meter render the grid as the export will: -P's encoding (srgb or srgb-g10, prepare).
-      const int export_encoding = (o.colorspace == "srgb" || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
-      s.curves_base_idx = scan.auto_res.target_idx;  // the fit composes the curves into it in place
-      s.curves_base_prof = bundle.targets[s.curves_base_idx].film_prof;
-      s.curves_base_prof.rebind_pointers();
-      ParamSearchOptions fit_search_opts = opts;
-      set_fit_frame(o, scan, fit_search_opts);
-      if (!run_white_light_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.auto_res,
-                               fit_opts, export_encoding, tone_head, s.curve_fit)) {
-        log_error("Fitting the input curves failed\n");
-        return false;
-      }
-      s.tone_stage = std::move(s.curve_fit.tone);
-      solve_tone_plan(s, fit_search_opts.verbose);
-      if (!s.curve_fit.neutral_anchors) {
-        log_info("Curves: %s; no scene-neutral anchors, the fit keeps Auto's colour\n",
-                 s.neutral_head.empty() ? "no neutral head" : "no neutral evidence from the head");
-      }
-      s.input_curves = s.curve_fit.fit.curves;
-      s.input_curves_source = o.fit_curves == Options::kFitCurvesOn ? "fit" : "auto";
-      scan.has_curve_params = true;
-      scan.curve_params = s.curve_fit.params;
-    } else if (tone_head) {
-      // No curve fit (TriLED, whose curves are the measured ones, or --fit_curves off): the search's result stands
-      // and the tone stage is planned on its render (-P srgb, prepare).
-      if (!plan_auto_tone_stage(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.auto_res, ENCODE_SRGB,
-                                *tone_head, s.tone_stage)) {
-        log_error("Planning the tone stage failed\n");
-        return false;
-      }
-      solve_tone_plan(s, opts.verbose);
-    }
-    return true;
-  };
-  // With a shadow alternative (ParamSearchResult::shadow), the alternative's own stages after the search (the curve
-  // fit on white light, the tone plan) and its roll-off, from the same state as the result's, kept in
-  // scan.shadow_candidate for solve; the state is then the result's again, whose roll-off the caller measures.
   // Whether the search looks for a shadow alternative: only where one could be kept, an sRGB export with the tone
   // stage on (the choice is its clip check's), no density output, no print, and more than one bracket.
-  const bool shadow_possible = s.tone_active && o.colorspace == "srgb" && !s.density && s.print_profs.empty() &&
-                               o.prints.empty() && bundle.targets.size() > 1;
-  auto stages_and_shadow = [&](const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
-                               const ParamSearchOptions& opts) -> bool {
-    scan.shadow_search = scan.auto_res.shadow;
-    scan.shadow_candidate.reset();
-    scan.shadow_choice = ShadowChoice{};
-    const std::shared_ptr<ParamSearchResult> alt = scan.shadow_search.result;
-    scan.auto_res.shadow = ShadowAlternative{};
-    if (!alt) return stages_after_search(frame, scan_shutter_s, scan_iso, opts);
-    const double t0 = omp_get_wtime();
-    auto prof_of = [&](int idx) {
-      ParsedFilmProfile p = bundle.targets[idx].film_prof;
-      p.rebind_pointers();
-      return p;
-    };
-    const int ia = scan.auto_res.target_idx, ib = alt->target_idx;
-    ShadowCandidate a, b;
-    a.prof0 = prof_of(ia);
-    b.prof0 = prof_of(ib);
-    if (!stages_after_search(frame, scan_shutter_s, scan_iso, opts)) return false;
-    capture_candidate(s, scan, a);
-    bundle.targets[ia].film_prof = a.prof0;
-    bundle.targets[ia].film_prof.rebind_pointers();
-    s.curve_fit = WhiteLightFitResult{};
-    s.tone_stage = ToneStagePlan{};
-    s.tone_stage_ran = false;
-    s.tone_plan = TonePlanCurve{};
-    s.has_tone = false;
-    s.tone_curve = ToneCurve{};
-    s.input_curves = negicc::InputCurves{};
-    s.input_curves_source.clear();
-    s.curves_base_idx = -1;
-    scan.has_curve_params = false;
-    scan.has_rolloff = false;
-    scan.has_knob_res = false;
-    scan.has_knob_curves = false;
-    scan.knob_res = KnobSolveResult{};
-    scan.has_plain = false;
-    scan.has_plain_prof = false;
-    scan.auto_res = *alt;
-    log_info("The shadow alternative (%s): its stages after the search, the knobs and the roll-off:\n",
-             alt->target_name.c_str());
-    const bool ok = stages_after_search(frame, scan_shutter_s, scan_iso, opts) &&
-                    solve_knobs_and_rolloff(frame, scan_shutter_s, scan_iso);
-    if (ok) {
-      capture_candidate(s, scan, b);
-      b.result_prof0 = a.prof0;
-      b.result_prof0.rebind_pointers();
-    } else {
-      log_warn("the shadow alternative's stages after the search failed; the search's result stands\n");
-    }
-    bundle.targets[ib].film_prof = b.prof0;  // the alternative's bracket as it was, then the result's state
-    bundle.targets[ib].film_prof.rebind_pointers();
-    restore_candidate(s, scan, a);
-    scan.has_rolloff = false;  // the result's, measured by the caller
-    if (ok) scan.shadow_candidate = std::make_shared<ShadowCandidate>(std::move(b));
-    else scan.shadow_choice.not_checked = "its stages after the search failed";
-    scan.shadow_choice.stages_ms = (omp_get_wtime() - t0) * 1000.0;
-    return true;
-  };
+  d.shadow_possible = s.tone_active && o.colorspace == "srgb" && !s.density && s.print_profs.empty() &&
+                      o.prints.empty() && bundle.targets.size() > 1;
   HalfSizeAnalysis analyse;
   if (s.is_bundle) {
-    analyse = [&](const LibRaw& raw) -> bool {
-      double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
-      scan.scan_exposure(raw, scan_shutter_s, scan_iso);
-      // An RGB file or three captures with --roi auto: the detection ran on the whole image before this analysis,
-      // which sees the whole image too, so the frame is placed from it here (the RAW path's find_frame does so before
-      // the half-size decode). raw's rawdata sizes are the full image's (load_rgb_input).
-      if (o.roi_auto && !scan.has_roi &&
-          (o.input_mode == InputMode::kRgbFile || o.input_mode == InputMode::kThreeShot)) {
-        take_detected_frame(scan, raw.imgdata.rawdata.sizes.width, raw.imgdata.rawdata.sizes.height);
-      }
-      // The frame the output writes, halved, as the CFA path searches it: --roi (or --roi auto's); else, unless
-      // --no_crop, one RAW's inset crop (inset_crop) or three captures' (load_rgb_input gives it in raw's rawdata
-      // sizes); else the whole image.
-      const int half_w = raw.imgdata.sizes.iwidth, half_h = raw.imgdata.sizes.iheight;
-      int* bbox = scan.auto_frame_half;
-      bbox[0] = 0;
-      bbox[1] = 0;
-      bbox[2] = half_w;
-      bbox[3] = half_h;
-      const auto& inset = raw.imgdata.rawdata.sizes.raw_inset_crops[0];
-      int full_frame[4] = {inset.cleft, inset.ctop, inset.cwidth, inset.cheight};
-      bool cropped = o.input_mode == InputMode::kThreeShot && full_frame[2] > 0 && full_frame[3] > 0;
-      if (scan.has_roi)
-        std::copy(scan.roi, scan.roi + 4, full_frame);
-      else if (!o.roi_auto && !o.no_crop && (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng))
-        cropped = inset_crop(raw, full_frame);
-      if (scan.has_roi || cropped) {
-        // A frame past the image's right or bottom edge is cut there and keeps its x and y, as the output's crop is
-        // (load_raw, load_rgb_input, and the CFA path's cfa_rw, cfa_rh), so the search reads the frame the output
-        // writes. raw's rawdata sizes are the full image's (the RAW's as unpacked; load_rgb_input's).
-        full_frame[2] = std::min(full_frame[2], (int)raw.imgdata.rawdata.sizes.width - full_frame[0]);
-        full_frame[3] = std::min(full_frame[3], (int)raw.imgdata.rawdata.sizes.height - full_frame[1]);
-        bbox[0] = full_frame[0] / 2;
-        bbox[1] = full_frame[1] / 2;
-        bbox[2] = std::max(1, (full_frame[0] + full_frame[2]) / 2 - bbox[0]);
-        bbox[3] = std::max(1, (full_frame[1] + full_frame[3]) / 2 - bbox[1]);
-        clamp_rect(bbox, half_w, half_h);
-      }
-      scan.frame_is_whole = bbox[0] == 0 && bbox[1] == 0 && bbox[2] == half_w && bbox[3] == half_h;
-      // Step 3 & Step 4: zero-copy RgbView over the half-size image, cropped and oriented in place.
-      negicc::RgbView half_view = read_base(raw);
-      negicc::RgbView frame =
-          half_view.crop_and_orient(bbox[0], bbox[1], bbox[2], bbox[3], scan.rot_cw, scan.hflip, scan.vflip);
-      // A single RAW's or linear DNG's base detection (find_frame, below) serves the floor as on the CFA path; TIFF,
-      // JPEG and three captures have no detection without --roi auto, so their floor reads the whole scan.
-      apply_print_floor(frame, half_view, has_base_det ? &base_det : nullptr, det_sensor_w, det_sensor_h,
-                        scan_shutter_s, scan_iso);
-      if (s.bundle_search && s.has_cached_sidecar && s.cached_sidecar.is_auto) {
-        restore_cached_auto(s, scan);
-      } else if (s.bundle_search) {
-        // Auto's time (the sidecar's auto.time_ms): the search and the curve fit, as on the CFA path.
-        const double t_auto_0 = omp_get_wtime();
-        ParamSearchOptions opts;
-        opts.renderer = search_renderer(o, s);
-        if (o.dino_iters_given) opts.max_steps = o.dino_iters;
-        opts.film_base_rgb_d = scan.film_base_rgb();
-        opts.film_base_from_scan = opts.film_base_rgb_d != nullptr;
-        set_search_pins(o, s, opts);
-        opts.shadow_alternative = shadow_possible;
-        opts.probe_path = o.probe_intent;
-        opts.probe_params = o.probe_params;
-        opts.probe_stops = o.probe_stops;
-        if (!bundle_search(frame, scan_shutter_s, scan_iso, opts)) {
-          log_error("The conversion parameter search failed\n");
-          return false;
-        }
-        if (scan.auto_res.probed) {  // --probe_intent: the probe file is written and closed; nothing is converted
-          const int r = finish_search_passes(o, s);
-          std::fflush(stdout);
-          std::fflush(stderr);
-          std::_Exit(r);  // without static teardown: the inference engine's threads are still alive here
-        }
-        scan.has_auto_res = true;
-        if (!stages_and_shadow(frame, scan_shutter_s, scan_iso, opts)) return false;
-        scan.t_auto_ms = (omp_get_wtime() - t_auto_0) * 1000.0;
-      }
-      // The bracket analysis (timings_ms.analysis, not raw_decode): the knobs and the roll-off.
-      const double t_analysis_0 = omp_get_wtime();
-      if (!solve_knobs_and_rolloff(frame, scan_shutter_s, scan_iso)) return false;
-      scan.t_analysis_ms += (omp_get_wtime() - t_analysis_0) * 1000.0;
-      return true;
-    };
+    analyse = [&](const LibRaw& raw) { return ::analyse(o, s, scan, d, raw); };
   }
 
 
@@ -2262,9 +2342,8 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     };
   }
 
-  FrameDetectionParams det_params;
-  det_params.format = o.film_format;
-  det_params.axis_hint = o.roi_axis_hint;
+  d.det_params.format = o.film_format;
+  d.det_params.axis_hint = o.roi_axis_hint;
   RawRegionFinder find_frame;
   // The film base's frame detection when the frame is given (--roi x y w h, or none): negicc-station's white-light
   // decode runs the detector on every scan's mosaic as unpacked, with the default parameters
@@ -2275,39 +2354,10 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   // --roi must as well.
   if (!o.roi_auto && s.is_bundle && o.files.size() == 1 &&
       (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)) {
-    find_frame = [&](LibRaw& raw, int roi[4]) {
-      FilmImage mosaic;
-      if (film_image_from_raw(raw, mosaic)) {
-        FrameDetectionParams base_params;
-        if (o.film_format_given) base_params.format = o.film_format;  // else every format, as the station
-        detect_film_frame(mosaic, base_params, base_det);
-        has_base_det = true;
-        scan.base_det_format = base_params.format;
-        det_sensor_w = mosaic.width;
-        det_sensor_h = mosaic.height;
-      }
-      roi[0] = roi[1] = roi[2] = roi[3] = 0;   // only looked: the given roi stays
-      return true;
-    };
+    find_frame = [&](LibRaw& raw, int roi[4]) { return find_frame_given(o, scan, d, raw, roi); };
   }
   if (o.roi_auto && o.files.size() != 4) {
-    find_frame = [&](LibRaw& raw, int roi[4]) {
-      const double t_det_0 = omp_get_wtime();
-      FilmImage mosaic;
-      if (!film_image_from_raw(raw, mosaic)) {
-        log_error("--roi auto needs a CFA RAW whose margins lie inside the raw buffer\n");
-        return false;
-      }
-      det_params.crop_align = mosaic.step;
-      detect_frame_or_fallback(mosaic, det_params, scan.frame_det);
-      scan.base_det_format = det_params.format;   // read_base takes this detection for the base
-      scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
-      det_sensor_w = mosaic.width;
-      det_sensor_h = mosaic.height;
-      take_detected_frame(scan, mosaic.width, mosaic.height);
-      for (int i = 0; i < 4; ++i) roi[i] = scan.roi[i];
-      return true;
-    };
+    find_frame = [&](LibRaw& raw, int roi[4]) { return find_frame_auto(scan, d, raw, roi); };
   }
 
 
@@ -2362,8 +2412,8 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         delete proc;
         return 1;
       }
-      det_params.crop_align = mosaic.step;
-      detect_frame_or_fallback(mosaic, det_params, scan.frame_det);
+      d.det_params.crop_align = mosaic.step;
+      detect_frame_or_fallback(mosaic, d.det_params, scan.frame_det);
       scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
     }
 
@@ -2506,8 +2556,8 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     {
       double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
       scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
-      apply_print_floor(search_half_view, full_half_view, has_floor_det ? &floor_det : nullptr, src_w, src_h,
-                        scan_shutter_s, scan_iso);
+      apply_print_floor(o, s, scan, search_half_view, full_half_view, has_floor_det ? &floor_det : nullptr, src_w,
+                        src_h, scan_shutter_s, scan_iso);
     }
 
     // Step 4: Conversion parameter search inline on the zero-copy oriented RgbView.
@@ -2523,11 +2573,11 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       opts.film_base_rgb_d = scan.film_base_rgb();
       opts.film_base_from_scan = opts.film_base_rgb_d != nullptr;
       set_search_pins(o, s, opts);
-      opts.shadow_alternative = shadow_possible;
+      opts.shadow_alternative = d.shadow_possible;
       opts.probe_path = o.probe_intent;
       opts.probe_params = o.probe_params;
       opts.probe_stops = o.probe_stops;
-      if (!bundle_search(search_half_view, scan_shutter_s, scan_iso, opts)) {
+      if (!bundle_search(o, s, scan, search_half_view, scan_shutter_s, scan_iso, opts)) {
         log_error("The conversion parameter search failed\n");
         delete proc;
         return 1;
@@ -2539,7 +2589,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         std::_Exit(r);  // without static teardown: the inference engine's threads are still alive here
       }
       scan.has_auto_res = true;
-      if (!stages_and_shadow(search_half_view, scan_shutter_s, scan_iso, opts)) {
+      if (!stages_and_shadow(o, s, scan, search_half_view, scan_shutter_s, scan_iso, opts)) {
         delete proc;
         return 1;
       }
@@ -2549,7 +2599,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
       scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
       const double t_analysis_0 = omp_get_wtime();  // timings_ms.analysis, as on the LibRaw path
-      if (!solve_knobs_and_rolloff(search_half_view, scan_shutter_s, scan_iso)) {
+      if (!solve_knobs_and_rolloff(o, s, scan, search_half_view, scan_shutter_s, scan_iso)) {
         delete proc;
         return 1;
       }
@@ -2580,7 +2630,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       proc = load_rgb_input(o.files, o.input_mode, s.camera_rgb_input, o.quality,
                             !o.no_crop && !scan.has_roi && !o.roi_auto,
                             (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr, analyse,
-                            o.roi_auto ? &scan.frame_det : nullptr, det_params, scan.input_source);
+                            o.roi_auto ? &scan.frame_det : nullptr, d.det_params, scan.input_source);
     } else {
       proc = load_raw(o.files[0], true,
                       o.quality,
