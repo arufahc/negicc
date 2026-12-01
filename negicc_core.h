@@ -2831,9 +2831,11 @@ bool detect_film_base(const RgbView& half, const FrameDetection* det, int sensor
 // levels are read from, and |raw_view| the same mosaic without it, which the clipping is counted on; src_w x src_h the
 // capture's photosites and |white_level| their clipping level (black subtracted). roi: the region in sensor pixels, or
 // null to find it by the tiles, else to take the thinnest film (thinnest_film_base). crosstalk, expected_base: as
-// read_film_base_capture's. |path| names the capture in err and in warnings (nothing is read from it). Sets out's
-// decode_rgb, roi, roi_source, tiles_kept, tiles_total and spread_density. False with err on a region off the sensor,
-// without light or clipped, or a capture with no usable film.
+// read_film_base_capture's. |path| names the capture in err and in warnings (nothing is read from it). Resets out, then
+// sets its decode_rgb, roi, roi_source, tiles_kept and tiles_total (0 unless the tiles found the region) and
+// spread_density. False with err, and out as reset, on views that are not valid() or differ in size, a sensor under
+// 2 x 2 photosites or larger than twice the views, a white level that is not finite or not above 0, a region off the
+// sensor, without light or clipped, or a capture with no usable film.
 bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int src_w, int src_h, float white_level,
                             const int* roi, const double* crosstalk, const double* expected_base,
                             const std::string& path, FilmBaseCapture& out, std::string& err);
