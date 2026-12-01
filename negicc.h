@@ -2463,7 +2463,8 @@ constexpr double kDefaultScanShutterS = 0.125, kDefaultScanIso = 100.0;
 // flat field (null for none). crosstalk: the 3x3 row-major crosstalk matrix (null for none). expected_base: the
 // bundle's film base through the crosstalk matrix, whose colour the tiles are held to (null: no colour test).
 // scan_shutter_s, scan_iso: the scan's exposure. False with err on a file that cannot be read, a capture that is not a
-// Sony CFA RAW, a region off the sensor or clipped, or a capture with no usable film.
+// Sony CFA RAW, a region off the sensor or clipped, a capture with no usable film, or a base that is not positive and
+// finite after the crosstalk correction and the exposure scale.
 bool read_film_base_capture(const std::string& path, const int* roi, const negicc::FlatFieldPtr& flat,
                             const double* crosstalk, const double* expected_base, double scan_shutter_s,
                             double scan_iso, FilmBaseCapture& out, std::string& err);

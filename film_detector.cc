@@ -4082,8 +4082,10 @@ bool base_from_tiles(const negicc::RgbView& view, const negicc::RgbView& raw, in
 
 }  // namespace
 
+// sensor_half (when given, sensor units only): the same pixels before the flat field, which the clip is read on in
+// place of half's samples without its flat field.
 static void thinnest_film_base_impl(const RgbView& half, bool white_light, float white, float out[3],
-                                    bool* at_clip = nullptr) {
+                                    bool* at_clip = nullptr, const RgbView* sensor_half = nullptr) {
   if (!half.valid()) {  // no image to read (a size not positive, or a channel without samples): no film
     out[0] = out[1] = out[2] = 0.0f;
     if (at_clip) *at_clip = false;
@@ -4095,7 +4097,10 @@ static void thinnest_film_base_impl(const RgbView& half, bool white_light, float
   // Sensor units (TriLED): the clip is read on the work image of the samples before the flat field, which divides
   // each pixel by its own gain.
   std::vector<float> sensor;
-  if (!white_light && half.flat.gain) {
+  if (!white_light && sensor_half) {
+    int sw = 0, sh = 0;
+    sensor = downsample(*sensor_half, sw, sh);
+  } else if (!white_light && half.flat.gain) {
     int sw = 0, sh = 0;
     sensor = downsample(without_flat(half), sw, sh);
   }
@@ -4377,6 +4382,22 @@ bool detect_film_base(const RgbView& half, const FrameDetection* det, int sensor
 bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int src_w, int src_h, float white_level,
                             const int* roi, const double* crosstalk, const double* expected_base,
                             const std::string& path, FilmBaseCapture& out, std::string& err) {
+  out = FilmBaseCapture{};
+  // Two views of the same half-size pixels, a sensor whose half-size decode (2x2 photosites to a pixel) they hold, and
+  // a white level to count the clipping at.
+  if (!view.valid() || !raw_view.valid() || raw_view.width != view.width || raw_view.height != view.height) {
+    err = "the film base capture " + path + " has no half-size view to read (or its two views differ in size)";
+    return false;
+  }
+  if (src_w < 2 || src_h < 2 || src_w / 2 > view.width || src_h / 2 > view.height) {
+    err = "the film base capture " + path + " (" + std::to_string(src_w) + "x" + std::to_string(src_h) +
+          ") does not fit its half-size view (" + std::to_string(view.width) + "x" + std::to_string(view.height) + ")";
+    return false;
+  }
+  if (!std::isfinite(white_level) || !(white_level > 0.0f)) {
+    err = "the film base capture " + path + " has no white level to count its clipping at";
+    return false;
+  }
   const int half_w = src_w / 2, half_h = src_h / 2;
   const float clip = negicc::kSensorClip * white_level;
 
@@ -4420,15 +4441,18 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
     out.roi_source = "tiles";
   } else {
     // The thinnest film on the capture, as a TriLED scan's base is read when it shows no rebate; on the mosaic as
-    // recorded (the same pixels before the flat field) it must not be clipped.
+    // recorded (raw_view: the same pixels before the flat field) it must not be clipped. The tiles' count is not this
+    // reading's: a refusal leaves out as it was on entry.
     float thin[3] = {0.0f, 0.0f, 0.0f};
     bool thin_clipped = false;
-    negicc::thinnest_film_base(view, white_level, thin, &thin_clipped);
+    thinnest_film_base_impl(view, false, white_level, thin, &thin_clipped, &raw_view);
     if (!(thin[0] > 1.0f) || !(thin[1] > 1.0f) || !(thin[2] > 1.0f)) {
+      out = FilmBaseCapture{};
       err = "no usable film base on " + path + " (no smooth film)";
       return false;
     }
     if (thin_clipped) {
+      out = FilmBaseCapture{};
       err = "the film base capture " + path + " is clipped: capture the film base at a shorter exposure";
       return false;
     }
@@ -4439,6 +4463,7 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
     out.roi[3] = src_h;
     out.roi_source = "statistics";
     out.tiles_kept = 0;
+    out.tiles_total = 0;
   }
   return true;
 }

@@ -1865,5 +1865,9 @@ bool read_film_base_capture(const std::string& path, const int* roi, const negic
     err = "the film base of " + path + " is not positive after the crosstalk correction";
     return false;
   }
+  if (!std::isfinite(out.rgb[0]) || !std::isfinite(out.rgb[1]) || !std::isfinite(out.rgb[2])) {
+    err = "the film base of " + path + " is not finite after the crosstalk correction and the exposure scale";
+    return false;
+  }
   return true;
 }
