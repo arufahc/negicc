@@ -1286,6 +1286,135 @@ static void switch_candidate(Setup& s, Scan& scan, const ShadowCandidate& from, 
   restore_candidate(s, scan, to);
 }
 
+// The bracket of given values (the search's is its own): on a bundle without the search, --target, with -E and
+// both gains (prepare).
+static int given_target_idx(const Setup& s) { return s.is_bundle ? s.manual_target_idx : -1; }
+
+// A frame that is the whole image (--roi auto that fell back, or a given --roi that is the whole image, as --roi
+// auto's fallback records it, so that its replay fits the same): the grid may hold rebate, bare light or holder,
+// which the curve fit and its re-anchoring leave out (ParamSearchOptions::fallback_crop).
+static void set_fit_frame(const Options& o, const Scan& scan, ParamSearchOptions& p) {
+  p.fallback_crop = o.roi_auto ? scan.frame_det.conf < kLowFrameConfidence : scan.has_roi && scan.frame_is_whole;
+  p.film_base_is_rebate = scan.film_base.is_rebate();
+}
+
+// The previous run's Auto result (bracket and its final E, g, b; with fitted curves, the re-metered E and the fit's
+// g, b on the combined profile the curves were replayed into) in place of the search.
+static void restore_cached_auto(Setup& s, Scan& scan) {
+  if (!s.print_profs.empty() && std::isfinite(s.cached_sidecar.print_a))
+    s.print_a = s.cached_sidecar.print_a;
+  scan.auto_res.target_idx = s.cached_sidecar.target_idx;
+  scan.auto_res.target_name = s.cached_sidecar.target_name;
+  scan.auto_res.params = {s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b, 1.0f};
+  scan.has_auto_res = true;
+}
+
+// The film base read from the scan for a bundle conversion (the film base detector part of negicc_core.h): from the
+// whole half-size image (flat field applied) and the frame detector's base patch on the mosaic, as negicc-station's
+// Auto reads it. On the zero-copy CFA path (Sony RAWs, pixel shift) that is the station's reading; the white-light
+// decode runs the detector on the mosaic before decoding it (find_frame), as the station's does; RGB files have no
+// mosaic for the detector, so the base comes from the statistics.
+// A film base given in its place (--film_base's capture, or a previous run's: Scan::has_given_base) is taken as it
+// is.
+// |white|: the clipping level of half's samples before its flat field (the film base detector part of negicc_core.h).
+static void detect_base(const Options& o, const Setup& s, Scan& scan, const negicc::RgbView& half,
+                        const FrameDetection* det, int sensor_w, int sensor_h, float white) {
+  if (!s.is_bundle) return;
+  if (scan.has_given_base) {  // --film_base's capture, or a previous run's: logged where it was read
+    scan.film_base = scan.given_base;
+    return;
+  }
+  const double* xt = (s.bundle.has_crosstalk && !s.white_light) ? s.bundle.crosstalk_matrix_d : nullptr;
+  const bool found = negicc::detect_film_base(half, det, sensor_w, sensor_h, xt, white, scan.film_base);
+  const negicc::FilmBaseDetection& fb = scan.film_base;
+  // A base at the sensor's clip: the rebate's patch refused for it, or the thinnest film the base is then read
+  // from at the clip itself.
+  const bool from_thinnest = found && fb.source == negicc::kFilmBaseSourceStatistics;
+  // A capture of unexposed film is the other remedy where it is taken (triled_base_remedy).
+  const char* clip_remedy = !s.white_light && o.input_mode == InputMode::kRaw
+                                ? "give --film_base <capture of unexposed film> or scan at a shorter exposure"
+                                : "scan at a shorter exposure";
+  if (from_thinnest && fb.thinnest_clipped) {
+    log_warn("the scan clips its film base (%s at the sensor's clip): the base read from it is the clip, below the "
+             "true base; %s\n",
+             fb.rebate_clipped ? "the rebate and the thinnest film are" : "the thinnest film is", clip_remedy);
+  } else if (fb.rebate_clipped) {
+    log_warn("the scan clips its film base (the rebate is at the sensor's clip): the base is read from %s instead, "
+             "below the true base; %s\n",
+             found ? "the thinnest film" : "the profile bundle", clip_remedy);
+  }
+  if (found) {
+    log_info("Film base (%s): R=%.1f G=%.1f B=%.1f\n", fb.source.c_str(), fb.rgb[0], fb.rgb[1], fb.rgb[2]);
+  } else {
+    log_info("Film base: none read from the scan; the bundle's\n");
+  }
+}
+
+// --roi auto's frame: the detected crop, or the whole full_w x full_h image when the detection is not confident.
+static void take_detected_frame(Scan& scan, int full_w, int full_h) {
+  if (scan.frame_det.conf < kLowFrameConfidence) {
+    scan.roi[0] = 0;
+    scan.roi[1] = 0;
+    scan.roi[2] = full_w;
+    scan.roi[3] = full_h;
+  } else {
+    for (int i = 0; i < 4; ++i) scan.roi[i] = scan.frame_det.crop[i];
+  }
+  scan.has_roi = true;
+}
+
+static void solve_tone_plan(Setup& s, bool verbose) {
+  // The descriptors of the final render's preview, and the curve between them and the heads' predictions.
+  s.tone_plan = TonePlanCurve{};
+  s.tone_stage_ran = true;
+  ToneStagePlan& tp = s.tone_stage;
+  if (tp.skipped || tp.preview.empty()) return;
+  const size_t npx = tp.preview.size() / 3;
+  s.tone_plan.render = tone_descriptors(tp.preview.data(), npx);
+  s.tone_plan.curve = tone_plan(s.tone_plan.render, tp.pred_mean[ToneHead::kL2], tp.pred_mean[ToneHead::kL98],
+                                tp.pred_mean[ToneHead::kR9010], 1.0, &s.tone_plan.targets);
+  tp.planned = true;
+  s.has_tone = true;
+  s.tone_curve = s.tone_plan.curve;
+  if (verbose) {
+    const TonePlanCurve& t = s.tone_plan;
+    log_info("Tone: L2 %.1f -> %.1f, L98 %.1f -> %.1f, L90-L10 %.1f -> %.1f; curve black %.2f white %.2f "
+             "gamma %.3f contrast %.3f\n",
+             (float)t.render.L2, (float)t.targets.L2, (float)t.render.L98, (float)t.targets.L98,
+             (float)t.render.range(), (float)t.targets.range, (float)t.curve.black, (float)t.curve.white,
+             (float)t.curve.gamma, (float)t.curve.contrast);
+  }
+}
+
+// Logs --roi auto's detection, and warns when it fell back or the frame is vertical and not turned.
+static void print_frame_detection(const Setup& s, const Scan& scan) {
+  const FrameDetection& det = scan.frame_det;
+  const char* axis_name = det.axis == 'h' ? "h" : (det.axis == 'v' ? "v" : "undecided");
+  log_info("Film frame: axis=%s format=%s orientation=%s rotation=%.2f deg gaps=%d frames=%d conf=%.2f%s%s\n",
+         axis_name, film_format_name(det.format), det.orientation.c_str(), det.rotation_deg,
+         det.n_gaps, 1 + (int)det.secondaries.size(), det.conf,
+         det.reason.empty() ? "" : " reason: ", det.reason.c_str());
+  if (det.n_gaps > 0) {
+    log_info("  Gaps (sensor px):");
+    for (int g = 0; g < 2; ++g)
+      if (det.gaps[g][0] >= 0) log_info(" [%d, %d]", det.gaps[g][0], det.gaps[g][1]);
+    log_info("\n");
+  }
+  log_info("  Frame (sensor px): x=%d y=%d w=%d h=%d (frame centre %.1f, %.1f, size %.1f x %.1f, %.1f px/mm)\n",
+         scan.roi[0], scan.roi[1], scan.roi[2], scan.roi[3], det.primary.rect.cx,
+         det.primary.rect.cy, det.primary.rect.w, det.primary.rect.h, det.px_per_mm);
+  for (const FilmFrame& f : det.secondaries)
+    log_info("  Frame %+d (sensor px): visible x=%d y=%d w=%d h=%d (%.0f%% of a frame)\n", f.index, f.visible[0],
+           f.visible[1], f.visible[2], f.visible[3], 100.0f * f.visible_fraction);
+  if (det.conf < kLowFrameConfidence) {
+    log_warn("low detection confidence (conf=%.2f%s%s); falling back to the full sensor frame\n",
+             det.conf, det.reason.empty() ? "" : ", reason: ", det.reason.c_str());
+  }
+  if (s.use_dino && det.axis == 'v' && scan.rot_cw == 0) {
+    log_warn("axis=v, rot=0 (vertical frame without rotation may degrade DINOv3 intent accuracy)\n");
+  }
+}
+
 int decode(const Options& o, Setup& s, Scan& scan) {
   ProfileBundle& bundle = s.bundle;
   std::copy(o.roi, o.roi + 4, scan.roi);
@@ -1428,21 +1557,11 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     load_sidecar_film_base(o, s, scan);
   }
 
-  // The bracket of given values (the search's is its own): on a bundle without the search, --target, with -E and
-  // both gains (prepare).
-  auto given_target_idx = [&]() { return s.is_bundle ? s.manual_target_idx : -1; };
-  // A frame that is the whole image (--roi auto that fell back, or a given --roi that is the whole image, as --roi
-  // auto's fallback records it, so that its replay fits the same): the grid may hold rebate, bare light or holder,
-  // which the curve fit and its re-anchoring leave out (ParamSearchOptions::fallback_crop).
-  auto set_fit_frame = [&](ParamSearchOptions& p) {
-    p.fallback_crop = o.roi_auto ? scan.frame_det.conf < kLowFrameConfidence : scan.has_roi && scan.frame_is_whole;
-    p.film_base_is_rebate = scan.film_base.is_rebate();
-  };
   // The bracket's final E, g, b: Auto's (or the curve fit's) or the given values, moved by --brightness, --tint and
   // --warmth when given (grey-point knobs, solved on the bracket's profile, combined when curves apply); then the
   // highlight roll-off measured at them.
   auto solve_knobs_and_rolloff = [&](const negicc::RgbView& frame, double scan_shutter_s, double scan_iso) {
-    const int target_idx = scan.has_auto_res ? scan.auto_res.target_idx : given_target_idx();
+    const int target_idx = scan.has_auto_res ? scan.auto_res.target_idx : given_target_idx(s);
     const float base_e = scan.has_auto_res ? scan.params().e : o.exposure_comp;
     const float base_g = scan.has_auto_res ? scan.params().g : o.gain_g;
     const float base_b = scan.has_auto_res ? scan.params().b : o.gain_b;
@@ -1546,7 +1665,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         ParamSearchOptions ro;
         ro.film_base_rgb_d = scan.film_base_rgb();
         ro.film_base_from_scan = ro.film_base_rgb_d != nullptr;
-        set_fit_frame(ro);
+        set_fit_frame(o, scan, ro);
         const float from[3] = {base_e, base_g, base_b};
         float scale[2] = {1.0f, 1.0f};
         auto reanchor_at = [&](const float to[3]) {
@@ -1815,16 +1934,6 @@ int decode(const Options& o, Setup& s, Scan& scan) {
              s.print_res.converged ? "" : ", not converged", s.print_res.target_mean_l, 100.0 * s.print_res.above_knee);
     return true;
   };
-  // The previous run's Auto result (bracket and its final E, g, b; with fitted curves, the re-metered E and the fit's
-  // g, b on the combined profile the curves were replayed into) in place of the search.
-  auto restore_cached_auto = [&]() {
-    if (!s.print_profs.empty() && std::isfinite(s.cached_sidecar.print_a))
-      s.print_a = s.cached_sidecar.print_a;
-    scan.auto_res.target_idx = s.cached_sidecar.target_idx;
-    scan.auto_res.target_name = s.cached_sidecar.target_name;
-    scan.auto_res.params = {s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b, 1.0f};
-    scan.has_auto_res = true;
-  };
   // A print on a base that is not a capture: the base held no darker than the picture's thinnest film
   // (print_floor_factor), on the frame the search crops. The raised base replaces the found one for the whole
   // conversion (the print's search, given values, the density file, its print searches and CLFs), so a replay
@@ -1898,46 +2007,6 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     }
   };
 
-  // The film base read from the scan for a bundle conversion (the film base detector part of negicc_core.h): from the
-  // whole half-size image (flat field applied) and the frame detector's base patch on the mosaic, as negicc-station's
-  // Auto reads it. On the zero-copy CFA path (Sony RAWs, pixel shift) that is the station's reading; the white-light
-  // decode runs the detector on the mosaic before decoding it (find_frame), as the station's does; RGB files have no
-  // mosaic for the detector, so the base comes from the statistics.
-  // A film base given in its place (--film_base's capture, or a previous run's: Scan::has_given_base) is taken as it
-  // is.
-  // |white|: the clipping level of half's samples before its flat field (the film base detector part of negicc_core.h).
-  auto detect_base = [&](const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
-                         float white) {
-    if (!s.is_bundle) return;
-    if (scan.has_given_base) {  // --film_base's capture, or a previous run's: logged where it was read
-      scan.film_base = scan.given_base;
-      return;
-    }
-    const double* xt = (s.bundle.has_crosstalk && !s.white_light) ? s.bundle.crosstalk_matrix_d : nullptr;
-    const bool found = negicc::detect_film_base(half, det, sensor_w, sensor_h, xt, white, scan.film_base);
-    const negicc::FilmBaseDetection& fb = scan.film_base;
-    // A base at the sensor's clip: the rebate's patch refused for it, or the thinnest film the base is then read
-    // from at the clip itself.
-    const bool from_thinnest = found && fb.source == negicc::kFilmBaseSourceStatistics;
-    // A capture of unexposed film is the other remedy where it is taken (triled_base_remedy).
-    const char* clip_remedy = !s.white_light && o.input_mode == InputMode::kRaw
-                                  ? "give --film_base <capture of unexposed film> or scan at a shorter exposure"
-                                  : "scan at a shorter exposure";
-    if (from_thinnest && fb.thinnest_clipped) {
-      log_warn("the scan clips its film base (%s at the sensor's clip): the base read from it is the clip, below the "
-               "true base; %s\n",
-               fb.rebate_clipped ? "the rebate and the thinnest film are" : "the thinnest film is", clip_remedy);
-    } else if (fb.rebate_clipped) {
-      log_warn("the scan clips its film base (the rebate is at the sensor's clip): the base is read from %s instead, "
-               "below the true base; %s\n",
-               found ? "the thinnest film" : "the profile bundle", clip_remedy);
-    }
-    if (found) {
-      log_info("Film base (%s): R=%.1f G=%.1f B=%.1f\n", fb.source.c_str(), fb.rgb[0], fb.rgb[1], fb.rgb[2]);
-    } else {
-      log_info("Film base: none read from the scan; the bundle's\n");
-    }
-  };
 
   // The frame detection the film base reads with a given --roi on the white-light decode (find_frame, below).
   FrameDetection base_det;
@@ -1949,18 +2018,6 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   int det_sensor_w = 0, det_sensor_h = 0;
   // The analysis of the half-size image on the LibRaw, TIFF, JPEG and three-capture paths: for every bundle conversion,
   // since every one reads the film base from it (the CFA path does that inline).
-  // --roi auto's frame: the detected crop, or the whole full_w x full_h image when the detection is not confident.
-  auto take_detected_frame = [&](int full_w, int full_h) {
-    if (scan.frame_det.conf < kLowFrameConfidence) {
-      scan.roi[0] = 0;
-      scan.roi[1] = 0;
-      scan.roi[2] = full_w;
-      scan.roi[3] = full_h;
-    } else {
-      for (int i = 0; i < 4; ++i) scan.roi[i] = scan.frame_det.crop[i];
-    }
-    scan.has_roi = true;
-  };
   // The film base read from a half-size image (detect_base); gives the image as a view.
   auto read_base = [&](const LibRaw& raw) {
     const int half_w = raw.imgdata.sizes.iwidth, half_h = raw.imgdata.sizes.iheight;
@@ -1982,7 +2039,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
                          (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng);
     // The half-size image is black-subtracted (LibRaw's raw2image_ex, or the reader's for an RGB file or three
     // captures), and its clip is imgdata.color.maximum; a flat field, where given, divided the mosaic before it.
-    detect_base(half_view, (raw_det && o.roi_auto) ? &scan.frame_det : has_base_det ? &base_det : nullptr,
+    detect_base(o, s, scan, half_view, (raw_det && o.roi_auto) ? &scan.frame_det : has_base_det ? &base_det : nullptr,
                 raw_det ? det_sensor_w : 0, raw_det ? det_sensor_h : 0, (float)raw.imgdata.color.maximum);
     return half_view;
   };
@@ -2000,28 +2057,6 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   }
   // What follows a finished bundle search, on either decode path: on white light the curve fit (with the tone stage's
   // plan on its result), elsewhere the tone stage's plan on the search's own result.
-  auto solve_tone_plan = [&](bool verbose) {
-    // The descriptors of the final render's preview, and the curve between them and the heads' predictions.
-    s.tone_plan = TonePlanCurve{};
-    s.tone_stage_ran = true;
-    ToneStagePlan& tp = s.tone_stage;
-    if (tp.skipped || tp.preview.empty()) return;
-    const size_t npx = tp.preview.size() / 3;
-    s.tone_plan.render = tone_descriptors(tp.preview.data(), npx);
-    s.tone_plan.curve = tone_plan(s.tone_plan.render, tp.pred_mean[ToneHead::kL2], tp.pred_mean[ToneHead::kL98],
-                                  tp.pred_mean[ToneHead::kR9010], 1.0, &s.tone_plan.targets);
-    tp.planned = true;
-    s.has_tone = true;
-    s.tone_curve = s.tone_plan.curve;
-    if (verbose) {
-      const TonePlanCurve& t = s.tone_plan;
-      log_info("Tone: L2 %.1f -> %.1f, L98 %.1f -> %.1f, L90-L10 %.1f -> %.1f; curve black %.2f white %.2f "
-               "gamma %.3f contrast %.3f\n",
-               (float)t.render.L2, (float)t.targets.L2, (float)t.render.L98, (float)t.targets.L98,
-               (float)t.render.range(), (float)t.targets.range, (float)t.curve.black, (float)t.curve.white,
-               (float)t.curve.gamma, (float)t.curve.contrast);
-    }
-  };
   auto stages_after_search = [&](const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
                                  const ParamSearchOptions& opts) -> bool {
     const ToneHead* tone_head = s.tone_active && s.tone_head.loaded() ? &s.tone_head : nullptr;
@@ -2036,14 +2071,14 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       s.curves_base_prof = bundle.targets[s.curves_base_idx].film_prof;
       s.curves_base_prof.rebind_pointers();
       ParamSearchOptions fit_search_opts = opts;
-      set_fit_frame(fit_search_opts);
+      set_fit_frame(o, scan, fit_search_opts);
       if (!run_white_light_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.auto_res,
                                fit_opts, export_encoding, tone_head, s.curve_fit)) {
         log_error("Fitting the input curves failed\n");
         return false;
       }
       s.tone_stage = std::move(s.curve_fit.tone);
-      solve_tone_plan(fit_search_opts.verbose);
+      solve_tone_plan(s, fit_search_opts.verbose);
       if (!s.curve_fit.neutral_anchors) {
         log_info("Curves: %s; no scene-neutral anchors, the fit keeps Auto's colour\n",
                  s.neutral_head.empty() ? "no neutral head" : "no neutral evidence from the head");
@@ -2060,7 +2095,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         log_error("Planning the tone stage failed\n");
         return false;
       }
-      solve_tone_plan(opts.verbose);
+      solve_tone_plan(s, opts.verbose);
     }
     return true;
   };
@@ -2140,7 +2175,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       // the half-size decode). raw's rawdata sizes are the full image's (load_rgb_input).
       if (o.roi_auto && !scan.has_roi &&
           (o.input_mode == InputMode::kRgbFile || o.input_mode == InputMode::kThreeShot)) {
-        take_detected_frame(raw.imgdata.rawdata.sizes.width, raw.imgdata.rawdata.sizes.height);
+        take_detected_frame(scan, raw.imgdata.rawdata.sizes.width, raw.imgdata.rawdata.sizes.height);
       }
       // The frame the output writes, halved, as the CFA path searches it: --roi (or --roi auto's); else, unless
       // --no_crop, one RAW's inset crop (inset_crop) or three captures' (load_rgb_input gives it in raw's rawdata
@@ -2180,7 +2215,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       apply_print_floor(frame, half_view, has_base_det ? &base_det : nullptr, det_sensor_w, det_sensor_h,
                         scan_shutter_s, scan_iso);
       if (s.bundle_search && s.has_cached_sidecar && s.cached_sidecar.is_auto) {
-        restore_cached_auto();
+        restore_cached_auto(s, scan);
       } else if (s.bundle_search) {
         // Auto's time (the sidecar's auto.time_ms): the search and the curve fit, as on the CFA path.
         const double t_auto_0 = omp_get_wtime();
@@ -2269,40 +2304,12 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
       det_sensor_w = mosaic.width;
       det_sensor_h = mosaic.height;
-      take_detected_frame(mosaic.width, mosaic.height);
+      take_detected_frame(scan, mosaic.width, mosaic.height);
       for (int i = 0; i < 4; ++i) roi[i] = scan.roi[i];
       return true;
     };
   }
 
-  // Logs --roi auto's detection, and warns when it fell back or the frame is vertical and not turned.
-  auto print_frame_detection = [&]() {
-    const FrameDetection& det = scan.frame_det;
-    const char* axis_name = det.axis == 'h' ? "h" : (det.axis == 'v' ? "v" : "undecided");
-    log_info("Film frame: axis=%s format=%s orientation=%s rotation=%.2f deg gaps=%d frames=%d conf=%.2f%s%s\n",
-           axis_name, film_format_name(det.format), det.orientation.c_str(), det.rotation_deg,
-           det.n_gaps, 1 + (int)det.secondaries.size(), det.conf,
-           det.reason.empty() ? "" : " reason: ", det.reason.c_str());
-    if (det.n_gaps > 0) {
-      log_info("  Gaps (sensor px):");
-      for (int g = 0; g < 2; ++g)
-        if (det.gaps[g][0] >= 0) log_info(" [%d, %d]", det.gaps[g][0], det.gaps[g][1]);
-      log_info("\n");
-    }
-    log_info("  Frame (sensor px): x=%d y=%d w=%d h=%d (frame centre %.1f, %.1f, size %.1f x %.1f, %.1f px/mm)\n",
-           scan.roi[0], scan.roi[1], scan.roi[2], scan.roi[3], det.primary.rect.cx,
-           det.primary.rect.cy, det.primary.rect.w, det.primary.rect.h, det.px_per_mm);
-    for (const FilmFrame& f : det.secondaries)
-      log_info("  Frame %+d (sensor px): visible x=%d y=%d w=%d h=%d (%.0f%% of a frame)\n", f.index, f.visible[0],
-             f.visible[1], f.visible[2], f.visible[3], 100.0f * f.visible_fraction);
-    if (det.conf < kLowFrameConfidence) {
-      log_warn("low detection confidence (conf=%.2f%s%s); falling back to the full sensor frame\n",
-               det.conf, det.reason.empty() ? "" : ", reason: ", det.reason.c_str());
-    }
-    if (s.use_dino && det.axis == 'v' && scan.rot_cw == 0) {
-      log_warn("axis=v, rot=0 (vertical frame without rotation may degrade DINOv3 intent accuracy)\n");
-    }
-  };
 
 
   // Determine whether the 5-step zero-copy CFA pipeline applies (Step 1..5).
@@ -2447,7 +2454,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         detect_film_frame(mosaic, base_params, mosaic_det);
         scan.base_det_format = base_params.format;
       }
-      detect_base(full_half_view, has_det ? &mosaic_det : nullptr, src_w, src_h, cfa_white_level);
+      detect_base(o, s, scan, full_half_view, has_det ? &mosaic_det : nullptr, src_w, src_h, cfa_white_level);
       if (has_det) {
         floor_det = mosaic_det;
         has_floor_det = true;
@@ -2456,8 +2463,8 @@ int decode(const Options& o, Setup& s, Scan& scan) {
 
     // Step 3: Crop, rotate, flip & inline ROI search on the zero-copy view.
     if (o.roi_auto) {
-      take_detected_frame(src_w, src_h);
-      print_frame_detection();
+      take_detected_frame(scan, src_w, src_h);
+      print_frame_detection(s, scan);
     }
 
     cfa_rx = 0;
@@ -2505,7 +2512,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
 
     // Step 4: Conversion parameter search inline on the zero-copy oriented RgbView.
     if (s.bundle_search && s.has_cached_sidecar && s.cached_sidecar.is_auto) {
-      restore_cached_auto();
+      restore_cached_auto(s, scan);
     } else if (s.bundle_search) {
       const double t_auto_0 = omp_get_wtime();
       double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
@@ -2592,9 +2599,9 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       if (o.input_mode == InputMode::kRgbFile || o.input_mode == InputMode::kThreeShot) {
         const auto& rs = proc->imgdata.rawdata.sizes;
         const auto& is = proc->imgdata.sizes;
-        take_detected_frame(rs.width ? rs.width : is.width, rs.height ? rs.height : is.height);
+        take_detected_frame(scan, rs.width ? rs.width : is.width, rs.height ? rs.height : is.height);
       }
-      print_frame_detection();
+      print_frame_detection(s, scan);
     }
     if (scan.rot_cw != 0 || scan.hflip || scan.vflip) {
       if (!extract_roi_and_transform(proc, 0, 0, proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight,
