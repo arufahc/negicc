@@ -132,10 +132,15 @@ The film base is the orange mask of unexposed film. Dividing by it makes each ch
 bare film, so a profile and a scan agree whatever the mask's colour or the scan's exposure. The base `f` is taken,
 in this order (`pipeline.cc`, `film_detector.cc`: `detect_film_base`):
 
-1. **A capture of unexposed film** (`--film_base <file>[:x,y,w,h]`, TriLED only): decoded as the half-size view,
+1. **A capture of unexposed film** (`--film_base <file>[:x,y,w,h]`): decoded as the half-size view,
    flat-fielded, read over the given region or over a region found by tiles (the brightest group of smooth tiles of
    the base's colour), taken through `X` and scaled by the scan's exposure over the capture's (shutter × ISO).
-   `--film_base auto` (the default) reuses a capture recorded in the output's sidecar from the same inputs.
+   On TriLED it is a Sony CFA RAW. On white light it is any RAW, decoded as the scan is and read twice, as the scan's
+   own base is (`np_input.cc`: `read_white_light_film_base_capture`): on the first half-size decode, the base that
+   sets the camera channels' balance (below), then on the decode balanced by it, over the same region, the base the
+   conversion takes; a capture that records no shutter speed or ISO is refused. `--film_base auto` (the default)
+   reuses a capture recorded in the output's sidecar from the same inputs (on white light both readings, from a
+   record of a capture only).
 2. **The rebate**: the frame detector's patch of unexposed film beside the frame, the median of its inner part (15 %
    inset on each side), refused when the thinnest film in the scan outshines it by more than 0.5 stop, and on TriLED
    when the sensor clipped it (more than 0.1 % of its pixels at 98 % of the white level in a channel, read before the
@@ -988,7 +993,7 @@ print's own search (5.6) runs on the white-light decode, and each material's CLF
 |---|---|---|
 | Light assumed | D65, CIE 1931 2°, linear Rec.2020 | Stands in for the light's and the camera's spectra. |
 | `F` | the narrow-band set's | It depends on the film and the measure alone. |
-| Film base | the rebate, else the thinnest film, held no darker than the picture's thinnest film (5.8) | `--film_base` with a capture is for TriLED scans. |
+| Film base | a capture, else the rebate, else the thinnest film, held no darker than the picture's thinnest film (5.8) unless it is a capture | `--film_base` with a capture, on either light. |
 
 **Limits.** The assumption is as good as the camera's colour matrix. Over the 2016 chart patches of each stock read
 under both lights, the APD of a white-light reading is 0.03 to 0.09 RMS from the narrow-band reading, 1.5 to 2 times
@@ -1051,10 +1056,10 @@ The camera has no spectral data here; the crosstalk correction stands in for its
   densitometer.
 - **The print material is a model.** Its curves, dyes and sensitivity are spektrafilm's, the lamp is a blackbody, and
   no print has been compared with a real one.
-- **A print on an estimated base** keeps the estimate's colour in its shadows; on TriLED a capture of the roll's
-  unexposed film (`--film_base`) is the remedy, and on white light a scan with the rebate in view beside the frame
-  (the base is read from the rebate the frame detector finds on the whole scan, whatever `--roi` crops), as the
-  warning says.
+- **A print on an estimated base** keeps the estimate's colour in its shadows; a capture of the roll's unexposed
+  film (`--film_base`) is the remedy, and on white light also a scan with the rebate in view beside the frame (the
+  base is read from the rebate the frame detector finds on the whole scan, whatever `--roi` crops), as the warning
+  says.
 - **A print without `--roi`** searches the RAW's inset crop, or the whole scan when there is none, with whatever bare
   light lies in it; it says so.
 - **The tilt removes the film's own drift** of its greys from shadows to highlights (`t_c` in the print ICC's curves,

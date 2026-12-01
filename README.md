@@ -194,10 +194,10 @@ bin_out/neg_process --film_stock portra400 --light_source d65 -P apd --print kod
 oiiotool scan.tif --ociofiletransform scan.tif.kodak_portra_endura.clf -o print.jpg
 ```
 
-Unlike the narrow-band commands above, these take no `--film_base`: a capture of unexposed film is read only with a
-narrow-band profile set, so on white light the base is read from the scan itself, from the rebate beside the frame or
-else from the thinnest film ([The film base](#the-film-base)). That base also takes the lamp's colour out, so any
-camera works ([The light](#the-light)). [Scans from other cameras](#scans-from-other-cameras) shows single scans
+Without `--film_base`, the base is read from the scan itself, from the rebate beside the frame or else from the
+thinnest film; `--film_base base.RAW`, a capture of the roll's unexposed film under the same lamp, gives it instead
+([The film base](#the-film-base)). That base also takes the lamp's colour out, so any camera works
+([The light](#the-light)). [Scans from other cameras](#scans-from-other-cameras) shows single scans
 before and after.
 
 ### Choosing exposure and colour
@@ -276,8 +276,9 @@ film in the picture; failing both, the profile set's own base is used.
 picture with a strip of rebate beside it. The base is used for a picture or for density. The capture is decoded as
 the scan is and scaled to the scan's exposure. The brightest smooth stretch of film anywhere on it is found, leaving
 out dust, scratches, clipped areas, and anything that is not the colour of film base, such as bare light beside the
-film. `--film_base base.ARW:x,y,w,h` gives the region in sensor pixels. It needs an RGB-LED profile set and a Sony
-RAW. Give the same `--flat` as for the scan.
+film. `--film_base base.ARW:x,y,w,h` gives the region in sensor pixels. With an RGB-LED profile set it needs a Sony
+RAW; on white light any RAW, read before and after its colour balance as the scan's own base is. The capture must
+record its shutter speed and ISO. Give the same `--flat` as for the scan.
 
 A later run to the same output, with the same inputs and the same `--flat`, takes that base back from
 `<output>.json`, so the capture is not needed again. `--film_base scan` reads the base from the scan itself
