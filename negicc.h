@@ -1460,6 +1460,10 @@ struct PassAudit {
 };
 PassAudit& pass_audit();
 void audit_cpu_pass(int kind);   // the hook neg_process sets in negicc::cpu_pass_hook
+struct AuditScope {
+  AuditScope();
+  ~AuditScope();
+};
 struct PassThroughRenderer : PreviewRenderer {
   void bind_frame(const negicc::RgbView& frame) override;
   void render(const negicc::RenderArgs& a) override;
