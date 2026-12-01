@@ -2041,6 +2041,50 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   return true;
 }
 
+// What follows the frame on either decode path, for a bundle conversion: the print's floor on the film base (half:
+// the half-size image it reads, det: the detection there, in a sensor_w x sensor_h mosaic), the previous run's Auto
+// result or the search (with --probe_intent's exit), the stages after the search, then the knobs and the roll-off.
+// False when a step fails, which has logged why.
+static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeShared& d, const negicc::RgbView& frame,
+                          const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
+                          double scan_shutter_s, double scan_iso) {
+  apply_print_floor(o, s, scan, frame, half, det, sensor_w, sensor_h, scan_shutter_s, scan_iso);
+  if (s.bundle_search && s.has_cached_sidecar && s.cached_sidecar.is_auto) {
+    restore_cached_auto(s, scan);
+  } else if (s.bundle_search) {
+    // Auto's time (the sidecar's auto.time_ms): the search and the curve fit, as on the CFA path.
+    const double t_auto_0 = omp_get_wtime();
+    ParamSearchOptions opts;
+    opts.renderer = search_renderer(o, s);
+    if (o.dino_iters_given) opts.max_steps = o.dino_iters;
+    opts.film_base_rgb_d = scan.film_base_rgb();
+    opts.film_base_from_scan = opts.film_base_rgb_d != nullptr;
+    set_search_pins(o, s, opts);
+    opts.shadow_alternative = d.shadow_possible;
+    opts.probe_path = o.probe_intent;
+    opts.probe_params = o.probe_params;
+    opts.probe_stops = o.probe_stops;
+    if (!bundle_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) {
+      log_error("The conversion parameter search failed\n");
+      return false;
+    }
+    if (scan.auto_res.probed) {  // --probe_intent: the probe file is written and closed; nothing is converted
+      const int r = finish_search_passes(o, s);
+      std::fflush(stdout);
+      std::fflush(stderr);
+      std::_Exit(r);  // without static teardown: the inference engine's threads are still alive here
+    }
+    scan.has_auto_res = true;
+    if (!stages_and_shadow(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
+    scan.t_auto_ms = (omp_get_wtime() - t_auto_0) * 1000.0;
+  }
+  // The bracket analysis (timings_ms.analysis, not raw_decode): the knobs and the roll-off.
+  const double t_analysis_0 = omp_get_wtime();
+  if (!solve_knobs_and_rolloff(o, s, scan, frame, scan_shutter_s, scan_iso)) return false;
+  scan.t_analysis_ms += (omp_get_wtime() - t_analysis_0) * 1000.0;
+  return true;
+}
+
 // The analysis of the half-size image on the LibRaw, TIFF, JPEG and three-capture paths: for every bundle conversion,
 // since every one reads the film base from it (the CFA path does that inline).
 static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, const LibRaw& raw) {
@@ -2048,7 +2092,6 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   bool& has_base_det = d.has_base_det;
   int& det_sensor_w = d.det_sensor_w;
   int& det_sensor_h = d.det_sensor_h;
-  const bool shadow_possible = d.shadow_possible;
   double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
   scan.scan_exposure(raw, scan_shutter_s, scan_iso);
   // An RGB file or three captures with --roi auto: the detection ran on the whole image before this analysis,
@@ -2093,42 +2136,8 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
       half_view.crop_and_orient(bbox[0], bbox[1], bbox[2], bbox[3], scan.rot_cw, scan.hflip, scan.vflip);
   // A single RAW's or linear DNG's base detection (find_frame, below) serves the floor as on the CFA path; TIFF,
   // JPEG and three captures have no detection without --roi auto, so their floor reads the whole scan.
-  apply_print_floor(o, s, scan, frame, half_view, has_base_det ? &base_det : nullptr, det_sensor_w, det_sensor_h,
-                    scan_shutter_s, scan_iso);
-  if (s.bundle_search && s.has_cached_sidecar && s.cached_sidecar.is_auto) {
-    restore_cached_auto(s, scan);
-  } else if (s.bundle_search) {
-    // Auto's time (the sidecar's auto.time_ms): the search and the curve fit, as on the CFA path.
-    const double t_auto_0 = omp_get_wtime();
-    ParamSearchOptions opts;
-    opts.renderer = search_renderer(o, s);
-    if (o.dino_iters_given) opts.max_steps = o.dino_iters;
-    opts.film_base_rgb_d = scan.film_base_rgb();
-    opts.film_base_from_scan = opts.film_base_rgb_d != nullptr;
-    set_search_pins(o, s, opts);
-    opts.shadow_alternative = shadow_possible;
-    opts.probe_path = o.probe_intent;
-    opts.probe_params = o.probe_params;
-    opts.probe_stops = o.probe_stops;
-    if (!bundle_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) {
-      log_error("The conversion parameter search failed\n");
-      return false;
-    }
-    if (scan.auto_res.probed) {  // --probe_intent: the probe file is written and closed; nothing is converted
-      const int r = finish_search_passes(o, s);
-      std::fflush(stdout);
-      std::fflush(stderr);
-      std::_Exit(r);  // without static teardown: the inference engine's threads are still alive here
-    }
-    scan.has_auto_res = true;
-    if (!stages_and_shadow(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
-    scan.t_auto_ms = (omp_get_wtime() - t_auto_0) * 1000.0;
-  }
-  // The bracket analysis (timings_ms.analysis, not raw_decode): the knobs and the roll-off.
-  const double t_analysis_0 = omp_get_wtime();
-  if (!solve_knobs_and_rolloff(o, s, scan, frame, scan_shutter_s, scan_iso)) return false;
-  scan.t_analysis_ms += (omp_get_wtime() - t_analysis_0) * 1000.0;
-  return true;
+  return analyse_frame(o, s, scan, d, frame, half_view, has_base_det ? &base_det : nullptr, det_sensor_w,
+                       det_sensor_h, scan_shutter_s, scan_iso);
 }
 
 static bool find_frame_given(const Options& o, Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
@@ -2553,57 +2562,14 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         scan.auto_frame_half[0], scan.auto_frame_half[1], scan.auto_frame_half[2], scan.auto_frame_half[3],
         scan.rot_cw, scan.hflip, scan.vflip);
     oriented_half_view = search_half_view;
-    {
-      double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
-      scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
-      apply_print_floor(o, s, scan, search_half_view, full_half_view, has_floor_det ? &floor_det : nullptr, src_w,
-                        src_h, scan_shutter_s, scan_iso);
-    }
-
-    // Step 4: Conversion parameter search inline on the zero-copy oriented RgbView.
-    if (s.bundle_search && s.has_cached_sidecar && s.cached_sidecar.is_auto) {
-      restore_cached_auto(s, scan);
-    } else if (s.bundle_search) {
-      const double t_auto_0 = omp_get_wtime();
-      double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
-      scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
-      ParamSearchOptions opts;
-      opts.renderer = search_renderer(o, s);
-      if (o.dino_iters_given) opts.max_steps = o.dino_iters;
-      opts.film_base_rgb_d = scan.film_base_rgb();
-      opts.film_base_from_scan = opts.film_base_rgb_d != nullptr;
-      set_search_pins(o, s, opts);
-      opts.shadow_alternative = d.shadow_possible;
-      opts.probe_path = o.probe_intent;
-      opts.probe_params = o.probe_params;
-      opts.probe_stops = o.probe_stops;
-      if (!bundle_search(o, s, scan, search_half_view, scan_shutter_s, scan_iso, opts)) {
-        log_error("The conversion parameter search failed\n");
-        delete proc;
-        return 1;
-      }
-      if (scan.auto_res.probed) {  // --probe_intent: the probe file is written and closed; nothing is converted
-        const int r = finish_search_passes(o, s);
-        std::fflush(stdout);
-        std::fflush(stderr);
-        std::_Exit(r);  // without static teardown: the inference engine's threads are still alive here
-      }
-      scan.has_auto_res = true;
-      if (!stages_and_shadow(o, s, scan, search_half_view, scan_shutter_s, scan_iso, opts)) {
-        delete proc;
-        return 1;
-      }
-      scan.t_auto_ms = (omp_get_wtime() - t_auto_0) * 1000.0;
-    }
-    if (s.is_bundle) {
-      double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
-      scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
-      const double t_analysis_0 = omp_get_wtime();  // timings_ms.analysis, as on the LibRaw path
-      if (!solve_knobs_and_rolloff(o, s, scan, search_half_view, scan_shutter_s, scan_iso)) {
-        delete proc;
-        return 1;
-      }
-      scan.t_analysis_ms += (omp_get_wtime() - t_analysis_0) * 1000.0;
+    // Step 4: the conversion parameter search inline on the zero-copy oriented RgbView, and what follows it
+    // (analyse_frame).
+    double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+    scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
+    if (s.is_bundle && !analyse_frame(o, s, scan, d, search_half_view, full_half_view,
+                                      has_floor_det ? &floor_det : nullptr, src_w, src_h, scan_shutter_s, scan_iso)) {
+      delete proc;
+      return 1;
     }
     scan.t_raw_decode_ms = (omp_get_wtime() - scan.t_raw_0) * 1000.0 - scan.t_auto_ms - scan.t_frame_det_ms -
                            scan.t_analysis_ms;
