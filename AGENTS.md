@@ -62,11 +62,13 @@ files, scripts, or source comments. Use relative paths instead.
 ## Code Style Rules
 
 - Do not introduce arbitrary namespaces (e.g. `namespace dinov3`) in application and engine sources (`neg_process.cc`,
-  `pipeline.cc`, `print_emulation.cc`, `np_output.cc`, `tone_stage.cc`, etc.), which reside in the global namespace.
+  `pipeline.cc`, `print_emulation.cc`, `np_output.cc`, `tone_stage.cc`, `renderers.cc`, etc.), which reside in the
+  global namespace.
   The shared pipeline files consumed by
   `negicc-station` (the colour pipeline, flat field, image view, input curves and film base detector parts of
   `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `gpu_passes.cu`, `flat_field.cc`
-  and the film base detector in `film_detector.cc`) use `namespace negicc`, and so do the TIFF and JPEG readers in
+  and the film base detector in `film_detector.cc`) use `namespace negicc`, and so do the joint curve fit's model and
+  solver in `multi_target_optimizer.cc`, the TIFF and JPEG readers in
   the inputs part of
   `negicc.h` and in `np_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in the
   frame detector part of `negicc_core.h`; the rest of the inputs part and `np_input.cc`, and of the frame detector
