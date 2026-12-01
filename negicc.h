@@ -2469,6 +2469,21 @@ bool read_film_base_capture(const std::string& path, const int* roi, const negic
                             const double* crosstalk, const double* expected_base, double scan_shutter_s,
                             double scan_iso, FilmBaseCapture& out, std::string& err);
 
+// The same for a white-light (rec2020_linear) bundle, whose decode reads the scan's base twice (load_raw,
+// ChannelBalance): any RAW LibRaw reads with a 3-colour Bayer or X-Trans mosaic, decoded as the white-light scan is
+// (black subtracted, white-balanced, the flat field, LibRaw's half size to linear Rec.2020). out holds the first
+// reading, on that decode, over the region (given, else the tiles or the thinnest film as read_film_base_capture
+// finds them): decode_rgb at the capture's exposure and rgb at the scan's, the base that sets the camera channels'
+// gains (film_base_balance_gains to profile_base). balanced_decode_rgb and balanced_rgb hold the second: the mosaic
+// balanced by those gains and decoded again, read over the same region, the base the conversion takes. The clipping
+// is counted on LibRaw's half-size readout of the mosaic as recorded. False with err on a file that cannot be read, a
+// capture that records no shutter speed or ISO, a mosaic that is not 3-colour Bayer or X-Trans, a region off the
+// sensor or clipped, a capture with no usable film, or a base that is not positive and finite.
+bool read_white_light_film_base_capture(const std::string& path, const int* roi, const negicc::FlatFieldPtr& flat,
+                                        const double* expected_base, const int profile_base[3], double scan_shutter_s,
+                                        double scan_iso, FilmBaseCapture& out, double balanced_decode_rgb[3],
+                                        double balanced_rgb[3], std::string& err);
+
 // ====================================================================================================================
 // Options: declarations
 // ====================================================================================================================
@@ -3141,6 +3156,11 @@ struct Scan {
   // has_given_base: film_base holds it and the scan's is not read.
   bool has_given_base = false;
   negicc::FilmBaseDetection given_base;
+  // On white light, the given base as the decode's first half size reads it, at the scan's exposure, before the camera
+  // channels are balanced (ChannelBalance): the base that sets their gains. given_base is the base after them, as the
+  // scan's own is read a second time. The capture record keeps it as its decode_rgb (at the capture's exposure) and
+  // exposure_scale.
+  double given_base_before_balance[3] = {0.0, 0.0, 0.0};
   // A print on a base that is not a capture (print_floor_factor): the base as found, its source ("rebate",
   // "statistics" or "bundle") and the factor it was raised by (film_base holds the raised base; 1: not raised).
   bool print_floor_applied = false;

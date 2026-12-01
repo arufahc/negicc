@@ -494,10 +494,10 @@ int prepare(const Options& o, Setup& s) {
   // negicc-station, decodes single-shot captures only.
   s.white_light = s.is_bundle && bundle.input_space == InputSpace::kRec2020Linear;
   s.camera_rgb_input = o.tiff_input && s.is_bundle && !s.white_light;
-  // A film base capture is read as a TriLED scan's mosaic is: camera RGB through the bundle's crosstalk correction.
-  if (!o.film_base_file.empty() && (!s.is_bundle || s.white_light)) {
-    log_error("--film_base with a capture needs a TriLED (camera_raw_rgb) profile bundle: the capture is read as the "
-              "scan's camera RGB, through the bundle's crosstalk correction\n");
+  // A film base capture is read as the bundle's scan is: on TriLED as its mosaic, camera RGB through the bundle's
+  // crosstalk correction; on white light through the white-light decode (read_white_light_film_base_capture).
+  if (!o.film_base_file.empty() && !s.is_bundle) {
+    log_error("--film_base with a capture needs a profile bundle: the capture is read as the bundle's scan is\n");
     return 1;
   }
   // The density output: the bundle's matrix for the measure, on either light.
@@ -1094,13 +1094,17 @@ static const char* triled_base_remedy(const Options& o) {
                                            "a single CFA RAW or a pixel shift capture";
 }
 
-// The same on white light, which takes no capture: the base is read from the rebate the frame detector finds on the
+// The same on white light: a capture (--film_base) on a single CFA RAW, or the rebate the frame detector finds on the
 // whole scan (whatever --roi crops), which it looks for on a single RAW or linear DNG only (read_base).
 static const char* white_base_remedy(const Options& o) {
-  return o.files.size() == 1 && (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)
-             ? "scan with unexposed film (the rebate) in view beside the frame"
-             : "a base read from the rebate needs the frame as a single RAW or linear DNG, with unexposed film (the "
-               "rebate) in view beside the frame";
+  if (o.input_mode == InputMode::kRaw)
+    return "give --film_base <capture of this roll's unexposed film>, or scan with unexposed film (the rebate) in view "
+           "beside the frame";
+  if (o.files.size() == 1 && o.input_mode == InputMode::kLinearDng)
+    return "scan with unexposed film (the rebate) in view beside the frame (a capture of unexposed film, --film_base, "
+           "needs the frame as a single CFA RAW)";
+  return "a capture of unexposed film (--film_base) needs the frame as a single CFA RAW, and a base read from the "
+         "rebate a single RAW or linear DNG with unexposed film in view beside the frame";
 }
 
 // Why the scan's rebate gave no base, as the frame detector says it: " (the detector: <reason>)", or nothing.
@@ -1144,6 +1148,20 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
   if (!fb.contains("source") || !fb["source"].is_string()) return;
   const std::string source = fb["source"].get<std::string>();
   if (source != "capture" && source != "sidecar") return;
+  // The base in the film base space of the run that read it: through its flat field and crosstalk correction, and on
+  // white light also before the camera channels' balance, which sets their gains: the capture record's decode_rgb (the
+  // capture's first reading, at its exposure) times its exposure_scale. A white-light record without them (a base read
+  // from the scan) gives none.
+  const auto cap = fb.contains("capture") && fb["capture"].is_object() ? fb["capture"] : nlohmann::ordered_json();
+  const auto cap_dec = cap.is_object() && cap.contains("decode_rgb") ? cap["decode_rgb"] : nlohmann::ordered_json();
+  const auto cap_scale = cap.is_object() && cap.contains("exposure_scale") ? cap["exposure_scale"]
+                                                                           : nlohmann::ordered_json();
+  if (s.white_light && (!cap_dec.is_array() || cap_dec.size() != 3 || !cap_dec[0].is_number() ||
+                        !cap_dec[1].is_number() || !cap_dec[2].is_number() || !(cap_dec[0].get<double>() > 0.0) ||
+                        !(cap_dec[1].get<double>() > 0.0) || !(cap_dec[2].get<double>() > 0.0) ||
+                        !cap_scale.is_number() || !(cap_scale.get<double>() > 0.0))) {
+    return;
+  }
   std::string why;
   const auto rgb = fb.contains("film_base_rgb") ? fb["film_base_rgb"] : nlohmann::ordered_json();
   if (!rgb.is_array() || rgb.size() != 3 || !rgb[0].is_number() || !rgb[1].is_number() || !rgb[2].is_number() ||
@@ -1174,8 +1192,6 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
       }
     }
   }
-  // The base is in the film base space of the run that read it: through its flat field and crosstalk correction.
-  const auto cap = fb.contains("capture") && fb["capture"].is_object() ? fb["capture"] : nlohmann::ordered_json();
   if (why.empty()) {
     const nlohmann::ordered_json now = film_base_read_with(o, s);
     const auto was = cap.is_object() && cap.contains("read_with") ? cap["read_with"] : nlohmann::ordered_json();
@@ -1196,6 +1212,10 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
   scan.given_base.found = true;
   scan.given_base.source = "sidecar";
   for (int c = 0; c < 3; ++c) scan.given_base.rgb[c] = rgb[c].get<double>();
+  for (int c = 0; c < 3; ++c) {
+    scan.given_base_before_balance[c] =
+        s.white_light ? cap_dec[c].get<double>() * cap_scale.get<double>() : 0.0;   // as read_..._capture gives it
+  }
   const auto dec = fb.contains("decode_rgb") ? fb["decode_rgb"] : nlohmann::ordered_json();
   if (dec.is_array() && dec.size() == 3 && dec[0].is_number() && dec[1].is_number() && dec[2].is_number()) {
     for (int c = 0; c < 3; ++c) scan.given_base.decode_rgb[c] = dec[c].get<double>();
@@ -1252,10 +1272,11 @@ static int given_target_idx(const Setup& s) { return s.is_bundle ? s.manual_targ
 
 // A frame that is the whole image (--roi auto that fell back, or a given --roi that is the whole image, as --roi
 // auto's fallback records it, so that its replay fits the same): the grid may hold rebate, bare light or holder,
-// which the curve fit and its re-anchoring leave out (ParamSearchOptions::fallback_crop).
-static void set_fit_frame(const Options& o, const Scan& scan, ParamSearchOptions& p) {
+// which the curve fit and its re-anchoring leave out (ParamSearchOptions::fallback_crop). A base given on white light
+// (a capture, or a previous run's) is unexposed film as a rebate is, so cells at its level are left out too.
+static void set_fit_frame(const Options& o, const Setup& s, const Scan& scan, ParamSearchOptions& p) {
   p.fallback_crop = o.roi_auto ? scan.frame_det.conf < kLowFrameConfidence : scan.has_roi && scan.frame_is_whole;
-  p.film_base_is_rebate = scan.film_base.is_rebate();
+  p.film_base_is_rebate = scan.film_base.is_rebate() || (s.white_light && scan.has_given_base);
 }
 
 // The previous run's Auto result (bracket and its final E, g, b; with fitted curves, the re-metered E and the fit's
@@ -1290,8 +1311,8 @@ static void detect_base(const Options& o, const Setup& s, Scan& scan, const negi
   // A base at the sensor's clip: the rebate's patch refused for it, or the thinnest film the base is then read
   // from at the clip itself.
   const bool from_thinnest = found && fb.source == negicc::kFilmBaseSourceStatistics;
-  // A capture of unexposed film is the other remedy where it is taken (triled_base_remedy).
-  const char* clip_remedy = !s.white_light && o.input_mode == InputMode::kRaw
+  // A capture of unexposed film is the other remedy where it is taken (a single CFA RAW, on either light).
+  const char* clip_remedy = o.input_mode == InputMode::kRaw
                                 ? "give --film_base <capture of unexposed film> or scan at a shorter exposure"
                                 : "scan at a shorter exposure";
   if (from_thinnest && fb.thinnest_clipped) {
@@ -1504,7 +1525,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       ParamSearchOptions ro;
       ro.film_base_rgb_d = scan.film_base_rgb();
       ro.film_base_from_scan = ro.film_base_rgb_d != nullptr;
-      set_fit_frame(o, scan, ro);
+      set_fit_frame(o, s, scan, ro);
       const float from[3] = {base_e, base_g, base_b};
       float scale[2] = {1.0f, 1.0f};
       auto reanchor_at = [&](const float to[3]) {
@@ -1894,7 +1915,10 @@ static negicc::RgbView read_base(const Options& o, Setup& s, Scan& scan, DecodeS
 // decode is put on the bundle's (film_base_balance_gains). The analysis then reads the base again, balanced.
 static void balance(const Options& o, Setup& s, Scan& scan, DecodeShared& d, const LibRaw& raw, float k[3]) {
   read_base(o, s, scan, d, raw);
-  if (scan.film_base.found)
+  // A given base (a capture, or a previous run's) sets the gains as it reads before them; the scan's own as read here.
+  if (scan.has_given_base)
+    negicc::film_base_balance_gains(raw, scan.given_base_before_balance, s.bundle.profile_film_base_rgb, k);
+  else if (scan.film_base.found)
     negicc::film_base_balance_gains(raw, scan.film_base.rgb, s.bundle.profile_film_base_rgb, k);
   std::copy(k, k + 3, scan.balance_gains);
   log_info("Film-base balance before the camera matrix: camera channel gains %.6f %.6f %.6f\n", k[0], k[1], k[2]);
@@ -1917,7 +1941,7 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
     scan.cand.curves_base_prof = bundle.targets[scan.cand.curves_base_idx].film_prof;
     scan.cand.curves_base_prof.rebind_pointers();
     ParamSearchOptions fit_search_opts = opts;
-    set_fit_frame(o, scan, fit_search_opts);
+    set_fit_frame(o, s, scan, fit_search_opts);
     if (!run_white_light_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
                              fit_opts, export_encoding, tone_head, scan.cand.curve_fit)) {
       log_error("Fitting the input curves failed\n");
@@ -2232,8 +2256,17 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     std::string err;
     log_info("Loading film base capture %s\n", o.film_base_file.c_str());
     const double* expected = s.bundle.has_film_base ? s.bundle.film_base_avg_d : nullptr;
-    if (!read_film_base_capture(o.film_base_file, o.film_base_roi_given ? o.film_base_roi : nullptr, s.flat_field, xt,
-                                expected, scan_shutter_s, scan_iso, scan.base_capture, err)) {
+    const int* region = o.film_base_roi_given ? o.film_base_roi : nullptr;
+    // On white light the base is read twice, before and after the camera channels are balanced, as the scan's is.
+    double balanced_decode[3] = {0.0, 0.0, 0.0}, balanced[3] = {0.0, 0.0, 0.0};
+    const bool read = s.white_light
+                          ? read_white_light_film_base_capture(o.film_base_file, region, s.flat_field, expected,
+                                                               s.bundle.profile_film_base_rgb, scan_shutter_s,
+                                                               scan_iso, scan.base_capture, balanced_decode, balanced,
+                                                               err)
+                          : read_film_base_capture(o.film_base_file, region, s.flat_field, xt, expected,
+                                                   scan_shutter_s, scan_iso, scan.base_capture, err);
+    if (!read) {
       log_error("--film_base: %s\n", err.c_str());
       return 1;
     }
@@ -2244,8 +2277,9 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     scan.given_base.found = true;
     scan.given_base.source = "capture";
     for (int c = 0; c < 3; ++c) {
-      scan.given_base.rgb[c] = cap.rgb[c];
-      scan.given_base.decode_rgb[c] = cap.decode_rgb[c];
+      scan.given_base.rgb[c] = s.white_light ? balanced[c] : cap.rgb[c];
+      scan.given_base.decode_rgb[c] = s.white_light ? balanced_decode[c] : cap.decode_rgb[c];
+      scan.given_base_before_balance[c] = s.white_light ? cap.rgb[c] : 0.0;
     }
     nlohmann::ordered_json cj;
     cj["path"] = o.film_base_file;
@@ -2259,6 +2293,9 @@ int decode(const Options& o, Setup& s, Scan& scan) {
                             : nlohmann::ordered_json(cap.tiles_total);
     cj["spread_density"] = cap.roi_source == "statistics" ? nlohmann::ordered_json(nullptr)
                                                            : nlohmann::ordered_json(cap.spread_density);
+    // The capture's own reading, at its exposure: on TriLED before the crosstalk correction, on white light before the
+    // camera channels' balance (times exposure_scale, the base that sets their gains). film_base.decode_rgb and
+    // film_base_rgb are the base the conversion takes: on white light read again after the balance.
     cj["decode_rgb"] = {cap.decode_rgb[0], cap.decode_rgb[1], cap.decode_rgb[2]};
     cj["shutter_s"] = cap.shutter_s;
     cj["iso"] = cap.iso;
@@ -2281,7 +2318,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       double worst = 0.0;
       for (int c = 0; c < 3; ++c) {
         const double want = s.bundle.film_base_avg_d[c] * ratio;
-        if (want > 0.0) worst = std::max(worst, std::fabs(std::log2(cap.rgb[c] / want)));
+        if (want > 0.0) worst = std::max(worst, std::fabs(std::log2(scan.given_base.rgb[c] / want)));
       }
       if (worst > 2.0) {
         log_warn("the film base read from %s is %.1f stops from the profile bundle's own at this exposure: check that "
@@ -2294,8 +2331,8 @@ int decode(const Options& o, Setup& s, Scan& scan) {
              cap.tiles_total ? (", " + std::to_string(cap.tiles_kept) + " of " + std::to_string(cap.tiles_total) +
                                 " tiles").c_str()
                              : "",
-             cap.rgb[0], cap.rgb[1], cap.rgb[2], cap.exposure_scale);
-  } else if (s.is_bundle && !s.white_light && !o.film_base_scan) {
+             scan.given_base.rgb[0], scan.given_base.rgb[1], scan.given_base.rgb[2], cap.exposure_scale);
+  } else if (s.is_bundle && !o.film_base_scan) {
     load_sidecar_film_base(o, s, scan);
   }
 

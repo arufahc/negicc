@@ -1871,3 +1871,115 @@ bool read_film_base_capture(const std::string& path, const int* roi, const negic
   }
   return true;
 }
+
+// The film base of a white-light scan from a capture of unexposed film (read_white_light_film_base_capture): read
+// twice, as the white-light decode reads the scan's own base (load_raw, ChannelBalance).
+bool read_white_light_film_base_capture(const std::string& path, const int* roi, const negicc::FlatFieldPtr& flat,
+                                        const double* expected_base, const int profile_base[3], double scan_shutter_s,
+                                        double scan_iso, FilmBaseCapture& out, double balanced_decode_rgb[3],
+                                        double balanced_rgb[3], std::string& err) {
+  out = FilmBaseCapture{};
+  if (!is_regular_file(path)) {
+    err = "no such file: " + path;
+    return false;
+  }
+  std::unique_ptr<LibRaw> raw(new LibRawRgb());
+  const int ret = open_and_unpack_raw_file(raw.get(), path);
+  if (ret != LIBRAW_SUCCESS) {
+    err = "cannot open or unpack " + path + ": " + libraw_strerror(ret);
+    return false;
+  }
+  // The capture's exposure: EXIF, else LibRaw's. One that records none is refused: the base could not be scaled to
+  // the scan's exposure.
+  double shutter = 0.0, iso = 0.0;
+  const bool has_exif = read_exif_exposure_d(path, shutter, iso);
+  if (!has_exif || !(shutter > 0.0))
+    shutter = raw->imgdata.other.shutter > 0 ? (double)raw->imgdata.other.shutter : 0.0;
+  if (!has_exif || !(iso > 0.0)) {
+    iso = raw->imgdata.other.iso_speed > 0 ? std::round((double)raw->imgdata.other.iso_speed) : 0.0;
+  }
+  if (!(shutter > 0.0) || !(iso > 0.0)) {
+    err = path + " records no shutter speed or ISO, which the capture needs to be scaled to the scan's exposure";
+    return false;
+  }
+  const int src_w = raw->imgdata.sizes.width, src_h = raw->imgdata.sizes.height;
+  // The clipping is counted on the mosaic as recorded (LibRaw's half-size readout, black subtracted, before the white
+  // balance and the flat field), at its white level, as on a TriLED capture.
+  std::vector<uint16_t> recorded;
+  int rec_w = 0, rec_h = 0;
+  float white = 0.0f;
+  const HalfSizeAnalysis keep = [&](const LibRaw& r) {
+    rec_w = r.imgdata.sizes.iwidth;
+    rec_h = r.imgdata.sizes.iheight;
+    white = (float)r.imgdata.color.maximum;
+    recorded.assign(&r.imgdata.image[0][0], &r.imgdata.image[0][0] + (size_t)rec_w * rec_h * 4);
+    return true;
+  };
+  if (!read_half_size(raw.get(), keep)) {
+    err = path + " is not a 3-colour Bayer or X-Trans RAW whose half-size image can be read";
+    return false;
+  }
+  const negicc::RgbView recorded_view = negicc::RgbView::from_interleaved_rgb(recorded.data(), rec_w, rec_h, 4,
+                                                                              (ptrdiff_t)rec_w * 4);
+  // 1. The white-light decode's first half size (black subtracted, white-balanced, flat field), on which the base that
+  //    sets the camera channels' gains is read.
+  double clip_fraction = 0.0;
+  if (!prepare_white_light_mosaic(raw.get(), clip_fraction, flat.get()) || !decode_white_light(raw.get(), true, 0)) {
+    err = "cannot decode " + path + " as the white-light scan is decoded";
+    return false;
+  }
+  auto decoded_view = [&]() {
+    return negicc::RgbView::from_interleaved_rgb(&raw->imgdata.image[0][0], raw->imgdata.sizes.iwidth,
+                                                 raw->imgdata.sizes.iheight, 4, (ptrdiff_t)raw->imgdata.sizes.iwidth * 4);
+  };
+  if (raw->imgdata.sizes.iwidth != rec_w || raw->imgdata.sizes.iheight != rec_h) {
+    err = "the white-light decode of " + path + " is not the size of its half-size readout";
+    return false;
+  }
+  if (!negicc::film_base_from_capture(decoded_view(), recorded_view, src_w, src_h, white, roi, nullptr, expected_base,
+                                      path, out, err)) {
+    return false;
+  }
+  // 2. The mosaic balanced by the gains that base gives, decoded again: the base over the same region (the given one,
+  //    or the kept tiles' bounding box), or the thinnest film again, is the one the conversion takes.
+  float k[3] = {1, 1, 1};
+  negicc::film_base_balance_gains(*raw, out.decode_rgb, profile_base, k);
+  if (k[0] != 1 || k[1] != 1 || k[2] != 1) {
+    raw->free_image();
+    raw->raw2image_start();
+    raw->imgdata.color.black = 0;
+    std::memset(raw->imgdata.color.cblack, 0, sizeof(raw->imgdata.color.cblack));
+    negicc::scale_white_light_mosaic(raw.get(), k);
+    if (!decode_white_light(raw.get(), true, 0)) {
+      err = "cannot decode " + path + " as the white-light scan is decoded";
+      return false;
+    }
+  }
+  if (out.roi_source == "statistics") {
+    float thin[3] = {0.0f, 0.0f, 0.0f};
+    negicc::thinnest_film_base(decoded_view(), white, thin);
+    for (int c = 0; c < 3; ++c) balanced_decode_rgb[c] = thin[c];
+  } else {
+    FilmBaseCapture again;
+    if (!negicc::film_base_from_capture(decoded_view(), recorded_view, src_w, src_h, white, out.roi, nullptr, nullptr,
+                                        path, again, err)) {
+      return false;
+    }
+    for (int c = 0; c < 3; ++c) balanced_decode_rgb[c] = again.decode_rgb[c];
+  }
+  out.shutter_s = shutter;
+  out.iso = iso;
+  out.exposure_scale = (scan_shutter_s * scan_iso) / (shutter * iso);
+  for (int c = 0; c < 3; ++c) {
+    out.rgb[c] = out.decode_rgb[c] * out.exposure_scale;
+    balanced_rgb[c] = balanced_decode_rgb[c] * out.exposure_scale;
+  }
+  for (int c = 0; c < 3; ++c) {
+    if (!(out.rgb[c] > 0.0) || !(balanced_rgb[c] > 0.0) || !std::isfinite(out.rgb[c]) ||
+        !std::isfinite(balanced_rgb[c])) {
+      err = "the film base of " + path + " is not positive and finite after the exposure scale";
+      return false;
+    }
+  }
+  return true;
+}
