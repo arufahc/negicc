@@ -2891,26 +2891,14 @@ struct Setup {
   std::string head_path[3];
   FileFingerprint head_fp[3];
   ToneHead tone_head;                    // the tone heads (where the tone stage runs)
-  // The tone curve the conversion renders with: this run's tone stage's, a previous run's (the knobs on its sidecar) or
-  // given (--tone_stage curve:...); not predicted again on a replay.
   // A replay: "knobs" (the knobs on a previous run's sidecar) or "cli" (recorded values given); empty otherwise.
   std::string replay_source;
+  // prepare's tone curve, input curves and the bracket they were composed into (a replay's, or a previous run's
+  // sidecar's), as CandidateState holds them: decode starts Scan::cand from them.
   bool has_tone = false;
   ToneCurve tone_curve;
-  // Fitted G/B input curves the conversion's bracket renders through (the input curves part of negicc_core.h): source
-  // "fit" (--fit_curves on: curve_fit has the fit), "auto" (--fit_curves auto, likewise), "cli" (recorded curves given
-  // to --fit_curves) or empty (none).
   std::string input_curves_source;
   negicc::InputCurves input_curves;
-  WhiteLightFitResult curve_fit;
-  // This run's tone stage: the heads' plan (the curve fit's on its result, or plan_auto_tone_stage's on the search's
-  // own result where no fit runs) and the curve solved from it (when tone_stage.planned). tone_stage_ran: a plan was
-  // attempted this run (the sidecar then says what came of it).
-  ToneStagePlan tone_stage;
-  bool tone_stage_ran = false;
-  TonePlanCurve tone_plan;
-  // The bracket the curves were composed into (-1: none) and its profile before that (the un-curved input tables),
-  // from which the knobs compose the curves again at the E, g and b they move to (reanchor_input_curves).
   int curves_base_idx = -1;
   ParsedFilmProfile curves_base_prof;
 };
@@ -3015,36 +3003,68 @@ struct LibRawDeleter {
 };
 using LibRawPtr = std::unique_ptr<LibRaw, LibRawDeleter>;
 
-// The search's shadow alternative (ParamSearchResult::shadow) through the stages after the search: one candidate's
-// state from them (the curve fit, the tone plan and the roll-off), with its bracket's profile before (prof0) and after
-// (prof) the fit composed curves into it.
-struct ShadowCandidate {
+// One candidate conversion's state, from the search's result through the stages after it (the curve fit, the tone
+// plan), the knobs and the roll-off: Scan::cand holds the conversion's; the shadow alternative's is kept apart
+// (ShadowCandidate) until solve chooses. A copy shares its profiles' tables until rebind_pointers.
+struct CandidateState {
   ParamSearchResult auto_res;
+  // Where the fit runs: the curve fit's re-metered E and fitted g and b on the combined profile, which the
+  // conversion takes in place of the search's (auto_res keeps the search's own).
   bool has_curve_params = false;
   ConversionParams curve_params;
+  const ConversionParams& params() const { return has_curve_params ? curve_params : auto_res.params; }
+  // The highlight roll-off of every bundle conversion, measured on the half-size frame as the bracket search measures
+  // it: Auto's result and given values in decode, while that frame exists (render frees the mosaic; LibRaw's
+  // half-size decode is analysed and gone).
   bool has_rolloff = false;
   float rolloff_x_hi = 1.0f, rolloff_q995 = 0.0f;
   WhiteLightFitResult curve_fit;
+  // This run's tone stage: the heads' plan (the curve fit's on its result, or plan_auto_tone_stage's on the search's
+  // own result where no fit runs) and the curve solved from it (when tone_stage.planned). tone_stage_ran: a plan was
+  // attempted this run (the sidecar then says what came of it).
   ToneStagePlan tone_stage;
   bool tone_stage_ran = false;
   TonePlanCurve tone_plan;
+  // The tone curve the conversion renders with: this run's tone stage's, a previous run's (the knobs on its sidecar) or
+  // given (--tone_stage curve:...); not predicted again on a replay.
   bool has_tone = false;
   ToneCurve tone_curve;
+  // Fitted G/B input curves the conversion's bracket renders through (the input curves part of negicc_core.h): source
+  // "fit" (--fit_curves on: curve_fit has the fit), "auto" (--fit_curves auto, likewise), "cli" (recorded curves given
+  // to --fit_curves) or empty (none).
   negicc::InputCurves input_curves;
   std::string input_curves_source;
+  // The bracket the curves were composed into (-1: none) and its profile before that (the un-curved input tables),
+  // from which the knobs compose the curves again at the E, g and b they move to (reanchor_input_curves).
   int curves_base_idx = -1;
   ParsedFilmProfile curves_base_prof;
   // The knobs' state (--brightness, --tint, --warmth): their solve on this candidate, and the curves re-anchored at it.
-  bool has_knob_res = false;
+  bool has_knob_res = false;             // --brightness, --tint or --warmth solved
   float knob_base[3] = {1.0f, 1.0f, 1.0f};
   KnobSolveResult knob_res;
+  // The curves re-anchored at the knobs' E, g and b, which the bracket renders through after the knobs and the
+  // cli_equivalent replays (input_curves stays the record at the knobs' base, as the sidecar keeps it).
   bool has_knob_curves = false;
   negicc::InputCurves knob_curves;
-  double knob_base_a = NAN;
-  bool has_plain = false;  // and the conversion without them (Scan::has_plain)
+  double knob_base_a = NAN;   // a print's A before the knobs (recorded as knobs.base.a)
+  // A fresh run's conversion without the knobs, which its tone stage check is made on (solve): the roll-off at the
+  // knobs' base and the bracket's profile before the knobs re-anchored its curves (a print: its A before the knobs,
+  // knob_base_a). Set by the knobs where the tone stage runs and no record is replayed.
+  bool has_plain = false;
   float plain_x_hi = 1.0f, plain_q995 = 0.0f;
   bool has_plain_prof = false;
   ParsedFilmProfile plain_prof;
+  // After a copy: its profiles read their own tables (ParsedFilmProfile::rebind_pointers).
+  void rebind_pointers() {
+    curves_base_prof.rebind_pointers();
+    plain_prof.rebind_pointers();
+  }
+};
+
+// The search's shadow alternative (ParamSearchResult::shadow) through the stages after the search: one candidate's
+// state from them (the curve fit, the tone plan and the roll-off), with its bracket's profile before (prof0) and after
+// (prof) the fit composed curves into it.
+struct ShadowCandidate : CandidateState {
   int prof_idx = -1;
   ParsedFilmProfile prof0, prof;
   ParsedFilmProfile result_prof0;  // in the alternative's: the result's bracket's profile before the stages
@@ -3129,7 +3149,6 @@ struct Scan {
   // frame (a --roi auto that fell back; no --roi, with a detection that maps onto the scan), else -1.
   std::string print_floor_frame;
   float print_floor_frame_conf = -1.0f;
-  double knob_base_a = NAN;   // a print's A before the knobs (recorded as knobs.base.a)
   bool has_base_capture = false;
   FilmBaseCapture base_capture;
   std::string base_capture_json;         // the capture record for the sidecar (film_base.capture)
@@ -3137,36 +3156,12 @@ struct Scan {
   float balance_gains[3] = {1, 1, 1};
 
   bool has_auto_res = false;             // the bundle search ran
-  ParamSearchResult auto_res;
+  // The conversion's candidate: the search's result and the state the stages after it, the knobs and the roll-off
+  // leave (CandidateState); decode starts it from prepare's (Setup::has_tone and the rest).
+  CandidateState cand;
   int auto_frame_half[4] = {0, 0, 0, 0}; // the frame (x, y, w, h) in the half-size image the search saw
   bool frame_is_whole = false;           // that frame is the whole half-size image
-  // Where the fit runs: the curve fit's re-metered E and fitted g and b on the combined profile, which the
-  // conversion takes in place of the search's (auto_res keeps the search's own).
-  bool has_curve_params = false;
-  ConversionParams curve_params;
-  const ConversionParams& params() const { return has_curve_params ? curve_params : auto_res.params; }
-  // The curves re-anchored at the knobs' E, g and b, which the bracket renders through after the knobs and the
-  // cli_equivalent replays (Setup::input_curves stays the record at the knobs' base, as the sidecar keeps it).
-  bool has_knob_curves = false;
-  negicc::InputCurves knob_curves;
-
-  bool has_knob_res = false;             // --brightness, --tint or --warmth solved
-  float knob_base[3] = {1.0f, 1.0f, 1.0f};
-  KnobSolveResult knob_res;
-  // A fresh run's conversion without the knobs, which its tone stage check is made on (solve): the roll-off at the
-  // knobs' base and the bracket's profile before the knobs re-anchored its curves (a print: its A before the knobs,
-  // knob_base_a). Set by the knobs where the tone stage runs and no record is replayed.
-  bool has_plain = false;
-  float plain_x_hi = 1.0f, plain_q995 = 0.0f;
-  bool has_plain_prof = false;
-  ParsedFilmProfile plain_prof;
-
-  // The highlight roll-off of every bundle conversion, measured on the half-size frame as the bracket search measures
-  // it: Auto's result and given values in decode, while that frame exists (render frees the mosaic; LibRaw's
-  // half-size decode is analysed and gone).
-  bool has_rolloff = false;
-  float rolloff_x_hi = 1.0f, rolloff_q995 = 0.0f;
-  // The tone stage as convert applied it to the final image (Setup::tone_stage has the plan).
+  // The tone stage as convert applied it to the final image (CandidateState::tone_stage has the plan).
   bool tone_applied = false;
   ToneClip tone_clip;
   ToneCurve tone_curve;            // the curve applied (the plan's, capped on this image; or the recorded one)
