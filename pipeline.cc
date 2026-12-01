@@ -1211,70 +1211,16 @@ static void load_sidecar_film_base(const Options& o, Setup& s, Scan& scan) {
 
 // The state the stages after the search leave for one candidate (ShadowCandidate), and putting it back.
 static void capture_candidate(const Setup& s, const Scan& scan, ShadowCandidate& k) {
-  k.auto_res = scan.auto_res;
+  static_cast<CandidateState&>(k) = scan.cand;
   k.auto_res.shadow = ShadowAlternative{};
-  k.has_curve_params = scan.has_curve_params;
-  k.curve_params = scan.curve_params;
-  k.has_rolloff = scan.has_rolloff;
-  k.rolloff_x_hi = scan.rolloff_x_hi;
-  k.rolloff_q995 = scan.rolloff_q995;
-  k.curve_fit = s.curve_fit;
-  k.tone_stage = s.tone_stage;
-  k.tone_stage_ran = s.tone_stage_ran;
-  k.tone_plan = s.tone_plan;
-  k.has_tone = s.has_tone;
-  k.tone_curve = s.tone_curve;
-  k.input_curves = s.input_curves;
-  k.input_curves_source = s.input_curves_source;
-  k.curves_base_idx = s.curves_base_idx;
-  k.curves_base_prof = s.curves_base_prof;
-  k.curves_base_prof.rebind_pointers();
-  k.has_knob_res = scan.has_knob_res;
-  std::copy(scan.knob_base, scan.knob_base + 3, k.knob_base);
-  k.knob_res = scan.knob_res;
-  k.has_knob_curves = scan.has_knob_curves;
-  k.knob_curves = scan.knob_curves;
-  k.knob_base_a = scan.knob_base_a;
-  k.has_plain = scan.has_plain;
-  k.plain_x_hi = scan.plain_x_hi;
-  k.plain_q995 = scan.plain_q995;
-  k.has_plain_prof = scan.has_plain_prof;
-  k.plain_prof = scan.plain_prof;
-  k.plain_prof.rebind_pointers();
-  k.prof_idx = scan.auto_res.target_idx;
+  k.rebind_pointers();
+  k.prof_idx = scan.cand.auto_res.target_idx;
   k.prof = s.bundle.targets[k.prof_idx].film_prof;
   k.prof.rebind_pointers();
 }
 static void restore_candidate(Setup& s, Scan& scan, const ShadowCandidate& k) {
-  scan.auto_res = k.auto_res;
-  scan.has_curve_params = k.has_curve_params;
-  scan.curve_params = k.curve_params;
-  scan.has_rolloff = k.has_rolloff;
-  scan.rolloff_x_hi = k.rolloff_x_hi;
-  scan.rolloff_q995 = k.rolloff_q995;
-  s.curve_fit = k.curve_fit;
-  s.tone_stage = k.tone_stage;
-  s.tone_stage_ran = k.tone_stage_ran;
-  s.tone_plan = k.tone_plan;
-  s.has_tone = k.has_tone;
-  s.tone_curve = k.tone_curve;
-  s.input_curves = k.input_curves;
-  s.input_curves_source = k.input_curves_source;
-  s.curves_base_idx = k.curves_base_idx;
-  s.curves_base_prof = k.curves_base_prof;
-  s.curves_base_prof.rebind_pointers();
-  scan.has_knob_res = k.has_knob_res;
-  std::copy(k.knob_base, k.knob_base + 3, scan.knob_base);
-  scan.knob_res = k.knob_res;
-  scan.has_knob_curves = k.has_knob_curves;
-  scan.knob_curves = k.knob_curves;
-  scan.knob_base_a = k.knob_base_a;
-  scan.has_plain = k.has_plain;
-  scan.plain_x_hi = k.plain_x_hi;
-  scan.plain_q995 = k.plain_q995;
-  scan.has_plain_prof = k.has_plain_prof;
-  scan.plain_prof = k.plain_prof;
-  scan.plain_prof.rebind_pointers();
+  scan.cand = static_cast<const CandidateState&>(k);
+  scan.cand.rebind_pointers();
   s.bundle.targets[k.prof_idx].film_prof = k.prof;
   s.bundle.targets[k.prof_idx].film_prof.rebind_pointers();
 }
@@ -1303,9 +1249,9 @@ static void set_fit_frame(const Options& o, const Scan& scan, ParamSearchOptions
 static void restore_cached_auto(Setup& s, Scan& scan) {
   if (!s.print_profs.empty() && std::isfinite(s.cached_sidecar.print_a))
     s.print_a = s.cached_sidecar.print_a;
-  scan.auto_res.target_idx = s.cached_sidecar.target_idx;
-  scan.auto_res.target_name = s.cached_sidecar.target_name;
-  scan.auto_res.params = {s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b, 1.0f};
+  scan.cand.auto_res.target_idx = s.cached_sidecar.target_idx;
+  scan.cand.auto_res.target_name = s.cached_sidecar.target_name;
+  scan.cand.auto_res.params = {s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b, 1.0f};
   scan.has_auto_res = true;
 }
 
@@ -1363,21 +1309,22 @@ static void take_detected_frame(Scan& scan, int full_w, int full_h) {
   scan.has_roi = true;
 }
 
-static void solve_tone_plan(Setup& s, bool verbose) {
+static void solve_tone_plan(Scan& scan, bool verbose) {
   // The descriptors of the final render's preview, and the curve between them and the heads' predictions.
-  s.tone_plan = TonePlanCurve{};
-  s.tone_stage_ran = true;
-  ToneStagePlan& tp = s.tone_stage;
+  scan.cand.tone_plan = TonePlanCurve{};
+  scan.cand.tone_stage_ran = true;
+  ToneStagePlan& tp = scan.cand.tone_stage;
   if (tp.skipped || tp.preview.empty()) return;
   const size_t npx = tp.preview.size() / 3;
-  s.tone_plan.render = tone_descriptors(tp.preview.data(), npx);
-  s.tone_plan.curve = tone_plan(s.tone_plan.render, tp.pred_mean[ToneHead::kL2], tp.pred_mean[ToneHead::kL98],
-                                tp.pred_mean[ToneHead::kR9010], 1.0, &s.tone_plan.targets);
+  scan.cand.tone_plan.render = tone_descriptors(tp.preview.data(), npx);
+  scan.cand.tone_plan.curve = tone_plan(scan.cand.tone_plan.render, tp.pred_mean[ToneHead::kL2],
+                                        tp.pred_mean[ToneHead::kL98], tp.pred_mean[ToneHead::kR9010], 1.0,
+                                        &scan.cand.tone_plan.targets);
   tp.planned = true;
-  s.has_tone = true;
-  s.tone_curve = s.tone_plan.curve;
+  scan.cand.has_tone = true;
+  scan.cand.tone_curve = scan.cand.tone_plan.curve;
   if (verbose) {
-    const TonePlanCurve& t = s.tone_plan;
+    const TonePlanCurve& t = scan.cand.tone_plan;
     log_info("Tone: L2 %.1f -> %.1f, L98 %.1f -> %.1f, L90-L10 %.1f -> %.1f; curve black %.2f white %.2f "
              "gamma %.3f contrast %.3f\n",
              (float)t.render.L2, (float)t.targets.L2, (float)t.render.L98, (float)t.targets.L98,
@@ -1439,10 +1386,10 @@ struct DecodeShared {
 static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
                                     double scan_shutter_s, double scan_iso) {
   ProfileBundle& bundle = s.bundle;
-  const int target_idx = scan.has_auto_res ? scan.auto_res.target_idx : given_target_idx(s);
-  const float base_e = scan.has_auto_res ? scan.params().e : o.exposure_comp;
-  const float base_g = scan.has_auto_res ? scan.params().g : o.gain_g;
-  const float base_b = scan.has_auto_res ? scan.params().b : o.gain_b;
+  const int target_idx = scan.has_auto_res ? scan.cand.auto_res.target_idx : given_target_idx(s);
+  const float base_e = scan.has_auto_res ? scan.cand.params().e : o.exposure_comp;
+  const float base_g = scan.has_auto_res ? scan.cand.params().g : o.gain_g;
+  const float base_b = scan.has_auto_res ? scan.cand.params().b : o.gain_b;
   float e = base_e, g = base_g, b = base_b;
   // Why solve_grey_knobs failed on bracket target_idx's profile (combined: with the fitted input curves).
   auto knob_failure = [&](const KnobSolveResult& r, bool combined) {
@@ -1462,10 +1409,10 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
   const bool knobs_here = o.knobs_given && !s.density;
   if (knobs_here && !s.print_profs.empty() && std::isfinite(s.print_a) && target_idx >= 0 &&
       target_idx < (int)s.print_profs.size()) {
-    scan.knob_base[0] = base_e;
-    scan.knob_base[1] = base_g;
-    scan.knob_base[2] = base_b;
-    scan.knob_base_a = s.print_a;
+    scan.cand.knob_base[0] = base_e;
+    scan.cand.knob_base[1] = base_g;
+    scan.cand.knob_base[2] = base_b;
+    scan.cand.knob_base_a = s.print_a;
     auto print_at = [&](double a, double g, double b, ParsedFilmProfile& prof) {
       prof = s.print_profs[target_idx];
       prof.rebind_pointers();
@@ -1479,15 +1426,15 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       return false;
     }
     s.print_a = pk.a;
-    scan.knob_res.e = base_e;
-    scan.knob_res.g = pk.g;
-    scan.knob_res.b = pk.b;
-    scan.knob_res.limited = pk.limited;
-    for (int i = 0; i < 3; ++i) scan.knob_res.grey_lab[i] = pk.grey_lab[i];
-    scan.has_knob_res = true;
-    scan.has_plain = s.tone_active && !s.has_cached_sidecar;  // the print without them: knob_base_a, base g, b
+    scan.cand.knob_res.e = base_e;
+    scan.cand.knob_res.g = pk.g;
+    scan.cand.knob_res.b = pk.b;
+    scan.cand.knob_res.limited = pk.limited;
+    for (int i = 0; i < 3; ++i) scan.cand.knob_res.grey_lab[i] = pk.grey_lab[i];
+    scan.cand.has_knob_res = true;
+    scan.cand.has_plain = s.tone_active && !s.has_cached_sidecar;  // the print without them: knob_base_a, base g, b
     log_info("Knobs on the print: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f (E %.4f held); the grey L* %.3f "
-             "a* %.3f b* %.3f%s\n", scan.knob_base_a, pk.a, base_g, pk.g, base_b, pk.b, base_e, pk.grey_lab[0],
+             "a* %.3f b* %.3f%s\n", scan.cand.knob_base_a, pk.a, base_g, pk.g, base_b, pk.b, base_e, pk.grey_lab[0],
              pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
     return true;
   }
@@ -1496,34 +1443,34 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     // which its clip check is made on: the roll-off as a run without them measures it, and the bracket's profile
     // before the knobs re-anchor its curves in place.
     if (s.tone_active && !s.has_cached_sidecar && s.print_id.empty()) {
-      if (scan.has_curve_params && s.curve_fit.rolloff_measured) {
-        scan.plain_x_hi = s.curve_fit.x_hi;
-        scan.plain_q995 = s.curve_fit.x_hi_q995;
+      if (scan.cand.has_curve_params && scan.cand.curve_fit.rolloff_measured) {
+        scan.cand.plain_x_hi = scan.cand.curve_fit.x_hi;
+        scan.cand.plain_q995 = scan.cand.curve_fit.x_hi_q995;
       } else {
-        scan.plain_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, base_e, base_g,
-                                               base_b, ParamSearchOptions{}.crop_ratio, &scan.plain_q995,
+        scan.cand.plain_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, base_e, base_g,
+                                               base_b, ParamSearchOptions{}.crop_ratio, &scan.cand.plain_q995,
                                                scan.film_base_rgb(), search_renderer(o, s));
       }
-      scan.has_plain_prof = target_idx == s.curves_base_idx && s.input_curves.active();
-      if (scan.has_plain_prof) {
-        scan.plain_prof = bundle.targets[target_idx].film_prof;
-        scan.plain_prof.rebind_pointers();
+      scan.cand.has_plain_prof = target_idx == scan.cand.curves_base_idx && scan.cand.input_curves.active();
+      if (scan.cand.has_plain_prof) {
+        scan.cand.plain_prof = bundle.targets[target_idx].film_prof;
+        scan.cand.plain_prof.rebind_pointers();
       }
-      scan.has_plain = true;
+      scan.cand.has_plain = true;
     }
-    scan.knob_base[0] = base_e;
-    scan.knob_base[1] = base_g;
-    scan.knob_base[2] = base_b;
+    scan.cand.knob_base[0] = base_e;
+    scan.cand.knob_base[1] = base_g;
+    scan.cand.knob_base[2] = base_b;
     if (!solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness, o.tint,
-                          o.warmth, scan.knob_res)) {
+                          o.warmth, scan.cand.knob_res)) {
       // The bracket the curves apply to renders through its combined profile here.
-      knob_failure(scan.knob_res, target_idx == s.curves_base_idx && s.input_curves.active());
+      knob_failure(scan.cand.knob_res, target_idx == scan.cand.curves_base_idx && scan.cand.input_curves.active());
       return false;
     }
-    scan.has_knob_res = true;
-    e = scan.knob_res.e;
-    g = scan.knob_res.g;
-    b = scan.knob_res.b;
+    scan.cand.has_knob_res = true;
+    e = scan.cand.knob_res.e;
+    g = scan.cand.knob_res.g;
+    b = scan.cand.knob_res.b;
     // The knobs moved E, g and b off the anchor of the curves the bracket renders through (fitted, recorded or a
     // previous run's): re-anchor them there and compose the bracket's input tables again from its un-curved ones, so
     // the curves stay on the film densities they were fitted to.
@@ -1533,7 +1480,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     // gains hold still (each within kKnobTol of the previous pass, at most kMaxKnobPasses): the knobs solved on the
     // re-anchored profile for the same grey (the one the base's profile renders as neutral L* 50), and the curves
     // re-anchored at that result. Each pass cuts the miss about fourfold.
-    const bool curves_here = target_idx == s.curves_base_idx && s.input_curves.active();
+    const bool curves_here = target_idx == scan.cand.curves_base_idx && scan.cand.input_curves.active();
     if (curves_here) {
       constexpr int kMaxKnobPasses = 8;
       constexpr float kKnobTol = 1e-4f;
@@ -1548,18 +1495,18 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       float scale[2] = {1.0f, 1.0f};
       auto reanchor_at = [&](const float to[3]) {
         if (!reanchor_input_curves(bundle, s.engine, target_idx, frame, scan_shutter_s, scan_iso, ro,
-                                   s.input_curves, from, to, negicc::CurveFitOptions().max_dev_stops,
-                                   scan.knob_curves, scale)) {
+                                   scan.cand.input_curves, from, to, negicc::CurveFitOptions().max_dev_stops,
+                                   scan.cand.knob_curves, scale)) {
           return false;
         }
-        apply_input_curves(prof, s.curves_base_prof, scan.knob_curves);
+        apply_input_curves(prof, scan.cand.curves_base_prof, scan.cand.knob_curves);
         return true;
       };
       const float to1[3] = {e, g, b};
       if (!reanchor_at(to1)) return false;
       float lab1[3];
       knob_grey_lab(grey_prof.data, prof.data, from, to1, lab1);
-      KnobSolveResult k2 = scan.knob_res;
+      KnobSolveResult k2 = scan.cand.knob_res;
       int passes = 0;
       for (bool moved = true; moved && passes < kMaxKnobPasses; ++passes) {
         const float prev[3] = {k2.e, k2.g, k2.b};
@@ -1575,15 +1522,15 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       }
       const float to2[3] = {k2.e, k2.g, k2.b};
       knob_grey_lab(grey_prof.data, prof.data, from, to2, k2.grey_lab);
-      scan.knob_res = k2;
+      scan.cand.knob_res = k2;
       e = k2.e;
       g = k2.g;
       b = k2.b;
-      scan.has_knob_curves = true;
+      scan.cand.has_knob_curves = true;
       log_info("Input tables re-anchored at the knobs' E %.4f g %.4f b %.4f (refG %.6g refB %.6g%s); the grey "
                "L* %.3f a* %.3f b* %.3f, %+.4f stop from the target after %d more solves (L* %.3f a* %.3f b* %.3f, "
                "%+.4f stop, before them)\n",
-               e, g, b, scan.knob_curves.ref[0], scan.knob_curves.ref[1],
+               e, g, b, scan.cand.knob_curves.ref[0], scan.cand.knob_curves.ref[1],
                scale[0] < 1.0f || scale[1] < 1.0f ? ", scaled to keep the shape" : "", k2.grey_lab[0],
                k2.grey_lab[1], k2.grey_lab[2], knob_grey_miss_stops(o.brightness, k2.grey_lab[0]), passes, lab1[0],
                lab1[1], lab1[2], knob_grey_miss_stops(o.brightness, lab1[0]));
@@ -1591,17 +1538,17 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
   }
   // A print keeps no highlight shoulder (solve: the paper rolls the highlights off), so no roll-off is measured.
   if (!s.print_id.empty()) return true;
-  if (!scan.has_knob_res && scan.has_curve_params && s.curve_fit.rolloff_measured) {
+  if (!scan.cand.has_knob_res && scan.cand.has_curve_params && scan.cand.curve_fit.rolloff_measured) {
     // The curve fit measured the roll-off on this frame, at these E, g and b, on this combined profile, as below
     // (its last re-meter pass): the same numbers, not measured a third time.
-    scan.rolloff_x_hi = s.curve_fit.x_hi;
-    scan.rolloff_q995 = s.curve_fit.x_hi_q995;
+    scan.cand.rolloff_x_hi = scan.cand.curve_fit.x_hi;
+    scan.cand.rolloff_q995 = scan.cand.curve_fit.x_hi_q995;
   } else {
-    scan.rolloff_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, e, g, b,
-                                             ParamSearchOptions{}.crop_ratio, &scan.rolloff_q995,
+    scan.cand.rolloff_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, e, g, b,
+                                             ParamSearchOptions{}.crop_ratio, &scan.cand.rolloff_q995,
                                              scan.film_base_rgb(), search_renderer(o, s));
   }
-  scan.has_rolloff = true;
+  scan.cand.has_rolloff = true;
   return true;
 }
 
@@ -1741,15 +1688,15 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
                           double scan_iso, const ParamSearchOptions& opts) {
   ProfileBundle& bundle = s.bundle;
   if (s.print_profs.empty()) {
-    if (!search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.auto_res))
+    if (!search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res))
       return false;
-    if (s.density && !o.prints.empty() && !scan.auto_res.probed &&
+    if (s.density && !o.prints.empty() && !scan.cand.auto_res.probed &&
         !density_print_searches(o, s, frame, scan_shutter_s, scan_iso, opts)) {
       return false;
     }
     return true;
   }
-  const PrintMaterialSearch print_search{&s.print_profs[s.print_profs.size() / 2], &s.print_in, &scan.auto_res,
+  const PrintMaterialSearch print_search{&s.print_profs[s.print_profs.size() / 2], &s.print_in, &scan.cand.auto_res,
                                          &s.print_res};
   if (!search_print_continuous(bundle, {print_search}, s.engine, frame, scan_shutter_s, scan_iso, opts)) {
     return false;
@@ -1812,8 +1759,9 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
   }
   log_info("Print search: A0 %.4f -> A %.4f (nearest %s), g %.4f, b %.4f, %d steps%s; lightness target L* %.2f; "
            "%.2f %% of the crop above the knee at E = 1\n", s.print_res.a0, s.print_res.a,
-           scan.auto_res.target_name.c_str(), scan.auto_res.params.g, scan.auto_res.params.b, s.print_res.steps,
-           s.print_res.converged ? "" : ", not converged", s.print_res.target_mean_l, 100.0 * s.print_res.above_knee);
+           scan.cand.auto_res.target_name.c_str(), scan.cand.auto_res.params.g, scan.cand.auto_res.params.b,
+           s.print_res.steps, s.print_res.converged ? "" : ", not converged", s.print_res.target_mean_l,
+           100.0 * s.print_res.above_knee);
   return true;
 }
 
@@ -1944,35 +1892,35 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
     negicc::CurveFitOptions fit_opts;  // the defaults (negicc_core.h); the sidecar records them
     // The fit and the re-meter render the grid as the export will: -P's encoding (srgb or srgb-g10, prepare).
     const int export_encoding = (o.colorspace == "srgb" || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
-    s.curves_base_idx = scan.auto_res.target_idx;  // the fit composes the curves into it in place
-    s.curves_base_prof = bundle.targets[s.curves_base_idx].film_prof;
-    s.curves_base_prof.rebind_pointers();
+    scan.cand.curves_base_idx = scan.cand.auto_res.target_idx;  // the fit composes the curves into it in place
+    scan.cand.curves_base_prof = bundle.targets[scan.cand.curves_base_idx].film_prof;
+    scan.cand.curves_base_prof.rebind_pointers();
     ParamSearchOptions fit_search_opts = opts;
     set_fit_frame(o, scan, fit_search_opts);
-    if (!run_white_light_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.auto_res,
-                             fit_opts, export_encoding, tone_head, s.curve_fit)) {
+    if (!run_white_light_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
+                             fit_opts, export_encoding, tone_head, scan.cand.curve_fit)) {
       log_error("Fitting the input curves failed\n");
       return false;
     }
-    s.tone_stage = std::move(s.curve_fit.tone);
-    solve_tone_plan(s, fit_search_opts.verbose);
-    if (!s.curve_fit.neutral_anchors) {
+    scan.cand.tone_stage = std::move(scan.cand.curve_fit.tone);
+    solve_tone_plan(scan, fit_search_opts.verbose);
+    if (!scan.cand.curve_fit.neutral_anchors) {
       log_info("Curves: %s; no scene-neutral anchors, the fit keeps Auto's colour\n",
                s.neutral_head.empty() ? "no neutral head" : "no neutral evidence from the head");
     }
-    s.input_curves = s.curve_fit.fit.curves;
-    s.input_curves_source = o.fit_curves == Options::kFitCurvesOn ? "fit" : "auto";
-    scan.has_curve_params = true;
-    scan.curve_params = s.curve_fit.params;
+    scan.cand.input_curves = scan.cand.curve_fit.fit.curves;
+    scan.cand.input_curves_source = o.fit_curves == Options::kFitCurvesOn ? "fit" : "auto";
+    scan.cand.has_curve_params = true;
+    scan.cand.curve_params = scan.cand.curve_fit.params;
   } else if (tone_head) {
     // No curve fit (TriLED, whose curves are the measured ones, or --fit_curves off): the search's result stands
     // and the tone stage is planned on its render (-P srgb, prepare).
-    if (!plan_auto_tone_stage(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.auto_res, ENCODE_SRGB,
-                              *tone_head, s.tone_stage)) {
+    if (!plan_auto_tone_stage(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res, ENCODE_SRGB,
+                              *tone_head, scan.cand.tone_stage)) {
       log_error("Planning the tone stage failed\n");
       return false;
     }
-    solve_tone_plan(s, opts.verbose);
+    solve_tone_plan(scan, opts.verbose);
   }
   return true;
 }
@@ -1983,11 +1931,11 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
 static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
                               double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
   ProfileBundle& bundle = s.bundle;
-  scan.shadow_search = scan.auto_res.shadow;
+  scan.shadow_search = scan.cand.auto_res.shadow;
   scan.shadow_candidate.reset();
   scan.shadow_choice = ShadowChoice{};
   const std::shared_ptr<ParamSearchResult> alt = scan.shadow_search.result;
-  scan.auto_res.shadow = ShadowAlternative{};
+  scan.cand.auto_res.shadow = ShadowAlternative{};
   if (!alt) return stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts);
   const double t0 = omp_get_wtime();
   auto prof_of = [&](int idx) {
@@ -1995,7 +1943,7 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
     p.rebind_pointers();
     return p;
   };
-  const int ia = scan.auto_res.target_idx, ib = alt->target_idx;
+  const int ia = scan.cand.auto_res.target_idx, ib = alt->target_idx;
   ShadowCandidate a, b;
   a.prof0 = prof_of(ia);
   b.prof0 = prof_of(ib);
@@ -2003,23 +1951,23 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   capture_candidate(s, scan, a);
   bundle.targets[ia].film_prof = a.prof0;
   bundle.targets[ia].film_prof.rebind_pointers();
-  s.curve_fit = WhiteLightFitResult{};
-  s.tone_stage = ToneStagePlan{};
-  s.tone_stage_ran = false;
-  s.tone_plan = TonePlanCurve{};
-  s.has_tone = false;
-  s.tone_curve = ToneCurve{};
-  s.input_curves = negicc::InputCurves{};
-  s.input_curves_source.clear();
-  s.curves_base_idx = -1;
-  scan.has_curve_params = false;
-  scan.has_rolloff = false;
-  scan.has_knob_res = false;
-  scan.has_knob_curves = false;
-  scan.knob_res = KnobSolveResult{};
-  scan.has_plain = false;
-  scan.has_plain_prof = false;
-  scan.auto_res = *alt;
+  scan.cand.curve_fit = WhiteLightFitResult{};
+  scan.cand.tone_stage = ToneStagePlan{};
+  scan.cand.tone_stage_ran = false;
+  scan.cand.tone_plan = TonePlanCurve{};
+  scan.cand.has_tone = false;
+  scan.cand.tone_curve = ToneCurve{};
+  scan.cand.input_curves = negicc::InputCurves{};
+  scan.cand.input_curves_source.clear();
+  scan.cand.curves_base_idx = -1;
+  scan.cand.has_curve_params = false;
+  scan.cand.has_rolloff = false;
+  scan.cand.has_knob_res = false;
+  scan.cand.has_knob_curves = false;
+  scan.cand.knob_res = KnobSolveResult{};
+  scan.cand.has_plain = false;
+  scan.cand.has_plain_prof = false;
+  scan.cand.auto_res = *alt;
   log_info("The shadow alternative (%s): its stages after the search, the knobs and the roll-off:\n",
            alt->target_name.c_str());
   const bool ok = stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts) &&
@@ -2034,7 +1982,7 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   bundle.targets[ib].film_prof = b.prof0;  // the alternative's bracket as it was, then the result's state
   bundle.targets[ib].film_prof.rebind_pointers();
   restore_candidate(s, scan, a);
-  scan.has_rolloff = false;  // the result's, measured by the caller
+  scan.cand.has_rolloff = false;  // the result's, measured by the caller
   if (ok) scan.shadow_candidate = std::make_shared<ShadowCandidate>(std::move(b));
   else scan.shadow_choice.not_checked = "its stages after the search failed";
   scan.shadow_choice.stages_ms = (omp_get_wtime() - t0) * 1000.0;
@@ -2068,7 +2016,7 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
       log_error("The conversion parameter search failed\n");
       return false;
     }
-    if (scan.auto_res.probed) {  // --probe_intent: the probe file is written and closed; nothing is converted
+    if (scan.cand.auto_res.probed) {  // --probe_intent: the probe file is written and closed; nothing is converted
       const int r = finish_search_passes(o, s);
       std::fflush(stdout);
       std::fflush(stderr);
@@ -2182,6 +2130,14 @@ static bool find_frame_auto(Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]
 
 int decode(const Options& o, Setup& s, Scan& scan) {
   ProfileBundle& bundle = s.bundle;
+  // The candidate starts from prepare's tone curve and input curves (a replay's, or a previous run's sidecar's).
+  scan.cand.has_tone = s.has_tone;
+  scan.cand.tone_curve = s.tone_curve;
+  scan.cand.input_curves_source = s.input_curves_source;
+  scan.cand.input_curves = s.input_curves;
+  scan.cand.curves_base_idx = s.curves_base_idx;
+  scan.cand.curves_base_prof = s.curves_base_prof;
+  scan.cand.curves_base_prof.rebind_pointers();
   std::copy(o.roi, o.roi + 4, scan.roi);
   scan.has_roi = o.has_roi;
   scan.rot_cw = o.rot_cw;
@@ -2768,26 +2724,26 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
   }
 
   auto log_knobs = [&]() {
-    if (!scan.has_knob_res) return;
+    if (!scan.cand.has_knob_res) return;
     log_info("Knobs (brightness %+.2f, tint %+.2f, warmth %+.2f%s): grey L*=%.2f a*=%.2f b*=%.2f -> E %.4f g %.4f "
              "b %.4f\n",
-             o.brightness, o.tint, o.warmth, scan.knob_res.limited ? ", limited" : "",
-             scan.knob_res.grey_lab[0], scan.knob_res.grey_lab[1], scan.knob_res.grey_lab[2],
-             scan.knob_res.e, scan.knob_res.g, scan.knob_res.b);
+             o.brightness, o.tint, o.warmth, scan.cand.knob_res.limited ? ", limited" : "",
+             scan.cand.knob_res.grey_lab[0], scan.cand.knob_res.grey_lab[1], scan.cand.knob_res.grey_lab[2],
+             scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b);
   };
 
   if (scan.has_auto_res) {
-    const ParamSearchResult& res = scan.auto_res;
+    const ParamSearchResult& res = scan.cand.auto_res;
     c.bundle_target_idx = res.target_idx;
     c.bundle_target_name = res.target_name;
     c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
     c.film_prof.rebind_pointers();
     // The search's E, g and b (after the curve fit's re-meter where the fit runs), moved by the knobs when
     // given, converted as the station converts them (the sidecar's cli_equivalent reproduces it).
-    const ConversionParams& p = scan.params();
-    const float fe = scan.has_knob_res ? scan.knob_res.e : p.e;
-    const float fg = scan.has_knob_res ? scan.knob_res.g : p.g;
-    const float fb = scan.has_knob_res ? scan.knob_res.b : p.b;
+    const ConversionParams& p = scan.cand.params();
+    const float fe = scan.cand.has_knob_res ? scan.cand.knob_res.e : p.e;
+    const float fg = scan.cand.has_knob_res ? scan.cand.knob_res.g : p.g;
+    const float fb = scan.cand.has_knob_res ? scan.cand.knob_res.b : p.b;
     apply_station(fe, fg, fb);
     if (!quiet && !(s.has_cached_sidecar && s.cached_sidecar.is_auto)) {
       log_info("Auto: %s E %.4f g %.4f b %.4f (resid %.4f, %s), %d inferences\n", res.target_name.c_str(),
@@ -2803,10 +2759,10 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
     if (quiet) {
       // The conversion without the knobs (Scan::has_plain), for the tone stage's check (solve logs it).
     } else {
-      if (scan.has_curve_params && s.curve_fit.fallback) {
+      if (scan.cand.has_curve_params && scan.cand.curve_fit.fallback) {
         log_info("Curve fit fell back (%s): no curves; E %.4f g %.4f b %.4f on the bracket's profile\n",
-                 s.curve_fit.fallback, p.e, p.g, p.b);
-      } else if (scan.has_curve_params) {
+                 scan.cand.curve_fit.fallback, p.e, p.g, p.b);
+      } else if (scan.cand.has_curve_params) {
         log_info("Fitted curves: E %.4f g %.4f b %.4f on the combined profile\n", p.e, p.g, p.b);
       }
       log_knobs();
@@ -2815,7 +2771,7 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
         // The bracket nearest the print's final A (after the knobs, their moved A), as the sidecar records it.
         log_info("Print: A %.6g g %.9g b %.9g (E held; nearest %s)%s\n\n", s.print_a, fg, fb,
                  bundle.targets[nearest_bracket(s.print_cont.a_mid, s.print_a)].name.c_str(),
-                 scan.has_knob_res ? ", moved by the knobs" : "");
+                 scan.cand.has_knob_res ? ", moved by the knobs" : "");
       } else {
         log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g --target %d\n\n", fe, fg, fb, c.bundle_target_idx);
       }
@@ -2911,17 +2867,18 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
     }
     float final_e = base_e, final_g = base_g, final_b = base_b;
     if (o.knobs_given) {
-      scan.knob_base[0] = base_e;
-      scan.knob_base[1] = base_g;
-      scan.knob_base[2] = base_b;
-      if (!solve_grey_knobs(c.film_prof.data, base_e, base_g, base_b, o.brightness, o.tint, o.warmth, scan.knob_res)) {
+      scan.cand.knob_base[0] = base_e;
+      scan.cand.knob_base[1] = base_g;
+      scan.cand.knob_base[2] = base_b;
+      if (!solve_grey_knobs(c.film_prof.data, base_e, base_g, base_b, o.brightness, o.tint, o.warmth,
+                            scan.cand.knob_res)) {
         log_error("Failed to solve grey-point knobs\n");
         return 1;
       }
-      scan.has_knob_res = true;
-      final_e = scan.knob_res.e;
-      final_g = scan.knob_res.g;
-      final_b = scan.knob_res.b;
+      scan.cand.has_knob_res = true;
+      final_e = scan.cand.knob_res.e;
+      final_g = scan.cand.knob_res.g;
+      final_b = scan.cand.knob_res.b;
       log_knobs();
     }
     c.exposure_comp = final_e;
@@ -2938,8 +2895,8 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
     // The given values are the station's.
     double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
     scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
-    if (scan.has_knob_res) {
-      apply_station(scan.knob_res.e, scan.knob_res.g, scan.knob_res.b);
+    if (scan.cand.has_knob_res) {
+      apply_station(scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b);
       log_knobs();
     } else {
       apply_station(o.exposure_comp, c.gain_g, c.gain_b);
@@ -2951,18 +2908,18 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
       log_error("--brightness, --tint and --warmth need the film profile to solve the grey point\n");
       return 1;
     }
-    scan.knob_base[0] = c.exposure_comp;
-    scan.knob_base[1] = c.gain_g;
-    scan.knob_base[2] = c.gain_b;
+    scan.cand.knob_base[0] = c.exposure_comp;
+    scan.cand.knob_base[1] = c.gain_g;
+    scan.cand.knob_base[2] = c.gain_b;
     if (!solve_grey_knobs(c.film_prof.data, c.exposure_comp, c.gain_g, c.gain_b, o.brightness, o.tint, o.warmth,
-                          scan.knob_res)) {
+                          scan.cand.knob_res)) {
       log_error("Failed to solve grey-point knobs\n");
       return 1;
     }
-    scan.has_knob_res = true;
-    c.exposure_comp = scan.knob_res.e;
-    c.gain_g = scan.knob_res.g;
-    c.gain_b = scan.knob_res.b;
+    scan.cand.has_knob_res = true;
+    c.exposure_comp = scan.cand.knob_res.e;
+    c.gain_g = scan.cand.knob_res.g;
+    c.gain_b = scan.cand.knob_res.b;
     adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff, c.exposure_comp, c.gain_g, c.gain_b,
                              c.profile_film_base_rgb, unit_fb, c.merged_matrix);
     log_knobs();
@@ -2995,12 +2952,12 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
     // The highlight roll-off of the conversion, as the bracket search measures it at its final parameters (on the
     // half-size frame), so given values (cli_equivalent) reproduce it: Auto's result and given values were measured
     // in decode.
-    if (!scan.has_rolloff) {
+    if (!scan.cand.has_rolloff) {
       log_error("Internal error: the roll-off was not measured\n");
       return 1;
     }
-    c.shoulder.x_hi = scan.rolloff_x_hi;
-    const float q995 = scan.rolloff_q995;
+    c.shoulder.x_hi = scan.cand.rolloff_x_hi;
+    const float q995 = scan.cand.rolloff_q995;
     c.shoulder.has_q995 = true;
     c.shoulder.q995 = q995;
     if (c.shoulder.active()) {
@@ -3019,7 +2976,7 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
 // converts (tone_clip_sample, once), its shares at white and at black before the stage, the plan's curve
 // (tone_plan_for_image) and the shares it counted with that curve. shares: white before, black before, white after,
 // black after.
-static void candidate_tone_check(const Options& o, const Setup& s, Scan& scan, const Conversion& cc, ToneCheck& t,
+static void candidate_tone_check(const Options& o, Scan& scan, const Conversion& cc, ToneCheck& t,
                                  double shares[4]) {
   LibRaw* tp = scan.proc.get();
   const uint16_t* rgb = !scan.rgb3.empty() ? scan.rgb3.data() : &tp->imgdata.image[0][0];
@@ -3030,14 +2987,15 @@ static void candidate_tone_check(const Options& o, const Setup& s, Scan& scan, c
   t = ToneCheck{};
   t.valid = true;
   tone_clip_shares(pc, sample, nullptr, &t.white_before, &t.black_before);
-  t.curve = s.tone_curve;
+  t.curve = scan.cand.tone_curve;
   double wa = 0.0, ka = 0.0;
-  const ToneStagePlan& plan = s.tone_stage;
+  const ToneStagePlan& plan = scan.cand.tone_stage;
   if (plan.planned && !plan.preview.empty()) {
-    t.curve = tone_plan_for_image(s.tone_plan.render, plan.pred_mean[ToneHead::kL2], plan.pred_mean[ToneHead::kL98],
-                                  plan.pred_mean[ToneHead::kR9010], pc, sample, t.white_before, t.black_before,
-                                  s.tone_plan.curve, s.tone_plan.targets, &t.targets, &t.share, &t.shadow_share,
-                                  o.tone_fallback, &t.fell_back, &wa, &ka);
+    t.curve = tone_plan_for_image(scan.cand.tone_plan.render, plan.pred_mean[ToneHead::kL2],
+                                  plan.pred_mean[ToneHead::kL98], plan.pred_mean[ToneHead::kR9010], pc, sample,
+                                  t.white_before, t.black_before, scan.cand.tone_plan.curve,
+                                  scan.cand.tone_plan.targets, &t.targets, &t.share, &t.shadow_share, o.tone_fallback,
+                                  &t.fell_back, &wa, &ka);
     // Shares that move nothing apply no curve (convert): the sample's shares after the stage are those before it.
     if (tone_moves_nothing(t.share, t.shadow_share)) {
       wa = t.white_before;
@@ -3058,39 +3016,39 @@ static void candidate_tone_check(const Options& o, const Setup& s, Scan& scan, c
 // knobs act under the curve as on a replay of that run's record. Otherwise the check is c's own.
 static bool knob_free_tone_check(const Options& o, Setup& s, Scan& scan, const Conversion& c0, const Conversion& c,
                                  ToneCheck& t, double shares[4]) {
-  if (!scan.has_knob_res || !scan.has_plain) {
-    candidate_tone_check(o, s, scan, c, t, shares);
+  if (!scan.cand.has_knob_res || !scan.cand.has_plain) {
+    candidate_tone_check(o, scan, c, t, shares);
     return true;
   }
   ParsedFilmProfile& prof = s.bundle.targets[c.bundle_target_idx].film_prof;
   ParsedFilmProfile knob_prof;
-  if (scan.has_plain_prof) {
+  if (scan.cand.has_plain_prof) {
     knob_prof = prof;
-    prof = scan.plain_prof;
+    prof = scan.cand.plain_prof;
     prof.rebind_pointers();
   }
-  const float x_hi = scan.rolloff_x_hi, q995 = scan.rolloff_q995;
+  const float x_hi = scan.cand.rolloff_x_hi, q995 = scan.cand.rolloff_q995;
   const double print_a = s.print_a;
-  scan.rolloff_x_hi = scan.plain_x_hi;
-  scan.rolloff_q995 = scan.plain_q995;
-  if (!s.print_id.empty()) s.print_a = scan.knob_base_a;
-  scan.has_knob_res = false;
+  scan.cand.rolloff_x_hi = scan.cand.plain_x_hi;
+  scan.cand.rolloff_q995 = scan.cand.plain_q995;
+  if (!s.print_id.empty()) s.print_a = scan.cand.knob_base_a;
+  scan.cand.has_knob_res = false;
   Conversion cp = c0;
   cp.film_prof.rebind_pointers();
   const bool ok = solve_one(o, s, scan, cp, true) == 0;
   if (ok) {
-    candidate_tone_check(o, s, scan, cp, t, shares);
+    candidate_tone_check(o, scan, cp, t, shares);
     t.without_knobs = true;
     log_info("Tone stage check without the knobs (-E %.9g --gain_g %.9g --gain_b %.9g --target %d): the knobs act "
              "under its curve\n", cp.station_params ? (*cp.station_params)[0] : 0.0f,
              cp.station_params ? (*cp.station_params)[1] : 0.0f, cp.station_params ? (*cp.station_params)[2] : 0.0f,
              cp.bundle_target_idx);
   }
-  scan.has_knob_res = true;
+  scan.cand.has_knob_res = true;
   s.print_a = print_a;
-  scan.rolloff_x_hi = x_hi;
-  scan.rolloff_q995 = q995;
-  if (scan.has_plain_prof) {
+  scan.cand.rolloff_x_hi = x_hi;
+  scan.cand.rolloff_q995 = q995;
+  if (scan.cand.has_plain_prof) {
     prof = knob_prof;
     prof.rebind_pointers();
   }
@@ -3106,8 +3064,8 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   const std::shared_ptr<ShadowCandidate> bp = scan.shadow_candidate;
   scan.shadow_candidate.reset();
   // With the knobs on a run that planned the tone stage, its check is made without them (knob_free_tone_check).
-  const bool tone_here = s.has_tone && o.colorspace == "srgb" && !s.density;
-  if (!bp && !(tone_here && scan.has_knob_res && scan.has_plain)) return solve_one(o, s, scan, c);
+  const bool tone_here = scan.cand.has_tone && o.colorspace == "srgb" && !s.density;
+  if (!bp && !(tone_here && scan.cand.has_knob_res && scan.cand.has_plain)) return solve_one(o, s, scan, c);
   ShadowChoice& ch = scan.shadow_choice;
   const Conversion c0 = c;
   int r = solve_one(o, s, scan, c);
@@ -3271,17 +3229,17 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   // the export; a brighter knob gives a brighter result), not re-solved against the knobbed render, which would pull
   // the shadow level back to the prediction and undo the knob.
   scan.tone_applied = false;
-  const bool tone_here = s.has_tone && out.encoding == ENCODE_SRGB;
+  const bool tone_here = scan.cand.has_tone && out.encoding == ENCODE_SRGB;
   LibRaw* tp = scan.proc.get();
   uint16_t* rgb = !scan.rgb3.empty() ? scan.rgb3.data() : &tp->imgdata.image[0][0];
   const int stride = !scan.rgb3.empty() ? 3 : 4;
-  const ToneStagePlan& plan = s.tone_stage;
+  const ToneStagePlan& plan = scan.cand.tone_stage;
   const bool tone_plan_here = tone_here && plan.planned && !plan.preview.empty();
   const int iw = tp->imgdata.sizes.iwidth, ih = tp->imgdata.sizes.iheight;
   if (tone_here) {
     // The clip check on a sparse sample of the input through the kernel, before the one full conversion: the sample
     // is converted once up to the tone curve, and each curve tried is applied to it.
-    scan.tone_curve = s.tone_curve;
+    scan.tone_curve = scan.cand.tone_curve;
     scan.tone_share = 1.0;
     scan.tone_shadow_share = 1.0;
     scan.tone_fell_back = false;
@@ -3311,11 +3269,12 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
         }
       } else if (tone_plan_here) {
         // This run's plan: its moves scaled where they would clip this image at either end (tone_plan_for_image).
-        scan.tone_curve = tone_plan_for_image(s.tone_plan.render, plan.pred_mean[ToneHead::kL2],
+        scan.tone_curve = tone_plan_for_image(scan.cand.tone_plan.render, plan.pred_mean[ToneHead::kL2],
                                               plan.pred_mean[ToneHead::kL98], plan.pred_mean[ToneHead::kR9010],
                                               export_pc, sample, scan.tone_clip.white_before,
-                                              scan.tone_clip.black_before, s.tone_plan.curve, s.tone_plan.targets,
-                                              &scan.tone_targets, &scan.tone_share, &scan.tone_shadow_share,
+                                              scan.tone_clip.black_before, scan.cand.tone_plan.curve,
+                                              scan.cand.tone_plan.targets, &scan.tone_targets, &scan.tone_share,
+                                              &scan.tone_shadow_share,
                                               o.tone_fallback, &scan.tone_fell_back);
       }
     }
@@ -3498,7 +3457,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   sc.print_floor_applied = scan.print_floor_applied;
   sc.print_floor_found_source = scan.print_floor_found_source;
   sc.print_floor_k = scan.print_floor_k;
-  sc.knob_base_a = scan.knob_base_a;
+  sc.knob_base_a = scan.cand.knob_base_a;
   sc.print_floor_frame = scan.print_floor_frame;
   sc.print_floor_frame_conf = scan.print_floor_frame_conf;
   for (int k = 0; k < 3; ++k) sc.print_floor_found_rgb[k] = scan.print_floor_found_rgb[k];
@@ -3574,7 +3533,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   sc.dino_iters_given = o.dino_iters_given;
   if (o.dino_backend != "auto") sc.dino_backend_arg = o.dino_backend;
   sc.dino_iters = o.dino_iters;
-  sc.auto_res = scan.has_auto_res && !s.has_cached_sidecar ? &scan.auto_res : nullptr;
+  sc.auto_res = scan.has_auto_res && !s.has_cached_sidecar ? &scan.cand.auto_res : nullptr;
   if (sc.auto_res && scan.shadow_search.ran)
     sc.shadow_json_str = shadow_alternative_json(scan.shadow_search, scan.shadow_choice).dump();
   if (s.has_cached_sidecar) {
@@ -3594,13 +3553,13 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
     if (!s.print_profs.empty() && std::isfinite(s.print_a))
       sc.cached_print_search_json_str = s.cached_sidecar.print_search_json_str;
   }
-  if (scan.has_knob_res) {
+  if (scan.cand.has_knob_res) {
     sc.has_knobs = true;
     sc.brightness = o.brightness;
     sc.tint = o.tint;
     sc.warmth = o.warmth;
-    for (int i = 0; i < 3; ++i) sc.knob_base[i] = scan.knob_base[i];
-    sc.knob_res = scan.knob_res;
+    for (int i = 0; i < 3; ++i) sc.knob_base[i] = scan.cand.knob_base[i];
+    sc.knob_res = scan.cand.knob_res;
   } else if (s.density && o.knobs_given && !o.prints.empty()) {
     sc.brightness = o.brightness;
     sc.tint = o.tint;
@@ -3621,7 +3580,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   sc.replay_source = s.replay_source;
   sc.tone_curve = scan.tone_applied ? &scan.tone_curve
                  : scan.tone_moved_nothing ? nullptr
-                 : s.has_tone              ? &s.tone_curve
+                 : scan.cand.has_tone              ? &scan.cand.tone_curve
                                            : nullptr;
   sc.tone_targets = scan.tone_applied || scan.tone_moved_nothing ? &scan.tone_targets : nullptr;
   sc.tone_moved_nothing = scan.tone_moved_nothing;
@@ -3634,16 +3593,18 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
                                                                          : "least_total";
   sc.tone_applied = scan.tone_applied;
   sc.tone_clip = &scan.tone_clip;
-  if (!s.input_curves_source.empty()) {
-    sc.input_curves_source = s.input_curves_source;
-    sc.input_curves = &s.input_curves;
-    sc.cli_input_curves = scan.has_knob_curves ? &scan.knob_curves : nullptr;
-    sc.curve_fit = (s.input_curves_source == "fit" || s.input_curves_source == "auto") && !s.has_cached_sidecar
-                       ? &s.curve_fit : nullptr;
+  if (!scan.cand.input_curves_source.empty()) {
+    sc.input_curves_source = scan.cand.input_curves_source;
+    sc.input_curves = &scan.cand.input_curves;
+    sc.cli_input_curves = scan.cand.has_knob_curves ? &scan.cand.knob_curves : nullptr;
+    sc.curve_fit = (scan.cand.input_curves_source == "fit" || scan.cand.input_curves_source == "auto") &&
+                           !s.has_cached_sidecar
+                       ? &scan.cand.curve_fit
+                       : nullptr;
   }
-  if (s.tone_stage_ran && !s.has_cached_sidecar) {
-    sc.tone_stage_plan = &s.tone_stage;
-    sc.tone_plan = &s.tone_plan;
+  if (scan.cand.tone_stage_ran && !s.has_cached_sidecar) {
+    sc.tone_stage_plan = &scan.cand.tone_stage;
+    sc.tone_plan = &scan.cand.tone_plan;
   }
   write_json_sidecar(sc);
   return 0;
