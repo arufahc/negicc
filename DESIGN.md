@@ -1052,7 +1052,8 @@ The camera has no spectral data here; the crosstalk correction stands in for its
 - **The print material is a model.** Its curves, dyes and sensitivity are spektrafilm's, the lamp is a blackbody, and
   no print has been compared with a real one.
 - **A print on an estimated base** keeps the estimate's colour in its shadows; on TriLED a capture of the roll's
-  unexposed film (`--film_base`) is the remedy, and on white light a crop that shows some rebate (`--roi`), as the
+  unexposed film (`--film_base`) is the remedy, and on white light a scan with the rebate in view beside the frame
+  (the base is read from the rebate the frame detector finds on the whole scan, whatever `--roi` crops), as the
   warning says.
 - **A print without `--roi`** searches the RAW's inset crop, or the whole scan when there is none, with whatever bare
   light lies in it; it says so.

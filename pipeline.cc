@@ -1094,6 +1094,20 @@ static const char* triled_base_remedy(const Options& o) {
                                            "a single CFA RAW or a pixel shift capture";
 }
 
+// The same on white light, which takes no capture: the base is read from the rebate the frame detector finds on the
+// whole scan (whatever --roi crops), which it looks for on a single RAW or linear DNG only (read_base).
+static const char* white_base_remedy(const Options& o) {
+  return o.files.size() == 1 && (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)
+             ? "scan with unexposed film (the rebate) in view beside the frame"
+             : "a base read from the rebate needs the frame as a single RAW or linear DNG, with unexposed film (the "
+               "rebate) in view beside the frame";
+}
+
+// Why the scan's rebate gave no base, as the frame detector says it: " (the detector: <reason>)", or nothing.
+static std::string rebate_reason(const negicc::FilmBaseDetection& fb) {
+  return fb.reason.empty() ? std::string() : " (the detector: " + fb.reason + ")";
+}
+
 // What a film base capture was read with, which a later run must share to take its base from the sidecar: the flat
 // field (its file's size and CRC-32; null for none) and the crosstalk matrix.
 static nlohmann::ordered_json film_base_read_with(const Options& o, const Setup& s) {
@@ -1721,7 +1735,7 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
       }
     }
     const char* name = c == 0 ? "red" : c == 1 ? "green" : "blue";
-    const char* remedy = s.white_light ? "crop so that the frame shows some rebate (--roi)" : triled_base_remedy(o);
+    const char* remedy = s.white_light ? white_base_remedy(o) : triled_base_remedy(o);
     const bool bundle_base = !scan.film_base.found || scan.film_base.source == "bundle";
     const bool estimate = bundle_base || scan.film_base.source == "statistics";
     char raised[160] = "";
@@ -1729,16 +1743,23 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
       std::snprintf(raised, sizeof raised, ", raised %.3fx to be no darker than the picture's thinnest film",
                     scan.print_floor_k);
     if (estimate) {
-      // With no --roi the shares are of the search's crop, the RAW's inset crop or the whole scan (said above).
-      log_warn("the print's level is relative to the film base, and this one is %s%s: %.2f %% of the %s is past the "
-               "knee and %.2f %% past the cut (no detail kept) in %s at the print's settings; %s\n",
-               bundle_base ? "the profile bundle's own, not this roll's"
-                           : "estimated from the thinnest film on this frame, which shows no rebate",
-               raised, 100.0 * s.print_res.past_knee[c],
-               scan.has_roi           ? "crop"
-               : scan.frame_is_whole ? "search's crop (the whole scan)"
-                                     : "search's crop (the RAW's inset crop)",
-               100.0 * s.print_res.past_cut[c], name, remedy);
+      // With no --roi the shares are of the search's crop, the RAW's inset crop or the whole scan (said above). Shares
+      // that both print as 0.00 % are left out: nothing is past the knee.
+      const std::string base = bundle_base ? "the profile bundle's own, not this roll's"
+                                           : "estimated from the thinnest film on this frame, as no usable rebate was "
+                                             "found" + rebate_reason(scan.film_base);
+      char knee[16], cut[16], shares[256] = "";
+      std::snprintf(knee, sizeof knee, "%.2f", 100.0 * s.print_res.past_knee[c]);
+      std::snprintf(cut, sizeof cut, "%.2f", 100.0 * s.print_res.past_cut[c]);
+      if (std::strcmp(knee, "0.00") != 0 || std::strcmp(cut, "0.00") != 0)
+        std::snprintf(shares, sizeof shares, ": %s %% of the %s is past the knee and %s %% past the cut (no detail "
+                      "kept) in %s at the print's settings", knee,
+                      scan.has_roi           ? "crop"
+                      : scan.frame_is_whole ? "search's crop (the whole scan)"
+                                            : "search's crop (the RAW's inset crop)",
+                      cut, name);
+      log_warn("the print's level is relative to the film base, and this one is %s%s%s; %s\n", base.c_str(), raised,
+               shares, remedy);
     } else {
       // The base was read (a rebate, or a capture on TriLED), so a crop does not help: the cause these two name is a
       // scan long enough to clip unexposed film. On white light the remedy is a shorter scan; on TriLED a capture
@@ -3143,14 +3164,15 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
     // the thinnest film of a frame with no unexposed film in view, or from the bundle's roll, it is an estimate, and
     // every density is off by its error, differently per channel and per frame.
     // The remedy: a capture of unexposed film (--film_base) on TriLED, where the input takes one (triled_base_remedy);
-    // on white light, which takes no capture, a crop that shows the rebate.
-    const char* remedy = s.white_light ? "crop so that the frame shows some rebate (--roi)" : triled_base_remedy(o);
+    // on white light, which takes no capture, a scan with the rebate in view (white_base_remedy).
+    const char* remedy = s.white_light ? white_base_remedy(o) : triled_base_remedy(o);
     if (!scan.film_base.found || scan.film_base.source == "bundle") {
       log_warn("the film base is the profile bundle's own, not this roll's: the densities are relative to another "
                "roll's base; %s\n", remedy);
     } else if (scan.film_base.source == "statistics") {
-      log_warn("the film base was estimated from the thinnest film on this frame, which shows no rebate: the densities "
-               "are too low wherever the frame has no unexposed film; %s\n", remedy);
+      log_warn("the film base was estimated from the thinnest film on this frame, as no usable rebate was found%s: the "
+               "densities are too low wherever the frame has no unexposed film; %s\n",
+               rebate_reason(scan.film_base).c_str(), remedy);
     }
     if (scan.print_floor_applied && scan.print_floor_k > 1.0f) {
       log_warn("with --print, the density file is written against the film base raised %.3fx (the base as found: %s) "
