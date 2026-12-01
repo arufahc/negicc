@@ -1149,14 +1149,17 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
   const std::string source = fb["source"].get<std::string>();
   if (source != "capture" && source != "sidecar") return;
   // The base in the film base space of the run that read it: through its flat field and crosstalk correction, and on
-  // white light also before the camera channels' balance, which the capture record keeps (before_balance_rgb): a
-  // white-light record without it (a base read from the scan) gives none.
+  // white light also before the camera channels' balance, which sets their gains: the capture record's decode_rgb (the
+  // capture's first reading, at its exposure) times its exposure_scale. A white-light record without them (a base read
+  // from the scan) gives none.
   const auto cap = fb.contains("capture") && fb["capture"].is_object() ? fb["capture"] : nlohmann::ordered_json();
-  const auto before = cap.is_object() && cap.contains("before_balance_rgb") ? cap["before_balance_rgb"]
-                                                                            : nlohmann::ordered_json();
-  if (s.white_light && (!before.is_array() || before.size() != 3 || !before[0].is_number() ||
-                        !before[1].is_number() || !before[2].is_number() || !(before[0].get<double>() > 0.0) ||
-                        !(before[1].get<double>() > 0.0) || !(before[2].get<double>() > 0.0))) {
+  const auto cap_dec = cap.is_object() && cap.contains("decode_rgb") ? cap["decode_rgb"] : nlohmann::ordered_json();
+  const auto cap_scale = cap.is_object() && cap.contains("exposure_scale") ? cap["exposure_scale"]
+                                                                           : nlohmann::ordered_json();
+  if (s.white_light && (!cap_dec.is_array() || cap_dec.size() != 3 || !cap_dec[0].is_number() ||
+                        !cap_dec[1].is_number() || !cap_dec[2].is_number() || !(cap_dec[0].get<double>() > 0.0) ||
+                        !(cap_dec[1].get<double>() > 0.0) || !(cap_dec[2].get<double>() > 0.0) ||
+                        !cap_scale.is_number() || !(cap_scale.get<double>() > 0.0))) {
     return;
   }
   std::string why;
@@ -1209,7 +1212,10 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
   scan.given_base.found = true;
   scan.given_base.source = "sidecar";
   for (int c = 0; c < 3; ++c) scan.given_base.rgb[c] = rgb[c].get<double>();
-  for (int c = 0; c < 3; ++c) scan.given_base_before_balance[c] = s.white_light ? before[c].get<double>() : 0.0;
+  for (int c = 0; c < 3; ++c) {
+    scan.given_base_before_balance[c] =
+        s.white_light ? cap_dec[c].get<double>() * cap_scale.get<double>() : 0.0;   // as read_..._capture gives it
+  }
   const auto dec = fb.contains("decode_rgb") ? fb["decode_rgb"] : nlohmann::ordered_json();
   if (dec.is_array() && dec.size() == 3 && dec[0].is_number() && dec[1].is_number() && dec[2].is_number()) {
     for (int c = 0; c < 3; ++c) scan.given_base.decode_rgb[c] = dec[c].get<double>();
@@ -2287,10 +2293,10 @@ int decode(const Options& o, Setup& s, Scan& scan) {
                             : nlohmann::ordered_json(cap.tiles_total);
     cj["spread_density"] = cap.roi_source == "statistics" ? nlohmann::ordered_json(nullptr)
                                                            : nlohmann::ordered_json(cap.spread_density);
+    // The capture's own reading, at its exposure: on TriLED before the crosstalk correction, on white light before the
+    // camera channels' balance (times exposure_scale, the base that sets their gains). film_base.decode_rgb and
+    // film_base_rgb are the base the conversion takes: on white light read again after the balance.
     cj["decode_rgb"] = {cap.decode_rgb[0], cap.decode_rgb[1], cap.decode_rgb[2]};
-    // White light: the base before the camera channels' balance, at the scan's exposure, which sets their gains (the
-    // base after it is film_base_rgb), for a later run to take with --film_base auto.
-    if (s.white_light) cj["before_balance_rgb"] = {cap.rgb[0], cap.rgb[1], cap.rgb[2]};
     cj["shutter_s"] = cap.shutter_s;
     cj["iso"] = cap.iso;
     cj["exposure_scale"] = cap.exposure_scale;

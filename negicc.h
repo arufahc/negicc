@@ -3158,7 +3158,8 @@ struct Scan {
   negicc::FilmBaseDetection given_base;
   // On white light, the given base as the decode's first half size reads it, at the scan's exposure, before the camera
   // channels are balanced (ChannelBalance): the base that sets their gains. given_base is the base after them, as the
-  // scan's own is read a second time (the capture record keeps this one as before_balance_rgb).
+  // scan's own is read a second time. The capture record keeps it as its decode_rgb (at the capture's exposure) and
+  // exposure_scale.
   double given_base_before_balance[3] = {0.0, 0.0, 0.0};
   // A print on a base that is not a capture (print_floor_factor): the base as found, its source ("rebate",
   // "statistics" or "bundle") and the factor it was raised by (film_base holds the raised base; 1: not raised).
