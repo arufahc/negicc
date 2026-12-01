@@ -307,8 +307,9 @@ DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char 
                   $(LIBRAW_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
 
 # The library negicc-station links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code shared with
-# neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter search).
-DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/film_detector.o \
+# neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter search, the
+# preview renderers).
+DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/film_detector.o \
               bin_out/tone_stage.o bin_out/profile_bundle.o \
               bin_out/multi_target_optimizer.o
 
@@ -335,6 +336,10 @@ bin_out/flat_field.o: flat_field.cc negicc.h negicc_core.h $(BUILD_STAMP)
 bin_out/rgb_view.o: rgb_view.cc negicc.h negicc_core.h $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c rgb_view.cc -o $@
+
+bin_out/renderers.o: renderers.cc negicc.h negicc_core.h $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c renderers.cc -o $@
 
 bin_out/profile_bundle.o: profile_bundle.cc negicc.h negicc_core.h $(BUILD_STAMP)
 	mkdir -p bin_out
