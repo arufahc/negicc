@@ -790,11 +790,12 @@ class SearchFrame {
   float e_norm() const { return e_norm_; }
 
   // The optimiser's correction for one bracket (DESIGN.md, "The Auto search"): intent_loss renders the
-  // patch-averaged camera RGB, and rendering an average is not the average of the render, so its cells read darker
-  // than the picture's (2.1 L* on TriLED, 1.7 on white LED, differently per frame) and bluer. After each preview of a
-  // bracket, the trained cells of that preview minus the optimiser's cells at the same parameters are kept, and the
-  // bracket's next search() aims the optimiser at the field minus that difference, so that at the fixed point the
-  // picture, not the optimiser's reading of it, matches the field.
+  // patch-averaged camera RGB, and rendering is not linear, so on a textured patch the render of the average differs
+  // from the average of the rendered pixels. Its cells read differently from the picture's, in a direction that
+  // depends on the frame (darker and warmer on nine white-light frames measured). After each preview of a bracket, the
+  // trained cells of that preview minus the optimiser's cells at the same parameters are kept, and the bracket's next
+  // search() aims the optimiser at the field minus that difference, which removes it: at the fixed point the picture,
+  // not the optimiser's reading of it, matches the field.
   void update_correction(int target_idx, const ConversionParams& params, const std::vector<uint8_t>& preview) {
     const int n = stats_.grid_w * stats_.grid_h;
     std::vector<float> picture((size_t)n * 3), optimiser((size_t)n * 3);
@@ -1700,6 +1701,49 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
                              : "ERROR! No bracket of the bundle has patch readings") << std::endl;
     return false;
   }
+  // --probe_intent: each --probe_params set's E is the conversion's (as -E and a record give it), converted here to
+  // the search's units as -E is (pin_e_search): times e_norm on TriLED, as the float product the search forms, and
+  // unchanged on white light. Before anything is rendered, each set's E at each stop must lie in the window the
+  // search's steps keep its bracket's E in, bracket_enclosure's search_lo .. search_hi (every bracket's, metered or
+  // not), widened to the pinned E when E is pinned, where the search stays. Only the highlight pullback's partial
+  // correction, after the steps, can take a result's E below it. One float step beyond each end is let through: a
+  // record keeps the conversion's E, E / e_norm rounded to a float, and that times e_norm comes back to the search's
+  // E or to the float next to it.
+  std::vector<std::array<float, 4>> probe_params_search = opts.probe_params;
+  for (auto& p : probe_params_search)
+    if (!white_light) p[1] = p[1] * e_norm;
+  for (size_t si = 0; !opts.probe_path.empty() && si < probe_params_search.size(); ++si) {
+    const auto& given = opts.probe_params[si];
+    const auto& p = probe_params_search[si];
+    const int t = (int)p[0];
+    Enclosure enc;
+    if (t < 0 || t >= (int)bundle.targets.size() ||
+        !bracket_enclosure(bundle.targets[t], t, g_lo_ref, g_hi_ref, enc)) {
+      continue;
+    }
+    const float lo = pin_e ? std::min(enc.search_lo, pin_e_search) : enc.search_lo;
+    const float hi = pin_e ? std::max(enc.search_hi, pin_e_search) : enc.search_hi;
+    for (const float stop : opts.probe_stops) {
+      const float e = p[1] * std::pow(2.0f, stop);
+      if (e >= std::nextafter(lo, 0.0f) && e <= std::nextafter(hi, HUGE_VALF)) continue;
+      std::ostringstream os;
+      os << "ERROR! --probe_params set " << si << " (" << t << "," << general(given[1], 6) << ","
+         << general(given[2], 6) << "," << general(given[3], 6) << "): E "
+         << general(given[1] * std::pow(2.0f, stop), 6) << " at stop " << general(stop, 4);
+      if (white_light) {
+        os << " is outside bracket " << name_of(t) << "'s E range " << general(lo, 6) << " to " << general(hi, 6)
+           << " (on white light the conversion's E is the search's; e_norm " << general(e_norm, 6)
+           << " does not enter)";
+      } else {
+        os << " is E " << general(e, 6) << " in the search's units (times e_norm " << general(e_norm, 6)
+           << "), outside bracket " << name_of(t) << "'s E range " << general(lo, 6) << " to " << general(hi, 6)
+           << " in the search's units, " << general(lo / e_norm, 6) << " to " << general(hi / e_norm, 6)
+           << " in the conversion's";
+      }
+      std::cerr << os.str() << std::endl;
+      return false;
+    }
+  }
   if (verbose && (pin_target || opts.pin_mask)) {
     std::ostringstream os;
     os << "Auto: pinned:";
@@ -1864,8 +1908,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       if (ec != d.e_met && !record("metered_clamped", k, 0.0f, d.cand.target_idx, {ec, boot_g, boot_b})) return false;
       ++k;
     }
-    for (size_t si = 0; si < opts.probe_params.size(); ++si) {
-      const auto& p = opts.probe_params[si];
+    for (size_t si = 0; si < probe_params_search.size(); ++si) {
+      const auto& p = probe_params_search[si];
       const int t = (int)p[0];
       if (t < 0 || t >= (int)bundle.targets.size()) continue;
       for (const float stop : opts.probe_stops) {
