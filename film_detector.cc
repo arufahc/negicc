@@ -701,25 +701,34 @@ struct ClassifyState {
     return l < 0.006f * base_lum || (l < 0.02f * base_lum && q < base_q - 0.10f) ||
            (l < 0.06f * base_lum && q < base_q - 0.6f);
   }
+
+  // The steps, below in classify's order.
+  void classify_levels();
+  void classify_clipped_light();
+  void classify_levels_and_flatness();
+  void classify_bare_light();
+  void classify_clipped_film();
+  void classify_film_base();
+  void classify_unclipped_holes();
+  void classify_slide_dark();
+  void classify_holder();
+  void classify_assign();
+  void classify_bright_picture(int cx0, int cx1, int cy0, int cy1);
+  void classify_vignetted_base();
+  void classify_base_reclass();
 };
 
 // The levels: the luminance plane (lum), the valid pixels (nvalid), the percentiles' step, ref, refc and black_frac
 // (see classify).
-void classify_levels(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  Plane& lum = s.lum;
+void ClassifyState::classify_levels() {
   lum.init(W, H);
-  size_t& nvalid = s.nvalid;
   for (size_t i = 0; i < N; ++i) {
     if (!cv.valid[i]) continue;
     nvalid++;
     lum.d[i] = (cv.r.d[i] + cv.g.d[i] + cv.b.d[i]) * (1.0f / 3.0f);
   }
   // Percentiles from every step-th valid pixel (at most 200k).
-  s.step = std::max<size_t>(1, nvalid / 200000);
-  const size_t step = s.step;
+  step = std::max<size_t>(1, nvalid / 200000);
   std::vector<float> lv, rv[3];
   for (size_t i = 0, k = 0; i < N; ++i) {
     if (!cv.valid[i]) continue;
@@ -730,23 +739,14 @@ void classify_levels(ClassifyState& s) {
       rv[2].push_back(cv.b.d[i]);
     }
   }
-  s.ref = std::max(1e-6f, percentile(lv, 0.999));
-  for (int c = 0; c < 3; ++c) s.refc[c] = std::max(1e-6f, percentile(rv[c], 0.999));
-  s.black_frac = (s.pol == FILM_POSITIVE) ? 0.0002f : 0.002f;
+  ref = std::max(1e-6f, percentile(lv, 0.999));
+  for (int c = 0; c < 3; ++c) refc[c] = std::max(1e-6f, percentile(rv[c], 0.999));
+  black_frac = (pol == FILM_POSITIVE) ? 0.0002f : 0.002f;
 }
 
 // Black (no light at all) and clipped light: black, light (the clipped parts that can be bare light), inside (what
 // is not outside for light), nclip, nlight; sets ci.light_clipped.
-void classify_clipped_light(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  const Plane& lum = s.lum;
-  const float ref = s.ref, black_frac = s.black_frac;
-  std::vector<uint8_t>& black = s.black;
-  std::vector<uint8_t>& light = s.light;
-  std::vector<uint8_t>& inside = s.inside;
-  size_t& nclip = s.nclip;
+void ClassifyState::classify_clipped_light() {
   black.assign(N, 0);
   light.assign(N, 0);
   for (size_t i = 0; i < N; ++i) {
@@ -767,25 +767,15 @@ void classify_clipped_light(ClassifyState& s) {
     for (size_t i = 0; i < N; ++i) inside[i] = outside[i] ? 0 : 1;
   }
   if (nclip) {
-    s.keep_light_parts(light, 0.65f * ref);
-    s.ci.light_clipped = true;
+    keep_light_parts(light, 0.65f * ref);
+    ci.light_clipped = true;
   }
-  size_t& nlight = s.nlight;
   for (size_t i = 0; i < N; ++i) nlight += light[i];
 }
 
 // m(i) per pixel (mall) and the local flatness (grad); sets ci.logl.
-void classify_levels_and_flatness(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  const Plane& lum = s.lum;
-  const float ref = s.ref, black_frac = s.black_frac;
-  const float* refc = s.refc;
-  const std::vector<uint8_t>& black = s.black;
-  ClassInfo& ci = s.ci;
+void ClassifyState::classify_levels_and_flatness() {
   // m(i): log2 of the minimum over channels of value / refc.
-  std::vector<float>& mall = s.mall;
   mall.assign(N, -100.0f);
   for (size_t i = 0; i < N; ++i) {
     if (!cv.valid[i] || black[i]) continue;
@@ -795,7 +785,6 @@ void classify_levels_and_flatness(ClassifyState& s) {
   // Local flatness: Sobel magnitude of log2 luminance, stops per canvas pixel (the 3 x 3 operator scaled by 1/8).
   // Floor at black_frac * ref when computing gradients so zero-clipped sensor noise in black borders does not create
   // multi-stop log2 spikes against adjacent near-black pixels.
-  std::vector<float>& grad = s.grad;
   grad.assign(N, 0.0f);
   ci.logl.assign(N, -20.0f);
   {
@@ -819,20 +808,7 @@ void classify_levels_and_flatness(ClassifyState& s) {
 
 // Bare light that did not clip, by polarity: a slide's bright flat parts at the border or hole-sized, a negative's
 // brightest separated mode beside flat film base, or the unclipped light around partly clipped light. Adds to light.
-void classify_bare_light(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  const Plane& lum = s.lum;
-  const FilmPolarity pol = s.pol;
-  const size_t nvalid = s.nvalid, step = s.step, nlight = s.nlight;
-  const float ref = s.ref;
-  const std::vector<uint8_t>& black = s.black;
-  const std::vector<uint8_t>& inside = s.inside;
-  std::vector<uint8_t>& light = s.light;
-  const std::vector<float>& mall = s.mall;
-  const std::vector<float>& grad = s.grad;
-  const ClassInfo& ci = s.ci;
+void ClassifyState::classify_bare_light() {
   if (pol == FILM_POSITIVE) {
     // Slide film: highlights are nearly as bright as bare light, so space decides: bright parts that reach the
     // image border (only the border: a slide's own rebate is dark and borders every frame) and are flat, or
@@ -921,7 +897,7 @@ void classify_bare_light(ClassifyState& s) {
         outside_film = tot == 0 || between < 0.25 * tot;
       }
       if (outside_film && flat + other > 0 && flat >= (valley ? 0.45 : 0.6) * (double)(flat + other)) {
-        s.keep_light_parts(cand, 0.5f * ref);
+        keep_light_parts(cand, 0.5f * ref);
         for (size_t i = 0; i < N; ++i) light[i] |= cand[i];
       }
     }
@@ -942,13 +918,7 @@ void classify_bare_light(ClassifyState& s) {
 
 // Clipped film is not bare light (the comment inside): removes such parts from light. Called when the light is
 // clipped.
-void classify_clipped_film(ClassifyState& s) {
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  const Plane& lum = s.lum;
-  const size_t nvalid = s.nvalid;
-  const std::vector<uint8_t>& inside = s.inside;
-  std::vector<uint8_t>& light = s.light;
+void ClassifyState::classify_clipped_film() {
   // Clipped film is not bare light. A scan that clips the film base clips its thinnest picture too, and the two form
   // one clipped part that reaches the border wherever the film runs off the image. Bare light is seen beside the
   // film along straight lines: as a band (light past the film's end or along a holder's edge: at least 6 times as
@@ -999,17 +969,7 @@ void classify_clipped_film(ClassifyState& s) {
 }
 
 // Film base: ci.base, ci.base_valid, and base_lum and base_q (the comment inside).
-void classify_film_base(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  const Plane& lum = s.lum;
-  const FilmPolarity pol = s.pol;
-  const size_t nvalid = s.nvalid, step = s.step, nlight = s.nlight;
-  const std::vector<uint8_t>& black = s.black;
-  const std::vector<uint8_t>& light = s.light;
-  const std::vector<float>& mall = s.mall;
-  ClassInfo& ci = s.ci;
+void ClassifyState::classify_film_base() {
   // Film base. A first estimate from the film's percentiles (the thinnest film for a negative, the densest for a
   // slide). For a negative then the brightest mode of m (modes holding >= 0.4% of the film) whose pixels (within 0.15
   // stop) form large connected regions, rebate bands and gaps (parts of >= 0.15% of the valid canvas, >= 0.3% in all),
@@ -1084,21 +1044,13 @@ void classify_film_base(ClassifyState& s) {
         for (int c = 0; c < 3; ++c) ci.base[c] = std::max(1e-6f, percentile(cr[c], 0.5));
     }
   }
-  s.base_lum = (ci.base[0] + ci.base[1] + ci.base[2]) / 3.0f;
-  s.base_q = std::log2(ci.base[0] / ci.base[2]);  // how orange the base is (log2 R / B)
+  base_lum = (ci.base[0] + ci.base[1] + ci.base[2]) / 3.0f;
+  base_q = std::log2(ci.base[0] / ci.base[2]);  // how orange the base is (log2 R / B)
 }
 
 // Unclipped sprocket holes and light patches: small parts brighter than the base by 0.35 stop in every channel
 // (no part of a negative is thinner than its own base). Adds to light; called on a negative with a base.
-void classify_unclipped_holes(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  const Plane& lum = s.lum;
-  const size_t nvalid = s.nvalid;
-  const std::vector<uint8_t>& black = s.black;
-  std::vector<uint8_t>& light = s.light;
-  const ClassInfo& ci = s.ci;
+void ClassifyState::classify_unclipped_holes() {
   std::vector<uint8_t> br(N, 0);
   const float k = std::exp2(0.35f);
   for (size_t i = 0; i < N; ++i)
@@ -1124,36 +1076,18 @@ void classify_unclipped_holes(ClassifyState& s) {
 }
 
 // Slide: its unexposed film is the densest mode; within 0.7 stop of it is DARK (slide_dark). Called on a slide.
-void classify_slide_dark(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const size_t N = s.N;
-  const Plane& lum = s.lum;
-  const size_t step = s.step;
-  const float ref = s.ref;
-  const std::vector<uint8_t>& light = s.light;
+void ClassifyState::classify_slide_dark() {
   std::vector<float> rel(N, -100.0f);
   for (size_t i = 0; i < N; ++i)
     if (cv.valid[i]) rel[i] = std::log2(std::max(lum.d[i], 1e-7f) / ref);
   ModeHist mh;
   mh.build(rel, [&](size_t i) { return cv.valid[i] && !light[i]; }, step);
   const std::vector<int> pk = mh.peaks(0.02);
-  s.slide_dark = pk.empty() ? std::log2(0.006f) : mh.center(pk.front()) + 0.7f;
+  slide_dark = pk.empty() ? std::log2(0.006f) : mh.center(pk.front()) + 0.7f;
 }
 
 // Holder / carrier (the comment inside): holder.
-void classify_holder(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  const Plane& lum = s.lum;
-  const FilmPolarity pol = s.pol;
-  const size_t nvalid = s.nvalid;
-  const float ref = s.ref, black_frac = s.black_frac, base_lum = s.base_lum, base_q = s.base_q;
-  const std::vector<uint8_t>& light = s.light;
-  const std::vector<float>& grad = s.grad;
-  const ClassInfo& ci = s.ci;
-  auto dense_dark = [&s](size_t i) { return s.dense_dark(i); };
-  std::vector<uint8_t>& holder = s.holder;
+void ClassifyState::classify_holder() {
   // Holder / carrier: large (>= 1% of the image), flat parts that reach the border, darker than 2% of the base
   // (negative) or 1% of the light (slide); flare can keep them above black.
   // A holder lit by stray light can be far brighter than that (ce34e25826: a grey holder at 10% of the base, taken for
@@ -1339,15 +1273,7 @@ void classify_holder(ClassifyState& s) {
 
 // The classes: LIGHT, then DARK (black, holder or dark by level), then on a negative BASE (within kBaseMargin of the
 // base in every channel) or IMAGE; ci.cls.
-void classify_assign(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const size_t N = s.N;
-  const FilmPolarity pol = s.pol;
-  const std::vector<uint8_t>& black = s.black;
-  const std::vector<uint8_t>& light = s.light;
-  const std::vector<uint8_t>& holder = s.holder;
-  auto dense_dark = [&s](size_t i) { return s.dense_dark(i); };
-  ClassInfo& ci = s.ci;
+void ClassifyState::classify_assign() {
   ci.cls.assign(N, CL_INVALID);
   for (size_t i = 0; i < N; ++i) {
     if (!cv.valid[i]) continue;
@@ -1371,12 +1297,7 @@ void classify_assign(ClassifyState& s) {
 
 // Holder-framed negatives with no visible rebate (see classify_base_reclass): the base parts that reach the central
 // box (cx0..cx1 x cy0..cy1) or are not lines become IMAGE.
-void classify_bright_picture(ClassifyState& s, int cx0, int cx1, int cy0, int cy1) {
-  const Canvas& cv = s.cv;
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  const Plane& lum = s.lum;
-  ClassInfo& ci = s.ci;
+void ClassifyState::classify_bright_picture(int cx0, int cx1, int cy0, int cy1) {
   std::vector<uint8_t> bm(N, 0);
   for (size_t i = 0; i < N; ++i) bm[i] = ci.cls[i] == CL_BASE ? 1 : 0;
   Labels L;
@@ -1412,11 +1333,7 @@ void classify_bright_picture(ClassifyState& s, int cx0, int cx1, int cy0, int cy
 }
 
 // Vignetted light sources (the comment inside): lines of IMAGE near the base become BASE.
-void classify_vignetted_base(ClassifyState& s) {
-  const Canvas& cv = s.cv;
-  const int W = s.W, H = s.H;
-  const size_t N = s.N;
-  ClassInfo& ci = s.ci;
+void ClassifyState::classify_vignetted_base() {
   // Vignetted light sources: an inter-frame gap or border rebate line whose ends reach ci.base (>= 15% CL_BASE)
   // can dip up to 0.60 stop below ci.base across its middle while keeping film-base chromaticity (mean spread
   // <= 0.35 stop, or <= 0.08 stop on unclipped interiors so low-density picture highlights are not promoted).
@@ -1477,10 +1394,7 @@ void classify_vignetted_base(ClassifyState& s) {
 
 // On a negative with a base, after the classes: a bright picture region taken for base (classify_bright_picture), or
 // else, with light or dark seen, film base dimmed by vignetting (classify_vignetted_base).
-void classify_base_reclass(ClassifyState& s) {
-  const int W = s.W, H = s.H;
-  const size_t nlight = s.nlight;
-  const ClassInfo& ci = s.ci;
+void ClassifyState::classify_base_reclass() {
   // Holder-framed negatives with no visible rebate: the brightest mode of the film is a bright picture region
   // (covering > 30% of the film and > 30% of its central box). Reclassify those interior pixels as picture: the
   // base parts that reach the central box or are not lines. A part outside it that spans half the canvas along x or
@@ -1502,9 +1416,9 @@ void classify_base_reclass(ClassifyState& s) {
     }
   }
   if (nb + ni > 0 && nb > 0.30 * (nb + ni) && n_c > 0 && nb_c > 0.30 * n_c) {
-    classify_bright_picture(s, cx0, cx1, cy0, cy1);
+    classify_bright_picture(cx0, cx1, cy0, cy1);
   } else if (nlight > 0 || ndark > 0) {
-    classify_vignetted_base(s);
+    classify_vignetted_base();
   }
 }
 
@@ -1517,21 +1431,21 @@ void classify_base_reclass(ClassifyState& s) {
 // The steps are below in this order; each says what it sets in the shared state (ClassifyState).
 void classify(const Canvas& cv, FilmPolarity pol, ClassInfo& ci) {
   ClassifyState s(cv, pol, ci);
-  classify_levels(s);
-  classify_clipped_light(s);
-  classify_levels_and_flatness(s);
-  classify_bare_light(s);
-  if (ci.light_clipped) classify_clipped_film(s);
+  s.classify_levels();
+  s.classify_clipped_light();
+  s.classify_levels_and_flatness();
+  s.classify_bare_light();
+  if (ci.light_clipped) s.classify_clipped_film();
   // The blended edge of light counts as light.
   dilate(s.light, s.W, s.H, 2);
   for (size_t i = 0; i < s.N; ++i)
     if (s.black[i] || !cv.valid[i]) s.light[i] = 0;
-  classify_film_base(s);
-  if (pol == FILM_NEGATIVE && ci.base_valid) classify_unclipped_holes(s);
-  if (pol == FILM_POSITIVE) classify_slide_dark(s);
-  classify_holder(s);
-  classify_assign(s);
-  if (pol == FILM_NEGATIVE && ci.base_valid) classify_base_reclass(s);
+  s.classify_film_base();
+  if (pol == FILM_NEGATIVE && ci.base_valid) s.classify_unclipped_holes();
+  if (pol == FILM_POSITIVE) s.classify_slide_dark();
+  s.classify_holder();
+  s.classify_assign();
+  if (pol == FILM_NEGATIVE && ci.base_valid) s.classify_base_reclass();
 }
 
 // ---- 5a. Rectangle search -------------------------------------------------------------------------------------
@@ -2134,7 +2048,8 @@ int strip_axis_evidence(const FormatCtx& fc) {
 struct Seg { int a, b; };
 struct Cand { Rect r; int lt, rt; float vis; bool complete; };
 struct StripRead {
-  StripRead(const FormatCtx& fc, bool t) : tr(t), v{&fc.ci.cls, fc.W, fc.H, t}, VW(v.w()), VH(v.h()) {}
+  StripRead(const FormatCtx& fc, bool t) : fc(fc), tr(t), v{&fc.ci.cls, fc.W, fc.H, t}, VW(v.w()), VH(v.h()) {}
+  const FormatCtx& fc;  // the format's shared context (read only)
   const bool tr;
   std::vector<std::string> reasons;
   const View v;
@@ -2159,13 +2074,32 @@ struct StripRead {
   int s0 = 0, s1 = 0, e0 = 0, e1 = 0;
   bool edge0 = false, edge1 = false, end0 = false, end1 = false;
   std::vector<Rect> holes;              // find_sprockets
+
+  // The steps, below.
+  float refine_band_edges(Rect& r) const;
+  void strip_band(const SearchRes& r_init);
+  void strip_column_profiles();
+  void strip_gap_lines();
+  void refine_frame_ends(Rect& r, float* sl, float* sr) const;
+  void strip_segments();
+  void merge_segments();
+  int frame_end_bound(int edge_x, int dir) const;
+  void find_strip_edges(int x0, int x1, float y0, float y1, int lim, int& s0, int& s1, bool& edge0,
+                        bool& edge1) const;
+  bool strip_format_mismatch() const;
+  void frame_candidates();
+  void pick_primary();
+  void walk_neighbours();
+  void strip_extent();
+  void find_sprockets();
+  void base_patches(FormatResult& res_out) const;
+  void strip_detection(FormatResult& res_out) const;
+  void strip_confidence(FormatResult& res_out);
 };
 
 // The band's transverse edges moved to the row profile's edges, not outward past a full row of holder or light;
 // returns the weaker edge's strength. Allocates: view-height and view-length profiles.
-float refine_band_edges(const StripRead& rd, Rect& r) {
-  const View& v = rd.v;
-  const int VH = rd.VH;
+float StripRead::refine_band_edges(Rect& r) const {
   const int xa = (int)(r.x0 + 0.15f * r.w()), xb = (int)(r.x1 - 0.15f * r.w());
   std::vector<float> rp(VH);
   for (int y = 0; y < VH; ++y) rp[y] = row_frac(v, y, xa, xb, is_image);
@@ -2188,13 +2122,9 @@ float refine_band_edges(const StripRead& rd, Rect& r) {
 
 // The frame band from the rectangle search's r_init, grown to the run of picture rows through its centre, and on
 // 35mm with the perforation rows cut off; sets fr.
-void strip_band(const FormatCtx& fc, StripRead& rd, const SearchRes& r_init) {
+void StripRead::strip_band(const SearchRes& r_init) {
   const FormatGeom& fg = fc.fg;
   const int f = fc.f;
-  const bool tr = rd.tr;
-  const View& v = rd.v;
-  const int VH = rd.VH;
-  Rect& fr = rd.fr;
   {
     const float x0 = (float)(r_init.x * f), y0 = (float)(r_init.y * f), x1 = (float)((r_init.x + r_init.w) * f),
                 y1 = (float)((r_init.y + r_init.h) * f);
@@ -2257,14 +2187,8 @@ void strip_band(const FormatCtx& fc, StripRead& rd, const SearchRes& r_init) {
 
 // Picture fraction per view column over the band's middle 76% (cp), and the fraction of gap-like pixels (base,
 // light, dark) and of valid pixels over the whole band (cnon, cvalid).
-void strip_column_profiles(StripRead& rd) {
-  const View& v = rd.v;
-  const int VW = rd.VW;
-  const Rect& fr = rd.fr;
+void StripRead::strip_column_profiles() {
   const int ya = (int)(fr.y0 + 0.12f * fr.h()), yb = (int)(fr.y1 - 0.12f * fr.h());
-  std::vector<float>& cp = rd.cp;
-  std::vector<float>& cnon = rd.cnon;
-  std::vector<float>& cvalid = rd.cvalid;
   cp.assign(VW, 0.0f);
   cnon.assign(VW, 0.0f);
   cvalid.assign(VW, 0.0f);
@@ -2276,18 +2200,11 @@ void strip_column_profiles(StripRead& rd) {
 }
 
 // Gap lines (the comment inside); sets gap_line and clears its columns in cp and cnon.
-void strip_gap_lines(const FormatCtx& fc, StripRead& rd) {
+void StripRead::strip_gap_lines() {
   const ClassInfo& ci = fc.ci;
   const FormatGeom& fg = fc.fg;
   const int W = fc.W;
   const bool positive = fc.positive;
-  const bool tr = rd.tr;
-  const View& v = rd.v;
-  const int VW = rd.VW, VH = rd.VH;
-  const Rect& fr = rd.fr;
-  const float ppm = rd.ppm;
-  std::vector<float>& cp = rd.cp;
-  std::vector<float>& cnon = rd.cnon;
   // Gap lines (gap_line, 1 inside a gap), found from geometry rather than from pixel classes, which cannot always
   // tell a gap from picture: a thin part of the picture at the base level joins a gap into one base region (which may
   // then be reclassed picture with it), and a scan that clipped the base clips its thinnest picture too. But a gap is
@@ -2307,7 +2224,6 @@ void strip_gap_lines(const FormatCtx& fc, StripRead& rd) {
   //     holder or light): a band of base between the film's end and the holder is no gap between frames.
   // A line in a picture is not flat along the whole band, a blank region at the base level inside a picture has no
   // picture beside it, and a thin straight line in a picture is narrower than any gap.
-  std::vector<uint8_t>& gap_line = rd.gap_line;
   gap_line.assign(VW, 0);
   if (!positive && ci.base_valid) {
     const float base_ll = std::log2(std::max(1e-6f, (ci.base[0] + ci.base[1] + ci.base[2]) / 3.0f));
@@ -2372,25 +2288,19 @@ void strip_gap_lines(const FormatCtx& fc, StripRead& rd) {
 }
 
 // A frame's ends moved to the picture profile's edges (every frame candidate shares the band, so cp serves all).
-void refine_frame_ends(const StripRead& rd, Rect& r, float* sl, float* sr) {
-  const std::vector<float>& cp = rd.cp;
+void StripRead::refine_frame_ends(Rect& r, float* sl, float* sr) const {
   const int delta = std::max(3, (int)(0.04f * r.w())), k = std::max(2, (int)(0.02f * r.w()));
   r.x0 = refine_edge_profile(cp, r.x0, delta, k, true, sl);
   r.x1 = refine_edge_profile(cp, r.x1, delta, k, false, sr);
 }
 
 // Segments (the comment inside); sets segs.
-void strip_segments(const FormatCtx& fc, StripRead& rd) {
+void StripRead::strip_segments() {
   const FormatGeom& fg = fc.fg;
-  const int VW = rd.VW;
-  const float ppm = rd.ppm, L_exp = rd.L_exp;
-  const std::vector<float>& cp = rd.cp;
-  const std::vector<float>& cps = rd.cps;
   // Segments: runs of picture columns; a run ends at half the format's narrowest gap (0.75 mm on 120, 0.4 mm on 35mm)
   // of columns under 30% picture. A thinner dip is a line in the picture (a 0.3 mm white line must not split a frame
   // and become its end). A run starts at 50% picture (smoothed) and ends under 30% (raw or smoothed): the hysteresis
   // keeps a frame's soft edge from splitting it. Runs shorter than 12% of the frame length are picture specks.
-  std::vector<Seg>& segs = rd.segs;
   {
     const int gap_min_px = std::max(1, (int)std::lround(0.5f * fg.gap_min * ppm));
     int x = 0;
@@ -2418,14 +2328,8 @@ void strip_segments(const FormatCtx& fc, StripRead& rd) {
 
 // A real gap between frames is a gap line, or non-image and mostly light or holder rather than base; anything else
 // between two segments is merged back (the comment inside). With no segment, the band's frame is one.
-void merge_segments(const FormatCtx& fc, StripRead& rd) {
+void StripRead::merge_segments() {
   const FormatGeom& fg = fc.fg;
-  const View& v = rd.v;
-  const int VW = rd.VW, VH = rd.VH;
-  const Rect& fr = rd.fr;
-  const float L_exp = rd.L_exp;
-  const std::vector<uint8_t>& gap_line = rd.gap_line;
-  std::vector<Seg>& segs = rd.segs;
   // A real gap between frames is a gap line (above), or non-image and mostly light or holder rather than base;
   // anything else (a thin band in a picture) is merged back when the merged run still fits one frame.
   {
@@ -2468,16 +2372,8 @@ void merge_segments(const FormatCtx& fc, StripRead& rd) {
 
 // What bounds a frame end going outward from edge_x: 0 open (the image border, or picture right away), 1 a film
 // gap (base, then film), 2 a hard limit (holder or light: the end of the visible film).
-int frame_end_bound(const FormatCtx& fc, const StripRead& rd, int edge_x, int dir) {
+int StripRead::frame_end_bound(int edge_x, int dir) const {
   const FormatGeom& fg = fc.fg;
-  const View& v = rd.v;
-  const int VW = rd.VW;
-  const Rect& fr = rd.fr;
-  const float ppm = rd.ppm;
-  const std::vector<float>& cp = rd.cp;
-  const std::vector<float>& cnon = rd.cnon;
-  const std::vector<float>& cvalid = rd.cvalid;
-  const std::vector<float>& cps = rd.cps;
   const int maxd = std::max(2, (int)std::lround(fg.gap_max * ppm));
   int run = 0, hard = 0, base = 0;
   for (int d = 0; d < maxd; ++d) {
@@ -2511,11 +2407,9 @@ int frame_end_bound(const FormatCtx& fc, const StripRead& rd, int edge_x, int di
 
 // The strip's transverse edges around the band [y0, y1) over the columns [x0, x1): outward while rows are film, at
 // most lim rows each way; edge0/edge1 when a non-film row ends the strip (not the image or invalid canvas).
-void find_strip_edges(const FormatCtx& fc, const StripRead& rd, int x0, int x1, float y0, float y1, int lim,
-                      int& s0, int& s1, bool& edge0, bool& edge1) {
+void StripRead::find_strip_edges(int x0, int x1, float y0, float y1, int lim, int& s0, int& s1, bool& edge0,
+                                 bool& edge1) const {
   const FilmClass& film = fc.film;
-  const View& v = rd.v;
-  const int VH = rd.VH;
   s0 = (int)y0;
   s1 = (int)y1;
   edge0 = edge1 = false;
@@ -2538,13 +2432,8 @@ void find_strip_edges(const FormatCtx& fc, const StripRead& rd, int x0, int x1, 
 }
 
 // Whether the strip says the format is wrong (the comment inside).
-bool strip_format_mismatch(const FormatCtx& fc, const StripRead& rd) {
+bool StripRead::strip_format_mismatch() const {
   const FormatGeom& fg = fc.fg;
-  const int VW = rd.VW;
-  const Rect& fr = rd.fr;
-  const float across_px = rd.across_px;
-  auto strip_edges = [&fc, &rd](int x0, int x1, float y0, float y1, int lim, int& s0, int& s1, bool& edge0,
-                                bool& edge1) { find_strip_edges(fc, rd, x0, x1, y0, y1, lim, s0, s1, edge0, edge1); };
   // Whether the strip says the format is wrong: both strip edges found within a wide search (up to 40% of the frame
   // height each way, enough for 35mm's rebate, whose share of the strip is the largest), and the strip-to-frame ratio
   // more than 8% from the format's and nearer the other film's (35mm 35 / 24 = 1.46, 120 61.5 / 56 = 1.10): a 120
@@ -2554,8 +2443,8 @@ bool strip_format_mismatch(const FormatCtx& fc, const StripRead& rd) {
   {
     int ps0 = 0, ps1 = 0;
     bool pe0 = false, pe1 = false;
-    strip_edges(std::max(0, (int)fr.x0), std::min(VW, (int)fr.x1), fr.y0, fr.y1,
-                (int)std::lround(0.4f * across_px) + 3, ps0, ps1, pe0, pe1);
+    find_strip_edges(std::max(0, (int)fr.x0), std::min(VW, (int)fr.x1), fr.y0, fr.y1,
+                     (int)std::lround(0.4f * across_px) + 3, ps0, ps1, pe0, pe1);
     if (pe0 && pe1 && across_px > 0.0f) {
       const float ratio = (ps1 - ps0) / across_px, expected = fg.film_width / fg.across;
       const FormatGeom og = format_geom(fg.sprockets ? FILM_6X6 : FILM_35MM);   // the other film's
@@ -2568,17 +2457,8 @@ bool strip_format_mismatch(const FormatCtx& fc, const StripRead& rd) {
 }
 
 // Each segment becomes a frame candidate (the comment inside); sets cands and length_mismatch.
-void frame_candidates(const FormatCtx& fc, StripRead& rd) {
+void StripRead::frame_candidates() {
   const FormatGeom& fg = fc.fg;
-  const int VW = rd.VW;
-  const Rect& fr = rd.fr;
-  const float st_tb = rd.st_tb, across_px = rd.across_px, L_exp = rd.L_exp;
-  const bool format_mismatch = rd.format_mismatch;
-  const std::vector<float>& cvalid = rd.cvalid;
-  const std::vector<Seg>& segs = rd.segs;
-  bool& length_mismatch = rd.length_mismatch;
-  auto refine_lr = [&rd](Rect& r, float* sl, float* sr) { refine_frame_ends(rd, r, sl, sr); };
-  auto bound_type = [&fc, &rd](int edge_x, int dir) { return frame_end_bound(fc, rd, edge_x, dir); };
   // Each segment becomes a frame candidate. Its measured length stands when it is within len_tol of the format's
   // nominal length L_exp, and otherwise when
   //   - both ends are bounded with similar edge strengths and the length is within 2 len_tol (cameras space frames
@@ -2593,16 +2473,15 @@ void frame_candidates(const FormatCtx& fc, StripRead& rd) {
   // (a short frame there has a shadow band at the other end), or the first end when the segment is over 1.6 L_exp
   // (frames with no visible gap between them; the others are found as neighbours); with one end bounded, that end;
   // with neither, around the segment's centre.
-  std::vector<Cand>& cands = rd.cands;
   const float tol = fg.len_tol;
   for (const Seg& sg : segs) {
     Rect r = fr;
     r.x0 = (float)sg.a;
     r.x1 = (float)sg.b;
     float sl = 0.0f, sr = 0.0f;
-    refine_lr(r, &sl, &sr);
+    refine_frame_ends(r, &sl, &sr);
     const float meas_x0 = r.x0, meas_x1 = r.x1;
-    int lt = bound_type((int)r.x0 - 1, -1), rt = bound_type((int)r.x1, +1);
+    int lt = frame_end_bound((int)r.x0 - 1, -1), rt = frame_end_bound((int)r.x1, +1);
     const bool lg = lt > 0, rg = rt > 0;
     const float len = r.w();
     // Similar edge strengths at both ends: not a shadow band at one of them.
@@ -2653,11 +2532,8 @@ void frame_candidates(const FormatCtx& fc, StripRead& rd) {
 }
 
 // The primary: the complete frame nearest the image centre, else the most visible frame; sets pi and pr.
-void pick_primary(const FormatCtx& fc, StripRead& rd) {
+void StripRead::pick_primary() {
   const Canvas& cv = fc.cv;
-  const bool tr = rd.tr;
-  const std::vector<Cand>& cands = rd.cands;
-  int& pi = rd.pi;
   const float centre = tr ? cv.cyc : cv.cxc;
   double pbest = -1e30;
   for (size_t i = 0; i < cands.size(); ++i) {
@@ -2668,22 +2544,14 @@ void pick_primary(const FormatCtx& fc, StripRead& rd) {
       pi = (int)i;
     }
   }
-  rd.pr = cands[pi].r;
+  pr = cands[pi].r;
 }
 
 // The neighbours: from the primary outward at its length, the next frame starting where picture resumes after a
 // gap (or the nominal gap when none is seen); stops at a blank frame, the strip end, the holder or the border; sets
 // sec.
-void walk_neighbours(const FormatCtx& fc, StripRead& rd) {
+void StripRead::walk_neighbours() {
   const FormatGeom& fg = fc.fg;
-  const int VW = rd.VW;
-  const float ppm = rd.ppm;
-  const Rect& pr = rd.pr;
-  const std::vector<float>& cp = rd.cp;
-  const std::vector<float>& cvalid = rd.cvalid;
-  const std::vector<float>& cps = rd.cps;
-  auto refine_lr = [&rd](Rect& r, float* sl, float* sr) { refine_frame_ends(rd, r, sl, sr); };
-  std::vector<std::pair<int, Rect>>& sec = rd.sec;
   {
     const float L = pr.w();
     for (int dir = -1; dir <= 1; dir += 2) {
@@ -2721,7 +2589,7 @@ void walk_neighbours(const FormatCtx& fc, StripRead& rd) {
         if (found > 0) {
           Rect t = nr;
           float sl, sr;
-          refine_lr(t, &sl, &sr);
+          refine_frame_ends(t, &sl, &sr);
           if (dir > 0) {
             nr.x0 = t.x0;
             nr.x1 = nr.x0 + L;
@@ -2740,33 +2608,16 @@ void walk_neighbours(const FormatCtx& fc, StripRead& rd) {
 // The strip's edges (s0, s1): from the frame band outward while rows over the frame are film; its ends (e0, e1):
 // from the frame outward while columns over the strip are film. Sets fx0, fx1, s0, s1, edge0, edge1, e0, e1, end0,
 // end1, and ppm from the strip width when both edges are seen; adds reasons.
-void strip_extent(const FormatCtx& fc, StripRead& rd) {
+void StripRead::strip_extent() {
   const FormatGeom& fg = fc.fg;
   const FilmClass& film = fc.film;
-  const View& v = rd.v;
-  const int VW = rd.VW, VH = rd.VH;
-  const Rect& fr = rd.fr;
-  const Rect& pr = rd.pr;
-  float& ppm = rd.ppm;
-  std::vector<std::string>& reasons = rd.reasons;
-  auto strip_edges = [&fc, &rd](int x0, int x1, float y0, float y1, int lim, int& s0, int& s1, bool& edge0,
-                                bool& edge1) { find_strip_edges(fc, rd, x0, x1, y0, y1, lim, s0, s1, edge0, edge1); };
-  const bool length_mismatch = rd.length_mismatch;
-  int& s0 = rd.s0;
-  int& s1 = rd.s1;
-  bool& edge0 = rd.edge0;
-  bool& edge1 = rd.edge1;
-  int& e0 = rd.e0;
-  int& e1 = rd.e1;
-  bool& end0 = rd.end0;
-  bool& end1 = rd.end1;
   const int fx0 = std::max(0, (int)pr.x0), fx1 = std::min(VW, (int)pr.x1);
   s0 = (int)pr.y0;
   s1 = (int)pr.y1;
   edge0 = false;
   edge1 = false;
-  strip_edges(fx0, fx1, pr.y0, pr.y1, (int)std::lround((fg.film_width - fg.across) * 0.5f * ppm * 1.6f) + 3, s0, s1,
-              edge0, edge1);
+  find_strip_edges(fx0, fx1, pr.y0, pr.y1, (int)std::lround((fg.film_width - fg.across) * 0.5f * ppm * 1.6f) + 3,
+                   s0, s1, edge0, edge1);
   if (length_mismatch) reasons.push_back("format_length_mismatch");
   e0 = fx0;
   e1 = fx1;
@@ -2803,16 +2654,8 @@ void strip_extent(const FormatCtx& fc, StripRead& rd) {
 }
 
 // 35mm perforations (the comment inside); sets holes and adds no_sprockets when none is found.
-void find_sprockets(const FormatCtx& fc, StripRead& rd) {
+void StripRead::find_sprockets() {
   const FormatGeom& fg = fc.fg;
-  const View& v = rd.v;
-  const int VW = rd.VW, VH = rd.VH;
-  const float ppm = rd.ppm;
-  const Rect& pr = rd.pr;
-  const int s0 = rd.s0, s1 = rd.s1, e0 = rd.e0, e1 = rd.e1;
-  const bool edge0 = rd.edge0, edge1 = rd.edge1;
-  std::vector<Rect>& holes = rd.holes;
-  std::vector<std::string>& reasons = rd.reasons;
   // 35mm perforations: in each rebate band the longest run of rows where light covers 20..80% of the strip's
   // length, then light runs along it of a hole's width, accepted when their median pitch is 4.75 mm (+25% / -20%).
   if (fg.sprockets) {
@@ -2868,15 +2711,10 @@ void find_sprockets(const FormatCtx& fc, StripRead& rd) {
 }
 
 // Film base patches next to the primary (the comment inside): res_out.base_patches.
-void base_patches(const FormatCtx& fc, const StripRead& rd, FormatResult& res_out) {
+void StripRead::base_patches(FormatResult& res_out) const {
   const Canvas& cv = fc.cv;
   const WorkImage& wi = fc.wi;
   const FormatGeom& fg = fc.fg;
-  const bool tr = rd.tr;
-  const View& v = rd.v;
-  const int VW = rd.VW, VH = rd.VH;
-  const float ppm = rd.ppm;
-  const Rect& pr = rd.pr;
   // Film base patches next to the primary: each adjacent inter-frame gap (the run of base columns beside it), over the
   // middle 60% of the band, and the rebate above and below the frame, each as long as its columns or rows stay >= 90%
   // base, shrunk by a quarter of their width on each side.
@@ -2940,7 +2778,7 @@ void base_patches(const FormatCtx& fc, const StripRead& rd, FormatResult& res_ou
 // The reading in image coordinates (with 5c, the primary's sub-pixel edges): the primary and its neighbours, the
 // strip's extent, the holes, the film gaps at the primary's ends, the axis, the tilt, px per mm, the format and the
 // orientation; fills res_out.det apart from conf and reason.
-void strip_detection(const FormatCtx& fc, const StripRead& rd, FormatResult& res_out) {
+void StripRead::strip_detection(FormatResult& res_out) const {
   const FilmImage& im = fc.im;
   const WorkImage& wi = fc.wi;
   const Canvas& cv = fc.cv;
@@ -2950,19 +2788,6 @@ void strip_detection(const FormatCtx& fc, const StripRead& rd, FormatResult& res
   const FormatGeom& fg = fc.fg;
   const bool positive = fc.positive, square = fc.square;
   const int axis_ev = fc.axis_ev;
-  const bool tr = rd.tr;
-  const int VW = rd.VW;
-  const float across_px = rd.across_px, ppm = rd.ppm, L_exp = rd.L_exp;
-  const std::vector<float>& cp = rd.cp;
-  const std::vector<float>& cnon = rd.cnon;
-  const std::vector<float>& cvalid = rd.cvalid;
-  const std::vector<Cand>& cands = rd.cands;
-  const int pi = rd.pi;
-  const Rect& pr = rd.pr;
-  const std::vector<std::pair<int, Rect>>& sec = rd.sec;
-  const int s0 = rd.s0, s1 = rd.s1, e0 = rd.e0, e1 = rd.e1;
-  const bool edge0 = rd.edge0, edge1 = rd.edge1;
-  const std::vector<Rect>& holes = rd.holes;
   FrameDetection& out = res_out.det;
   // Strip direction: known for a non-square frame, or from neighbours, both strip edges, holes or the image.
   char axis = tr ? 'v' : 'h';
@@ -3002,7 +2827,7 @@ void strip_detection(const FormatCtx& fc, const StripRead& rd, FormatResult& res
   out.sprockets.clear();
   for (const Rect& h : holes) out.sprockets.push_back(G.to_image(h));
   // The film gaps at the primary's ends: from its edge outward over the gap-like columns, skipping up to two
-  // leading transition columns at a tilted edge as bound_type does.
+  // leading transition columns at a tilted edge as frame_end_bound does.
   for (int side = 0; side < 2; ++side) {
     if ((side == 0 ? cands[pi].lt : cands[pi].rt) != 1) continue;
     const int dir = side == 0 ? -1 : 1;
@@ -3046,15 +2871,7 @@ void strip_detection(const FormatCtx& fc, const StripRead& rd, FormatResult& res
 }
 
 // Confidence (the comment inside), and the reasons; sets res_out.det.conf and reason.
-void strip_confidence(StripRead& rd, FormatResult& res_out) {
-  const int VH = rd.VH;
-  const float st_tb = rd.st_tb;
-  const std::vector<Cand>& cands = rd.cands;
-  const int pi = rd.pi;
-  const int s0 = rd.s0, s1 = rd.s1;
-  const bool edge0 = rd.edge0, edge1 = rd.edge1, end0 = rd.end0, end1 = rd.end1;
-  const std::vector<Rect>& holes = rd.holes;
-  std::vector<std::string>& reasons = rd.reasons;
+void StripRead::strip_confidence(FormatResult& res_out) {
   FrameDetection& out = res_out.det;
   // Confidence: 1, marked down per doubt; the smaller the factor, the more that doubt suggests a wrong frame. A
   // partial primary (x0.7) or one with an open end (x0.85) may be laid at the nominal length rather than measured;
@@ -3104,10 +2921,9 @@ bool read_strip(const FormatCtx& fc, bool tr, FormatResult& res_out) {
   FrameDetection& out = res_out.det;
   out = FrameDetection();
   StripRead rd(fc, tr);
-  strip_band(fc, rd, r_init);
+  rd.strip_band(r_init);
   Rect& fr = rd.fr;
-  auto refine_tb = [&rd](Rect& r) { return refine_band_edges(rd, r); };
-  const float st_tb = refine_tb(fr);
+  const float st_tb = rd.refine_band_edges(fr);
   const float across_px = fr.h();
   float ppm = across_px / fg.across;     // canvas pixels per mm
   const float L_exp = across_px * aspect;  // nominal frame length, canvas pixels
@@ -3115,22 +2931,22 @@ bool read_strip(const FormatCtx& fc, bool tr, FormatResult& res_out) {
   rd.across_px = across_px;
   rd.ppm = ppm;
   rd.L_exp = L_exp;
-  strip_column_profiles(rd);
-  strip_gap_lines(fc, rd);
+  rd.strip_column_profiles();
+  rd.strip_gap_lines();
   std::vector<float>& cps = rd.cps;
   cps = rd.cp;
   smooth1d(cps, std::max(0.6f, 0.15f * ppm));
-  strip_segments(fc, rd);
-  merge_segments(fc, rd);
-  rd.format_mismatch = strip_format_mismatch(fc, rd);
-  frame_candidates(fc, rd);
-  pick_primary(fc, rd);
-  walk_neighbours(fc, rd);
-  strip_extent(fc, rd);
-  find_sprockets(fc, rd);
-  base_patches(fc, rd, res_out);
-  strip_detection(fc, rd, res_out);
-  strip_confidence(rd, res_out);
+  rd.strip_segments();
+  rd.merge_segments();
+  rd.format_mismatch = rd.strip_format_mismatch();
+  rd.frame_candidates();
+  rd.pick_primary();
+  rd.walk_neighbours();
+  rd.strip_extent();
+  rd.find_sprockets();
+  rd.base_patches(res_out);
+  rd.strip_detection(res_out);
+  rd.strip_confidence(res_out);
   return true;
 }
 
@@ -3141,7 +2957,6 @@ void second_axis_reading(const FormatCtx& fc, bool tr0, FormatResult& res) {
   const FilmFormat fmt = fc.fmt;
   const bool square = fc.square;
   const int axis_ev = fc.axis_ev;
-  auto eval_strip = [&fc](bool tr, FormatResult& res_out) { return read_strip(fc, tr, res_out); };
   // A second reading along the other strip axis, unless the user gave the axis or the first reading is sure of it:
   // confident (>= 0.5) and, when the border vote named its axis (axis_ev), with a film gap found. A square frame is
   // never sure: either axis frames the same square.
@@ -3149,7 +2964,7 @@ void second_axis_reading(const FormatCtx& fc, bool tr0, FormatResult& res) {
   const bool try_alt = !P.axis_hint && (axis_ev == 0 ? weak : (weak || res.det.n_gaps == 0));
   if (try_alt) {
     FormatResult alt;
-    if (eval_strip(!tr0, alt)) {
+    if (read_strip(fc, !tr0, alt)) {
       // The evidence a reading has for its frame: its strip width (+1 both strip edges seen at the format's width, 0
       // one edge or none, -1 a width that contradicts the format) plus +1 when it bounded the frame at both ends (no
       // frame_ends_unbounded) rather than laying the nominal length around a picture run. A partial width scores 0,
@@ -3932,10 +3747,7 @@ RegionStats region_stats(const negicc::RgbView& view, const negicc::RgbView& raw
 bool base_coloured(const double med[3], const double* crosstalk, const double* expected) {
   if (!expected || !(expected[0] > 0.0) || !(expected[1] > 0.0) || !(expected[2] > 0.0)) return true;
   double v[3];
-  for (int r = 0; r < 3; ++r) {
-    v[r] = 0.0;
-    for (int c = 0; c < 3; ++c) v[r] += (crosstalk ? crosstalk[r * 3 + c] : (r == c ? 1.0 : 0.0)) * med[c];
-  }
+  corrected(med, crosstalk, v);
   if (!(v[0] > 0.0) || !(v[1] > 0.0) || !(v[2] > 0.0)) return false;
   const double dg = std::log10((v[1] / v[0]) / (expected[1] / expected[0]));
   const double db = std::log10((v[2] / v[0]) / (expected[2] / expected[0]));
