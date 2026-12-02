@@ -276,13 +276,15 @@ film in the picture; failing both, the profile set's own base is used.
 picture with a strip of rebate beside it. The base is used for a picture or for density. The capture is decoded as
 the scan is and scaled to the scan's exposure. The brightest smooth stretch of film anywhere on it is found, leaving
 out dust, scratches, clipped areas, and anything that is not the colour of film base, such as bare light beside the
-film. `--film_base base.ARW:x,y,w,h` gives the region in sensor pixels. With an RGB-LED profile set it needs a Sony
-RAW; on white light any RAW, read before and after its colour balance as the scan's own base is. The capture must
-record its shutter speed and ISO. Give the same `--flat` as for the scan.
+film (on white light, only what is less orange than the base, so a warmer lamp than the profile's still finds it).
+`--film_base base.ARW:x,y,w,h` gives the region in sensor pixels. With an RGB-LED profile set it needs a Sony RAW;
+on white light any RAW, read before and after its colour balance as the scan's own base is. The capture must record
+its shutter speed and ISO. Give the same `--flat` as for the scan.
 
-A later run to the same output, with the same inputs and the same `--flat`, takes that base back from
-`<output>.json`, so the capture is not needed again. `--film_base scan` reads the base from the scan itself
-instead. Without a capture, and with no earlier capture recorded for the output, the base is read from the scan.
+A later run to the same output, with the same inputs, the same `--flat`, the same light and, on white light, the
+same profile set, takes that base back from `<output>.json`, so the capture is not needed again. `--film_base scan`
+reads the base from the scan itself instead. Without a capture, and with no earlier capture recorded for the output,
+the base is read from the scan.
 
 ### The flat field
 

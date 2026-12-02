@@ -27,6 +27,7 @@
 #include <stdio.h>
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -1888,7 +1889,8 @@ struct TonePlanCurve {
 //      which the median allows for);
 //   3. tiles whose colour is not the film base's are dropped: through the crosstalk matrix, G/R and B/R must lie
 //      within kBaseColourTol (density) of the bundle's film base. Bare light beside the film is brighter than the
-//      base and not orange;
+//      base and not orange. On white light, whose lamp may be warmer than the profile's, only a tile less orange
+//      than the base by more than kBaseColourTol is dropped;
 //   4. of the rest, the brightest group is kept: going down from the brightest tile, the first whose green has enough
 //      tiles within kBaseTileMargin (density) of it (kBaseMinTiles, and one tile in kBaseMinShare). The base is the
 //      thinnest film, so darker tiles are picture or shadow, whatever share of the frame they cover. The group is
@@ -1897,7 +1899,12 @@ struct TonePlanCurve {
 //      rebate strip) and not film of the same level elsewhere in the frame;
 //   6. the base is the median, per channel, of the kept tiles' medians.
 // With no such group the thinnest film on the capture is taken (the statistics, 2. above); with nothing usable, or a
-// clipped result, the capture is refused.
+// clipped result, the capture is refused. On a white-light capture the statistics mask bare light both ways: what the
+// sensor clipped in all three channels on the mosaic as recorded (as on TriLED), and the white-light decode's light
+// (as on a white-light scan); the clipping of the result is counted on the mosaic as recorded.
+// A white-light capture is read a second time on its decode balanced by the gains the first reading gives (as the
+// scan's own base is): over the given region, over the kept tiles themselves (the median of their medians, each
+// tile's clipping counted again), or as the thinnest film again with the same masks.
 //
 // The thresholds of steps 2 to 4 were set on simulated captures. The tile size and steps 4 and 5 were set on seven
 // captures of Portra 400 frames with a rebate strip at one edge (2026-10-04), where the search agrees with the
@@ -1919,6 +1926,7 @@ struct FilmBaseCapture {
   double decode_rgb[3] = {0.0, 0.0, 0.0};  // as the capture's half-size decode gives it, at the capture's exposure
   int roi[4] = {0, 0, 0, 0};               // the region read (x, y, w, h in sensor pixels): the given one, or the kept
                                            // tiles' bounding box
+  std::vector<std::array<int, 4>> kept_tiles;  // with the tiles: the kept tiles (x, y, w, h in half-size pixels)
   std::string roi_source;                  // "given", "tiles" or "statistics"
   int tiles_kept = 0, tiles_total = 0;     // with the tiles
   double spread_density = 0.0;             // the spread of the kept tiles' green medians (a given region: of its
@@ -1974,6 +1982,13 @@ struct FilmBaseDetection {
 // (FilmBaseDetection::thinnest_clipped). 0, 0, 0 (and not at the clip) when half is not valid().
 void thinnest_film_base(const RgbView& half, float white, float out[3], bool* at_clip = nullptr);
 
+// The same on the half-size white-light decode |half| of a capture: |recorded| is the same pixels as the sensor
+// recorded them (black subtracted, before the white balance and the flat field) and |white| their clipping level.
+// Bare light is the white-light decode's light, as on a white-light scan, and what the sensor clipped on |recorded| in
+// all three channels; |at_clip| is read on |recorded|.
+void thinnest_white_light_capture_film_base(const RgbView& half, const RgbView& recorded, float white, float out[3],
+                                            bool* at_clip = nullptr);
+
 // The film base of the scan whose half-size decode (flat field applied) is |half|. |det| is the frame detector's
 // result on the RAW's mosaic of sensor_w x sensor_h photosites (the CFA path's, or the white-light decode's run before
 // it decodes, or a linear DNG's; null when there is none: an RGB file, three captures); its patch is used only when the
@@ -1988,14 +2003,22 @@ bool detect_film_base(const RgbView& half, const FrameDetection* det, int sensor
 // levels are read from, and |raw_view| the same mosaic without it, which the clipping is counted on; src_w x src_h the
 // capture's photosites and |white_level| their clipping level (black subtracted). roi: the region in sensor pixels, or
 // null to find it by the tiles, else to take the thinnest film (thinnest_film_base). crosstalk, expected_base: as
-// read_film_base_capture's. |path| names the capture in err and in warnings (nothing is read from it). Resets out, then
-// sets its decode_rgb, roi, roi_source, tiles_kept and tiles_total (0 unless the tiles found the region) and
-// spread_density. False with err, and out as reset, on views that are not valid() or differ in size, a sensor under
-// 2 x 2 photosites or larger than twice the views, a white level that is not finite or not above 0, a region off the
-// sensor, without light or clipped, or a capture with no usable film.
+// read_film_base_capture's. |white_light|: the view is a white-light decode (linear Rec.2020). |path| names the
+// capture in err and in warnings (nothing is read from it). Resets out, then sets its decode_rgb, roi, roi_source,
+// tiles_kept and tiles_total (0 unless the tiles found the region), spread_density, and kept_tiles with the tiles.
+// False with err, and out as reset, on views that are not valid() or differ in size, a sensor under 2 x 2 photosites
+// or larger than twice the views, a white level that is not finite or not above 0, a region off the sensor, without
+// light or clipped, or a capture with no usable film.
 bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int src_w, int src_h, float white_level,
                             const int* roi, const double* crosstalk, const double* expected_base,
-                            const std::string& path, FilmBaseCapture& out, std::string& err);
+                            const std::string& path, FilmBaseCapture& out, std::string& err, bool white_light = false);
+
+// The film base over the kept tiles of a capture (FilmBaseCapture::kept_tiles) read again on |view|: the median, per
+// channel, of the tiles' medians. |raw_view| and |white_level| as film_base_from_capture's, for each tile's clipping.
+// False with err when a tile holds no light or is clipped.
+bool film_base_over_tiles(const RgbView& view, const RgbView& raw_view, float white_level,
+                          const std::vector<std::array<int, 4>>& tiles, const std::string& path, double decode_rgb[3],
+                          std::string& err);
 
 }  // namespace negicc
 

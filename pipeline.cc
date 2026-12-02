@@ -1135,8 +1135,11 @@ static nlohmann::ordered_json film_base_read_with(const Options& o, const Setup&
 // --film_base auto: the film base a previous run of this output read from a capture (its <output>.json has
 // film_base.source "capture", or "sidecar" when it took it the same way), when that run converted these input files
 // (their names, sizes and CRC-32s) with this flat field and this crosstalk correction, which the base was read
-// through. The scan's own base is then not read. A base read from the scan is not taken from the sidecar: reading it
-// again gives it bit for bit, while the sidecar's ten digits would not. A sidecar that cannot be read is left alone.
+// through, under the same light (the profile's input space), and on white light with the same bundle, whose film base
+// the reading after the balance was balanced to (the capture's read_with.bundle). The scan's own base is then not
+// read; a record of another light or white-light bundle is left with a warning. A base read from the scan is not
+// taken from the sidecar: reading it again gives it bit for bit, while the sidecar's ten digits would not. A sidecar
+// that cannot be read is left alone.
 static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& scan, const std::string& sidecar_path,
                                            const nlohmann::ordered_json& j) {
   if (!j.is_object() || !j.contains("schema") || !j["schema"].is_string() ||
@@ -1201,6 +1204,37 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
       why = "the base was read with another flat field";
     } else if (!was.contains("crosstalk") || was["crosstalk"] != now["crosstalk"]) {
       why = "the base was read with another crosstalk correction";
+    }
+  }
+  // Another light, or on white light another bundle: the record does not apply, which is said on stderr.
+  std::string mismatch;
+  if (why.empty()) {
+    const auto prof = j.contains("profile") && j["profile"].is_object() ? j["profile"] : nlohmann::ordered_json();
+    const auto space = prof.is_object() && prof.contains("input_space") ? prof["input_space"]
+                                                                        : nlohmann::ordered_json();
+    const std::string now_space = to_string(s.bundle.input_space);
+    const auto was = cap.at("read_with");
+    if (!space.is_string() || space.get<std::string>() != now_space) {
+      mismatch = "it was read under another light (input space " +
+                 (space.is_string() ? space.get<std::string>() : std::string("not recorded")) + ", this run " +
+                 now_space + ")";
+    } else if (s.white_light && (!was.contains("bundle") || !was["bundle"].is_string() ||
+                                 was["bundle"].get<std::string>() != s.bundle.key)) {
+      mismatch = "it was read with another white-light bundle (" +
+                 (was.contains("bundle") && was["bundle"].is_string() ? was["bundle"].get<std::string>()
+                                                                       : std::string("not recorded")) +
+                 ", this run " + s.bundle.key + "), whose film base it was balanced to";
+    }
+  }
+  if (!mismatch.empty()) {
+    log_warn("not taking the film base of %s: %s; reading it from the scan\n", sidecar_path.c_str(), mismatch.c_str());
+    return;
+  }
+  if (why.empty()) {
+    const auto dec = fb.contains("decode_rgb") ? fb["decode_rgb"] : nlohmann::ordered_json();
+    if (dec.is_array() && dec.size() == 3 && dec[0].is_number() && dec[1].is_number() && dec[2].is_number() &&
+        !(dec[0].get<double>() > 0.0 && dec[1].get<double>() > 0.0 && dec[2].get<double>() > 0.0)) {
+      why = "it records a film base decode_rgb that is not positive";
     }
   }
   if (!why.empty()) {
