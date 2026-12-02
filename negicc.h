@@ -1582,12 +1582,12 @@ struct ParamSearchOptions {
   // neg_process's --probe_intent (a measurement aid): when probe_path is set, the search writes what the intent network
   // predicts from chosen renders to that JSON file and stops after its bootstrap, before screening
   // (ParamSearchResult::probed). Rendered: every metered bracket at its metered E with the bootstrap's gains (and at
-  // the E its window clamps it to, where that differs), then every probe_params set (target index, E in the search's
-  // units, g, b) at each exposure offset of probe_stops (stops), with the roll-off measured at each as the fixed-point
-  // loop measures it; a set whose E at an offset lies outside the window the search keeps its bracket's E in fails the
-  // search before anything is written. Each record gives E both ways: e in the search's units, e_conversion in the
-  // conversion's (ParamSearchResult::params, e / e_norm on TriLED, e on white light). Each render's cells are recorded
-  // two ways: render_cells (the trained cells, as the residual reads them and as the training targets are made) and
+  // the E its window clamps it to, where that differs), then every probe_params set (target index, E in the
+  // conversion's units, as -E and ParamSearchResult::params give it, converted to the search's as -E is, g, b) at each
+  // exposure offset of probe_stops (stops), with the roll-off measured at each as the fixed-point loop measures it; a
+  // set whose E at an offset lies outside the window the search keeps its bracket's E in fails the search before
+  // anything is written. Each record's e is in the search's units. Each render's cells are recorded two ways:
+  // render_cells (the trained cells, as the residual reads them and as the training targets are made) and
   // optimiser_cells (what intent_loss scores at those parameters, before the per-bracket correction). Each render's
   // predicted is the network's own prediction from it, the mean of its mu cells, with nothing held; the file's target_L
   // is the mean L* of the frame's lightness target (the bootstrap field's L*, which the search holds).

@@ -458,10 +458,10 @@ int parse_options(int ac, char* av[], Options& o) {
     .default_value(std::string(""));
   parser.add_argument("--probe_params")
     .help("With --probe_intent: parameter sets \"target,E,g,b;...\" (target: a bracket's index, an integer; E in the "
-          "search's units, the value the probe file's e gives: on a tri (narrowband RGB) bundle the conversion's E (a "
-          "record's -E, the E of <output>.json) times the frame's e_norm, on white light the conversion's E itself). "
-          "A set whose E, at any --probe_stops offset, lies outside the E range the search keeps its bracket in is "
-          "refused before anything is written.")
+          "conversion's units, as -E and a record (<output>.json) give it; the probe file's e is the search's E, the "
+          "conversion's E times e_norm on a tri (narrowband RGB) bundle, so divide a value read from it by e_norm "
+          "before giving it back). A set whose E, at any --probe_stops offset, lies outside the E range the search "
+          "keeps its bracket in is refused before anything is written.")
     .default_value(std::string(""));
   parser.add_argument("--probe_stops")
     .help("With --probe_intent: exposure offsets in stops applied to each --probe_params set, e.g. -0.5 0 0.5.")

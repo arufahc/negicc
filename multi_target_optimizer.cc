@@ -1701,14 +1701,20 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
                              : "ERROR! No bracket of the bundle has patch readings") << std::endl;
     return false;
   }
-  // --probe_intent, before anything is rendered: each --probe_params set's E at each stop must lie in the window the
+  // --probe_intent: each --probe_params set's E is the conversion's (as -E and a record give it), converted here to
+  // the search's units as -E is (pin_e_search): times e_norm on TriLED, as the float product the search forms, and
+  // unchanged on white light. Before anything is rendered, each set's E at each stop must lie in the window the
   // search's steps keep its bracket's E in, bracket_enclosure's search_lo .. search_hi (every bracket's, metered or
   // not), widened to the pinned E when E is pinned, where the search stays. Only the highlight pullback's partial
   // correction, after the steps, can take a result's E below it. One float step beyond each end is let through: a
   // record keeps the conversion's E, E / e_norm rounded to a float, and that times e_norm comes back to the search's
   // E or to the float next to it.
-  for (size_t si = 0; !opts.probe_path.empty() && si < opts.probe_params.size(); ++si) {
-    const auto& p = opts.probe_params[si];
+  std::vector<std::array<float, 4>> probe_params_search = opts.probe_params;
+  for (auto& p : probe_params_search)
+    if (!white_light) p[1] = p[1] * e_norm;
+  for (size_t si = 0; !opts.probe_path.empty() && si < probe_params_search.size(); ++si) {
+    const auto& given = opts.probe_params[si];
+    const auto& p = probe_params_search[si];
     const int t = (int)p[0];
     Enclosure enc;
     if (t < 0 || t >= (int)bundle.targets.size() ||
@@ -1721,15 +1727,18 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       const float e = p[1] * std::pow(2.0f, stop);
       if (e >= std::nextafter(lo, 0.0f) && e <= std::nextafter(hi, HUGE_VALF)) continue;
       std::ostringstream os;
-      os << "ERROR! --probe_params set " << si << " (" << t << "," << general(p[1], 6) << "," << general(p[2], 6)
-         << "," << general(p[3], 6) << "): E " << general(e, 6) << " at stop " << general(stop, 4)
-         << " is outside bracket " << name_of(t) << "'s E range " << general(lo, 6) << " to " << general(hi, 6)
-         << " in the search's units";
+      os << "ERROR! --probe_params set " << si << " (" << t << "," << general(given[1], 6) << ","
+         << general(given[2], 6) << "," << general(given[3], 6) << "): E "
+         << general(given[1] * std::pow(2.0f, stop), 6) << " at stop " << general(stop, 4);
       if (white_light) {
-        os << ", which on white light are the conversion's E (e_norm " << general(e_norm, 6) << " does not enter)";
+        os << " is outside bracket " << name_of(t) << "'s E range " << general(lo, 6) << " to " << general(hi, 6)
+           << " (on white light the conversion's E is the search's; e_norm " << general(e_norm, 6)
+           << " does not enter)";
       } else {
-        os << ", which are the conversion's E (a record's -E) times this frame's e_norm " << general(e_norm, 6)
-           << ": for a record's E " << general(p[1], 6) << ", give " << general(p[1] * e_norm, 6);
+        os << " is E " << general(e, 6) << " in the search's units (times e_norm " << general(e_norm, 6)
+           << "), outside bracket " << name_of(t) << "'s E range " << general(lo, 6) << " to " << general(hi, 6)
+           << " in the search's units, " << general(lo / e_norm, 6) << " to " << general(hi / e_norm, 6)
+           << " in the conversion's";
       }
       std::cerr << os.str() << std::endl;
       return false;
@@ -1886,8 +1895,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       if (!fr.predict(pv, mu, sg)) return false;
       const std::vector<float> lab = fr.patch_lab(pv), opt = fr.optimiser_lab(target_idx, cp);
       recs.push_back({{"kind", kind}, {"set", set_idx}, {"stop", stop}, {"target_idx", target_idx},
-                      {"target", bundle.targets[target_idx].name}, {"e", cp.e},
-                      {"e_conversion", white_light ? cp.e : cp.e / e_norm}, {"g", cp.g}, {"b", cp.b},
+                      {"target", bundle.targets[target_idx].name}, {"e", cp.e}, {"g", cp.g}, {"b", cp.b},
                       {"shoulder", cp.shoulder}, {"predicted", probe_mean3(mu)}, {"sigma", probe_mean3(sg)},
                       {"render", probe_mean3(lab)}, {"optimiser_render", probe_mean3(opt)}, {"mu", mu},
                       {"sigma_cells", sg}, {"render_cells", lab}, {"optimiser_cells", opt}});
@@ -1900,8 +1908,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       if (ec != d.e_met && !record("metered_clamped", k, 0.0f, d.cand.target_idx, {ec, boot_g, boot_b})) return false;
       ++k;
     }
-    for (size_t si = 0; si < opts.probe_params.size(); ++si) {
-      const auto& p = opts.probe_params[si];
+    for (size_t si = 0; si < probe_params_search.size(); ++si) {
+      const auto& p = probe_params_search[si];
       const int t = (int)p[0];
       if (t < 0 || t >= (int)bundle.targets.size()) continue;
       for (const float stop : opts.probe_stops) {
@@ -1913,12 +1921,6 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     }
     const nlohmann::json doc = {{"search", "scene"}, {"grid_w", stats.grid_w}, {"grid_h", stats.grid_h},
                                 {"e_norm", out.e_norm}, {"has_crosstalk", bundle.has_crosstalk},
-                                {"e_units", white_light
-                                                ? "e and e_conversion: the conversion's E (a record's -E), which on "
-                                                  "white light is the search's E, what --probe_params takes"
-                                                : "e: the search's E, what --probe_params takes, the conversion's E "
-                                                  "times e_norm; e_conversion: the conversion's E (a record's -E), "
-                                                  "e / e_norm"},
                                 {"bootstrap_target", cand1.target_idx}, {"bootstrap_e", e1_init},
                                 {"target_L", probe_mean3(mu1)[0]}, {"records", recs}};
     if (!write_probe_file(opts.probe_path, doc, recs.size(), verbose)) return false;
