@@ -134,18 +134,23 @@ in this order (`pipeline.cc`, `film_detector.cc`: `detect_film_base`):
 
 1. **A capture of unexposed film** (`--film_base <file>[:x,y,w,h]`): decoded as the half-size view,
    flat-fielded, read over the given region or over a region found by tiles (the brightest group of smooth tiles of
-   the base's colour), taken through `X` and scaled by the scan's exposure over the capture's (shutter × ISO).
+   the base's colour; on white light, whose lamp may be warmer than the profile's, only tiles less orange than the
+   base are left out), taken through `X` and scaled by the scan's exposure over the capture's (shutter × ISO).
    On TriLED it is a Sony CFA RAW. On white light it is any RAW, decoded as the scan is and read twice, as the scan's
    own base is (`np_input.cc`: `read_white_light_film_base_capture`): on the first half-size decode, the base that
-   sets the camera channels' balance (below), then on the decode balanced by it, over the same region, the base the
-   conversion takes; a capture that records no shutter speed or ISO is refused. The sidecar's `film_base` records
+   sets the camera channels' balance (below), then on the decode balanced by it, over the same region or the same
+   kept tiles (the median of their medians), the base the conversion takes. Without a region or tiles, both readings
+   are the thinnest film with bare light masked as on a white-light scan and where the sensor clipped it. A capture
+   that records no shutter speed or ISO is refused. The sidecar's `film_base` records
    the base the conversion takes as `film_base_rgb` (at the scan's exposure, in the film base space: through `X` on
    TriLED, after the balance on white light) and `decode_rgb` (the same reading at the capture's exposure, before
    `X`); its `capture.decode_rgb` is the capture's own reading at its exposure, before `X` on TriLED (there it equals
    `decode_rgb`) and before the balance on white light, and `capture.exposure_scale` is the scan's exposure over the
    capture's. `--film_base auto` (the default) reuses a capture recorded in the output's sidecar from the same inputs
    (on white light both readings, the first as `capture.decode_rgb` times `capture.exposure_scale`, from a record of
-   a capture only).
+   a capture only), read under the same light (the profile's input space) and, on white light, with the same bundle
+   (`capture.read_with.bundle`), whose base the second reading was balanced to; another record is left with a
+   warning.
 2. **The rebate**: the frame detector's patch of unexposed film beside the frame, the median of its inner part (15 %
    inset on each side), refused when the thinnest film in the scan outshines it by more than 0.5 stop, and on TriLED
    when the sensor clipped it (more than 0.1 % of its pixels at 98 % of the white level in a channel, read before the

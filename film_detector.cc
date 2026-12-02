@@ -3743,21 +3743,24 @@ RegionStats region_stats(const negicc::RgbView& view, const negicc::RgbView& raw
 }
 
 // Whether a tile's colour is the film base's: its medians through the crosstalk matrix, G/R and B/R against the
-// expected base's (step 3 of the capture in the film base detector part of negicc_core.h).
-bool base_coloured(const double med[3], const double* crosstalk, const double* expected) {
+// expected base's (step 3 of the capture in the film base detector part of negicc_core.h). |less_orange_only| (white
+// light, whose lamp may be warmer than the profile's): only a tile less orange than the base by more than the
+// tolerance is not the base's colour.
+bool base_coloured(const double med[3], const double* crosstalk, const double* expected, bool less_orange_only) {
   if (!expected || !(expected[0] > 0.0) || !(expected[1] > 0.0) || !(expected[2] > 0.0)) return true;
   double v[3];
   corrected(med, crosstalk, v);
   if (!(v[0] > 0.0) || !(v[1] > 0.0) || !(v[2] > 0.0)) return false;
   const double dg = std::log10((v[1] / v[0]) / (expected[1] / expected[0]));
   const double db = std::log10((v[2] / v[0]) / (expected[2] / expected[0]));
+  if (less_orange_only) return dg <= kBaseColourTol && db <= kBaseColourTol;
   return std::fabs(dg) <= kBaseColourTol && std::fabs(db) <= kBaseColourTol;
 }
 
 // The tiles of the window (x0, y0, w, h) of the half-size view: true with the base and the kept tiles' record when a
 // group of at least kBaseMinTiles agrees.
 bool base_from_tiles(const negicc::RgbView& view, const negicc::RgbView& raw, int x0, int y0, int w, int h, float clip,
-                     const double* crosstalk, const double* expected, FilmBaseCapture& out) {
+                     const double* crosstalk, const double* expected, bool white_light, FilmBaseCapture& out) {
   struct Tile { int x, y, w, h; int i, j; RegionStats st; };
   std::vector<Tile> tiles;
   // Square tiles, kBaseTileGrid along the longer side and never under 8 pixels, so that a rebate strip beside a
@@ -3799,7 +3802,9 @@ bool base_from_tiles(const negicc::RgbView& view, const negicc::RgbView& raw, in
   const double spread_limit = std::max(kBaseTileMaxSpread, kBaseSpreadFactor * median_of(spreads));
   std::vector<const Tile*> smooth;
   for (const Tile* t : lit) {
-    if (t->st.spread <= spread_limit && base_coloured(t->st.med, crosstalk, expected)) smooth.push_back(t);
+    if (t->st.spread <= spread_limit && base_coloured(t->st.med, crosstalk, expected, white_light)) {
+      smooth.push_back(t);
+    }
   }
   if ((int)smooth.size() < min_tiles) return false;
   // The brightest group: from the brightest tile down, the first with kBaseMinTiles tiles within the margin of it.
@@ -3883,6 +3888,8 @@ bool base_from_tiles(const negicc::RgbView& view, const negicc::RgbView& raw, in
     hi = std::max(hi, d);
   }
   for (int c = 0; c < 3; ++c) out.decode_rgb[c] = median_of(ch[c]);
+  out.kept_tiles.clear();
+  for (const Tile* t : kept) out.kept_tiles.push_back({t->x, t->y, t->w, t->h});
   out.tiles_kept = (int)kept.size();
   out.spread_density = hi - lo;
   out.roi[0] = bx0 * 2;
@@ -3894,8 +3901,9 @@ bool base_from_tiles(const negicc::RgbView& view, const negicc::RgbView& raw, in
 
 }  // namespace
 
-// sensor_half (when given, sensor units only): the same pixels before the flat field, which the clip is read on in
-// place of half's samples without its flat field.
+// sensor_half (when given): the same pixels as the sensor recorded them, which the clip is read on in place of half's
+// samples without its flat field; on a white-light decode (a capture's) bare light is then also what the sensor
+// clipped there in all three channels.
 static void thinnest_film_base_impl(const RgbView& half, bool white_light, float white, float out[3],
                                     bool* at_clip = nullptr, const RgbView* sensor_half = nullptr) {
   if (!half.valid()) {  // no image to read (a size not positive, or a channel without samples): no film
@@ -3907,9 +3915,9 @@ static void thinnest_film_base_impl(const RgbView& half, bool white_light, float
   std::vector<float> v = downsample(half, w, h);
   const size_t n = (size_t)w * h;
   // Sensor units (TriLED): the clip is read on the work image of the samples before the flat field, which divides
-  // each pixel by its own gain.
+  // each pixel by its own gain. A white-light capture reads it on the mosaic as recorded (sensor_half).
   std::vector<float> sensor;
-  if (!white_light && sensor_half) {
+  if (sensor_half) {
     int sw = 0, sh = 0;
     sensor = downsample(*sensor_half, sw, sh);
   } else if (!white_light && half.flat.gain) {
@@ -3917,7 +3925,7 @@ static void thinnest_film_base_impl(const RgbView& half, bool white_light, float
     sensor = downsample(without_flat(half), sw, sh);
   }
   const float clip = kSensorClip * white;
-  const float* sv = white_light ? nullptr : (sensor.empty() ? v.data() : sensor.data());
+  const float* sv = white_light && !sensor_half ? nullptr : (sensor.empty() ? v.data() : sensor.data());
   for (float& x : v) x = std::max(x, 1.0f);
   std::vector<float> lum(n);
   for (size_t i = 0; i < n; ++i) {
@@ -4056,6 +4064,19 @@ static void thinnest_film_base_impl(const RgbView& half, bool white_light, float
         }
       }
     }
+    // A capture's: also what the sensor clipped in all three channels, as in sensor units.
+    if (sv && white > 0.0f) {
+      std::vector<uint8_t> clipped(n, 0);
+      bool any_clipped = false;
+      for (size_t i = 0; i < n; ++i) {
+        clipped[i] = clipped_all(&sv[i * 3], clip);
+        any_clipped |= clipped[i] != 0;
+      }
+      if (any_clipped) {
+        clipped = light_parts(clipped, lum, ref, w, h, carrier);
+        for (size_t i = 0; i < n; ++i) light[i] |= clipped[i];
+      }
+    }
   }
   // Pixels where light and film blend count as light.
   std::vector<uint8_t> grown = grow5(light, w, h);
@@ -4086,6 +4107,11 @@ static void thinnest_film_base_impl(const RgbView& half, bool white_light, float
 
 void thinnest_film_base(const RgbView& half, float white, float out[3], bool* at_clip) {
   thinnest_film_base_impl(half, false, white, out, at_clip);
+}
+
+void thinnest_white_light_capture_film_base(const RgbView& half, const RgbView& recorded, float white, float out[3],
+                                            bool* at_clip) {
+  thinnest_film_base_impl(half, true, white, out, at_clip, &recorded);
 }
 
 // Appends a reason to a comma-separated list (no comma before the first).
@@ -4193,7 +4219,7 @@ bool detect_film_base(const RgbView& half, const FrameDetection* det, int sensor
 
 bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int src_w, int src_h, float white_level,
                             const int* roi, const double* crosstalk, const double* expected_base,
-                            const std::string& path, FilmBaseCapture& out, std::string& err) {
+                            const std::string& path, FilmBaseCapture& out, std::string& err, bool white_light) {
   out = FilmBaseCapture{};
   // Two views of the same half-size pixels, a sensor whose half-size decode (2x2 photosites to a pixel) they hold, and
   // a white level to count the clipping at.
@@ -4249,15 +4275,15 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
     if (st.spread > kBaseTileMaxSpread) {
       log_warn("the film base region of %s is not smooth (green density spread %.4f)\n", path.c_str(), st.spread);
     }
-  } else if (base_from_tiles(view, raw_view, 0, 0, half_w, half_h, clip, crosstalk, expected_base, out)) {
+  } else if (base_from_tiles(view, raw_view, 0, 0, half_w, half_h, clip, crosstalk, expected_base, white_light, out)) {
     out.roi_source = "tiles";
   } else {
-    // The thinnest film on the capture, as a TriLED scan's base is read when it shows no rebate; on the mosaic as
-    // recorded (raw_view: the same pixels before the flat field) it must not be clipped. The tiles' count is not this
-    // reading's: a refusal leaves out as it was on entry.
+    // The thinnest film on the capture, as a scan's base is read when it shows no rebate (on white light with the
+    // sensor's clipped light masked too); on the mosaic as recorded (raw_view: the same pixels before the flat field)
+    // it must not be clipped. The tiles' count is not this reading's: a refusal leaves out as it was on entry.
     float thin[3] = {0.0f, 0.0f, 0.0f};
     bool thin_clipped = false;
-    thinnest_film_base_impl(view, false, white_level, thin, &thin_clipped, &raw_view);
+    thinnest_film_base_impl(view, white_light, white_level, thin, &thin_clipped, &raw_view);
     if (!(thin[0] > 1.0f) || !(thin[1] > 1.0f) || !(thin[2] > 1.0f)) {
       out = FilmBaseCapture{};
       err = "no usable film base on " + path + " (no smooth film)";
@@ -4277,6 +4303,31 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
     out.tiles_kept = 0;
     out.tiles_total = 0;
   }
+  return true;
+}
+
+bool film_base_over_tiles(const RgbView& view, const RgbView& raw_view, float white_level,
+                          const std::vector<std::array<int, 4>>& tiles, const std::string& path, double decode_rgb[3],
+                          std::string& err) {
+  const float clip = negicc::kSensorClip * white_level;
+  std::vector<float> ch[3];
+  for (const auto& t : tiles) {
+    const RegionStats st = region_stats(view, raw_view, t[0], t[1], t[2], t[3], clip);
+    if (!st.n || st.med[0] <= 0.0 || st.med[1] <= 0.0 || st.med[2] <= 0.0) {
+      err = "the film base tiles of " + path + " hold no light";
+      return false;
+    }
+    if (st.clipped > negicc::kBaseClipFraction) {
+      err = "the film base tiles of " + path + " are clipped: capture the film base at a shorter exposure";
+      return false;
+    }
+    for (int c = 0; c < 3; ++c) ch[c].push_back((float)st.med[c]);
+  }
+  if (ch[0].empty()) {
+    err = "no film base tiles on " + path;
+    return false;
+  }
+  for (int c = 0; c < 3; ++c) decode_rgb[c] = median_of(ch[c]);
   return true;
 }
 

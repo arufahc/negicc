@@ -2477,10 +2477,11 @@ bool read_film_base_capture(const std::string& path, const int* roi, const negic
 // reading, on that decode, over the region (given, else the tiles or the thinnest film as read_film_base_capture
 // finds them): decode_rgb at the capture's exposure and rgb at the scan's, the base that sets the camera channels'
 // gains (film_base_balance_gains to profile_base). balanced_decode_rgb and balanced_rgb hold the second: the mosaic
-// balanced by those gains and decoded again, read over the same region, the base the conversion takes. The clipping
-// is counted on LibRaw's half-size readout of the mosaic as recorded. False with err on a file that cannot be read, a
-// capture that records no shutter speed or ISO, a mosaic that is not 3-colour Bayer or X-Trans, a region off the
-// sensor or clipped, a capture with no usable film, or a base that is not positive and finite.
+// balanced by those gains and decoded again, read over the same region or kept tiles (or as the thinnest film again),
+// the base the conversion takes. The clipping is counted on LibRaw's half-size readout of the mosaic as recorded.
+// False with err on a file that cannot be read, a capture that records no shutter speed or ISO, a mosaic that is not
+// 3-colour Bayer or X-Trans, a region off the sensor or clipped, a capture with no usable film, or a base that is not
+// positive and finite.
 bool read_white_light_film_base_capture(const std::string& path, const int* roi, const negicc::FlatFieldPtr& flat,
                                         const double* expected_base, const int profile_base[3], double scan_shutter_s,
                                         double scan_iso, FilmBaseCapture& out, double balanced_decode_rgb[3],

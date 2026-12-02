@@ -1937,11 +1937,11 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
     return false;
   }
   if (!negicc::film_base_from_capture(decoded_view(), recorded_view, src_w, src_h, white, roi, nullptr, expected_base,
-                                      path, out, err)) {
+                                      path, out, err, true)) {
     return false;
   }
   // 2. The mosaic balanced by the gains that base gives, decoded again: the base over the same region (the given one,
-  //    or the kept tiles' bounding box), or the thinnest film again, is the one the conversion takes.
+  //    or the kept tiles themselves), or the thinnest film again with the same masks, is the one the conversion takes.
   float k[3] = {1, 1, 1};
   negicc::film_base_balance_gains(*raw, out.decode_rgb, profile_base, k);
   if (k[0] != 1 || k[1] != 1 || k[2] != 1) {
@@ -1957,12 +1957,17 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
   }
   if (out.roi_source == "statistics") {
     float thin[3] = {0.0f, 0.0f, 0.0f};
-    negicc::thinnest_film_base(decoded_view(), white, thin);
+    negicc::thinnest_white_light_capture_film_base(decoded_view(), recorded_view, white, thin);
     for (int c = 0; c < 3; ++c) balanced_decode_rgb[c] = thin[c];
+  } else if (out.roi_source == "tiles") {
+    if (!negicc::film_base_over_tiles(decoded_view(), recorded_view, white, out.kept_tiles, path, balanced_decode_rgb,
+                                      err)) {
+      return false;
+    }
   } else {
     FilmBaseCapture again;
     if (!negicc::film_base_from_capture(decoded_view(), recorded_view, src_w, src_h, white, out.roi, nullptr, nullptr,
-                                        path, again, err)) {
+                                        path, again, err, true)) {
       return false;
     }
     for (int c = 0; c < 3; ++c) balanced_decode_rgb[c] = again.decode_rgb[c];
