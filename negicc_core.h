@@ -2024,7 +2024,8 @@ void thinnest_film_base(const RgbView& half, float white, float out[3], bool* at
 // The same on the half-size white-light decode |half| of a capture: |recorded| is the same pixels as the sensor
 // recorded them (black subtracted, before the white balance and the flat field) and |white| their clipping level.
 // Bare light is the white-light decode's light, as on a white-light scan, and what the sensor clipped on |recorded| in
-// all three channels; |at_clip| is read on |recorded|.
+// all three channels; |at_clip| is read on |recorded|. 0, 0, 0 (and not at the clip) when either view is not valid() or
+// the two differ in size.
 void thinnest_white_light_capture_film_base(const RgbView& half, const RgbView& recorded, float white, float out[3],
                                             bool* at_clip = nullptr);
 
@@ -2054,7 +2055,9 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
 
 // The film base over the kept tiles of a capture (FilmBaseCapture::kept_tiles) read again on |view|: the median, per
 // channel, of the tiles' medians. |raw_view| and |white_level| as film_base_from_capture's, for each tile's clipping.
-// False with err when a tile holds no light or is clipped.
+// Resets decode_rgb, then sets it. False with err, and decode_rgb as reset, on views that are not valid() or differ in
+// size, a white level that is not finite or not above 0, a tile not of positive size or not within the views, or a
+// tile that holds no light or is clipped.
 bool film_base_over_tiles(const RgbView& view, const RgbView& raw_view, float white_level,
                           const std::vector<std::array<int, 4>>& tiles, const std::string& path, double decode_rgb[3],
                           std::string& err);

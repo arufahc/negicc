@@ -4111,6 +4111,12 @@ void thinnest_film_base(const RgbView& half, float white, float out[3], bool* at
 
 void thinnest_white_light_capture_film_base(const RgbView& half, const RgbView& recorded, float white, float out[3],
                                             bool* at_clip) {
+  // Two views of the same half-size pixels: else no film, as thinnest_film_base reads none from a view not valid().
+  if (!half.valid() || !recorded.valid() || recorded.width != half.width || recorded.height != half.height) {
+    out[0] = out[1] = out[2] = 0.0f;
+    if (at_clip) *at_clip = false;
+    return;
+  }
   thinnest_film_base_impl(half, true, white, out, at_clip, &recorded);
 }
 
@@ -4309,6 +4315,26 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
 bool film_base_over_tiles(const RgbView& view, const RgbView& raw_view, float white_level,
                           const std::vector<std::array<int, 4>>& tiles, const std::string& path, double decode_rgb[3],
                           std::string& err) {
+  decode_rgb[0] = decode_rgb[1] = decode_rgb[2] = 0.0;
+  // As film_base_from_capture: two views of the same half-size pixels, a white level to count the clipping at, and
+  // each tile a rectangle of positive size within the views.
+  if (!view.valid() || !raw_view.valid() || raw_view.width != view.width || raw_view.height != view.height) {
+    err = "the film base capture " + path + " has no half-size view to read (or its two views differ in size)";
+    return false;
+  }
+  if (!std::isfinite(white_level) || !(white_level > 0.0f)) {
+    err = "the film base capture " + path + " has no white level to count its clipping at";
+    return false;
+  }
+  for (const auto& t : tiles) {
+    if (t[0] < 0 || t[1] < 0 || t[2] <= 0 || t[3] <= 0 || (long long)t[0] + t[2] > view.width ||
+        (long long)t[1] + t[3] > view.height) {
+      err = "the film base tile " + std::to_string(t[0]) + "," + std::to_string(t[1]) + "," + std::to_string(t[2]) +
+            "," + std::to_string(t[3]) + " of " + path + " is off the capture's half-size view (" +
+            std::to_string(view.width) + "x" + std::to_string(view.height) + ")";
+      return false;
+    }
+  }
   const float clip = negicc::kSensorClip * white_level;
   std::vector<float> ch[3];
   for (const auto& t : tiles) {
