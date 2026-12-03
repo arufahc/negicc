@@ -508,8 +508,6 @@ int parse_options(int ac, char* av[], Options& o) {
           "aG,kG,aB,kB,refG,refB,u_medG,u_medB[,u_loG,u_loB] (no prefix) is still read when aG is not negative. "
           "White-light (d65) bundles and -P only.")
     .default_value(std::string("auto"));
-  // TODO: --flat from an image file (a RAW of the empty gate, as negicc-station's Flat Field tab captures), not only a
-  // flat field .npz measured from one.
   parser.add_argument("--film_base")
     .help("The film base: auto (default), scan, or a capture of unexposed film, <file>[:x,y,w,h]. scan reads it from "
           "the scan (the rebate, else the thinnest film). auto does the same, unless a previous run to this output "
@@ -520,6 +518,8 @@ int parse_options(int ac, char* av[], Options& o) {
           "takes a Sony CFA RAW; a white-light bundle any RAW, read before and after its colour balance as the scan's "
           "base is, which must record its shutter speed and ISO.")
     .default_value(std::string("auto"));
+  // TODO: --flat from an image file (a RAW of the empty gate, as negicc-station's Flat Field tab captures), not only a
+  // flat field .npz measured from one.
   parser.add_argument("--flat")
     .help("Scan flat-field .npz file (measured on the empty gate), applied in sensor coordinates.");
   parser.add_argument("raw_files").nargs(1, 4);
