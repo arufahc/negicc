@@ -9,7 +9,8 @@ the order the data flows. Each section says what goes in, what comes out and how
 `neg_process` reads one scan of a negative (a camera RAW, or a TIFF, JPEG or linear DNG) and writes one of three
 outputs:
 
-- **a picture of the scene** (`-P srgb`, `srgb-g10` or an ICC profile): the negative inverted through a film profile;
+- **a picture of the scene** (`-P srgb`, `prophoto`, `srgb-g10` or an ICC profile): the negative inverted through a film
+  profile;
 - **a print as a picture** (`--print <material> -P srgb`): the negative as it would look printed on a paper or a
   print film;
 - **a density file** (`-P statusm`, `rp180` or `apd`): the negative's density above its film base in a standard
@@ -368,6 +369,30 @@ sRGB 242 (`shoulder_x_hi_anchored`), at most 2.5; for `x_hi` between 1 and 1.1 t
 
 The tone stage (4.4) changes lightness only. A print (5.4) takes neither the shoulder nor the tone stage.
 
+**The wide-gamut output** (`-P prophoto`) is the `-P srgb` picture with the colours sRGB cannot hold kept. Every
+decision is made on the sRGB render, as for `-P srgb`: the search and its scoring, the intent network's inputs, the
+curve fit, the shoulder's solve, the tone plan and its clip checks, and the shadow alternative. Only the written
+stages change (`convert_pixel_prophoto`):
+
+```
+rgb   = C⁻¹ XYZ, unclamped                                               linear sRGB
+rgb'  = shoulder(rgb), clamped at 1 only                                  the shoulder is the identity below its knee
+rgb'' = Y'(c) + s(c) (rgb' − Y(c)),  c = max(rgb', 0)                      the tone step of the sRGB value c
+p     = P⁻¹ C rgb'', clamped to [0, 1]                                    linear ProPhoto (P: its profile's colorants)
+out   = p^(1/γ), quantised to 16 bits                                     γ: the profile's curve
+```
+
+`C` and `P` are the colorants of the two embedded profiles, Elle Stone's sRGB V2 and `LargeRGB-elle-V2-g18` (ProPhoto
+primaries), read from them at run time; both sum to the PCS white, so `P⁻¹ C` maps white to white with no adaptation.
+`γ` is that profile's one-entry curve, 461/256 = 1.80078125 (a u8Fixed8 holding 1.8), so the codes decode through the
+embedded profile to the colour they were computed from. Where no channel of `rgb` is below 0, `rgb''` is exactly the
+sRGB output's value, and both files decode to the same PCS within their 16-bit quantisation. Where the sRGB output
+clamps a channel at 0, the tone curve's luminance Y, its target Y' and its colour-difference scale s are those of the
+sRGB output's value `c` (`apply_tone` with `c` and `rgb'`), so the tone step is the sRGB picture's and only the
+clamped channel moves, by s times its value below 0: the colour is the one sRGB clipped, at the sRGB picture's
+lightness step. A colour outside ProPhoto too is clamped at 0 there. The device's conversion runs the same function (`render_prophoto_kernel`), within
+one 16-bit code of the CPU's.
+
 **Where the full-size steps run.** `neg_process` makes the full-resolution image (2.1) and converts it through a
 backend (`pipeline.cc`: `Backend`). On a USE_CUDA=1 build with a CUDA device that runs its kernels, the grain-aware
 debayer or the pixel-shift merge runs on the device (`gpu_passes.cu`: `gpu_grain_aware_debayer`,
@@ -616,9 +641,10 @@ Auto's own render is magenta. The intent term's weights include cells above `L*`
 
 ## 4.4 The tone stage
 
-The tone stage sets contrast and the black and white levels: one lightness curve per frame, moving the render toward
-the tone heads' prediction while holding the mid-tone (`tone_stage.cc`). It runs after every search with `-P srgb`,
-on both lights (`--tone_stage`), on one network inference of the final render's preview.
+The tone stage sets contrast and the black and white levels: one lightness curve per frame, moving the render toward the
+tone heads' prediction while holding the mid-tone (`tone_stage.cc`). It runs after every search with `-P srgb` (or
+`prophoto`, planned on the sRGB render), on both lights (`--tone_stage`), on one network inference of the final render's
+preview.
 
 ```
 f(L)  = black + (white − black) h(g(L / 100)),   g(x) = x^gamma,   h(x) = x^c / (x^c + (1 − x)^c)
@@ -660,10 +686,11 @@ lowers the shadow lift at the last share through the same shares until white hol
 `least_total` keeps the curve whose shares at the two ends together are least, among every curve the other two try (the
 larger share on a tie, then the larger lift). The sidecar names the rule as `tone_stage.fallback` (null where a share
 held). The sidecar records both shares before (the sample) and after (every pixel of the inner crop) as
-`tone_stage.clip`, and the shares kept as `moves.highlight_share` and `moves.shadow_share`. Where both shares kept are
-0 the moves are nothing: the stage applies no curve, and the export is the conversion without the stage, exactly. The
-sidecar records `applied` false with the shares, the targets and the clipping, `curve` null, and the replay converts
-with `--tone_stage off`.
+`tone_stage.clip`; the shares after count the written file's codes, so with `-P prophoto` they are ProPhoto's, while the
+sample, the check and the plan are the sRGB render's. It records the shares kept as `moves.highlight_share` and
+`moves.shadow_share`. Where both shares kept are 0 the moves are nothing: the stage applies no curve, and the export is
+the conversion without the stage, exactly. The sidecar records `applied` false with the shares, the targets and the
+clipping, `curve` null, and the replay converts with `--tone_stage off`.
 
 **Under the knobs.** `--brightness`, `--tint` and `--warmth` act under the tone curve: the curve is the one the run
 without them keeps, applied after them. A replay of a record applies its curve as recorded; a fresh run with the knobs

@@ -229,7 +229,8 @@ void GpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
                          const RgbInput& img) {
   // The CPU's for an encoding or a layout the device's render does not make, and when no device runs this build's
   // kernels (asked for last, so that a conversion the device would not run anyway does not start it).
-  if ((out.encoding != ENCODE_SRGB && out.encoding != ENCODE_SRGB_LINEAR) || img.channels != 3 ||
+  if ((out.encoding != ENCODE_SRGB && out.encoding != ENCODE_SRGB_LINEAR && out.encoding != ENCODE_PROPHOTO) ||
+      img.channels != 3 ||
       !negicc::gpu_device_available()) {
     CpuBackend::convert(out, pc, merged_matrix, img);
     return;
@@ -247,6 +248,7 @@ void GpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
   a.cfg = pc;
   a.out_type = 0;   // 16-bit codes
   a.out = img.pixels;
+  if (out.encoding == ENCODE_PROPHOTO) a.wide = &out.wide;
   renderer.render(a);
   convert_ran = "gpu";
 }
@@ -281,6 +283,10 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
   };
   if (out.encoding == ENCODE_SRGB || out.encoding == ENCODE_SRGB_LINEAR) {
     convert_in_place([&](const uint16_t* px) { return negicc::convert_pixel(pc, merged_matrix, px); });
+  } else if (out.encoding == ENCODE_PROPHOTO) {
+    convert_in_place([&](const uint16_t* px) {
+      return negicc::convert_pixel_prophoto(pc, out.wide, merged_matrix, px);
+    });
   } else if (out.encoding == ENCODE_CUSTOM) {
     // Through Little-CMS from XYZ, a row at a time, into the image's own layout (3 samples, or LibRaw's 4).
     #pragma omp parallel
@@ -306,6 +312,11 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
     convert_in_place([&](const uint16_t* px) { return negicc::convert_pixel_corrected(pc, merged_matrix, px); });
   }
 }
+
+// Whether -P makes its decisions as -P srgb does: srgb itself, and prophoto, which writes the sRGB render's decisions
+// (the search, the curve fit, the tone stage, the shadow alternative and their checks, all made on the sRGB render)
+// in ProPhoto without the sRGB gamut's clamp at 0 (negicc_core.h convert_pixel_prophoto).
+static bool decides_as_srgb(const std::string& colorspace) { return colorspace == "srgb" || colorspace == "prophoto"; }
 
 // A custom -P profile is written through: the conversion writes three samples a pixel through a transform from PCS
 // XYZ into it (CpuBackend::convert), which LittleCMS cannot build for a Gray or CMYK profile, or for one without a
@@ -725,18 +736,21 @@ int prepare(const Options& o, Setup& s) {
   // curves takes any -P, since it renders the combined profile and fits nothing.
   // A density output on white light fits as -P srgb does: its E, g and b are the file's suggested balance, not the
   // pixels' (with --print no fit runs: fit_curves_active).
-  const bool fit_encoding_ok = o.colorspace == "srgb" || o.colorspace == "srgb-g10" || o.colorspace == "srgb-linear" ||
+  const bool fit_encoding_ok = decides_as_srgb(o.colorspace) || o.colorspace == "srgb-g10" ||
+                               o.colorspace == "srgb-linear" ||
                                (s.density && s.white_light);
   // A custom -P profile is checked here, before anything is decoded or searched (output_profile_ok).
-  if (!o.colorspace.empty() && !o.density && o.colorspace != "srgb" && o.colorspace != "srgb-g10" &&
+  if (!o.colorspace.empty() && !o.density && !decides_as_srgb(o.colorspace) && o.colorspace != "srgb-g10" &&
       o.colorspace != "srgb-linear" && !output_profile_ok(o.colorspace)) {
     return 1;
   }
   // The tone stage is one L* curve between the display value and the sRGB encoding (negicc_core.h apply_tone), so
-  // it takes -P srgb; it runs on white light and TriLED alike, with or without the curve fit.
+  // it takes -P srgb (and prophoto, which writes the sRGB render's plan); it runs on white light and TriLED alike, with
+  // or without the curve fit.
   // A print (--print on a profile bundle) has its tone from the print material's own curve: no tone stage.
   const bool tone_on = o.tone_stage == Options::kToneStageOn;
-  const bool tone_wanted = o.tone_stage != Options::kToneStageOff && !o.tone_replay_given && o.colorspace == "srgb" &&
+  const bool tone_wanted = o.tone_stage != Options::kToneStageOff && !o.tone_replay_given &&
+                           decides_as_srgb(o.colorspace) &&
                            s.print_id.empty();
   if ((tone_on || o.tone_replay_given) && !s.print_id.empty()) {
     log_error("--tone_stage does not apply with --print: the print material's curve gives the print its tone\n");
@@ -789,16 +803,16 @@ int prepare(const Options& o, Setup& s) {
     return 1;
   }
   if (fit_on && !fit_encoding_ok) {
-    log_error("--fit_curves on needs -P srgb or -P srgb-g10: the fit scores the frame through linear sRGB, not "
-              "through a custom output profile\n");
+    log_error("--fit_curves on needs -P srgb, prophoto or srgb-g10: the fit scores the frame through linear sRGB, "
+              "not through a custom output profile\n");
     return 1;
   }
   if (fit_on && !s.bundle_search) {
     log_error("--fit_curves on fits after the bundle search, which did not run for these arguments\n");
     return 1;
   }
-  if ((tone_on || o.tone_replay_given) && o.colorspace != "srgb") {
-    log_error("--tone_stage %s needs -P srgb: the stage is a lightness curve applied before the sRGB encoding\n",
+  if ((tone_on || o.tone_replay_given) && !decides_as_srgb(o.colorspace)) {
+    log_error("--tone_stage %s needs -P srgb or prophoto: the stage is a lightness curve planned on the sRGB render\n",
               tone_on ? "on" : "curve:");
     return 1;
   }
@@ -1970,7 +1984,7 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
     // white-light bundle search.
     negicc::CurveFitOptions fit_opts;  // the defaults (negicc_core.h); the sidecar records them
     // The fit and the re-meter render the grid as the export will: -P's encoding (srgb or srgb-g10, prepare).
-    const int export_encoding = (o.colorspace == "srgb" || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+    const int export_encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
     scan.cand.curves_base_idx = scan.cand.auto_res.target_idx;  // the fit composes the curves into it in place
     scan.cand.curves_base_prof = bundle.targets[scan.cand.curves_base_idx].film_prof;
     scan.cand.curves_base_prof.rebind_pointers();
@@ -2381,7 +2395,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   }
   // Whether the search looks for a shadow alternative: only where one could be kept, an sRGB export with the tone
   // stage on (the choice is its clip check's), no density output, no print, and more than one bracket.
-  d.shadow_possible = s.tone_active && o.colorspace == "srgb" && !s.density && s.print_profs.empty() &&
+  d.shadow_possible = s.tone_active && decides_as_srgb(o.colorspace) && !s.density && s.print_profs.empty() &&
                       o.prints.empty() && bundle.targets.size() > 1;
   HalfSizeAnalysis analyse;
   if (s.is_bundle) {
@@ -3156,7 +3170,7 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   const std::shared_ptr<ShadowCandidate> bp = scan.shadow_candidate;
   scan.shadow_candidate.reset();
   // With the knobs on a run that planned the tone stage, its check is made without them (knob_free_tone_check).
-  const bool tone_here = scan.cand.has_tone && o.colorspace == "srgb" && !s.density;
+  const bool tone_here = scan.cand.has_tone && decides_as_srgb(o.colorspace) && !s.density;
   if (!bp && !(tone_here && scan.cand.has_knob_res && scan.cand.has_plain)) return solve_one(o, s, scan, c);
   ShadowChoice& ch = scan.shadow_choice;
   const Conversion c0 = c;
@@ -3292,6 +3306,15 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
       out.encoding = ENCODE_SRGB_LINEAR;
       out.attach_profile = "srgb-g10";
       log_info("Using elle sRGB Linear (Gamma = 1.0) as output profile\n");
+    } else if (colorspace_str == "prophoto") {
+      // The sRGB render's decisions, written in ProPhoto: export_pc below stays the sRGB output's.
+      if (!prophoto_output(&out.wide)) {
+        log_error("Cannot read the embedded sRGB and ProPhoto profiles' colorants and curve\n");
+        return 1;
+      }
+      out.encoding = ENCODE_PROPHOTO;
+      out.attach_profile = "prophoto";
+      log_info("Using elle LargeRGB (ProPhoto primaries, gamma %.6f) as output profile\n", 1.0 / out.wide.inv_gamma);
     } else {
       std::string resolved_custom = resolve_profile_path(colorspace_str);
       out.custom = cmsOpenProfileFromFile(resolved_custom.c_str(), "r");
@@ -3313,7 +3336,8 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   // The shared pipeline (the colour pipeline part of negicc_core.h) with the frozen shoulder: the stage every consumer
   // runs. Only the sRGB encoding applies it.
   const negicc::PipelineConfig export_pc =
-      make_pipeline_config(c.film_prof.data, c.knee, c.shoulder.x_hi, out.encoding);
+      make_pipeline_config(c.film_prof.data, c.knee, c.shoulder.x_hi,
+                           out.encoding == ENCODE_PROPHOTO ? ENCODE_SRGB : out.encoding);
   // The tone stage (the tone stage part of negicc_core.h): this run's plan, or the recorded curve on a replay, applied
   // in the conversion kernel (negicc_core.h apply_tone) between the display value and the sRGB encoding. Under the
   // knobs the curve is the one without them, applied after them: on a replay the recorded curve, as recorded; on a
@@ -3322,7 +3346,7 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   // the export; a brighter knob gives a brighter result), not re-solved against the knobbed render, which would pull
   // the shadow level back to the prediction and undo the knob.
   scan.tone_applied = false;
-  const bool tone_here = scan.cand.has_tone && out.encoding == ENCODE_SRGB;
+  const bool tone_here = scan.cand.has_tone && (out.encoding == ENCODE_SRGB || out.encoding == ENCODE_PROPHOTO);
   LibRaw* tp = scan.proc.get();
   uint16_t* rgb = !scan.rgb3.empty() ? scan.rgb3.data() : &tp->imgdata.image[0][0];
   const int stride = !scan.rgb3.empty() ? 3 : 4;
@@ -3510,6 +3534,8 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
     cs_name = attach_profile.empty() ? "camera-linear" : attach_profile;
   } else if (encoding == ENCODE_DENSITY) {
     cs_name = o.colorspace;
+  } else if (encoding == ENCODE_PROPHOTO) {
+    cs_name = "prophoto";
   }
 
   std::string roi_source = "none";
@@ -3609,7 +3635,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   sc.pin_mask = c.pin_mask;
   sc.knee = c.knee;
   sc.shoulder = c.shoulder;
-  if (encoding != ENCODE_SRGB && sc.shoulder.active()) {
+  if (encoding != ENCODE_SRGB && encoding != ENCODE_PROPHOTO && sc.shoulder.active()) {
     // Only the sRGB output applies the roll-off: record it as off (keeping the measured 99.5% point).
     sc.shoulder.x_hi = 1.0f;
     sc.shoulder.source = "off";
