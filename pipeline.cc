@@ -399,19 +399,11 @@ static PreviewRenderer* search_renderer(const Options& o, const Setup& s) {
   return s.renderer.get();
 }
 
-int prepare(const Options& o, Setup& s) {
-  if (o.check_renderer) negicc::cpu_pass_hook = audit_cpu_pass;
-  if (!o.flat.empty()) {
-    try {
-      s.flat_field = negicc::load_flat_field_file(o.flat);
-    } catch (const std::exception& e) {
-      log_error("%s\n", e.what());
-      return 1;
-    }
-  }
-
-  // The profile: -p, else the built-in bundle of --film_stock and --light_source (or the light the input implies).
+// The film profile: a profile bundle (-p, or the built-in one of --film_stock and --light_source) or an ICC profile;
+// a --target bracket. Sets bundle, is_bundle, film_prof_arg, has_profile and manual_target_idx.
+static int prepare_profile(const Options& o, Setup& s) {
   ProfileBundle& bundle = s.bundle;
+  // The profile: -p, else the built-in bundle of --film_stock and --light_source (or the light the input implies).
   if (!o.light_source.empty() && o.implied_light && o.light_source != o.implied_light && !o.tiff_input) {
     log_error("--light_source %s does not fit %s, which takes %s\n", o.light_source.c_str(),
             o.input_mode == InputMode::kLinearDng ? "a linear DNG"
@@ -494,13 +486,17 @@ int prepare(const Options& o, Setup& s) {
     }
   }
   s.exposure_given = o.exposure_given;
+  return 0;
+}
 
+// The light the bundle is for and what that implies: the crosstalk rows given, white light or camera RGB, and
+// a film base capture's need for a bundle.
+static int prepare_light(const Options& o, Setup& s) {
+  ProfileBundle& bundle = s.bundle;
   // The crosstalk correction: the bundle's, with any rows -r, -g and -b give in place of its own (for the search too).
   s.r_coeff = o.r_coeff;
   s.g_coeff = o.g_coeff;
   s.b_coeff = o.b_coeff;
-  const bool* row_given = o.row_given;
-  std::vector<float>* rows[3] = {&s.r_coeff, &s.g_coeff, &s.b_coeff};
   // A rec2020_linear (white-light) bundle takes the white-light decode, which has no crosstalk to correct and, as in
   // negicc-station, decodes single-shot captures only.
   s.white_light = s.is_bundle && bundle.input_space == InputSpace::kRec2020Linear;
@@ -511,6 +507,12 @@ int prepare(const Options& o, Setup& s) {
     log_error("--film_base with a capture needs a profile bundle: the capture is read as the bundle's scan is\n");
     return 1;
   }
+  return 0;
+}
+
+// A density output (-P statusm, rp180 or apd): the bundle's density matrix for the measure.
+static int prepare_density(const Options& o, Setup& s) {
+  ProfileBundle& bundle = s.bundle;
   // The density output: the bundle's matrix for the measure, on either light.
   if (o.density) {
     if (!s.is_bundle) {
@@ -533,6 +535,12 @@ int prepare(const Options& o, Setup& s) {
     }
     s.density = true;
   }
+  return 0;
+}
+
+// --print: the print's profiles and ICCs, made relative to the paper's white, and the print's continuum.
+static int prepare_print(const Options& o, Setup& s) {
+  ProfileBundle& bundle = s.bundle;
   // --print. With a picture output the print's own search (A, g, b) runs on the print profile, with no chart profile,
   // and the conversion renders that profile at the search's A: the bundle's print ICC (the print part of negicc.h
   // bracket_print_profiles), built here and made relative to the paper's white. A density output writes a CLF per
@@ -615,6 +623,15 @@ int prepare(const Options& o, Setup& s) {
                prints.from_bundle ? "of the bundle with each bracket's curves" : "computed for the bundle");
     }
   }
+  return 0;
+}
+
+// The crosstalk correction as it applies (given rows, the bundle's, or the identity) and the input kinds it allows;
+// sets raw_decode.
+static int prepare_crosstalk(const Options& o, Setup& s) {
+  ProfileBundle& bundle = s.bundle;
+  const bool* row_given = o.row_given;
+  std::vector<float>* rows[3] = {&s.r_coeff, &s.g_coeff, &s.b_coeff};
   if (s.white_light) {
     if (row_given[0] || row_given[1] || row_given[2]) {
       log_error("-r, -g and -b cannot be used with the rec2020_linear profile bundle %s: its white-light "
@@ -703,7 +720,12 @@ int prepare(const Options& o, Setup& s) {
               "demosaicing\n");
     return 1;
   }
+  return 0;
+}
 
+// What runs after decoding: the curve fit, the tone stage and the parameter search, and the option combinations
+// refused because one of them cannot run.
+static int plan_search(const Options& o, Setup& s) {
   // Fitted G/B input curves (the input curves part of negicc_core.h): white light only. A TriLED
   // bundle's curves are measured under the light the scan was made with, so fitting them per frame has no basis; the
   // white-light fit corrects for a lamp and camera the profiles were not made with. The output must apply the film
@@ -825,6 +847,12 @@ int prepare(const Options& o, Setup& s) {
   s.fit_curves_active = o.fit_curves != Options::kFitCurvesOff && s.is_bundle && s.white_light && !s.has_crosstalk &&
                         fit_encoding_ok && s.bundle_search && o.prints.empty();   // a print takes no curve fit
   s.tone_active = tone_wanted && s.is_bundle && s.bundle_search;
+  return 0;
+}
+
+// A recorded result replayed: recorded curves on the --target bracket, or a recorded tone curve.
+static int prepare_replay(const Options& o, Setup& s) {
+  ProfileBundle& bundle = s.bundle;
   if (o.input_curves_given) {
     // Recorded curves replay a recorded result (a sidecar's cli_equivalent): its bracket and its E, g and b on the
     // combined profile. Without all four values a search would run on the combined profile, which the curves were not
@@ -877,7 +905,13 @@ int prepare(const Options& o, Setup& s) {
     log_error("Internal error: a bundle's search is not the bundle search\n");
     return 1;
   }
+  return 0;
+}
 
+// The search's inputs: a previous run's result for the knobs, or the DINOv3 backbone, the intent adapter and the
+// heads the curve fit and the tone stage read.
+static int load_search_networks(const Options& o, Setup& s) {
+  ProfileBundle& bundle = s.bundle;
   // --brightness, --tint and --warmth on a previous run's output (<output>.json): its Auto or DINOv3 result is the
   // base the knobs move, so neither the backbone nor the search runs again; its fitted curves are replayed on its
   // bracket.
@@ -1029,6 +1063,11 @@ int prepare(const Options& o, Setup& s) {
     log_info("DINOv3 engine loaded [%s] adapter %s (memory: %.1f MB)\n", s.engine.backend_name(),
            s.engine.adapter_name().c_str(), (double)s.engine.memory_bytes() / (1024.0 * 1024.0));
   }
+  return 0;
+}
+
+// The renderer of the search's passes, where a search runs.
+static int prepare_renderer(const Options& o, Setup& s) {
   // --check_renderer checks the bundle search's passes (the scene's or the print's, with the curve fit and the tone
   // plan after it): refused before anything is written where none runs.
   if (o.check_renderer && (!s.bundle_search || !s.replay_source.empty())) {
@@ -1045,6 +1084,29 @@ int prepare(const Options& o, Setup& s) {
       s.renderer = std::make_unique<GpuRenderer>();
     }
   }
+  return 0;
+}
+
+int prepare(const Options& o, Setup& s) {
+  if (o.check_renderer) negicc::cpu_pass_hook = audit_cpu_pass;
+  if (!o.flat.empty()) {
+    try {
+      s.flat_field = negicc::load_flat_field_file(o.flat);
+    } catch (const std::exception& e) {
+      log_error("%s\n", e.what());
+      return 1;
+    }
+  }
+
+  if (int rc = prepare_profile(o, s)) return rc;
+  if (int rc = prepare_light(o, s)) return rc;
+  if (int rc = prepare_density(o, s)) return rc;
+  if (int rc = prepare_print(o, s)) return rc;
+  if (int rc = prepare_crosstalk(o, s)) return rc;
+  if (int rc = plan_search(o, s)) return rc;
+  if (int rc = prepare_replay(o, s)) return rc;
+  if (int rc = load_search_networks(o, s)) return rc;
+  if (int rc = prepare_renderer(o, s)) return rc;
   return 0;
 }
 
