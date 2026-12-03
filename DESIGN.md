@@ -641,9 +641,10 @@ Auto's own render is magenta. The intent term's weights include cells above `L*`
 
 ## 4.4 The tone stage
 
-The tone stage sets contrast and the black and white levels: one lightness curve per frame, moving the render toward
-the tone heads' prediction while holding the mid-tone (`tone_stage.cc`). It runs after every search with `-P srgb`,
-on both lights (`--tone_stage`), on one network inference of the final render's preview.
+The tone stage sets contrast and the black and white levels: one lightness curve per frame, moving the render toward the
+tone heads' prediction while holding the mid-tone (`tone_stage.cc`). It runs after every search with `-P srgb` (or
+`prophoto`, planned on the sRGB render), on both lights (`--tone_stage`), on one network inference of the final render's
+preview.
 
 ```
 f(L)  = black + (white − black) h(g(L / 100)),   g(x) = x^gamma,   h(x) = x^c / (x^c + (1 − x)^c)
@@ -685,10 +686,11 @@ lowers the shadow lift at the last share through the same shares until white hol
 `least_total` keeps the curve whose shares at the two ends together are least, among every curve the other two try (the
 larger share on a tie, then the larger lift). The sidecar names the rule as `tone_stage.fallback` (null where a share
 held). The sidecar records both shares before (the sample) and after (every pixel of the inner crop) as
-`tone_stage.clip`, and the shares kept as `moves.highlight_share` and `moves.shadow_share`. Where both shares kept are
-0 the moves are nothing: the stage applies no curve, and the export is the conversion without the stage, exactly. The
-sidecar records `applied` false with the shares, the targets and the clipping, `curve` null, and the replay converts
-with `--tone_stage off`.
+`tone_stage.clip`; the shares after count the written file's codes, so with `-P prophoto` they are ProPhoto's, while the
+sample, the check and the plan are the sRGB render's. It records the shares kept as `moves.highlight_share` and
+`moves.shadow_share`. Where both shares kept are 0 the moves are nothing: the stage applies no curve, and the export is
+the conversion without the stage, exactly. The sidecar records `applied` false with the shares, the targets and the
+clipping, `curve` null, and the replay converts with `--tone_stage off`.
 
 **Under the knobs.** `--brightness`, `--tint` and `--warmth` act under the tone curve: the curve is the one the run
 without them keeps, applied after them. A replay of a record applies its curve as recorded; a fresh run with the knobs

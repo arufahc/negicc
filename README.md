@@ -269,12 +269,29 @@ zero, no curve is applied and the picture is the conversion without the stage.
 
 `-P prophoto` writes the `-P srgb` picture with the colours sRGB cannot hold kept: dark saturated colours that the
 sRGB output clamps at 0, channel by channel. The search, the curve fit, the tone stage and the shadow alternative are
-decided on the sRGB render as usual, and only the written stages run without that clamp, ending in ProPhoto (16 bits,
-with Elle Stone's `LargeRGB-elle-V2-g18` profile embedded). Wherever the sRGB picture has no clamped channel, the two
-files show the same colour. Where it has one, the tone curve takes its lightness step from the clamped colour, as
-the sRGB output does, and applies it to the unclamped one, so both files have the same tones and differ only by the
-colour sRGB cannot hold. Colours outside ProPhoto too, mostly dark violets, blues and cyan-greens, are clamped there. The sidecar records `output.colorspace` `prophoto`; the curve fit's
-`input_curves.render.encoding` stays `srgb`, since the fit scored the sRGB render.
+decided on the sRGB render as usual, and only the written stages run without that clamp, ending in ProPhoto. Wherever
+the sRGB picture has no clamped channel, the two files show the same colour. Where it has one, the tone curve takes
+its lightness step from the clamped colour, as the sRGB output does, and applies it to the unclamped one, so both
+files have the same tones and differ only by the colour sRGB cannot hold. Colours outside ProPhoto too, mostly dark
+violets, blues and cyan-greens, are clamped there.
+
+What a user needs to know:
+
+- The file is a 16-bit TIFF with Elle Stone's `LargeRGB-elle-V2-g18` profile (ProPhoto primaries) embedded. Keep it
+  in 16 bits when editing: ProPhoto spreads the same codes over a wider gamut, so 8 bits band sooner than in sRGB.
+- It needs a colour-managed viewer or editor that reads the embedded profile. Read as if it were sRGB, it looks dull
+  and desaturated.
+- Its lightness is the sRGB picture's: the same tone curve and the same black and white levels. Only a colour sRGB
+  clamps keeps its own value, a little darker than the clamped one, since a channel below 0 takes luminance away.
+- With `--print <material>` the print is written the same way: the print's own search as with `-P srgb`, no tone
+  stage (as on any print), the print's colour without the clamp at 0. With a single ICC profile (`-p file.icc`) too:
+  the search as with `-P srgb` and no tone stage.
+
+The sidecar records `output.colorspace` `prophoto`; the curve fit's `input_curves.render.encoding` stays `srgb`, since
+the fit scored the sRGB render. The tone stage's shares after the stage (`tone_stage.clip.white_after` and
+`black_after`) count the written file's codes, here ProPhoto's, so they can differ from the `-P srgb` run's (the share
+at black is lower where sRGB clamped colours); the shares before the stage, its plan and its clip check are the sRGB
+render's.
 
 ### The film base
 
@@ -426,7 +443,7 @@ Canon EOS 5DS R. No copyright is claimed on them here. If one of them is yours a
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
 | `-P`, `--colorspace srgb\|prophoto\|srgb-g10\|<icc>` | Output encoding; an ICC profile must be an RGB one. The highlight roll-off and the tone stage need `srgb` or `prophoto`; the curve fit needs `srgb`, `prophoto` or `srgb-g10`. `prophoto` is the `srgb` picture, every decision made on the sRGB render, written in ProPhoto without the sRGB gamut's clamp at 0 ([The wide-gamut output](#the-wide-gamut-output)). |
 | `-P statusm\|rp180\|apd` | Density above the film base in place of a picture: Status M, SMPTE RP 180 printing density, or Academy Printing Density. |
-| `--print <material>` | Print on a material: a built-in print material or the path of a spektrafilm print profile. With a picture output (`-P srgb`) the output is the print, made by the print's own search. With a density output: also write a CLF beside the file (`<output>.<material>.clf`, e.g. `scan.tif.kodak_2383.clf`) that renders it as a print on that material, sRGB; repeat it for more prints, or give `all` for the built-in ones. `--print` alone lists them. |
+| `--print <material>` | Print on a material: a built-in print material or the path of a spektrafilm print profile. With a picture output (`-P srgb` or `prophoto`) the output is the print, made by the print's own search. With a density output: also write a CLF beside the file (`<output>.<material>.clf`, e.g. `scan.tif.kodak_2383.clf`) that renders it as a print on that material, sRGB; repeat it for more prints, or give `all` for the built-in ones. `--print` alone lists them. |
 | `-o`, `--output` | The TIFF. `<output>.json` is written next to it unless `--no-metadata` is given. A density goes to a `.dpx` (10 bits) or a `.tif` / `.tiff` (16 bits). |
 | `--film_base auto\|scan\|<file>[:x,y,w,h]` | The film base. `scan`: read from the scan. A file: read from a capture of unexposed film, over a region in sensor pixels when given. `auto` (default): the base an earlier run to this output read from a capture, when there is one that still applies; otherwise from the scan. |
 | `--target N`, `--bundle_target N` | The exposure bracket, by index (from 0) or name. The search runs on that bracket only. |
@@ -434,7 +451,7 @@ Canon EOS 5DS R. No copyright is claimed on them here. If one of them is yours a
 | `--gain_g`, `--gain_b` | Green and blue gains relative to red (default 1). The search (and the curve fit on white light) keeps them and finds the rest. With an ICC profile (`-p file.icc`), giving either turns the search off. |
 | `--brightness`, `--tint`, `--warmth` | Adjustments applied after the search and the curve fit, to found and given values alike. They are applied after Auto and the tone curve are fixed: the curve is the one the conversion without them keeps, so raising brightness can clip highlights the curve lifts (on 198 test frames, `--brightness 0.5` put 16 over half a percent of the frame at white, the worst 14.5 %). A fresh run gives the picture of the same knobs on `<output>.json` from a run without them. They reuse `<output>.json` from the same inputs. On a print they move its printing exposure and colour balance; a density output takes them only with `--print`, for its CLFs, and searches each print again for them. |
 | `--fit_curves auto\|off\|on\|<numbers>` | The curve fit. `auto` (default) runs it wherever it applies. `off` skips it. `off` and `on` are errors where it does not apply (it never applies to the RGB LED, an ICC profile or a print). Eight or ten numbers replay the curves recorded in a sidecar. |
-| `--tone_stage auto\|off\|on\|highlights_first\|least_total\|curve:<numbers>` | The tone stage. `auto` (default) runs it on every bundle conversion with `-P srgb` that is not a print, on both lights, with given values too. `off` skips it. `on` is an error where it does not apply. Where no scaling of its moves keeps both ends from clipping, `auto` and `on` keep the shadow lift and let the highlights clip; `highlights_first` keeps the highlights and lifts the shadows less; `least_total` keeps the curve that clips least at both ends together; both otherwise run as `auto`. `curve:` with four numbers replays the lightness curve recorded in a sidecar (black, white, gamma, contrast); numbers outside the stage's limits are refused. A sidecar's replay command carries `--tone_stage off` (with `--fit_curves off` on white light) when neither step ran. A TriLED replay command from an older build that gives the values without any `--tone_stage` now runs the tone stage; add `--tone_stage off` to reproduce its file. |
+| `--tone_stage auto\|off\|on\|highlights_first\|least_total\|curve:<numbers>` | The tone stage. `auto` (default) runs it on every bundle conversion with `-P srgb` or `prophoto` that is not a print, on both lights, with given values too. `off` skips it. `on` is an error where it does not apply. Where no scaling of its moves keeps both ends from clipping, `auto` and `on` keep the shadow lift and let the highlights clip; `highlights_first` keeps the highlights and lifts the shadows less; `least_total` keeps the curve that clips least at both ends together; both otherwise run as `auto`. `curve:` with four numbers replays the lightness curve recorded in a sidecar (black, white, gamma, contrast); numbers outside the stage's limits are refused. A sidecar's replay command carries `--tone_stage off` (with `--fit_curves off` on white light) when neither step ran. A TriLED replay command from an older build that gives the values without any `--tone_stage` now runs the tone stage; add `--tone_stage off` to reproduce its file. |
 | `--roi auto [h\|v]` or `--roi x y w h [rot [hflip [vflip]]]` | The frame: detected, or given in sensor pixels. |
 | `--film_format 35mm\|645\|6x6\|6x7\|6x9\|auto` | The format `--roi auto` looks for (default 35mm). With a given `--roi`, the format the film base is read around (default: every format). A sidecar's replay command carries the format the film base was read around when its detection used one (given, or `--roi auto`'s 35mm), as it carries the frame. |
 | `--rot` (`--rot_cw`), `--hflip`, `--vflip` | Orientation of the output. |
