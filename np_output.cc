@@ -1485,7 +1485,8 @@ int recorded_curve_off_shape(const negicc::InputCurves& c, const ProfileData& pd
 
 // The checks and the reading of a previous run's sidecar j (try_load_cached_sidecar); false with why when it does not
 // serve this conversion.
-static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why) {
+// The same build, arguments apart from the knobs, and where the search's passes ran.
+static bool same_build(const nlohmann::ordered_json& j, const Options& o, std::string& why) {
   if (j.value("schema", "") != "negicc.neg_process.sidecar/1") return why = "it has another schema", false;
   // The same build: another neg_process may convert the same arguments differently.
   if (!j.contains("tool") || !j["tool"].is_object() ||
@@ -1505,7 +1506,11 @@ static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& 
                    " and this run's run on the " + (ran_on_gpu ? "CPU" : "GPU"), false;
     }
   }
+  return true;
+}
 
+// The same input files: names, sizes and CRC-32s.
+static bool same_inputs(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why) {
   if (!j.contains("inputs") || !j["inputs"].is_object() || !j["inputs"].contains("raw_files") ||
       !j["inputs"]["raw_files"].is_array()) {
     return why = "it records no inputs", false;
@@ -1537,7 +1542,11 @@ static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& 
       return why = o.files[i] + " is not the file it converted", false;
     }
   }
+  return true;
+}
 
+// The same files the options name, unchanged.
+static bool same_option_files(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why) {
   // The files the options name (a bundle, a flat field, an output profile, a print, a head): the same files, unchanged.
   // A sidecar written before they were recorded is not reused: what it converted with cannot be told.
   {
@@ -1555,7 +1564,11 @@ static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& 
     }
     if (!same) return why = "its options name other files", false;
   }
+  return true;
+}
 
+// The same film base capture, when one is given.
+static bool same_capture(const nlohmann::ordered_json& j, const Options& o, std::string& why) {
   // A film base capture is part of what was converted: the same file, not only the same name.
   if (!o.film_base_file.empty()) {
     const auto fbj = j.value("film_base", nlohmann::ordered_json());
@@ -1569,7 +1582,11 @@ static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& 
       return why = o.film_base_file + " is not the film base capture it converted with", false;
     }
   }
+  return true;
+}
 
+// The same profile: the bundle (path and light) or the ICC profile.
+static bool same_profile(const nlohmann::ordered_json& j, Setup& s) {
   if (!j.contains("profile") || !j["profile"].is_object()) return false;
   const auto& prof = j["profile"];
   const std::string prof_type = prof.value("type", "");
@@ -1584,7 +1601,11 @@ static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& 
       return false;
     }
   }
+  return true;
+}
 
+// The same orientation and frame (detected, given or none).
+static bool same_geometry(const nlohmann::ordered_json& j, const Options& o) {
   if (!j.contains("geometry") || !j["geometry"].is_object()) return false;
   const auto& geom = j["geometry"];
   if (!geom.contains("rot_cw") || !geom["rot_cw"].is_number_integer() || geom["rot_cw"].get<int>() != o.rot_cw) {
@@ -1612,176 +1633,202 @@ static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& 
   } else {
     if (roi_source != "none") return false;
   }
+  return true;
+}
 
+// The same exposure pin.
+static bool same_pins(const nlohmann::ordered_json& j, Setup& s) {
   if (!j.contains("matrix") || !j["matrix"].is_object() || !j["matrix"].contains("pins") ||
       !j["matrix"]["pins"].is_object()) {
     return false;
   }
   const bool saved_pin_e = j["matrix"]["pins"].value("e", false);
   if (saved_pin_e != s.exposure_given) return false;
+  return true;
+}
+
+// A bundle's Auto result read for the knobs: its bracket, E, g and b, its re-metered values, its curves and its
+// tone curve. False with why when one of them does not serve.
+static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why) {
+  const auto& a = j["auto"];
+  if (!a.contains("target_idx") || !a["target_idx"].is_number_integer()) return false;
+  const int tgt_idx = a["target_idx"].get<int>();
+  if (tgt_idx < 0 || tgt_idx >= (int)s.bundle.targets.size()) return false;
+  if (s.manual_target_idx >= 0 && s.manual_target_idx != tgt_idx) return false;
+  if (a.value("target", "") != s.bundle.targets[tgt_idx].name) return false;
+  if (!a.contains("e") || !a["e"].is_number() || !a.contains("g") || !a["g"].is_number() || !a.contains("b") ||
+      !a["b"].is_number()) {
+    return false;
+  }
+  const float base_e = a["e"].get<float>();
+  const float base_g = a["g"].get<float>();
+  const float base_b = a["b"].get<float>();
+  auto positive = [](float v) { return std::isfinite(v) && v > 0.0f; };
+  if (!positive(base_e) || !positive(base_g) || !positive(base_b))
+    return why = "its Auto result is not positive", false;
+
+  s.has_cached_sidecar = true;
+  s.bundle_search = true;
+  s.cached_sidecar.is_auto = true;
+  read_cached_print(j, s.cached_sidecar);
+  s.cached_sidecar.target_idx = tgt_idx;
+  s.cached_sidecar.target_name = s.bundle.targets[tgt_idx].name;
+  s.cached_sidecar.base_e = base_e;
+  s.cached_sidecar.base_g = base_g;
+  s.cached_sidecar.base_b = base_b;
+  s.cached_sidecar.auto_json_str = a.dump();
+  s.dino_path = a.value("model", "");
+  s.cached_sidecar.dino_backend = a.value("backend", o.dino_backend);
+  // Fitted G/B input curves of the previous run (the curve fit's): the knobs act on its result (the
+  // re-metered E and the fit's g, b) through the same combined profile, so the curves are replayed, not refitted.
+  // A fit that fell back (applied false, channels null) has no curves to replay, but its re-metered values are the
+  // base all the same.
+  const bool no_curves = j.contains("input_curves") && j["input_curves"].is_object() &&
+                         j["input_curves"].value("applied", true) == false &&
+                         j["input_curves"].value("channels", nlohmann::ordered_json()).is_null();
+  // The re-metered values replace the checked ones: checked again (a remeter.e of -1 aborted solve_grey_knobs).
+  auto read_remeter = [&](const nlohmann::ordered_json& ic) {
+    if (!ic.contains("remeter") || !ic["remeter"].is_object()) return true;
+    const auto& rm = ic["remeter"];
+    s.cached_sidecar.base_e = rm.value("e", base_e);
+    s.cached_sidecar.base_g = rm.value("g", base_g);
+    s.cached_sidecar.base_b = rm.value("b", base_b);
+    return positive(s.cached_sidecar.base_e) && positive(s.cached_sidecar.base_g) &&
+           positive(s.cached_sidecar.base_b);
+  };
+  if (no_curves) {
+    s.cached_sidecar.input_curves_json_str = j["input_curves"].dump();
+    if (!read_remeter(j["input_curves"])) return why = "its re-metered values are not positive", false;
+  }
+  if (j.contains("input_curves") && j["input_curves"].is_object() && !no_curves) {
+    const auto& ic = j["input_curves"];
+    negicc::InputCurves c;
+    bool ok = ic.contains("channels") && ic["channels"].is_object() && ic.value("target_idx", -1) == tgt_idx;
+    const char* names[2] = {"G", "B"};
+    for (int i = 0; ok && i < 2; ++i) {
+      const auto& ch = ic["channels"].value(names[i], nlohmann::ordered_json());
+      ok = ch.is_object() && ch.contains("a") && ch.contains("k") && ch.contains("ref") && ch.contains("u_med");
+      if (!ok) break;
+      c.a[i] = ch["a"].get<float>();
+      c.k[i] = ch["k"].get<float>();
+      c.ref[i] = ch["ref"].get<float>();
+      c.u_med[i] = ch["u_med"].get<float>();
+      if (ch.contains("u_lo")) c.u_lo[i] = ch["u_lo"].get<float>();
+    }
+    c.hold = ic.value("hold", false);
+    if (c.hold && !(ic["channels"]["G"].contains("u_lo") && ic["channels"]["B"].contains("u_lo"))) ok = false;
+    for (int i = 0; ok && i < 2; ++i) {
+      ok = std::isfinite(c.a[i]) && std::isfinite(c.k[i]) && std::isfinite(c.u_med[i]) && std::isfinite(c.u_lo[i]);
+    }
+    if (!ok || !positive(c.ref[0]) || !positive(c.ref[1])) return why = "its input curves are not valid", false;
+    if (recorded_curve_off_shape(c, s.bundle.targets[tgt_idx].film_prof.data) >= 0) {
+      return why = "its input curves are held above ref, are not monotonic, or depart too far from the bracket's "
+                   "input TRC", false;
+    }
+    s.cached_sidecar.has_curves = true;
+    s.cached_sidecar.curves = c;
+    s.cached_sidecar.curves_source = ic.value("source", "fit");
+    s.cached_sidecar.input_curves_json_str = ic.dump();
+    if (!read_remeter(ic)) return why = "its re-metered values are not positive", false;
+  }
+  if (j.contains("intent_field") && j["intent_field"].is_object()) {
+    s.cached_sidecar.intent_field_json_str = j["intent_field"].dump();
+  }
+  if (j.contains("heads") && j["heads"].is_object()) s.cached_sidecar.heads_json_str = j["heads"].dump();
+  // The tone curve it applied: replayed as recorded (the knobs act on top).
+  if (j.contains("tone_stage") && j["tone_stage"].is_object() && j["tone_stage"].value("applied", false)) {
+    const auto& cv = j["tone_stage"].value("curve", nlohmann::ordered_json());
+    double q[4];
+    const char* keys[4] = {"black", "white", "gamma", "contrast"};
+    bool ok = cv.is_object();
+    for (int i = 0; ok && i < 4; ++i) {
+      ok = cv.contains(keys[i]) && cv[keys[i]].is_number();
+      if (ok) q[i] = cv[keys[i]].get<double>();
+    }
+    if (!ok) return why = "its tone curve is not valid", false;
+    ToneCurve& tc = s.cached_sidecar.tone_curve;
+    tc.black = q[0];
+    tc.white = q[1];
+    tc.gamma = q[2];
+    tc.contrast = q[3];
+    if (!tone_curve_ok(tc)) return why = "its tone curve is not one the tone stage makes", false;
+    s.cached_sidecar.has_tone = true;
+  }
+  return true;
+}
+
+// A single-bracket result on an ICC profile read for the knobs: its E, g and b and its timings.
+static bool read_cached_dino(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why) {
+  const auto& d = j["dino"];
+  float base_e = 0.0f, base_g = 0.0f, base_b = 0.0f;
+  if (j.contains("knobs") && j["knobs"].is_object() && j["knobs"].contains("base") &&
+      j["knobs"]["base"].is_object()) {
+    const auto& kb = j["knobs"]["base"];
+    if (!kb.contains("e") || !kb["e"].is_number() || !kb.contains("g") || !kb["g"].is_number() ||
+        !kb.contains("b") || !kb["b"].is_number()) {
+      return false;
+    }
+    base_e = kb["e"].get<float>();
+    base_g = kb["g"].get<float>();
+    base_b = kb["b"].get<float>();
+  } else if (!j.contains("cli_equivalent") || !extract_cli_egb(j["cli_equivalent"], base_e, base_g, base_b)) {
+    return false;
+  }
+  if (!std::isfinite(base_e) || !std::isfinite(base_g) || !std::isfinite(base_b) || !(base_e > 0.0f) ||
+      !(base_g > 0.0f) || !(base_b > 0.0f)) {
+    return why = "its result is not positive", false;
+  }
+  if (s.exposure_given && std::fabs(base_e - o.exposure_comp) > 1e-4f * std::max(1.0f, std::fabs(o.exposure_comp))) {
+    return false;
+  }
+
+  s.has_cached_sidecar = true;
+  s.cached_sidecar.is_auto = false;
+  read_cached_print(j, s.cached_sidecar);
+  s.cached_sidecar.target_idx = -1;
+  s.cached_sidecar.base_e = base_e;
+  s.cached_sidecar.base_g = base_g;
+  s.cached_sidecar.base_b = base_b;
+  s.cached_sidecar.dino_json_str = d.dump();
+  if (j.contains("intent_field") && j["intent_field"].is_object()) {
+    s.cached_sidecar.intent_field_json_str = j["intent_field"].dump();
+  }
+  s.dino_path = d.value("model", "");
+  s.cached_sidecar.dino_backend = d.value("backend", o.dino_backend);
+  if (j.contains("timings_ms") && j["timings_ms"].is_object()) {
+    const auto& tm = j["timings_ms"];
+    if (tm.contains("dino_views") && tm["dino_views"].is_number()) {
+      s.cached_sidecar.t_dino_views_ms = tm["dino_views"].get<double>();
+    }
+    if (tm.contains("dino_render") && tm["dino_render"].is_number()) {
+      s.cached_sidecar.t_dino_render_ms = tm["dino_render"].get<double>();
+    }
+    if (tm.contains("dino_inference") && tm["dino_inference"].is_number()) {
+      s.cached_sidecar.t_dino_infer_ms = tm["dino_inference"].get<double>();
+    }
+    if (tm.contains("dino_search") && tm["dino_search"].is_number()) {
+      s.cached_sidecar.t_dino_search_ms = tm["dino_search"].get<double>();
+    }
+  }
+  return true;
+}
+
+static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why) {
+  if (!same_build(j, o, why)) return false;
+  if (!same_inputs(j, o, s, why)) return false;
+  if (!same_option_files(j, o, s, why)) return false;
+  if (!same_capture(j, o, why)) return false;
+  if (!same_profile(j, s)) return false;
+  if (!same_geometry(j, o)) return false;
+  if (!same_pins(j, s)) return false;
 
   // Match either a previous bundle Auto run ("auto") or a previous single-bracket run on an ICC profile ("dino").
   if (s.is_bundle && (!s.exposure_given || s.pinned_search) && j.contains("auto") && j["auto"].is_object()) {
-    const auto& a = j["auto"];
-    if (!a.contains("target_idx") || !a["target_idx"].is_number_integer()) return false;
-    const int tgt_idx = a["target_idx"].get<int>();
-    if (tgt_idx < 0 || tgt_idx >= (int)s.bundle.targets.size()) return false;
-    if (s.manual_target_idx >= 0 && s.manual_target_idx != tgt_idx) return false;
-    if (a.value("target", "") != s.bundle.targets[tgt_idx].name) return false;
-    if (!a.contains("e") || !a["e"].is_number() || !a.contains("g") || !a["g"].is_number() || !a.contains("b") ||
-        !a["b"].is_number()) {
-      return false;
-    }
-    const float base_e = a["e"].get<float>();
-    const float base_g = a["g"].get<float>();
-    const float base_b = a["b"].get<float>();
-    auto positive = [](float v) { return std::isfinite(v) && v > 0.0f; };
-    if (!positive(base_e) || !positive(base_g) || !positive(base_b))
-      return why = "its Auto result is not positive", false;
-
-    s.has_cached_sidecar = true;
-    s.bundle_search = true;
-    s.cached_sidecar.is_auto = true;
-    read_cached_print(j, s.cached_sidecar);
-    s.cached_sidecar.target_idx = tgt_idx;
-    s.cached_sidecar.target_name = s.bundle.targets[tgt_idx].name;
-    s.cached_sidecar.base_e = base_e;
-    s.cached_sidecar.base_g = base_g;
-    s.cached_sidecar.base_b = base_b;
-    s.cached_sidecar.auto_json_str = a.dump();
-    s.dino_path = a.value("model", "");
-    s.cached_sidecar.dino_backend = a.value("backend", o.dino_backend);
-    // Fitted G/B input curves of the previous run (the curve fit's): the knobs act on its result (the
-    // re-metered E and the fit's g, b) through the same combined profile, so the curves are replayed, not refitted.
-    // A fit that fell back (applied false, channels null) has no curves to replay, but its re-metered values are the
-    // base all the same.
-    const bool no_curves = j.contains("input_curves") && j["input_curves"].is_object() &&
-                           j["input_curves"].value("applied", true) == false &&
-                           j["input_curves"].value("channels", nlohmann::ordered_json()).is_null();
-    // The re-metered values replace the checked ones: checked again (a remeter.e of -1 aborted solve_grey_knobs).
-    auto read_remeter = [&](const nlohmann::ordered_json& ic) {
-      if (!ic.contains("remeter") || !ic["remeter"].is_object()) return true;
-      const auto& rm = ic["remeter"];
-      s.cached_sidecar.base_e = rm.value("e", base_e);
-      s.cached_sidecar.base_g = rm.value("g", base_g);
-      s.cached_sidecar.base_b = rm.value("b", base_b);
-      return positive(s.cached_sidecar.base_e) && positive(s.cached_sidecar.base_g) &&
-             positive(s.cached_sidecar.base_b);
-    };
-    if (no_curves) {
-      s.cached_sidecar.input_curves_json_str = j["input_curves"].dump();
-      if (!read_remeter(j["input_curves"])) return why = "its re-metered values are not positive", false;
-    }
-    if (j.contains("input_curves") && j["input_curves"].is_object() && !no_curves) {
-      const auto& ic = j["input_curves"];
-      negicc::InputCurves c;
-      bool ok = ic.contains("channels") && ic["channels"].is_object() && ic.value("target_idx", -1) == tgt_idx;
-      const char* names[2] = {"G", "B"};
-      for (int i = 0; ok && i < 2; ++i) {
-        const auto& ch = ic["channels"].value(names[i], nlohmann::ordered_json());
-        ok = ch.is_object() && ch.contains("a") && ch.contains("k") && ch.contains("ref") && ch.contains("u_med");
-        if (!ok) break;
-        c.a[i] = ch["a"].get<float>();
-        c.k[i] = ch["k"].get<float>();
-        c.ref[i] = ch["ref"].get<float>();
-        c.u_med[i] = ch["u_med"].get<float>();
-        if (ch.contains("u_lo")) c.u_lo[i] = ch["u_lo"].get<float>();
-      }
-      c.hold = ic.value("hold", false);
-      if (c.hold && !(ic["channels"]["G"].contains("u_lo") && ic["channels"]["B"].contains("u_lo"))) ok = false;
-      for (int i = 0; ok && i < 2; ++i) {
-        ok = std::isfinite(c.a[i]) && std::isfinite(c.k[i]) && std::isfinite(c.u_med[i]) && std::isfinite(c.u_lo[i]);
-      }
-      if (!ok || !positive(c.ref[0]) || !positive(c.ref[1])) return why = "its input curves are not valid", false;
-      if (recorded_curve_off_shape(c, s.bundle.targets[tgt_idx].film_prof.data) >= 0) {
-        return why = "its input curves are held above ref, are not monotonic, or depart too far from the bracket's "
-                     "input TRC", false;
-      }
-      s.cached_sidecar.has_curves = true;
-      s.cached_sidecar.curves = c;
-      s.cached_sidecar.curves_source = ic.value("source", "fit");
-      s.cached_sidecar.input_curves_json_str = ic.dump();
-      if (!read_remeter(ic)) return why = "its re-metered values are not positive", false;
-    }
-    if (j.contains("intent_field") && j["intent_field"].is_object()) {
-      s.cached_sidecar.intent_field_json_str = j["intent_field"].dump();
-    }
-    if (j.contains("heads") && j["heads"].is_object()) s.cached_sidecar.heads_json_str = j["heads"].dump();
-    // The tone curve it applied: replayed as recorded (the knobs act on top).
-    if (j.contains("tone_stage") && j["tone_stage"].is_object() && j["tone_stage"].value("applied", false)) {
-      const auto& cv = j["tone_stage"].value("curve", nlohmann::ordered_json());
-      double q[4];
-      const char* keys[4] = {"black", "white", "gamma", "contrast"};
-      bool ok = cv.is_object();
-      for (int i = 0; ok && i < 4; ++i) {
-        ok = cv.contains(keys[i]) && cv[keys[i]].is_number();
-        if (ok) q[i] = cv[keys[i]].get<double>();
-      }
-      if (!ok) return why = "its tone curve is not valid", false;
-      ToneCurve& tc = s.cached_sidecar.tone_curve;
-      tc.black = q[0];
-      tc.white = q[1];
-      tc.gamma = q[2];
-      tc.contrast = q[3];
-      if (!tone_curve_ok(tc)) return why = "its tone curve is not one the tone stage makes", false;
-      s.cached_sidecar.has_tone = true;
-    }
-    return true;
+    return read_cached_auto(j, o, s, why);
   }
 
   if (!s.is_bundle && j.contains("dino") && j["dino"].is_object()) {
-    const auto& d = j["dino"];
-    float base_e = 0.0f, base_g = 0.0f, base_b = 0.0f;
-    if (j.contains("knobs") && j["knobs"].is_object() && j["knobs"].contains("base") &&
-        j["knobs"]["base"].is_object()) {
-      const auto& kb = j["knobs"]["base"];
-      if (!kb.contains("e") || !kb["e"].is_number() || !kb.contains("g") || !kb["g"].is_number() ||
-          !kb.contains("b") || !kb["b"].is_number()) {
-        return false;
-      }
-      base_e = kb["e"].get<float>();
-      base_g = kb["g"].get<float>();
-      base_b = kb["b"].get<float>();
-    } else if (!j.contains("cli_equivalent") || !extract_cli_egb(j["cli_equivalent"], base_e, base_g, base_b)) {
-      return false;
-    }
-    if (!std::isfinite(base_e) || !std::isfinite(base_g) || !std::isfinite(base_b) || !(base_e > 0.0f) ||
-        !(base_g > 0.0f) || !(base_b > 0.0f)) {
-      return why = "its result is not positive", false;
-    }
-    if (s.exposure_given && std::fabs(base_e - o.exposure_comp) > 1e-4f * std::max(1.0f, std::fabs(o.exposure_comp))) {
-      return false;
-    }
-
-    s.has_cached_sidecar = true;
-    s.cached_sidecar.is_auto = false;
-    read_cached_print(j, s.cached_sidecar);
-    s.cached_sidecar.target_idx = -1;
-    s.cached_sidecar.base_e = base_e;
-    s.cached_sidecar.base_g = base_g;
-    s.cached_sidecar.base_b = base_b;
-    s.cached_sidecar.dino_json_str = d.dump();
-    if (j.contains("intent_field") && j["intent_field"].is_object()) {
-      s.cached_sidecar.intent_field_json_str = j["intent_field"].dump();
-    }
-    s.dino_path = d.value("model", "");
-    s.cached_sidecar.dino_backend = d.value("backend", o.dino_backend);
-    if (j.contains("timings_ms") && j["timings_ms"].is_object()) {
-      const auto& tm = j["timings_ms"];
-      if (tm.contains("dino_views") && tm["dino_views"].is_number()) {
-        s.cached_sidecar.t_dino_views_ms = tm["dino_views"].get<double>();
-      }
-      if (tm.contains("dino_render") && tm["dino_render"].is_number()) {
-        s.cached_sidecar.t_dino_render_ms = tm["dino_render"].get<double>();
-      }
-      if (tm.contains("dino_inference") && tm["dino_inference"].is_number()) {
-        s.cached_sidecar.t_dino_infer_ms = tm["dino_inference"].get<double>();
-      }
-      if (tm.contains("dino_search") && tm["dino_search"].is_number()) {
-        s.cached_sidecar.t_dino_search_ms = tm["dino_search"].get<double>();
-      }
-    }
-    return true;
+    return read_cached_dino(j, o, s, why);
   }
 
   return false;
