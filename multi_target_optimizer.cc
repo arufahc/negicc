@@ -3288,6 +3288,7 @@ JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame
       guard_path = true;
       std::copy(p0, p0 + 4, p);
       e = eA;
+      lm.settled_all = true;  // the free fit's result is discarded, and with it whether its run settled
       lm.run(R, p, e);
       out.guard.refit = true;
     }
