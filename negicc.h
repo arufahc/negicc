@@ -426,7 +426,8 @@ enum OutputEncoding : int {
   ENCODE_SRGB_LINEAR = negicc::ENCODE_SRGB_LINEAR,  // linear-light sRGB primaries
   ENCODE_CUSTOM = 2,                                // PCS XYZ through Little-CMS into an output ICC profile
   ENCODE_NONE = 3,                                  // the corrected camera RGB, no film profile applied
-  ENCODE_DENSITY = 4                                // density above the film base as code values (print_emulation.cc)
+  ENCODE_DENSITY = 4,                               // density above the film base as code values (print_emulation.cc)
+  ENCODE_PROPHOTO = 5                               // -P prophoto: the sRGB render's decisions, written in ProPhoto
 };
 
 // The film profile's AToB0 pipeline (negicc::ProfileData) with host defaults: no profile, identity matrix.
@@ -2605,9 +2606,15 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv);
 // DPX) with its print CLFs, and the JSON sidecar beside the output. Their code is np_output.cc.
 
 // Writes proc's image (or rgb3, 3 samples a pixel, in its place) as a 16-bit TIFF to output with the ICC profile
-// attach_profile names ("srgb", "srgb-g10" or a file) or, when that is empty, embedded_icc. 0 on success.
+// attach_profile names ("srgb", "srgb-g10", "prophoto" or a file) or, when that is empty, embedded_icc. 0 on success.
 int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::string& output,
                const std::vector<uint8_t>& embedded_icc = {}, const uint16_t* rgb3 = nullptr);
+
+// The ProPhoto output's matrix and curve (-P prophoto), read from the two profiles neg_process embeds: the matrix
+// from linear sRGB to linear ProPhoto is the ProPhoto profile's colorants inverted, times the sRGB profile's
+// (both D50-adapted, both summing to the PCS white, so white maps to white), and the curve is the ProPhoto profile's
+// single gamma (461/256 in its curv tag, as a u8Fixed8 holds 1.8). False if either profile does not read so.
+bool prophoto_output(negicc::WideOutput* w);
 
 struct DensityFileInfo {
   std::string make, model;            // the camera
@@ -2957,6 +2964,7 @@ struct OutputSpec {
   std::string attach_profile;            // "srgb", "srgb-g10", an ICC file, or the -p profile
   cmsHPROFILE xyz = nullptr;             // ENCODE_CUSTOM: the XYZ input and the output profile
   cmsHPROFILE custom = nullptr;
+  negicc::WideOutput wide{};             // ENCODE_PROPHOTO: the matrix and gamma (prophoto_output)
 };
 // The density output's conversion (the print part of negicc.h): the measure's matrix, the encoding and the clamped
 // pixels.

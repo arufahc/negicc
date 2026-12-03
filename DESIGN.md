@@ -9,7 +9,8 @@ the order the data flows. Each section says what goes in, what comes out and how
 `neg_process` reads one scan of a negative (a camera RAW, or a TIFF, JPEG or linear DNG) and writes one of three
 outputs:
 
-- **a picture of the scene** (`-P srgb`, `srgb-g10` or an ICC profile): the negative inverted through a film profile;
+- **a picture of the scene** (`-P srgb`, `prophoto`, `srgb-g10` or an ICC profile): the negative inverted through a film
+  profile;
 - **a print as a picture** (`--print <material> -P srgb`): the negative as it would look printed on a paper or a
   print film;
 - **a density file** (`-P statusm`, `rp180` or `apd`): the negative's density above its film base in a standard
@@ -367,6 +368,29 @@ slope. `x_hi` is chosen per frame so that the 99.5 % point of each pixel's large
 sRGB 242 (`shoulder_x_hi_anchored`), at most 2.5; for `x_hi` between 1 and 1.1 the ceiling ramps in from 1.
 
 The tone stage (4.4) changes lightness only. A print (5.4) takes neither the shoulder nor the tone stage.
+
+**The wide-gamut output** (`-P prophoto`) is the `-P srgb` picture with the colours sRGB cannot hold kept. Every
+decision is made on the sRGB render, as for `-P srgb`: the search and its scoring, the intent network's inputs, the
+curve fit, the shoulder's solve, the tone plan and its clip checks, and the shadow alternative. Only the written
+stages change (`convert_pixel_prophoto`):
+
+```
+rgb   = C⁻¹ XYZ, unclamped                                               linear sRGB
+rgb'  = shoulder(rgb), clamped at 1 only                                  the shoulder is the identity below its knee
+rgb'' = tone(rgb')                                                        the same curve, on unclamped channels
+p     = P⁻¹ C rgb'', clamped to [0, 1]                                    linear ProPhoto (P: its profile's colorants)
+out   = p^(1/γ), quantised to 16 bits                                     γ: the profile's curve
+```
+
+`C` and `P` are the colorants of the two embedded profiles, Elle Stone's sRGB V2 and `LargeRGB-elle-V2-g18` (ProPhoto
+primaries), read from them at run time; both sum to the PCS white, so `P⁻¹ C` maps white to white with no adaptation.
+`γ` is that profile's one-entry curve, 461/256 = 1.80078125 (a u8Fixed8 holding 1.8), so the codes decode through the
+embedded profile to the colour they were computed from. Where no channel of `rgb` is below 0, `rgb''` is exactly the
+sRGB output's value, and both files decode to the same PCS within their 16-bit quantisation. Where the sRGB output
+clamps a channel at 0, the tone curve here reads its luminance Y from the unclamped channels, so the lightness there
+differs from the sRGB picture's: the colour is the one sRGB clipped, not the clipped one made wider. A colour outside
+ProPhoto too is clamped at 0 there. The device's conversion runs the same function (`render_prophoto_kernel`), within
+one 16-bit code of the CPU's.
 
 **Where the full-size steps run.** `neg_process` makes the full-resolution image (2.1) and converts it through a
 backend (`pipeline.cc`: `Backend`). On a USE_CUDA=1 build with a CUDA device that runs its kernels, the grain-aware

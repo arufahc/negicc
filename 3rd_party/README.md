@@ -45,4 +45,7 @@
 - `tiff_head.h`: negicc's fork of LibRaw's TIFF header writer (`src/write/file_write.cpp`, not public API), changed
   here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`np_output.cc`).
 - `tiff.h`: TIFF tag definitions used by `tiff_head.h`.
-- `elle_icc_profiles/`: see the directory.
+- `elle_icc_profiles/`: Elle Stone's ICC profiles (CC BY-SA 3.0, `LICENSE` in the directory) as C arrays made with
+  `xxd -i`: the two sRGB profiles the sRGB outputs embed and `LargeRGB_elle_V2_g18.h` (ProPhoto primaries, D50, gamma
+  461/256), which `-P prophoto` embeds, from `profiles/LargeRGB-elle-V2-g18.icc` of
+  [elles_icc_profiles](https://github.com/ellelstone/elles_icc_profiles) at `23c6ae3`.

@@ -418,6 +418,37 @@ NEGICC_HD Rgb convert_pixel(const PipelineConfig& cfg, const float* matrix, cons
     return encode_output(v, cfg.encoding);
 }
 
+// ---- Stage: the wide-gamut output (-P prophoto) -------------------------------------------------------------
+// The matrix from linear sRGB to linear ProPhoto (ROMM RGB) and the inverse of the ProPhoto profile's gamma, both read
+// from the two profiles neg_process embeds (prophoto_output in np_output.cc), so no number here is typed.
+struct WideOutput {
+    float m[9];        // row-major: linear ProPhoto = m x linear sRGB
+    float inv_gamma;   // 1 / the profile's curv gamma
+};
+
+// The ProPhoto output's code in [0, 1] for one camera-linear pixel: the sRGB output's stages, with every decision as
+// the sRGB render made it (cfg is that render's: ENCODE_SRGB, its shoulder and its tone table), but without the
+// clamp at 0, which only the sRGB gamut needs. In order:
+//   1. film profile -> PCS -> linear sRGB, unclamped;
+//   2. the shoulder (apply_shoulder), per channel: the identity at or below its knee, so negative values pass;
+//   3. the clamp at 1 only (to_display clamps 0..1); a NaN passes to step 6;
+//   4. the tone curve (apply_tone) with cfg's table. It reads Y from these unclamped channels, so where the sRGB
+//      output clamps a channel at 0, Y, and with it the lightness, differs from the sRGB picture's;
+//   5. linear sRGB -> linear ProPhoto (w.m); ProPhoto's white is D50, the PCS white, so there is no adaptation;
+//   6. the clamp 0..1 in ProPhoto (clamp01; a NaN becomes 0): only colours outside ProPhoto reach it;
+//   7. the profile's curve, x^(1 / gamma).
+// At a pixel where no channel of steps 1 to 4 is below 0, steps 1 to 4 give the sRGB output's values exactly.
+NEGICC_HD Rgb convert_pixel_prophoto(const PipelineConfig& cfg, const WideOutput& w, const float* matrix,
+                                     const uint16_t* px) {
+    Rgb v = apply_shoulder(cfg, pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, matrix, px)));
+    v = { v.r > 1.0f ? 1.0f : v.r, v.g > 1.0f ? 1.0f : v.g, v.b > 1.0f ? 1.0f : v.b };
+    if (cfg.encoding == ENCODE_SRGB && cfg.tone.lut && cfg.tone.n > 0) v = apply_tone(cfg.tone, v);
+    const Rgb p = { clamp01(w.m[0] * v.r + w.m[1] * v.g + w.m[2] * v.b),
+                    clamp01(w.m[3] * v.r + w.m[4] * v.g + w.m[5] * v.b),
+                    clamp01(w.m[6] * v.r + w.m[7] * v.g + w.m[8] * v.b) };
+    return { powf(p.r, w.inv_gamma), powf(p.g, w.inv_gamma), powf(p.b, w.inv_gamma) };
+}
+
 // ---- Output quantisation -----------------------------------------------------------------------------------
 // v must already be in [0, 1] (convert_pixel's output is).
 NEGICC_HD uint8_t quantize_u8(float v) { return (uint8_t)roundf(v * 255.0f); }
@@ -1161,6 +1192,7 @@ struct RenderArgs {
     void* out = nullptr;
     PositiveStats* stats = nullptr;
     InnerCrop stats_crop = {};
+    const WideOutput* wide = nullptr;  // -P prophoto: render convert_pixel_prophoto (16-bit codes, no stats)
 };
 
 struct IntentLossArgs {

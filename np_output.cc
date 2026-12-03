@@ -35,6 +35,7 @@
 
 #include "elle_icc_profiles/sRGB_elle_V2_g10.h"
 #include "elle_icc_profiles/sRGB_elle_V2_srgbtrc.h"
+#include "elle_icc_profiles/LargeRGB_elle_V2_g18.h"
 #include "libraw/libraw.h"
 #include "negicc.h"
 #include "nlohmann/json.hpp"
@@ -45,6 +46,57 @@
 // The picture's 16-bit TIFF with its ICC profile, the JSON sidecar beside the output, and the density file (TIFF or
 // DPX) with its print CLFs.
 // ====================================================================================================================
+
+bool prophoto_output(negicc::WideOutput* w) {
+  // Each profile's colorants as the columns of its RGB -> PCS matrix, and the ProPhoto profile's curve.
+  double s[9], p[9], gamma = 0.0;
+  const struct {
+    const unsigned char* icc;
+    unsigned len;
+    double* m;
+  } prof[2] = {{sRGB_elle_V2_srgbtrc_icc, sRGB_elle_V2_srgbtrc_icc_len, s},
+               {LargeRGB_elle_V2_g18_icc, LargeRGB_elle_V2_g18_icc_len, p}};
+  const cmsTagSignature colorant[3] = {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag};
+  for (int k = 0; k < 2; ++k) {
+    cmsHPROFILE h = cmsOpenProfileFromMem(prof[k].icc, prof[k].len);
+    if (!h) return false;
+    bool ok = true;
+    for (int c = 0; c < 3 && ok; ++c) {
+      const cmsCIEXYZ* xyz = static_cast<const cmsCIEXYZ*>(cmsReadTag(h, colorant[c]));
+      ok = xyz != nullptr;
+      if (ok) prof[k].m[c] = xyz->X, prof[k].m[3 + c] = xyz->Y, prof[k].m[6 + c] = xyz->Z;
+    }
+    if (ok && k == 1) {
+      // One gamma for all three channels: a parametric curve of type 1 (Y = X^gamma), as a curv tag with one entry
+      // reads.
+      const cmsTagSignature trc[3] = {cmsSigRedTRCTag, cmsSigGreenTRCTag, cmsSigBlueTRCTag};
+      for (int c = 0; c < 3 && ok; ++c) {
+        const cmsToneCurve* t = static_cast<const cmsToneCurve*>(cmsReadTag(h, trc[c]));
+        ok = t && cmsGetToneCurveParametricType(t) == 1;
+        if (ok) {
+          const double g = cmsGetToneCurveParams(t)[0];
+          ok = c == 0 ? (gamma = g) > 0.0 : g == gamma;
+        }
+      }
+    }
+    cmsCloseProfile(h);
+    if (!ok) return false;
+  }
+  // m = p^-1 s, with p^-1 by cofactors.
+  const double det = p[0] * (p[4] * p[8] - p[5] * p[7]) - p[1] * (p[3] * p[8] - p[5] * p[6]) +
+                     p[2] * (p[3] * p[7] - p[4] * p[6]);
+  if (!(det != 0.0)) return false;
+  const double inv[9] = {(p[4] * p[8] - p[5] * p[7]) / det, (p[2] * p[7] - p[1] * p[8]) / det,
+                         (p[1] * p[5] - p[2] * p[4]) / det, (p[5] * p[6] - p[3] * p[8]) / det,
+                         (p[0] * p[8] - p[2] * p[6]) / det, (p[2] * p[3] - p[0] * p[5]) / det,
+                         (p[3] * p[7] - p[4] * p[6]) / det, (p[1] * p[6] - p[0] * p[7]) / det,
+                         (p[0] * p[4] - p[1] * p[3]) / det};
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c)
+      w->m[3 * r + c] = (float)(inv[3 * r] * s[c] + inv[3 * r + 1] * s[3 + c] + inv[3 * r + 2] * s[6 + c]);
+  w->inv_gamma = (float)(1.0 / gamma);
+  return true;
+}
 
 // Why two TIFF writers: this one writes LibRaw's TIFF header (tiff_head.h), with the camera's EXIF and GPS fields and
 // the ICC profile, in the host's byte order; write_density_tiff (below) builds its own directory, since the density
@@ -65,6 +117,9 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
     } else if (attach_profile == "srgb-g10" || attach_profile == "srgb-linear") {
       output_profile = reinterpret_cast<unsigned int*>(sRGB_elle_V2_g10_icc);
       profile_size = sRGB_elle_V2_g10_icc_len;
+    } else if (attach_profile == "prophoto") {
+      output_profile = reinterpret_cast<unsigned int*>(LargeRGB_elle_V2_g18_icc);
+      profile_size = LargeRGB_elle_V2_g18_icc_len;
     } else {
       if (read_profile(attach_profile, &output_profile, &profile_size)) {
         return -1;

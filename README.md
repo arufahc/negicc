@@ -265,6 +265,17 @@ zero, no curve is applied and the picture is the conversion without the stage.
 
 [DESIGN.md](DESIGN.md) has the formulas, every number these steps depend on, and the limits of each step.
 
+#### The wide-gamut output
+
+`-P prophoto` writes the `-P srgb` picture with the colours sRGB cannot hold kept: dark saturated colours that the
+sRGB output clamps at 0, channel by channel. The search, the curve fit, the tone stage and the shadow alternative are
+decided on the sRGB render as usual, and only the written stages run without that clamp, ending in ProPhoto (16 bits,
+with Elle Stone's `LargeRGB-elle-V2-g18` profile embedded). Wherever the sRGB picture has no clamped channel, the two
+files show the same colour. Where it has one, the tone curve reads the lightness from the unclamped colour, so those
+pixels differ in lightness as well as in colour. Colours outside ProPhoto too, mostly dark violets, blues and
+cyan-greens, are clamped there. The sidecar records `output.colorspace` `prophoto`; the curve fit's
+`input_curves.render.encoding` stays `srgb`, since the fit scored the sRGB render.
+
 ### The film base
 
 The film base is the orange mask of unexposed film. The scan is divided by it, so that each channel reads the
@@ -413,7 +424,7 @@ Canon EOS 5DS R. No copyright is claimed on them here. If one of them is yours a
 | :--- | :--- |
 | `--film_stock`, `--light_source tri\|d65` | A built-in profile set (`--list_profiles` lists them). |
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
-| `-P`, `--colorspace srgb\|srgb-g10\|<icc>` | Output encoding; an ICC profile must be an RGB one. The highlight roll-off and the tone stage need `srgb`; the curve fit needs `srgb` or `srgb-g10`. |
+| `-P`, `--colorspace srgb\|prophoto\|srgb-g10\|<icc>` | Output encoding; an ICC profile must be an RGB one. The highlight roll-off and the tone stage need `srgb` or `prophoto`; the curve fit needs `srgb`, `prophoto` or `srgb-g10`. `prophoto` is the `srgb` picture, every decision made on the sRGB render, written in ProPhoto without the sRGB gamut's clamp at 0 ([The wide-gamut output](#the-wide-gamut-output)). |
 | `-P statusm\|rp180\|apd` | Density above the film base in place of a picture: Status M, SMPTE RP 180 printing density, or Academy Printing Density. |
 | `--print <material>` | Print on a material: a built-in print material or the path of a spektrafilm print profile. With a picture output (`-P srgb`) the output is the print, made by the print's own search. With a density output: also write a CLF beside the file (`<output>.<material>.clf`, e.g. `scan.tif.kodak_2383.clf`) that renders it as a print on that material, sRGB; repeat it for more prints, or give `all` for the built-in ones. `--print` alone lists them. |
 | `-o`, `--output` | The TIFF. `<output>.json` is written next to it unless `--no-metadata` is given. A density goes to a `.dpx` (10 bits) or a `.tif` / `.tiff` (16 bits). |
@@ -453,4 +464,5 @@ spektrafilm's film spectra, under the same licence, and so do the eight print IC
 (`print_<material>.icc`), whose tables derive from spektrafilm's print profiles; each says so in its own copyright tag.
 The licence covers those blocks and files only, not the rest of a bundle or its chart profiles (`Target_<n>.icc`), nor
 the pictures made with a print ICC. The SHA-256 in `3rd_party/picosha2/` is PicoSHA2's, unmodified, under the MIT
-licence (Copyright (c) 2017 okdshin, `3rd_party/picosha2/LICENSE`).
+licence (Copyright (c) 2017 okdshin, `3rd_party/picosha2/LICENSE`). The ICC profiles the pictures embed
+(`3rd_party/elle_icc_profiles/`) are Elle Stone's, under CC BY-SA 3.0 (`3rd_party/elle_icc_profiles/LICENSE`).
