@@ -36,8 +36,8 @@ the conversion closest to it.
   decided which seed ships. Sigma calibrated per channel on the validation photographers (scale 1.26, 1.24, 1.39 for L*,
   a*, b*, folded into the variance head's bias); the mean is not changed.
 - Trained by `tools/build_profile_adapter.py` of the companion repository (negicc's profiling tools, which are not
-  public), at commit `d66dc5e` (`git_commit`) on its `adapters-final-epoch` branch, which is not merged into its default
-  branch. The command, as run (`metadata.json` `training`):
+  public), at commit `d66dc5e` (`git_commit`), which its tag `adapter-portra400-full` holds.
+  The command, as run (`metadata.json` `training`):
 
   ```
   NEGICC_CORPUS_DIR=<corpus> python tools/build_profile_adapter.py \
