@@ -518,8 +518,8 @@ int parse_options(int ac, char* av[], Options& o) {
           "takes a Sony CFA RAW; a white-light bundle any RAW, read before and after its colour balance as the scan's "
           "base is, which must record its shutter speed and ISO.")
     .default_value(std::string("auto"));
-  // TODO: --flat from an image file (a RAW of the empty gate, as negicc-station's Flat Field tab captures), not only a
-  // flat field .npz measured from one.
+  // TODO: --flat from an image file (a RAW of the empty gate, as the companion application's flat-field capture
+  // takes), not only a flat field .npz measured from one.
   parser.add_argument("--flat")
     .help("Scan flat-field .npz file (measured on the empty gate), applied in sensor coordinates.");
   parser.add_argument("raw_files").nargs(1, 4);
