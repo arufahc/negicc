@@ -859,14 +859,9 @@ nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, cons
   return j;
 }
 
-bool write_json_sidecar(const Sidecar& sc) {
-  ordered_json j;
-  j["schema"] = "negicc.neg_process.sidecar/1";
-  j["tool"] = {{"name", "neg_process"}, {"version", NEGICC_GIT_VERSION}};
-  ordered_json argv = ordered_json::array();
-  for (int i = 0; i < sc.argc; ++i) argv.push_back(sc.argv[i]);
-  j["argv"] = argv;
-
+// The inputs: each file with its size and CRC-32, the option files, the camera and its exposure; and what the
+// conversion used (inputs, used).
+static void put_inputs(ordered_json& j, const Sidecar& sc) {
   std::string camera = "Unknown";
   if (sc.proc) {
     const std::string make = sc.proc->imgdata.idata.make;
@@ -895,7 +890,10 @@ bool write_json_sidecar(const Sidecar& sc) {
                  {"shutter", sc.proc ? num(sc.proc->imgdata.other.shutter) : ordered_json(0)}};
   // What the conversion used, as its log's block says it (conversion_used in pipeline.cc).
   j["used"] = sc.used_json.empty() ? ordered_json(nullptr) : ordered_json::parse(sc.used_json, nullptr, false);
+}
 
+// The frame: the sensor, the region and the orientation (geometry), and the frame detector's record.
+static void put_geometry(ordered_json& j, const Sidecar& sc) {
   ordered_json geom;
   geom["sensor_size"] = {sc.orig_w, sc.orig_h};
   geom["half_size"] = sc.half_size;
@@ -908,7 +906,11 @@ bool write_json_sidecar(const Sidecar& sc) {
   j["geometry"] = geom;
 
   j["frame_detection"] = sc.frame_det ? frame_detection_json(*sc.frame_det) : ordered_json(nullptr);
+}
 
+// The film base: where it came from, what was read from the scan or a capture, the print floor and the
+// white-light balance gains (film_base).
+static void put_film_base(ordered_json& j, const Sidecar& sc) {
   ordered_json fb;
   fb["source"] = sc.film_base_source;
   fb["applied"] = sc.film_base_applied;
@@ -971,7 +973,10 @@ bool write_json_sidecar(const Sidecar& sc) {
   fb["balance_gains"] =
       k ? ordered_json{num(k[0], "%.9g"), num(k[1], "%.9g"), num(k[2], "%.9g")} : ordered_json(nullptr);
   j["film_base"] = fb;
+}
 
+// The film profile: a bundle's bracket and, with --print, the print material and its search (profile).
+static void put_profile(ordered_json& j, const Sidecar& sc) {
   if (sc.profile_path.empty()) {
     j["profile"] = nullptr;
   } else if (sc.is_bundle) {
@@ -1029,7 +1034,10 @@ bool write_json_sidecar(const Sidecar& sc) {
   } else {
     j["profile"] = {{"path", sc.profile_path}, {"type", "icc"}, {"bundle_target", nullptr}};
   }
+}
 
+// The merged matrix, the exposure and gains, and which of them were held (matrix).
+static void put_matrix(ordered_json& j, const Sidecar& sc) {
   ordered_json merged = ordered_json::array();
   for (int i = 0; i < 9; ++i) merged.push_back(num(sc.merged_matrix[i], "%.9g"));
   j["matrix"] = {{"merged", merged},
@@ -1038,7 +1046,10 @@ bool write_json_sidecar(const Sidecar& sc) {
                  {"gain_b", num(sc.gain_b, "%.9g")},
                  {"pins", {{"e", (sc.pin_mask & PIN_E) != 0}, {"g", (sc.pin_mask & PIN_G) != 0},
                            {"b", (sc.pin_mask & PIN_B) != 0}}}};
+}
 
+// The command line that renders the same pixels again from the recorded values (cli_equivalent).
+static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // The values -E, --gain_g and --gain_b take: the station's with a bundle, else the absolute ones.
   const float* egb = sc.station_params;
   const float abs_egb[3] = {sc.exposure_comp, sc.gain_g, sc.gain_b};
@@ -1136,7 +1147,11 @@ bool write_json_sidecar(const Sidecar& sc) {
   // looked for every format (the CFA path's, which runs again for the base), as its replay does.
   if (!sc.film_format.empty()) cli.insert(cli.end(), {"--film_format", sc.film_format});
   j["cli_equivalent"] = cli;
+}
 
+// The search's records: Auto or the single-bracket solver, the models, the intent field and the input curves
+// (a run that reuses <output>.json keeps the previous run's).
+static void put_search_records(ordered_json& j, const Sidecar& sc) {
   // auto: the conversion parameter search (the parameter search part of negicc.h)
   if (!sc.cached_auto_json_str.empty()) {
     j["auto"] = ordered_json::parse(sc.cached_auto_json_str);
@@ -1184,6 +1199,10 @@ bool write_json_sidecar(const Sidecar& sc) {
     j["input_curves"] = ordered_json::parse(sc.cached_input_curves_json_str);
   else
     j["input_curves"] = sc.input_curves ? input_curves_json(sc) : ordered_json(nullptr);
+}
+
+// --brightness, --tint and --warmth and what they moved (knobs).
+static void put_knobs(ordered_json& j, const Sidecar& sc) {
   if (sc.has_knobs) {
     j["knobs"] = {
         {"brightness", num(sc.brightness, "%.6g")},
@@ -1205,7 +1224,10 @@ bool write_json_sidecar(const Sidecar& sc) {
   } else {
     j["knobs"] = nullptr;
   }
+}
 
+// The knee and the shoulder (tone), and the tone stage's plan or replayed curve (tone_stage).
+static void put_tone(ordered_json& j, const Sidecar& sc) {
   const ShoulderInfo& sh = sc.shoulder;
   j["tone"] = {{"knee", num(sc.knee, "%.9g")},
                {"shoulder", num(sh.x_hi, "%.9g")},
@@ -1271,7 +1293,11 @@ bool write_json_sidecar(const Sidecar& sc) {
   } else {
     j["tone_stage"] = nullptr;
   }
+}
 
+// What a replay rendered from, and the output: its path, encoding and bit depth, and a density output's record
+// (replay, output, density).
+static void put_output(ordered_json& j, const Sidecar& sc) {
   // What a replay rendered from recorded values (null when nothing was replayed).
   if (!sc.replay_source.empty()) {
     j["replay"] = {{"source", sc.replay_source},
@@ -1287,7 +1313,10 @@ bool write_json_sidecar(const Sidecar& sc) {
   const int out_bits = density.is_object() && density.contains("encoding") ? density["encoding"].value("bits", 16) : 16;
   j["output"] = {{"path", sc.output_path}, {"colorspace", sc.colorspace}, {"bits", out_bits}};
   if (density.is_object()) j["density"] = density;
+}
 
+// The times of the conversion's parts (timings_ms).
+static void put_timings(ordered_json& j, const Sidecar& sc) {
   ordered_json t;
   t["raw_decode"] = num(sc.t_raw_decode_ms, "%.1f");
   t["frame_detection"] = sc.frame_det ? num(sc.t_frame_det_ms, "%.1f") : ordered_json(nullptr);
@@ -1305,6 +1334,27 @@ bool write_json_sidecar(const Sidecar& sc) {
   t["full_conversion"] = num(sc.t_full_conversion_ms, "%.1f");
   t["tiff_write"] = num(sc.t_tiff_write_ms, "%.1f");
   j["timings_ms"] = t;
+}
+
+bool write_json_sidecar(const Sidecar& sc) {
+  ordered_json j;
+  j["schema"] = "negicc.neg_process.sidecar/1";
+  j["tool"] = {{"name", "neg_process"}, {"version", NEGICC_GIT_VERSION}};
+  ordered_json argv = ordered_json::array();
+  for (int i = 0; i < sc.argc; ++i) argv.push_back(sc.argv[i]);
+  j["argv"] = argv;
+
+  put_inputs(j, sc);
+  put_geometry(j, sc);
+  put_film_base(j, sc);
+  put_profile(j, sc);
+  put_matrix(j, sc);
+  put_cli_equivalent(j, sc);
+  put_search_records(j, sc);
+  put_knobs(j, sc);
+  put_tone(j, sc);
+  put_output(j, sc);
+  put_timings(j, sc);
 
   // Written to a temporary file and renamed, so a reader never sees a partial sidecar.
   const std::string json_path = sc.output_path + ".json";
