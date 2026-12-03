@@ -271,9 +271,9 @@ zero, no curve is applied and the picture is the conversion without the stage.
 sRGB output clamps at 0, channel by channel. The search, the curve fit, the tone stage and the shadow alternative are
 decided on the sRGB render as usual, and only the written stages run without that clamp, ending in ProPhoto (16 bits,
 with Elle Stone's `LargeRGB-elle-V2-g18` profile embedded). Wherever the sRGB picture has no clamped channel, the two
-files show the same colour. Where it has one, the tone curve reads the lightness from the unclamped colour, so those
-pixels differ in lightness as well as in colour. Colours outside ProPhoto too, mostly dark violets, blues and
-cyan-greens, are clamped there. The sidecar records `output.colorspace` `prophoto`; the curve fit's
+files show the same colour. Where it has one, the tone curve takes its lightness step from the clamped colour, as
+the sRGB output does, and applies it to the unclamped one, so both files have the same tones and differ only by the
+colour sRGB cannot hold. Colours outside ProPhoto too, mostly dark violets, blues and cyan-greens, are clamped there. The sidecar records `output.colorspace` `prophoto`; the curve fit's
 `input_curves.render.encoding` stays `srgb`, since the fit scored the sRGB render.
 
 ### The film base

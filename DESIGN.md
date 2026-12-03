@@ -377,7 +377,7 @@ stages change (`convert_pixel_prophoto`):
 ```
 rgb   = C⁻¹ XYZ, unclamped                                               linear sRGB
 rgb'  = shoulder(rgb), clamped at 1 only                                  the shoulder is the identity below its knee
-rgb'' = tone(rgb')                                                        the same curve, on unclamped channels
+rgb'' = Y'(c) + s(c) (rgb' − Y(c)),  c = max(rgb', 0)                      the tone step of the sRGB value c
 p     = P⁻¹ C rgb'', clamped to [0, 1]                                    linear ProPhoto (P: its profile's colorants)
 out   = p^(1/γ), quantised to 16 bits                                     γ: the profile's curve
 ```
@@ -387,9 +387,10 @@ primaries), read from them at run time; both sum to the PCS white, so `P⁻¹ C`
 `γ` is that profile's one-entry curve, 461/256 = 1.80078125 (a u8Fixed8 holding 1.8), so the codes decode through the
 embedded profile to the colour they were computed from. Where no channel of `rgb` is below 0, `rgb''` is exactly the
 sRGB output's value, and both files decode to the same PCS within their 16-bit quantisation. Where the sRGB output
-clamps a channel at 0, the tone curve here reads its luminance Y from the unclamped channels, so the lightness there
-differs from the sRGB picture's: the colour is the one sRGB clipped, not the clipped one made wider. A colour outside
-ProPhoto too is clamped at 0 there. The device's conversion runs the same function (`render_prophoto_kernel`), within
+clamps a channel at 0, the tone curve's luminance Y, its target Y' and its colour-difference scale s are those of the
+sRGB output's value `c` (`apply_tone` with `c` and `rgb'`), so the tone step is the sRGB picture's and only the
+clamped channel moves, by s times its value below 0: the colour is the one sRGB clipped, at the sRGB picture's
+lightness step. A colour outside ProPhoto too is clamped at 0 there. The device's conversion runs the same function (`render_prophoto_kernel`), within
 one 16-bit code of the CPU's.
 
 **Where the full-size steps run.** `neg_process` makes the full-resolution image (2.1) and converts it through a

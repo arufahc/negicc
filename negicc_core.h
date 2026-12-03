@@ -403,12 +403,16 @@ NEGICC_HD float tone_table_Y(const ToneTable& tt, float Y) {
 // holds its a* and b* to first order: out = Y' + (v - Y) f'(Y) / f'(Y'). No Lab conversion of the pixel.
 // Y is the luminance of the displayed linear sRGB against its own white, independent of the PCS conversion: the Y row
 // of OpenCV's cvtColor RGB -> XYZ matrix, the row linear_srgb_to_lab and the tone stage's descriptors read.
-NEGICC_HD Rgb apply_tone(const ToneTable& tt, Rgb v) {
-    const float y0 = 0.212671f * v.r + 0.715160f * v.g + 0.072169f * v.b;   // as tone_stage.cc's planner reads Y
+// The three-argument form reads Y, Y' and the scale at the pixel `at` and moves v by them: out = Y'(at) + s(at) (v -
+// Y(at)). -P prophoto passes the sRGB output's clamped display value as `at` and its unclamped value as v, so both
+// outputs take the same tone step and differ only by the colour sRGB cannot hold.
+NEGICC_HD Rgb apply_tone(const ToneTable& tt, Rgb at, Rgb v) {
+    const float y0 = 0.212671f * at.r + 0.715160f * at.g + 0.072169f * at.b;   // as tone_stage.cc's planner reads Y
     const float y1 = tone_table_Y(tt, y0);
     const float sc = fminf(tone_lab_fprime(fmaxf(y0, 0.0f)) / tone_lab_fprime(fmaxf(y1, 1e-9f)), 8.0f);
     return { y1 + sc * (v.r - y0), y1 + sc * (v.g - y0), y1 + sc * (v.b - y0) };
 }
+NEGICC_HD Rgb apply_tone(const ToneTable& tt, Rgb v) { return apply_tone(tt, v, v); }
 
 // Returns the encoded output in [0,1] for one camera-linear pixel and one 3x3 input matrix (with cfg.tone on an sRGB
 // export, the tone curve between the display value and the encoding; any other encoding ignores it).
@@ -432,17 +436,20 @@ struct WideOutput {
 //   1. film profile -> PCS -> linear sRGB, unclamped;
 //   2. the shoulder (apply_shoulder), per channel: the identity at or below its knee, so negative values pass;
 //   3. the clamp at 1 only (to_display clamps 0..1); a NaN passes to step 6;
-//   4. the tone curve (apply_tone) with cfg's table. It reads Y from these unclamped channels, so where the sRGB
-//      output clamps a channel at 0, Y, and with it the lightness, differs from the sRGB picture's;
+//   4. the tone curve (apply_tone) with cfg's table, its luminance Y, Y' and scale read from c, the value the sRGB
+//      output has here (these channels clamped at 0), and applied to the unclamped v: out = Y'(c) + s(c) (v - Y(c)).
+//      Both outputs take the same tone step; a clamped channel differs from the sRGB one by s(c) times its value
+//      below 0, the colour sRGB cannot hold;
 //   5. linear sRGB -> linear ProPhoto (w.m); ProPhoto's white is D50, the PCS white, so there is no adaptation;
 //   6. the clamp 0..1 in ProPhoto (clamp01; a NaN becomes 0): only colours outside ProPhoto reach it;
 //   7. the profile's curve, x^(1 / gamma).
-// At a pixel where no channel of steps 1 to 4 is below 0, steps 1 to 4 give the sRGB output's values exactly.
+// At a pixel where no channel after step 3 is below 0, c = v and steps 1 to 4 give the sRGB output's values exactly.
 NEGICC_HD Rgb convert_pixel_prophoto(const PipelineConfig& cfg, const WideOutput& w, const float* matrix,
                                      const uint16_t* px) {
     Rgb v = apply_shoulder(cfg, pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, matrix, px)));
     v = { v.r > 1.0f ? 1.0f : v.r, v.g > 1.0f ? 1.0f : v.g, v.b > 1.0f ? 1.0f : v.b };
-    if (cfg.encoding == ENCODE_SRGB && cfg.tone.lut && cfg.tone.n > 0) v = apply_tone(cfg.tone, v);
+    if (cfg.encoding == ENCODE_SRGB && cfg.tone.lut && cfg.tone.n > 0)
+        v = apply_tone(cfg.tone, Rgb{ fmaxf(v.r, 0.0f), fmaxf(v.g, 0.0f), fmaxf(v.b, 0.0f) }, v);
     const Rgb p = { clamp01(w.m[0] * v.r + w.m[1] * v.g + w.m[2] * v.b),
                     clamp01(w.m[3] * v.r + w.m[4] * v.g + w.m[5] * v.b),
                     clamp01(w.m[6] * v.r + w.m[7] * v.g + w.m[8] * v.b) };
