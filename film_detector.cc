@@ -2538,12 +2538,39 @@ void StripRead::frame_candidates() {
         r.x1 = c + 0.5f * L_exp;
       }
     }
+    // A length laid past a measured end stops at the first holder column on the way (90% DARK or LIGHT over the band,
+    // the full-column test of refine_band_edges): the frame does not run on over the holder (negicc #437, a nominal
+    // length laid from the bounded end over the holder strip at the image's edge). Not at the image's edge, which the
+    // crop clips anyway. A frame stopped this way stays partial (below), so its confidence does not rise.
+    bool stopped_at_holder = false;
+    if (r.x0 < meas_x0 - 0.5f) {
+      for (int x = (int)meas_x0 - 1; x >= 0 && x >= (int)std::floor(r.x0); --x) {
+        if (col_frac(v, x, (int)fr.y0, (int)fr.y1, is_hard) >= 0.9f) {
+          if (r.x0 < (float)(x + 1)) {
+            r.x0 = (float)(x + 1);
+            stopped_at_holder = true;
+          }
+          break;
+        }
+      }
+    }
+    if (r.x1 > meas_x1 + 0.5f) {
+      for (int x = (int)meas_x1; x < VW && x <= (int)std::ceil(r.x1); ++x) {
+        if (col_frac(v, x, (int)fr.y0, (int)fr.y1, is_hard) >= 0.9f) {
+          if (r.x1 > (float)x) {
+            r.x1 = (float)x;
+            stopped_at_holder = true;
+          }
+          break;
+        }
+      }
+    }
     if (std::fabs(r.x0 - meas_x0) > 0.5f) lt = 0;
     if (std::fabs(r.x1 - meas_x1) > 0.5f) rt = 0;
     float vis = 0.0f;
     for (int x = (int)std::floor(r.x0); x < (int)std::ceil(r.x1); ++x) vis += (x >= 0 && x < VW) ? cvalid[x] : 0.0f;
     vis /= std::max(1.0f, L_exp);
-    const bool complete = r.x0 >= 0 && r.x1 <= VW && vis >= 0.97f * (r.w() / L_exp);
+    const bool complete = !stopped_at_holder && r.x0 >= 0 && r.x1 <= VW && vis >= 0.97f * (r.w() / L_exp);
     cands.push_back({r, lt, rt, vis, complete});
   }
 }
