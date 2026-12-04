@@ -532,8 +532,8 @@ static int prepare_density(const Options& o, Setup& s) {
       return 1;
     }
     if (!bundle.density_matrix[o.density_measure].present) {
-      log_error("The profile bundle %s has no density_matrices.%s: rebuild the bundle with negicc-station "
-                "(tools/fit_density_matrices.py), which fits the matrix from the light's spectrum\n",
+      log_error("The profile bundle %s has no density_matrices.%s: rebuild the bundle with the companion application, "
+                "which fits the matrix from the light's spectrum\n",
                 bundle.path.c_str(), density_measure_key(o.density_measure));
       return 1;
     }
