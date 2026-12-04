@@ -23,7 +23,8 @@ built into neg_process) turn its tokens into the intent field. Writes next to th
     backbone.onnx    inputs "pixel_values" [1, 3, H, W] (ImageNet-normalised, H and W multiples of 16 up to 512)
                      and "pool_weights" [1, N, 3]; outputs "tokens" [1, N, 768] (patch tokens of layers 9 and 12,
                      the adapter's input), "pooled" [1, 1152] and "pooled_tone" [1, 3, 768] (exposure ranker
-                     features). The same computation as negicc-station's fused intent model up to its adapter.
+                     features). The same computation as the companion application's fused intent model up to its
+                     adapter.
     backbone.json    where the weights came from and the export settings.
     LICENSE*, NOTICE* the licence files of the weights' source, copied as they are.
     backbone.engine  with --engine: the TensorRT engine (device-specific, not checked in).

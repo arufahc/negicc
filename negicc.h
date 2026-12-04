@@ -634,7 +634,7 @@ bool read_exif_exposure_d(const std::string& filepath, double& shutter_s, double
 // -r, -g and -b.
 bool crosstalk_matrix_invertible(const float m[9]);
 
-// Computes negicc-station's merged crosstalk matrix (film_profiling.compute_merged_crosstalk) in double precision
+// Computes the companion application's merged crosstalk matrix in double precision
 // and rounds to float32 when out_f32 is non-null. When film_base_from_scan is true (e.g. rebate sampled from the
 // scan itself), exposure_ratio is 1.0; otherwise exposure_ratio is exposure_base / exposure_scan.
 void compute_station_merged_matrix(const ProfileBundle& bundle, double scan_shutter_s, double scan_iso,
@@ -655,10 +655,10 @@ bool parse_film_profile_pipeline(cmsHPROFILE hprof, ParsedFilmProfile& prof);
 // Reads a file a split bundle names (a target's "icc_profile") into out; false when it cannot.
 using BundleFileReader = std::function<bool(const std::string& name, std::vector<uint8_t>& out)>;
 
-// Load and parse a multi-bracket JSON profile bundle: an all-in-one bundle from negicc-station (ICC profiles in
-// base64), or a split one (profiles/<Key>/bundle.json, its directory, with the ICC profiles in files next to it;
-// negicc-station tools/export_negicc_data.py). Throws when the bundle cannot be read or has no usable bracket, when
-// its input_space is neither camera_raw_rgb nor rec2020_linear (no input_space is camera_raw_rgb: bundles from
+// Load and parse a multi-bracket JSON profile bundle: an all-in-one bundle from the companion application (ICC
+// profiles in base64), or a split one (profiles/<Key>/bundle.json, its directory, with the ICC profiles in files
+// next to it, as the companion application exports it). Throws when the bundle cannot be read or has no usable bracket,
+// when its input_space is neither camera_raw_rgb nor rec2020_linear (no input_space is camera_raw_rgb: bundles from
 // before the field), or when a rec2020_linear bundle carries a crosstalk correction matrix.
 void load_profile_bundle(const std::string& resolved_path, ProfileBundle& bundle);
 
@@ -682,8 +682,8 @@ bool is_regular_file(const std::string& path);
 std::string resolve_profile_path(const std::string& input_path);
 // Loads an ICC film profile (-p with a single ICC profile, for research).
 bool load_film_profile(const std::string& raw_path, ParsedFilmProfile& prof);
-// Loads the negicc-station profile bundle JSON a -p argument names (as given or under profiles/), or the bundle.json
-// of a split-bundle directory (profiles/<Key>). False when the argument is not a bundle (an ICC profile).
+// Loads the companion application's profile bundle JSON a -p argument names (as given or under profiles/), or the
+// bundle.json of a split-bundle directory (profiles/<Key>). False when the argument is not a bundle (an ICC profile).
 bool load_bundle_arg(const std::string& arg, ProfileBundle& bundle);
 // Reads an ICC profile file into a malloc'ed buffer (*prof_out, *size): 0 on success, -1 otherwise.
 int read_profile(const std::string& prof_name, unsigned** prof_out, unsigned* size);
@@ -711,9 +711,9 @@ struct ShoulderInfo {
 };
 
 // The input matrix: the crosstalk rows r_coef, g_coef and b_coef, each scaled by its channel's film base ratio
-// (profile_film_base_rgb / film_base_rgb) and by global_exposure_comp, gain_g and gain_b as negicc-station applies
-// them, into merged_matrix (3x3, row-major). Prints the rows. Throws std::invalid_argument when a row has fewer than
-// three coefficients or merged_matrix is null.
+// (profile_film_base_rgb / film_base_rgb) and by global_exposure_comp, gain_g and gain_b as the companion
+// application applies them, into merged_matrix (3x3, row-major). Prints the rows. Throws std::invalid_argument when a
+// row has fewer than three coefficients or merged_matrix is null.
 void adjust_correction_matrix(const std::vector<float>& r_coef, const std::vector<float>& g_coef,
                               const std::vector<float>& b_coef, float global_exposure_comp, float gain_g,
                               float gain_b, const std::vector<int>& profile_film_base_rgb,
@@ -742,7 +742,7 @@ void antialiased_bilinear_resize_rgb(const uint8_t* src, int src_w, int src_h, i
 
 // cv2.resize(..., interpolation=cv2.INTER_LINEAR) on 8-bit RGB (the fixed-point SIMD path): a bilinear point sample.
 // The search's residual does not use it (it reads trained_cells_lab, below); it is kept for
-// negicc-station's parity test of this resize (src/test_dinov3_preprocess.cpp).
+// the companion application's parity test of this resize.
 void cv_linear_resize_rgb(const uint8_t* src, int src_w, int src_h, int src_stride,
                           uint8_t* dst, int dst_w, int dst_h);
 
@@ -776,7 +776,7 @@ void compute_aspect_preserved_shape(int w, int h, int max_size, int patch_size,
 // The ONNX Runtime CPU runners (dinov3.cc) are built everywhere. The TensorRT runners (dinov3.cc, after them)
 // are built only with USE_CUDA=1 and run the device-specific backbone.engine and adapter.engine files
 // `make dinov3_engine` builds. When USE_CUDA=0, dinov3.cc holds fallback stubs instead.
-// These sources live in negicc and are consumed by negicc-station via git submodule at 3rd_party/negicc.
+// These sources live in negicc and are consumed by the companion application, which includes negicc as a submodule.
 // --------------------------------------------------------------------------------------------------------------------
 
 // Multi-head inference result matching Python IntentPrediction.
@@ -1176,7 +1176,7 @@ public:
 
     // Run inference on 8-bit sRGB preview image, its rows stride bytes apart (at least width * 3). Not thread-safe (a
     // TensorRT execution context runs one inference at a time): callers that share one engine between threads
-    // serialize their calls, as negicc-station's binding does.
+    // serialize their calls, as the companion application's binding does.
     DinoV3InferenceResult infer(const uint8_t* srgb_data, int width, int height, int stride);
 
 private:
@@ -1307,7 +1307,7 @@ float optimize_target_for_intent(const SolverConfig& cfg, const float* merged, c
                                  unsigned pin_mask, IntentGains& out);
 
 // The preview's L*a*b* per intent-grid cell, made as the intent adapter's training targets are made
-// (negicc-station training/extract.py, patch_lab_targets): the encoded preview (w x h, 3 bytes per pixel) resampled in
+// (by the companion application's training): the encoded preview (w x h, 3 bytes per pixel) resampled in
 // linear light by area average to gw*patch x gh*patch pixels, CIELAB per pixel, averaged over each patch. gw*gh*3
 // values, row-major, into lab_out.
 void trained_cells_lab(const uint8_t* preview_u8, int w, int h, int gw, int gh, int patch, float* lab_out);
@@ -1334,7 +1334,7 @@ bool solve_dinov3_intent(DinoV3Engine& eng, const SolverConfig& cfg, const float
 // Parameter search: the conversion parameter search, its renderers, the curve fit and the tone stage's plan
 // ====================================================================================================================
 
-// The conversion parameter search, ported from negicc-station's (PerTargetConverter.convert with its defaults). It
+// The conversion parameter search, ported from the companion application's (with its defaults). It
 // does not convert anything: on the half-size analysis decode of one frame it picks the calibration bracket of a
 // profile bundle and the exposure E and gains g, b that neg_process then converts the full image with.
 //
@@ -1764,7 +1764,7 @@ struct KnobSolveResult {
 
 // Solves the conversion gains (E, g, b) that move the grey that base=(base_e, base_g, base_b) renders as neutral L* 50
 // through prof by brightness_stops (in stops of luminance), tint_a (CIELAB a*), and warmth_b (CIELAB b*), matching
-// negicc-station's GreyPoint and ConversionSession._solve_knobs. grey_prof, when given, is the profile whose neutral
+// the companion application's knobs. grey_prof, when given, is the profile whose neutral
 // L* 50 defines the grey (the bracket's profile before re-anchored curves changed it), rendered through prof. False
 // when base is not positive and finite, when a knob is not finite, or when no grey is found (out.grey_miss).
 bool solve_grey_knobs(const ProfileData& prof, float base_e, float base_g, float base_b, float brightness_stops,
@@ -1986,7 +1986,8 @@ bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const neg
                           const ParamSearchResult& res, int encoding, const ToneHead& tone_head, ToneStagePlan& out);
 
 // The white-light fit on plain data: what run_white_light_fit does after the frame and its intent field are known,
-// for callers with their own frame and search (negicc-station). Every pointer is the caller's and outlives the call.
+// for callers with their own frame and search (the companion application). Every pointer is the caller's and
+// outlives the call.
 struct WhiteLightFitData {
   const negicc::ProfileData* prof = nullptr;  // the bracket's own profile (un-curved tables)
   const float* merged = nullptr;              // the 3x3 input matrix before the gains, E in the frame's units
@@ -3158,7 +3159,7 @@ struct Scan {
   bool hflip = false, vflip = false;
 
   // The film base read from the scan (the film base detector part of negicc_core.h) for a bundle conversion, as
-  // negicc-station's Auto reads it when no film base is given; not found: the bundle's.
+  // the companion application's Auto reads it when no film base is given; not found: the bundle's.
   negicc::FilmBaseDetection film_base;
   const double* film_base_rgb() const { return film_base.found ? film_base.rgb : nullptr; }
   // The film base given in place of the scan's own (--film_base): read from a capture of unexposed film

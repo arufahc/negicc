@@ -371,7 +371,7 @@ RgbView RgbView::crop_and_orient(int rx, int ry, int rw, int rh, int rot_cw, boo
     return out;
 }
 
-// Used by negicc-station's _cfa_half_view test binding; returns an empty FilmImage (step == 0) when the view has an
+// Used by a test binding of the companion application; returns an empty FilmImage (step == 0) when the view has an
 // attached flat field or non-identity orientation/crop.
 FilmImage RgbView::to_film_image(float white_level, int step) const {
     FilmImage img;

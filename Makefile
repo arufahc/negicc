@@ -9,7 +9,7 @@
 #                             ORT_STATIC=0, the release build, links the runtime libraries alone and keeps ONNX
 #                             Runtime's shared library)
 #   make onnxruntime_prebuilt  # ONNX Runtime's shared library from its PyPI wheel, which neg_process links by default
-#   make lib                # bin_out/libnegicc_dinov3.a and the third-party libraries, linked by negicc-station
+#   make lib                # bin_out/libnegicc_dinov3.a and the third-party libraries, linked by the companion app
 #   make libraw             # bin_out/libraw.a, LibRaw built from the 3rd_party/libraw submodule
 #   make deps               # bin_out/liblcms2.a, libz.a, libjpeg.a and libtiff.a, from their 3rd_party submodules
 
@@ -22,7 +22,8 @@ all: neg_process
 
 # ----------------------------------------------------------------------
 # LibRaw, pinned by the 3rd_party/libraw submodule (see 3rd_party/README.md) and built here as a static library, so
-# neg_process and negicc-station decode with the same LibRaw on every machine instead of the system's libraw-dev.
+# neg_process and the companion application decode with the same LibRaw on every machine instead of the system's
+# libraw-dev.
 # Consumers include "libraw/libraw.h" with $(LIBRAW_INC) (-isystem, so its headers do not warn) and link
 # bin_out/libraw.a followed by the libraries in bin_out/libraw.ldlibs.
 # ----------------------------------------------------------------------
@@ -68,10 +69,10 @@ libraw: $(LIBRAW_LIB)
 
 # ----------------------------------------------------------------------
 # Little-CMS 2 and zlib, pinned by the 3rd_party/lcms2 (2.14) and 3rd_party/zlib (1.3) submodules and built here as
-# static libraries like LibRaw, so neg_process and negicc-station transform colours and read and write compressed
-# data with the same code on every machine instead of the system's liblcms2-dev and zlib1g-dev. Consumers include
-# <lcms2.h> with $(LCMS2_INC) and <zlib.h> with $(ZLIB_INC) and link bin_out/liblcms2.a and bin_out/libz.a. Built
-# at -O2 as distributions build them, with -ffp-contract=off as the rest of negicc.
+# static libraries like LibRaw, so neg_process and the companion application transform colours and read and write
+# compressed data with the same code on every machine instead of the system's liblcms2-dev and zlib1g-dev. Consumers
+# include <lcms2.h> with $(LCMS2_INC) and <zlib.h> with $(ZLIB_INC) and link bin_out/liblcms2.a and bin_out/libz.a.
+# Built at -O2 as distributions build them, with -ffp-contract=off as the rest of negicc.
 # ----------------------------------------------------------------------
 LCMS2_DIR = 3rd_party/lcms2
 LCMS2_INC = -isystem $(LCMS2_DIR)/include
@@ -306,9 +307,9 @@ $(BUILD_STAMP):
 DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. $(LCMS2_INC) \
                   $(LIBRAW_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
 
-# The library negicc-station links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code shared with
-# neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter search, the
-# preview renderers).
+# The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
+# shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
+# search, the preview renderers).
 DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/film_detector.o \
               bin_out/tone_stage.o bin_out/profile_bundle.o \
               bin_out/multi_target_optimizer.o
@@ -364,13 +365,13 @@ bin_out/film_detector.o: film_detector.cc negicc_core.h $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -c film_detector.cc -o $@
 
-# The tone stage's curve, plan and clip check (neg_process and negicc-station).
+# The tone stage's curve, plan and clip check (neg_process and the companion application).
 bin_out/tone_stage.o: tone_stage.cc negicc.h negicc_core.h $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c tone_stage.cc -o $@
 
-# Data files built into neg_process: the profile bundles and the intent adapters, exported from negicc-station
-# (tools/export_negicc_data.py), and the DINOv3 backbone: backbone.onnx (make dinov3_model), and in USE_CUDA=1 builds
+# Data files built into neg_process: the profile bundles and the intent adapters, exported from the companion
+# application, and the DINOv3 backbone: backbone.onnx (make dinov3_model), and in USE_CUDA=1 builds
 # also its TensorRT engine (make dinov3_engine, on the machine that runs it), which falls back to the .onnx when it
 # cannot be loaded. Without the backbone neg_process still builds, but converts only without the search: on a bundle
 # with --target, -E, --gain_g and --gain_b and --tone_stage off (and --fit_curves off on white light); with --gain_g or
@@ -454,8 +455,8 @@ bin_out/embedded_data.o: embedded_data.cc negicc.h negicc_core.h Makefile $(BUIL
 	    -c embedded_data.cc -o $@
 
 # neg_process's own sources: neg_process.cc (the command line and main), print_emulation.cc, np_output.cc and
-# pipeline.cc, and np_input.cc, its inputs and the film base capture (which negicc-station compiles too). Not in the
-# library negicc-station links. Compiled alike, and with the library's
+# pipeline.cc, and np_input.cc, its inputs and the film base capture (which the companion application compiles too). Not
+# in the library the companion application links. Compiled alike, and with the library's
 # -fsigned-char, so moving code between them, or between them and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -I3rd_party $(LIBRAW_INC) \
               $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)

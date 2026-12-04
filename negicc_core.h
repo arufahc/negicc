@@ -48,9 +48,9 @@
 
 // Shared per-pixel colour pipeline.
 //
-// Every conversion in negicc and negicc-station (preview render, full export, intent loss, Lab statistics) runs the
-// stages below. They are written once, as inline functions compiled both by the host compiler (CPU backend,
-// OpenMP) and by nvcc (CUDA backend), so the two backends cannot drift apart.
+// Every conversion in negicc and the companion application (preview render, full export, intent loss, Lab
+// statistics) runs the stages below. They are written once, as inline functions compiled both by the host compiler (CPU
+// backend, OpenMP) and by nvcc (CUDA backend), so the two backends cannot drift apart.
 //
 // Stage order for one pixel (camera-linear RGB, 16-bit, from the demosaiced negative), with the function that
 // returns each intermediate value:
@@ -935,7 +935,8 @@ private:
     mutable std::map<std::tuple<int, int, bool>, std::shared_ptr<const FlatTables>> m_tables;
 };
 
-// Optional custom allocator hook for FlatTables (used by negicc-station to place tables in GPU-visible pinned memory).
+// Optional custom allocator hook for FlatTables (used by the companion application to place tables in GPU-visible
+// pinned memory).
 using FlatTableAllocFn = void* (*)(size_t bytes, void** device_ptr_out);
 using FlatTableFreeFn = void (*)(void* host_ptr, size_t bytes);
 void set_flat_table_allocator(FlatTableAllocFn alloc_fn, FlatTableFreeFn free_fn);
@@ -1728,8 +1729,8 @@ JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame
 // Tone stage: the tone stage's curve, plan and clip check
 // ====================================================================================================================
 
-// The tone stage's curve, plan and clip check, shared by neg_process and negicc-station (part of libnegicc_dinov3.a;
-// no LibRaw or option dependencies).
+// The tone stage's curve, plan and clip check, shared by neg_process and the companion application (part of
+// libnegicc_dinov3.a; no LibRaw or option dependencies).
 
 // ---- The tone stage (tone_stage.cc) ----
 // The tone stage, on white-light and TriLED bundles alike: one monotone lightness curve on CIE L* (D65), set per frame
@@ -1889,7 +1890,7 @@ struct TonePlanCurve {
 // ====================================================================================================================
 
 // The film base of a scan read from the scan itself, for Auto when no film base is given. neg_process and
-// negicc-station both call detect_film_base, so the two pick the same base.
+// the companion application both call detect_film_base, so the two pick the same base.
 //
 //  1. rebate: the frame detector (run in the frame detector part above on the RAW's mosaic) finds a flat patch of
 //     unexposed film next to the frame (an inter-frame gap or the rebate) and validates it (the spread of its green
@@ -1910,8 +1911,8 @@ struct TonePlanCurve {
 //     part bluer than the orange film: film transmits no more blue than its base, so a flat stretch of film that
 //     forms a plateau is not taken for light.
 //
-// The white-light arithmetic follows negicc-station's auto_crop.py (downsample, classify) and its film base reading,
-// as numpy 2 and OpenCV compute them, float32 where they are float32.
+// The white-light arithmetic follows the companion application's frame detection (downsample, classify) and its film
+// base reading, as numpy 2 and OpenCV compute them, float32 where they are float32.
 // The base is in the conversion's film base space: the decode through the crosstalk matrix (none for a white-light
 // decode, already linear Rec.2020). The scan is its own base capture (the same exposure).
 

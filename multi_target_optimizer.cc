@@ -110,7 +110,8 @@ using negicc::compute_inner_crop;
 // With e_min <= e_max (feasible) every E in between keeps the whole scene calibrated. The search may go beyond the
 // calibrated range by the usable tolerance, 1.5 stops on the highlight side and 1.2 on the shadow side, on every
 // bracket alike: u_min = e_min / 2^1.5 .. u_max = e_max * 2^1.2. The same tolerances decide whether a bracket is
-// admissible at all; their values are kept from negicc-station, which records no reason for them.
+// admissible at all; their values are kept from the companion application,
+// which records no reason for them.
 struct Enclosure {
   int target_idx = 0;       // the bracket, an index into ProfileBundle::targets
   bool feasible = false;    // e_min <= e_max
@@ -666,7 +667,7 @@ std::vector<ClipStats> measure_highlight_clip(const negicc::RgbView& img, const 
   ha.cfg = make_pipeline_config(prof, knee, shoulder);
   ha.max_hist = max_hist;
   // A pixel is above the ceiling when its 8-bit sRGB code is above it (codes floor(ceil) + 1 and up), the threshold
-  // negicc-station's Converter::highlight_clip uses: counting from ceil / 255 itself also took pixels that encode to
+  // the companion application's clip count uses: counting from ceil / 255 itself also took pixels that encode to
   // the ceiling's own code, which reads the excess higher than the station does. Ceilings at or below 1 are
   // fractions of full scale.
   for (int c = 0; c < 3; ++c) {
@@ -3373,8 +3374,8 @@ inline float solve_e_for_median_L(PipelineConfig cfg, const CurveFrame& f, const
 }  // namespace negicc
 
 // The white-light fit on plain data (fit_white_light_curves): the steps after the frame and its intent field are
-// known, in the order run() takes them, and the state they share. neg_process's WhiteLightFit and negicc-station
-// both run it.
+// known, in the order run() takes them, and the state they share. neg_process's WhiteLightFit and the companion
+// application both run it.
 class WhiteLightFitCore {
  public:
   WhiteLightFitCore(const WhiteLightFitData& d, const negicc::CurveFitOptions& fit_opts,

@@ -60,6 +60,8 @@ nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, cons
 // solve, convert and write.
 // ====================================================================================================================
 
+// ---- The scan's own helpers -----------------------------------------------------------------------------------------
+
 void LibRawDeleter::operator()(LibRaw* p) const {
   if (!p) return;
   p->free_image();
@@ -95,6 +97,8 @@ RgbInput Scan::image() {
   }
   return img;
 }
+
+// ---- The backends: the render and the conversion kernel, on the CPU or the GPU --------------------------------------
 
 // The debayer's and the merge's arguments for a region of a mosaic.
 static negicc::GrainAwareDebayerArgs debayer_args(const MosaicInput& in, const Region& region, int dst_w, int dst_h,
@@ -313,6 +317,8 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
   }
 }
 
+// ---- Shared by the stages: the output space's checks, the print's white, the search's renderer ----------------------
+
 // Whether -P makes its decisions as -P srgb does: srgb itself, and prophoto, which writes the sRGB render's decisions
 // (the search, the curve fit, the tone stage, the shadow alternative and their checks, all made on the sRGB render)
 // in ProPhoto without the sRGB gamut's clamp at 0 (negicc_core.h convert_pixel_prophoto).
@@ -398,6 +404,11 @@ static PreviewRenderer* search_renderer(const Options& o, const Setup& s) {
   if (o.check_renderer && !s.renderer) return &pass_through_renderer();
   return s.renderer.get();
 }
+
+// ---- prepare: Options in, Setup out ---------------------------------------------------------------------------------
+// What the profile and the options decide before the scan is read: the flat field, the film profile, the light, the
+// density output, the print, the crosstalk, the search's plan, a replay's records, the search's networks and its
+// renderer.
 
 // The film profile: a profile bundle (-p, or the built-in one of --film_stock and --light_source) or an ICC profile;
 // a --target bracket. Sets bundle, is_bundle, film_prof_arg, has_profile and manual_target_idx.
@@ -498,7 +509,7 @@ static int prepare_light(const Options& o, Setup& s) {
   s.g_coeff = o.g_coeff;
   s.b_coeff = o.b_coeff;
   // A rec2020_linear (white-light) bundle takes the white-light decode, which has no crosstalk to correct and, as in
-  // negicc-station, decodes single-shot captures only.
+  // the companion application, decodes single-shot captures only.
   s.white_light = s.is_bundle && bundle.input_space == InputSpace::kRec2020Linear;
   s.camera_rgb_input = o.tiff_input && s.is_bundle && !s.white_light;
   // A film base capture is read as the bundle's scan is: on TriLED as its mosaic, camera RGB through the bundle's
@@ -779,8 +790,8 @@ static int plan_search(const Options& o, Setup& s) {
     return 1;
   }
 
-  // The parameter search. On a bundle it is negicc-station's conversion parameter search (the parameter search part of
-  // negicc.h), which picks the bracket, the exposure and the gains.
+  // The parameter search. On a bundle it is the companion application's conversion parameter search (the parameter
+  // search part of negicc.h), which picks the bracket, the exposure and the gains.
   //
   // A bundle, on either light: whatever --target, -E, --gain_g and --gain_b give is held and the same search solves the
   // rest (pinned_search), followed by the curve fit (white light) and the tone stage as after an unpinned search,
@@ -1110,6 +1121,8 @@ int prepare(const Options& o, Setup& s) {
   return 0;
 }
 
+// ---- finish_search_passes: after the search's last pass -------------------------------------------------------------
+
 int finish_search_passes(const Options& o, Setup& s) {
   if (auto* g = dynamic_cast<GpuRenderer*>(s.renderer.get())) {
     if (g->binds + g->renders + g->clips > 0) {
@@ -1146,6 +1159,10 @@ int finish_search_passes(const Options& o, Setup& s) {
   }
   return 0;
 }
+
+// ---- decode: Setup and the input in, Scan out -----------------------------------------------------------------------
+// The scan read and analysed at half size: the film base, the frame, the search (or a replay's or a reused result)
+// and the stages after it.
 
 // --target, -E, --gain_g and --gain_b on a pinned search (Setup::pinned_search): held by the search and the curve
 // fit, which solve the rest.
@@ -1401,10 +1418,10 @@ static void restore_cached_auto(Setup& s, Scan& scan) {
 }
 
 // The film base read from the scan for a bundle conversion (the film base detector part of negicc_core.h): from the
-// whole half-size image (flat field applied) and the frame detector's base patch on the mosaic, as negicc-station's
-// Auto reads it. On the zero-copy CFA path (Sony RAWs, pixel shift) that is the station's reading; the white-light
-// decode runs the detector on the mosaic before decoding it (find_frame), as the station's does; RGB files have no
-// mosaic for the detector, so the base comes from the statistics.
+// whole half-size image (flat field applied) and the frame detector's base patch on the mosaic, as the companion
+// application's Auto reads it. On the zero-copy CFA path (Sony RAWs, pixel shift) that is the station's reading; the
+// white-light decode runs the detector on the mosaic before decoding it (find_frame), as the station's does; RGB files
+// have no mosaic for the detector, so the base comes from the statistics.
 // A film base given in its place (--film_base's capture, or a previous run's: Scan::has_given_base) is taken as it
 // is.
 // |white|: the clipping level of half's samples before its flat field (the film base detector part of negicc_core.h).
@@ -1931,7 +1948,7 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
 // can raise the factor by up to 2.5 times.
 // Light inside the frame is not masked; the record's factor and frame show what was read. The print's search itself
 // reads the search frame (without --roi, the RAW's inset crop or the whole scan). A caller that gains a print
-// (negicc-station) chooses the frame here, as this does.
+// (the companion application) chooses the frame here, as this does.
 // |det| the detection the base read (its boxes in the pixels of a sensor_w x sensor_h mosaic), mapped onto |half| by
 // the two scales when they agree within 2 % (the base patch's own test, film_detector.cc: a decode turned
 // against the sensor does not map). A --roi auto that fell back to the whole image is the whole scan. frame_conf is
@@ -2478,9 +2495,9 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   d.det_params.format = o.film_format;
   d.det_params.axis_hint = o.roi_axis_hint;
   RawRegionFinder find_frame;
-  // The film base's frame detection when the frame is given (--roi x y w h, or none): negicc-station's white-light
-  // decode runs the detector on every scan's mosaic as unpacked, with the default parameters
-  // (RawProcessor::load_raw_white_light), and reads the base from its rebate patch; neg_process does the same, with
+  // The film base's frame detection when the frame is given (--roi x y w h, or none): the companion application's
+  // white-light decode runs the detector on every scan's mosaic as unpacked, with the default parameters, and reads the
+  // base from its rebate patch; neg_process does the same, with
   // --film_format when given (every format otherwise, as the station), so both read the same base. With --roi auto
   // the detection that found the frame serves (base_det: above).
   // A linear DNG too: --roi auto detects on it (film_image_from_raw reads its RGB), so its replay with the recorded
@@ -2621,7 +2638,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         cfa_origin, cfa_pitch, src_w, src_h, filters, nullptr, flat_half, flat_half_tables);
     if (s.is_bundle) {
       // The frame detector on the black-subtracted mosaic of the first frame, with its default parameters, as
-      // negicc-station runs it for the film base (CapturedImage::film_frame_detection).
+      // the companion application runs it for the film base.
       FrameDetection mosaic_det;
       FilmImage mosaic;
       const float no_black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -2771,6 +2788,8 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   return 0;
 }
 
+// ---- begin_conversion and render: the conversion's starting values, and the full-size image -------------------------
+
 int begin_conversion(const Options& o, const Setup& s, Conversion& c) {
   const std::vector<int> unit_fb = {1, 1, 1};
   c.exposure_comp = o.exposure_comp;
@@ -2853,13 +2872,17 @@ int render(const Options& o, const Setup& s, Scan& scan, Backend& backend) {
   return 0;
 }
 
+// ---- solve: Scan in, Conversion out ---------------------------------------------------------------------------------
+// The conversion parameters: E, g and b, the matrix, the bracket's profile, the shoulder and the tone check, and
+// the choice between the search's result and its shadow alternative.
+
 static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool quiet = false) {
   ProfileBundle& bundle = s.bundle;
   LibRaw* proc = scan.proc.get();
   // With a bundle, E, g and b are the station's (the search's, and what -E, --gain_g and --gain_b take): the
   // conversion is the station's, the bundle's merged matrix (crosstalk, film base and the scan's exposure ratio)
-  // scaled per row by E, E*g and E*b, so neg_process renders what negicc-station renders. row_scale turns them into
-  // the absolute exposure and gains on the crosstalk (the sidecar's matrix.*) and back.
+  // scaled per row by E, E*g and E*b, so neg_process renders what the companion application renders. row_scale
+  // turns them into the absolute exposure and gains on the crosstalk (the sidecar's matrix.*) and back.
   float station_base[9];
   double row_scale[3] = {1.0, 1.0, 1.0};
   if (s.is_bundle) {
@@ -3287,6 +3310,9 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   return 0;
 }
 
+// ---- convert: Conversion in, the output's pixels out ----------------------------------------------------------------
+// The density output, or the picture through the colour pipeline, the tone stage and the output space's encoding.
+
 int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend& backend) {
   OutputSpec& out = c.out;
   if (s.density) {
@@ -3515,6 +3541,9 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   log_info("Processing time: %f\n", t_end - t_start);
   return 0;
 }
+
+// ---- write: the output file and its sidecar -------------------------------------------------------------------------
+// The picture's TIFF, or the density file with its print CLFs, and the JSON sidecar that records the conversion.
 
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   LibRaw* proc = scan.proc.get();
