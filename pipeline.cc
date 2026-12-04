@@ -2894,244 +2894,343 @@ int render(const Options& o, const Setup& s, Scan& scan, Backend& backend) {
 // The conversion parameters: E, g and b, the matrix, the bracket's profile, the shoulder and the tone check, and
 // the choice between the search's result and its shadow alternative.
 
-static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool quiet = false) {
+// With a bundle, E, g and b are the station's (the search's, and what -E, --gain_g and --gain_b take): the
+// conversion is the station's, the bundle's merged matrix (crosstalk, film base and the scan's exposure ratio)
+// scaled per row by E, E*g and E*b, so neg_process renders what the companion application renders. row_scale
+// turns them into the absolute exposure and gains on the crosstalk (the sidecar's matrix.*) and back.
+// station_base is that merged matrix and row_scale its rows' scales; both are left as they are without a bundle.
+static void bundle_station_base(Setup& s, Scan& scan, float station_base[9], double row_scale[3]) {
   ProfileBundle& bundle = s.bundle;
   LibRaw* proc = scan.proc.get();
-  // With a bundle, E, g and b are the station's (the search's, and what -E, --gain_g and --gain_b take): the
-  // conversion is the station's, the bundle's merged matrix (crosstalk, film base and the scan's exposure ratio)
-  // scaled per row by E, E*g and E*b, so neg_process renders what the companion application renders. row_scale
-  // turns them into the absolute exposure and gains on the crosstalk (the sidecar's matrix.*) and back.
-  float station_base[9];
-  double row_scale[3] = {1.0, 1.0, 1.0};
   if (s.is_bundle) {
     double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
     scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
     compute_station_merged_matrix(bundle, scan_shutter_s, scan_iso, scan.film_base_rgb(),
                                   scan.film_base_rgb() != nullptr, station_base, nullptr, row_scale);
   }
-  auto apply_station = [&](float e, float g, float b) {
-    c.station_params = std::array<float, 3>{e, g, b};
-    negicc::candidate_matrix(station_base, e, g, b, c.merged_matrix);
-    c.exposure_comp = (float)(row_scale[0] * (double)e);
-    c.gain_g = (float)(row_scale[1] / row_scale[0] * (double)g);
-    c.gain_b = (float)(row_scale[2] / row_scale[0] * (double)b);
-  };
-  const std::vector<int> unit_fb = {1, 1, 1};
+}
 
+// The station's E, g and b: the conversion's matrix (station_base scaled per row) and its absolute exposure and gains.
+static void apply_station(Conversion& c, const float station_base[9], const double row_scale[3], float e, float g,
+                          float b) {
+  c.station_params = std::array<float, 3>{e, g, b};
+  negicc::candidate_matrix(station_base, e, g, b, c.merged_matrix);
+  c.exposure_comp = (float)(row_scale[0] * (double)e);
+  c.gain_g = (float)(row_scale[1] / row_scale[0] * (double)g);
+  c.gain_b = (float)(row_scale[2] / row_scale[0] * (double)b);
+}
+
+// What the conversion needs before it solves: with a bundle and no search, --target and -E (an internal error
+// otherwise); without a bundle, the film profile given. False when it is missing.
+static bool check_solve_inputs(Setup& s, Conversion& c) {
   if (s.is_bundle && !s.bundle_search) {
     // Without the search a bundle converts with the given values: prepare runs the search unless --target, -E and
     // both gains are all given.
     if (s.manual_target_idx < 0 || !s.exposure_given) {
       log_error("Internal error: a bundle conversion without the search lacks --target or -E\n");
-      return 1;
+      return false;
     }
   } else if (!s.is_bundle) {
     if (!s.film_prof_arg.empty() && !load_film_profile(s.film_prof_arg, c.film_prof)) {
       log_error("Cannot load film profile %s\n", s.film_prof_arg.c_str());
-      return 1;
+      return false;
     }
   }
+  return true;
+}
 
-  auto log_knobs = [&]() {
-    if (!scan.cand.has_knob_res) return;
-    log_info("Knobs (brightness %+.2f, tint %+.2f, warmth %+.2f%s): grey L*=%.2f a*=%.2f b*=%.2f -> E %.4f g %.4f "
-             "b %.4f\n",
-             o.brightness, o.tint, o.warmth, scan.cand.knob_res.limited ? ", limited" : "",
-             scan.cand.knob_res.grey_lab[0], scan.cand.knob_res.grey_lab[1], scan.cand.knob_res.grey_lab[2],
-             scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b);
-  };
+// The knobs' result, when they were solved.
+static void log_knobs(const Options& o, const Scan& scan) {
+  if (!scan.cand.has_knob_res) return;
+  log_info("Knobs (brightness %+.2f, tint %+.2f, warmth %+.2f%s): grey L*=%.2f a*=%.2f b*=%.2f -> E %.4f g %.4f "
+           "b %.4f\n",
+           o.brightness, o.tint, o.warmth, scan.cand.knob_res.limited ? ", limited" : "",
+           scan.cand.knob_res.grey_lab[0], scan.cand.knob_res.grey_lab[1], scan.cand.knob_res.grey_lab[2],
+           scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b);
+}
 
-  if (scan.has_auto_res) {
-    const ParamSearchResult& res = scan.cand.auto_res;
-    c.bundle_target_idx = res.target_idx;
-    c.bundle_target_name = res.target_name;
-    c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
-    c.film_prof.rebind_pointers();
-    // The search's E, g and b (after the curve fit's re-meter where the fit runs), moved by the knobs when
-    // given, converted as the station converts them (the sidecar's cli_equivalent reproduces it).
-    const ConversionParams& p = scan.cand.params();
-    const float fe = scan.cand.has_knob_res ? scan.cand.knob_res.e : p.e;
-    const float fg = scan.cand.has_knob_res ? scan.cand.knob_res.g : p.g;
-    const float fb = scan.cand.has_knob_res ? scan.cand.knob_res.b : p.b;
-    apply_station(fe, fg, fb);
-    if (!quiet && !(s.has_cached_sidecar && s.cached_sidecar.is_auto)) {
-      log_info("Auto: %s E %.4f g %.4f b %.4f (resid %.4f, %s), %d inferences\n", res.target_name.c_str(),
-             res.params.e, res.params.g, res.params.b, res.residual, to_string(res.status),
-             res.inferences);
-      auto ms = [](std::chrono::steady_clock::duration d) {
-        return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
-      };
-      log_info("Timings (ms): render %lld, infer %lld, residual %lld, search %lld, total %lld\n",
-             ms(res.render_time), ms(res.infer_time), ms(res.residual_time), ms(res.search_time),
-             ms(res.total_time));
+// The search's result (Scan::has_auto_res): its bracket and its E, g and b, moved by the knobs when given. quiet: the
+// conversion without the knobs, for the tone stage's check, which logs nothing.
+static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& c, const float station_base[9],
+                            const double row_scale[3], bool quiet) {
+  ProfileBundle& bundle = s.bundle;
+  const ParamSearchResult& res = scan.cand.auto_res;
+  c.bundle_target_idx = res.target_idx;
+  c.bundle_target_name = res.target_name;
+  c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
+  c.film_prof.rebind_pointers();
+  // The search's E, g and b (after the curve fit's re-meter where the fit runs), moved by the knobs when
+  // given, converted as the station converts them (the sidecar's cli_equivalent reproduces it).
+  const ConversionParams& p = scan.cand.params();
+  const float fe = scan.cand.has_knob_res ? scan.cand.knob_res.e : p.e;
+  const float fg = scan.cand.has_knob_res ? scan.cand.knob_res.g : p.g;
+  const float fb = scan.cand.has_knob_res ? scan.cand.knob_res.b : p.b;
+  apply_station(c, station_base, row_scale, fe, fg, fb);
+  if (!quiet && !(s.has_cached_sidecar && s.cached_sidecar.is_auto)) {
+    log_info("Auto: %s E %.4f g %.4f b %.4f (resid %.4f, %s), %d inferences\n", res.target_name.c_str(),
+           res.params.e, res.params.g, res.params.b, res.residual, to_string(res.status),
+           res.inferences);
+    auto ms = [](std::chrono::steady_clock::duration d) {
+      return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
+    };
+    log_info("Timings (ms): render %lld, infer %lld, residual %lld, search %lld, total %lld\n",
+           ms(res.render_time), ms(res.infer_time), ms(res.residual_time), ms(res.search_time),
+           ms(res.total_time));
+  }
+  if (quiet) {
+    // The conversion without the knobs (Scan::has_plain), for the tone stage's check (solve logs it).
+  } else {
+    if (scan.cand.has_curve_params && scan.cand.curve_fit.fallback) {
+      log_info("Curve fit fell back (%s): no curves; E %.4f g %.4f b %.4f on the bracket's profile\n",
+               scan.cand.curve_fit.fallback, p.e, p.g, p.b);
+    } else if (scan.cand.has_curve_params) {
+      log_info("Fitted curves: E %.4f g %.4f b %.4f on the combined profile\n", p.e, p.g, p.b);
     }
-    if (quiet) {
-      // The conversion without the knobs (Scan::has_plain), for the tone stage's check (solve logs it).
+    log_knobs(o, scan);
+    if (!s.print_id.empty()) {
+      // A print is made by its own search, which takes no -E, gains or --target: its A, g and b.
+      // The bracket nearest the print's final A (after the knobs, their moved A), as the sidecar records it.
+      log_info("Print: A %.6g g %.9g b %.9g (E held; nearest %s)%s\n\n", s.print_a, fg, fb,
+               bundle.targets[nearest_bracket(s.print_cont.a_mid, s.print_a)].name.c_str(),
+               scan.cand.has_knob_res ? ", moved by the knobs" : "");
     } else {
-      if (scan.cand.has_curve_params && scan.cand.curve_fit.fallback) {
-        log_info("Curve fit fell back (%s): no curves; E %.4f g %.4f b %.4f on the bracket's profile\n",
-                 scan.cand.curve_fit.fallback, p.e, p.g, p.b);
-      } else if (scan.cand.has_curve_params) {
-        log_info("Fitted curves: E %.4f g %.4f b %.4f on the combined profile\n", p.e, p.g, p.b);
-      }
-      log_knobs();
-      if (!s.print_id.empty()) {
-        // A print is made by its own search, which takes no -E, gains or --target: its A, g and b.
-        // The bracket nearest the print's final A (after the knobs, their moved A), as the sidecar records it.
-        log_info("Print: A %.6g g %.9g b %.9g (E held; nearest %s)%s\n\n", s.print_a, fg, fb,
-                 bundle.targets[nearest_bracket(s.print_cont.a_mid, s.print_a)].name.c_str(),
-                 scan.cand.has_knob_res ? ", moved by the knobs" : "");
-      } else {
-        log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g --target %d\n\n", fe, fg, fb, c.bundle_target_idx);
-      }
+      log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g --target %d\n\n", fe, fg, fb, c.bundle_target_idx);
     }
-  } else if (s.use_dino) {
-    // The single-bracket solver, on an ICC profile (a bundle's search is the bundle search).
-    if (!c.film_prof.data.has_profile) {
-      log_error("The parameter search requires a film profile to evaluate intent losses.\n");
-      return 1;
-    }
+  }
+}
 
-    SolverConfig cfg;
-    cfg.knee = c.knee;
-    cfg.prof = &c.film_prof.data;
-
-    const int max_iters = o.dino_iters;
-    const IntentGains user_gains{c.exposure_comp, c.gain_g, c.gain_b};
-
-    // The base E, g, b: a previous run's (<output>.json, with the knobs) or the solver's absolute ones.
-    float base_e = 1.0f, base_g = 1.0f, base_b = 1.0f;
-    if (s.has_cached_sidecar && !s.cached_sidecar.is_auto) {
-      base_e = s.cached_sidecar.base_e;
-      base_g = s.cached_sidecar.base_g;
-      base_b = s.cached_sidecar.base_b;
+// The single-bracket solver's result, as it ran: its grid, iterations, status and timings.
+static void log_dino_solve(Setup& s, const Conversion& c, int max_iters) {
+  std::string pins_str = "none";
+  if (c.pin_mask != 0) {
+    pins_str = "";
+    if (c.pin_mask & PIN_E) pins_str += "E ";
+    if (c.pin_mask & PIN_G) pins_str += "g ";
+    if (c.pin_mask & PIN_B) pins_str += "b";
+    if (!pins_str.empty() && pins_str.back() == ' ') pins_str.pop_back();
+  }
+  log_info("\nDINOv3 solver: grid %dx%d (%dx%d), backend %s, E_c %.3f, bounds [%.3f, %.3f], max iters %d, "
+           "pins %s\n",
+         c.dino_res.grid_w, c.dino_res.grid_h, c.dino_res.target_w, c.dino_res.target_h,
+         s.engine.backend_name(), c.dino_res.e_center, c.dino_res.bounds_lo, c.dino_res.bounds_hi,
+         max_iters, pins_str.c_str());
+  if (c.dino_res.anchor_clamped) {
+    log_warn("ANCHOR_CLAMPED (median L* 50 not reached within E_c 2^[-4, 4])\n");
+  }
+  log_info(" it      E      g      b   resid    L_L    L_a    L_b  clip%%  P_clip  P_anch       J\n");
+  for (const auto& it : c.dino_res.iterations) {
+    if (it.residual < 0.0f) {
+      log_info("  %c  %5.3f  %5.3f  %5.3f       -  %5.3f  %5.3f  %5.3f  %5.2f  %6.3f  %6.3f  %6.3f\n",
+             it.tag, it.e, it.g, it.b, it.loss_L, it.loss_a, it.loss_b, it.clip_pct,
+             it.penalty_clip, it.penalty_anchor, it.objective);
     } else {
-      // TODO: Run `solve_dinov3_intent` on a half-size view of the frame instead of the full-resolution `scan.rgb3`
-      // buffer once single-target solver baselines are updated.
-      const bool solve_ok = scan.cfa
-          ? solve_dinov3_intent(s.engine, cfg, c.merged_matrix,
-                                negicc::RgbView::from_interleaved_rgb(
-                                    scan.rgb3.data(), proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight),
-                                user_gains, c.pin_mask, max_iters, c.dino_res)
-          : solve_dinov3_intent(s.engine, cfg, c.merged_matrix, (const uint16_t (*)[4])proc->imgdata.image,
-                                proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight,
-                                user_gains, c.pin_mask, max_iters, c.dino_res);
-      if (!solve_ok) {
-        log_error("DINOv3 intent solver failed.\n");
-        return 1;
-      }
+      log_info("  %c  %5.3f  %5.3f  %5.3f  %6.3f  %5.3f  %5.3f  %5.3f  %5.2f  %6.3f  %6.3f  %6.3f\n",
+             it.tag, it.e, it.g, it.b, it.residual, it.loss_L, it.loss_a, it.loss_b, it.clip_pct,
+             it.penalty_clip, it.penalty_anchor, it.objective);
+    }
+  }
+  log_info("Status: %s after %d inferences (best it %d, resid %.3f)\n",
+         c.dino_res.status.c_str(), c.dino_res.total_inferences, c.dino_res.best_iteration,
+         c.dino_res.best_residual);
+  log_info("Solved (relative): E %.3f g %.3f b %.3f\n",
+         c.dino_res.solved_relative.e, c.dino_res.solved_relative.g, c.dino_res.solved_relative.b);
+  log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g\n", c.dino_res.solved_absolute.e,
+           c.dino_res.solved_absolute.g, c.dino_res.solved_absolute.b);
+  if (c.dino_res.solved_relative.g < 0.5f || c.dino_res.solved_relative.g > 2.0f ||
+      c.dino_res.solved_relative.b < 0.5f || c.dino_res.solved_relative.b > 2.0f) {
+    log_warn("GAIN_RANGE (relative g or b outside [0.5, 2.0])\n");
+  }
+  if (c.dino_res.best_iteration >= 0 && (size_t)c.dino_res.best_iteration + 1 < c.dino_res.iterations.size()) {
+    const auto& bit = c.dino_res.iterations[c.dino_res.best_iteration + 1];
+    float log2_ratio = (bit.e > 0.0f) ? std::log2(bit.e) : 0.0f;
+    log_info("Penalties: clip %.3f (%.2f%% %s 2.50%%), anchor %.3f (log2(E/E_c) %+.3f)\n",
+           bit.penalty_clip, bit.clip_pct, bit.clip_pct <= 2.5f ? "<=" : ">", bit.penalty_anchor, log2_ratio);
+  }
+  log_info("Timings (ms): views %.1f, render %.1f, infer %.1f, residual %.1f, search %.1f\n\n",
+         c.dino_res.timing_views_ms, c.dino_res.timing_render_ms, c.dino_res.timing_infer_ms,
+         c.dino_res.timing_residual_ms, c.dino_res.timing_search_ms);
+}
+
+// The single-bracket solver on an ICC profile (s.use_dino), or a previous run's result, then the knobs. False when
+// it fails.
+static bool solve_single_profile(const Options& o, Setup& s, Scan& scan, Conversion& c) {
+  LibRaw* proc = scan.proc.get();
+  const std::vector<int> unit_fb = {1, 1, 1};
+  // The single-bracket solver, on an ICC profile (a bundle's search is the bundle search).
+  if (!c.film_prof.data.has_profile) {
+    log_error("The parameter search requires a film profile to evaluate intent losses.\n");
+    return false;
+  }
+
+  SolverConfig cfg;
+  cfg.knee = c.knee;
+  cfg.prof = &c.film_prof.data;
+
+  const int max_iters = o.dino_iters;
+  const IntentGains user_gains{c.exposure_comp, c.gain_g, c.gain_b};
+
+  // The base E, g, b: a previous run's (<output>.json, with the knobs) or the solver's absolute ones.
+  float base_e = 1.0f, base_g = 1.0f, base_b = 1.0f;
+  if (s.has_cached_sidecar && !s.cached_sidecar.is_auto) {
+    base_e = s.cached_sidecar.base_e;
+    base_g = s.cached_sidecar.base_g;
+    base_b = s.cached_sidecar.base_b;
+  } else {
+    // TODO: Run `solve_dinov3_intent` on a half-size view of the frame instead of the full-resolution `scan.rgb3`
+    // buffer once single-target solver baselines are updated.
+    const bool solve_ok = scan.cfa
+        ? solve_dinov3_intent(s.engine, cfg, c.merged_matrix,
+                              negicc::RgbView::from_interleaved_rgb(
+                                  scan.rgb3.data(), proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight),
+                              user_gains, c.pin_mask, max_iters, c.dino_res)
+        : solve_dinov3_intent(s.engine, cfg, c.merged_matrix, (const uint16_t (*)[4])proc->imgdata.image,
+                              proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight,
+                              user_gains, c.pin_mask, max_iters, c.dino_res);
+    if (!solve_ok) {
+      log_error("DINOv3 intent solver failed.\n");
+      return false;
+    }
 
 
-      std::string pins_str = "none";
-      if (c.pin_mask != 0) {
-        pins_str = "";
-        if (c.pin_mask & PIN_E) pins_str += "E ";
-        if (c.pin_mask & PIN_G) pins_str += "g ";
-        if (c.pin_mask & PIN_B) pins_str += "b";
-        if (!pins_str.empty() && pins_str.back() == ' ') pins_str.pop_back();
-      }
-      log_info("\nDINOv3 solver: grid %dx%d (%dx%d), backend %s, E_c %.3f, bounds [%.3f, %.3f], max iters %d, "
-               "pins %s\n",
-             c.dino_res.grid_w, c.dino_res.grid_h, c.dino_res.target_w, c.dino_res.target_h,
-             s.engine.backend_name(), c.dino_res.e_center, c.dino_res.bounds_lo, c.dino_res.bounds_hi,
-             max_iters, pins_str.c_str());
-      if (c.dino_res.anchor_clamped) {
-        log_warn("ANCHOR_CLAMPED (median L* 50 not reached within E_c 2^[-4, 4])\n");
-      }
-      log_info(" it      E      g      b   resid    L_L    L_a    L_b  clip%%  P_clip  P_anch       J\n");
-      for (const auto& it : c.dino_res.iterations) {
-        if (it.residual < 0.0f) {
-          log_info("  %c  %5.3f  %5.3f  %5.3f       -  %5.3f  %5.3f  %5.3f  %5.2f  %6.3f  %6.3f  %6.3f\n",
-                 it.tag, it.e, it.g, it.b, it.loss_L, it.loss_a, it.loss_b, it.clip_pct,
-                 it.penalty_clip, it.penalty_anchor, it.objective);
-        } else {
-          log_info("  %c  %5.3f  %5.3f  %5.3f  %6.3f  %5.3f  %5.3f  %5.3f  %5.2f  %6.3f  %6.3f  %6.3f\n",
-                 it.tag, it.e, it.g, it.b, it.residual, it.loss_L, it.loss_a, it.loss_b, it.clip_pct,
-                 it.penalty_clip, it.penalty_anchor, it.objective);
-        }
-      }
-      log_info("Status: %s after %d inferences (best it %d, resid %.3f)\n",
-             c.dino_res.status.c_str(), c.dino_res.total_inferences, c.dino_res.best_iteration,
-             c.dino_res.best_residual);
-      log_info("Solved (relative): E %.3f g %.3f b %.3f\n",
-             c.dino_res.solved_relative.e, c.dino_res.solved_relative.g, c.dino_res.solved_relative.b);
-      log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g\n", c.dino_res.solved_absolute.e,
-               c.dino_res.solved_absolute.g, c.dino_res.solved_absolute.b);
-      if (c.dino_res.solved_relative.g < 0.5f || c.dino_res.solved_relative.g > 2.0f ||
-          c.dino_res.solved_relative.b < 0.5f || c.dino_res.solved_relative.b > 2.0f) {
-        log_warn("GAIN_RANGE (relative g or b outside [0.5, 2.0])\n");
-      }
-      if (c.dino_res.best_iteration >= 0 && (size_t)c.dino_res.best_iteration + 1 < c.dino_res.iterations.size()) {
-        const auto& bit = c.dino_res.iterations[c.dino_res.best_iteration + 1];
-        float log2_ratio = (bit.e > 0.0f) ? std::log2(bit.e) : 0.0f;
-        log_info("Penalties: clip %.3f (%.2f%% %s 2.50%%), anchor %.3f (log2(E/E_c) %+.3f)\n",
-               bit.penalty_clip, bit.clip_pct, bit.clip_pct <= 2.5f ? "<=" : ">", bit.penalty_anchor, log2_ratio);
-      }
-      log_info("Timings (ms): views %.1f, render %.1f, infer %.1f, residual %.1f, search %.1f\n\n",
-             c.dino_res.timing_views_ms, c.dino_res.timing_render_ms, c.dino_res.timing_infer_ms,
-             c.dino_res.timing_residual_ms, c.dino_res.timing_search_ms);
-      base_e = c.dino_res.solved_absolute.e;
-      base_g = c.dino_res.solved_absolute.g;
-      base_b = c.dino_res.solved_absolute.b;
-    }
-    float final_e = base_e, final_g = base_g, final_b = base_b;
-    if (o.knobs_given) {
-      scan.cand.knob_base[0] = base_e;
-      scan.cand.knob_base[1] = base_g;
-      scan.cand.knob_base[2] = base_b;
-      if (!solve_grey_knobs(c.film_prof.data, base_e, base_g, base_b, o.brightness, o.tint, o.warmth,
-                            scan.cand.knob_res)) {
-        log_error("Failed to solve grey-point knobs\n");
-        return 1;
-      }
-      scan.cand.has_knob_res = true;
-      final_e = scan.cand.knob_res.e;
-      final_g = scan.cand.knob_res.g;
-      final_b = scan.cand.knob_res.b;
-      log_knobs();
-    }
-    c.exposure_comp = final_e;
-    c.gain_g = final_g;
-    c.gain_b = final_b;
-    adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff, c.exposure_comp, c.gain_g, c.gain_b,
-                             c.profile_film_base_rgb, unit_fb, c.merged_matrix);
-  } else if (s.is_bundle) {
-    c.bundle_target_idx = s.manual_target_idx;
-    log_info("Selected target: %s\n", bundle.targets[c.bundle_target_idx].display_name.c_str());
-    c.bundle_target_name = bundle.targets[c.bundle_target_idx].name;
-    c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
-    c.film_prof.rebind_pointers();
-    // The given values are the station's.
-    double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
-    scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
-    if (scan.cand.has_knob_res) {
-      apply_station(scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b);
-      log_knobs();
-    } else {
-      apply_station(o.exposure_comp, c.gain_g, c.gain_b);
-    }
-  } else if (o.knobs_given) {
-    // A single ICC profile with given gains: the knobs move the given (absolute) E, g and b through that profile, as
-    // they move the solver's result above.
-    if (!c.film_prof.data.has_profile) {
-      log_error("--brightness, --tint and --warmth need the film profile to solve the grey point\n");
-      return 1;
-    }
-    scan.cand.knob_base[0] = c.exposure_comp;
-    scan.cand.knob_base[1] = c.gain_g;
-    scan.cand.knob_base[2] = c.gain_b;
-    if (!solve_grey_knobs(c.film_prof.data, c.exposure_comp, c.gain_g, c.gain_b, o.brightness, o.tint, o.warmth,
+    log_dino_solve(s, c, max_iters);
+    base_e = c.dino_res.solved_absolute.e;
+    base_g = c.dino_res.solved_absolute.g;
+    base_b = c.dino_res.solved_absolute.b;
+  }
+  float final_e = base_e, final_g = base_g, final_b = base_b;
+  if (o.knobs_given) {
+    scan.cand.knob_base[0] = base_e;
+    scan.cand.knob_base[1] = base_g;
+    scan.cand.knob_base[2] = base_b;
+    if (!solve_grey_knobs(c.film_prof.data, base_e, base_g, base_b, o.brightness, o.tint, o.warmth,
                           scan.cand.knob_res)) {
       log_error("Failed to solve grey-point knobs\n");
-      return 1;
+      return false;
     }
     scan.cand.has_knob_res = true;
-    c.exposure_comp = scan.cand.knob_res.e;
-    c.gain_g = scan.cand.knob_res.g;
-    c.gain_b = scan.cand.knob_res.b;
-    adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff, c.exposure_comp, c.gain_g, c.gain_b,
-                             c.profile_film_base_rgb, unit_fb, c.merged_matrix);
-    log_knobs();
+    final_e = scan.cand.knob_res.e;
+    final_g = scan.cand.knob_res.g;
+    final_b = scan.cand.knob_res.b;
+    log_knobs(o, scan);
+  }
+  c.exposure_comp = final_e;
+  c.gain_g = final_g;
+  c.gain_b = final_b;
+  adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff, c.exposure_comp, c.gain_g, c.gain_b,
+                           c.profile_film_base_rgb, unit_fb, c.merged_matrix);
+  return true;
+}
+
+// A bundle with given values: the bracket --target names, and -E and the gains (or the knobs' result) as the
+// station's.
+static void solve_given_bundle(const Options& o, Setup& s, Scan& scan, Conversion& c, const float station_base[9],
+                               const double row_scale[3]) {
+  ProfileBundle& bundle = s.bundle;
+  LibRaw* proc = scan.proc.get();
+  c.bundle_target_idx = s.manual_target_idx;
+  log_info("Selected target: %s\n", bundle.targets[c.bundle_target_idx].display_name.c_str());
+  c.bundle_target_name = bundle.targets[c.bundle_target_idx].name;
+  c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
+  c.film_prof.rebind_pointers();
+  // The given values are the station's.
+  double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+  scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
+  if (scan.cand.has_knob_res) {
+    apply_station(c, station_base, row_scale, scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b);
+    log_knobs(o, scan);
+  } else {
+    apply_station(c, station_base, row_scale, o.exposure_comp, c.gain_g, c.gain_b);
+  }
+}
+
+// A single ICC profile with given gains and the knobs. False when they cannot be solved.
+static bool solve_given_knobs(const Options& o, Setup& s, Scan& scan, Conversion& c) {
+  const std::vector<int> unit_fb = {1, 1, 1};
+  // A single ICC profile with given gains: the knobs move the given (absolute) E, g and b through that profile, as
+  // they move the solver's result above.
+  if (!c.film_prof.data.has_profile) {
+    log_error("--brightness, --tint and --warmth need the film profile to solve the grey point\n");
+    return false;
+  }
+  scan.cand.knob_base[0] = c.exposure_comp;
+  scan.cand.knob_base[1] = c.gain_g;
+  scan.cand.knob_base[2] = c.gain_b;
+  if (!solve_grey_knobs(c.film_prof.data, c.exposure_comp, c.gain_g, c.gain_b, o.brightness, o.tint, o.warmth,
+                        scan.cand.knob_res)) {
+    log_error("Failed to solve grey-point knobs\n");
+    return false;
+  }
+  scan.cand.has_knob_res = true;
+  c.exposure_comp = scan.cand.knob_res.e;
+  c.gain_g = scan.cand.knob_res.g;
+  c.gain_b = scan.cand.knob_res.b;
+  adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff, c.exposure_comp, c.gain_g, c.gain_b,
+                           c.profile_film_base_rgb, unit_fb, c.merged_matrix);
+  log_knobs(o, scan);
+  return true;
+}
+
+// A print's conversion: its profile, its ICC profile with its curves, and the matrix at E alone. False when the
+// print has no search's A, g and b (an internal error).
+static bool apply_print_conversion(Setup& s, Conversion& c, const float station_base[9]) {
+  c.film_prof = s.print_profs[c.bundle_target_idx];
+  c.film_prof.rebind_pointers();
+  c.embedded_icc = s.print_iccs[c.bundle_target_idx];
+  if (!std::isfinite(s.print_a) || !c.station_params) {
+    log_error("Internal error: a print without its search's A, g and b\n");
+    return false;
+  }
+  // The print's g and b in its input curves, after the knee (dL_c = -log10(unknee(x) g_c / n0)), and the matrix at E
+  // alone, so that film at the base's density never passes the knee whatever the gains: with them in the matrix a
+  // gain of 1.2 put the base past the knee (DESIGN.md, "The print's exposure and its curves"). The CLF applies them
+  // the same way.
+  const double gains[3] = {1.0, (double)(*c.station_params)[1], (double)(*c.station_params)[2]};
+  negicc::candidate_matrix(station_base, (*c.station_params)[0], 1.0f, 1.0f, c.merged_matrix);
+  s.print_cont.set_curves_at(s.print_a, c.film_prof, gains);
+  set_print_icc_curves(c.embedded_icc, s.print_cont.curves_at(s.print_a, gains));
+  return true;
+}
+
+// The conversion's highlight shoulder from the roll-off the search measured. False when it was not measured (an
+// internal error).
+static bool set_rolloff_shoulder(Scan& scan, Conversion& c, bool quiet) {
+  // The highlight roll-off of the conversion, as the bracket search measures it at its final parameters (on the
+  // half-size frame), so given values (cli_equivalent) reproduce it: Auto's result and given values were measured
+  // in decode.
+  if (!scan.cand.has_rolloff) {
+    log_error("Internal error: the roll-off was not measured\n");
+    return false;
+  }
+  c.shoulder.x_hi = scan.cand.rolloff_x_hi;
+  const float q995 = scan.cand.rolloff_q995;
+  c.shoulder.has_q995 = true;
+  c.shoulder.q995 = q995;
+  if (c.shoulder.active()) {
+    c.shoulder.source = "rolloff";
+    negicc::PipelineConfig pc{};
+    negicc::set_shoulder(pc, c.shoulder.x_hi);
+    c.shoulder.has_knee = true;
+    c.shoulder.knee = pc.shoulder_x_k;
+  }
+  if (!quiet) log_info("Roll-off: q995 %.3f, x_hi %.3f (sRGB output only)\n", q995, c.shoulder.x_hi);
+  return true;
+}
+
+static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool quiet = false) {
+  ProfileBundle& bundle = s.bundle;
+  float station_base[9];
+  double row_scale[3] = {1.0, 1.0, 1.0};
+  bundle_station_base(s, scan, station_base, row_scale);
+  if (!check_solve_inputs(s, c)) return 1;
+
+  if (scan.has_auto_res) {
+    solve_from_auto(o, s, scan, c, station_base, row_scale, quiet);
+  } else if (s.use_dino) {
+    if (!solve_single_profile(o, s, scan, c)) return 1;
+  } else if (s.is_bundle) {
+    solve_given_bundle(o, s, scan, c, station_base, row_scale);
+  } else if (o.knobs_given) {
+    if (!solve_given_knobs(o, s, scan, c)) return 1;
   }
 
   if (s.is_bundle && c.bundle_target_idx >= 0) {
@@ -3140,43 +3239,11 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
   // A print: the conversion renders the print profile at the print's mid grey A (its search's or a reused run's).
   // Given values do not apply with --print (parse_options), so every print has its search's A, g and b.
   if (s.is_bundle && c.bundle_target_idx >= 0 && !s.print_profs.empty()) {
-    c.film_prof = s.print_profs[c.bundle_target_idx];
-    c.film_prof.rebind_pointers();
-    c.embedded_icc = s.print_iccs[c.bundle_target_idx];
-    if (!std::isfinite(s.print_a) || !c.station_params) {
-      log_error("Internal error: a print without its search's A, g and b\n");
-      return 1;
-    }
-    // The print's g and b in its input curves, after the knee (dL_c = -log10(unknee(x) g_c / n0)), and the matrix at E
-    // alone, so that film at the base's density never passes the knee whatever the gains: with them in the matrix a
-    // gain of 1.2 put the base past the knee (DESIGN.md, "The print's exposure and its curves"). The CLF applies them
-    // the same way.
-    const double gains[3] = {1.0, (double)(*c.station_params)[1], (double)(*c.station_params)[2]};
-    negicc::candidate_matrix(station_base, (*c.station_params)[0], 1.0f, 1.0f, c.merged_matrix);
-    s.print_cont.set_curves_at(s.print_a, c.film_prof, gains);
-    set_print_icc_curves(c.embedded_icc, s.print_cont.curves_at(s.print_a, gains));
+    if (!apply_print_conversion(s, c, station_base)) return 1;
   }
   // A print keeps no highlight shoulder: the paper's own shoulder rolls the highlights off to its white.
   if (s.is_bundle && c.bundle_target_idx >= 0 && c.station_params && s.print_id.empty()) {
-    // The highlight roll-off of the conversion, as the bracket search measures it at its final parameters (on the
-    // half-size frame), so given values (cli_equivalent) reproduce it: Auto's result and given values were measured
-    // in decode.
-    if (!scan.cand.has_rolloff) {
-      log_error("Internal error: the roll-off was not measured\n");
-      return 1;
-    }
-    c.shoulder.x_hi = scan.cand.rolloff_x_hi;
-    const float q995 = scan.cand.rolloff_q995;
-    c.shoulder.has_q995 = true;
-    c.shoulder.q995 = q995;
-    if (c.shoulder.active()) {
-      c.shoulder.source = "rolloff";
-      negicc::PipelineConfig pc{};
-      negicc::set_shoulder(pc, c.shoulder.x_hi);
-      c.shoulder.has_knee = true;
-      c.shoulder.knee = pc.shoulder_x_k;
-    }
-    if (!quiet) log_info("Roll-off: q995 %.3f, x_hi %.3f (sRGB output only)\n", q995, c.shoulder.x_hi);
+    if (!set_rolloff_shoulder(scan, c, quiet)) return 1;
   }
   return 0;
 }
