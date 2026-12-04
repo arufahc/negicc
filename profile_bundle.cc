@@ -592,11 +592,13 @@ void load_profile_bundle(const std::string& raw_path, ProfileBundle& bundle) {
                        opened.string());
 }
 
-// json_file: the file the bundle was read from (empty for one read from memory), which a station bundle's print ICCs
-// are read from again when a print asks for one.
-static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw_path,
-                                 const BundleFileReader& read_file, ProfileBundle& bundle,
-                                 const std::string& json_file) {
+// A field given with a type the loader cannot use refuses the bundle, naming it; a field left out takes its default.
+// (The JSON parser refuses a number outside double's range, so every number read is finite.)
+static void refuse(const std::string& raw_path, const std::string& field, const nlohmann::json& v, const char* why) {
+  throw std::runtime_error("profile bundle " + raw_path + ": " + field + " " + v.dump() + " " + why);
+}
+
+static void read_bundle_identity(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   bundle.path = raw_path;
   if (j.contains("export") && j["export"].is_object()) {
     bundle.key = j["export"].value("bundle_key", "");
@@ -615,27 +617,26 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
     for (const auto& m : models) bundle.camera_models.push_back(m.get<std::string>());
     bundle.has_camera_models = true;
   }
-  // A field given with a type the loader cannot use refuses the bundle, naming it; a field left out takes its default.
-  // (The JSON parser refuses a number outside double's range, so every number read is finite.)
-  auto refuse = [&raw_path](const std::string& field, const nlohmann::json& v, const char* why) {
-    throw std::runtime_error("profile bundle " + raw_path + ": " + field + " " + v.dump() + " " + why);
-  };
+}
 
-  // The 16-bit level the film base is scaled to (DESIGN.md 2.3), a code of the 16-bit output: from 1 to the full
-  // scale. Every channel is multiplied by it over the film base (at most 2147483647, below), which then stays a normal
-  // float, and n0 = normalization_target / 65535 a positive double.
+// The 16-bit level the film base is scaled to (DESIGN.md 2.3), a code of the 16-bit output: from 1 to the full
+// scale. Every channel is multiplied by it over the film base (at most 2147483647, below), which then stays a normal
+// float, and n0 = normalization_target / 65535 a positive double.
+static void read_normalization_target(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   if (j.contains("normalization_target")) {
     const nlohmann::json& v = j["normalization_target"];
     if (!v.is_number() || !(v.get<double>() >= 1.0 && v.get<double>() <= 65535.0)) {
-      refuse("normalization_target", v, "is not a number in [1, 65535]");
+      refuse(raw_path, "normalization_target", v, "is not a number in [1, 65535]");
     }
     bundle.normalization_target = v.get<double>();
   }
+}
 
-  // The density export's matrices and the light's record (ProfileBundle in negicc.h); absent from older bundles.
+// The density export's matrices and the light's record (ProfileBundle in negicc.h); absent from older bundles.
+static void read_density_matrices(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   if (j.contains("light_source") && j["light_source"].is_object()) bundle.light_source_json = j["light_source"].dump();
   if (j.contains("density_matrices") && !j["density_matrices"].is_object()) {
-    refuse("density_matrices", j["density_matrices"], "is not an object");
+    refuse(raw_path, "density_matrices", j["density_matrices"], "is not an object");
   }
   if (j.contains("density_matrices")) {
     const nlohmann::json& dm = j["density_matrices"];
@@ -711,7 +712,7 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
     // the light's density, and the slopes of the film's grey scale.
     if (dm.contains("brackets") && (!dm["brackets"].is_object() || !dm["brackets"].contains("targets") ||
                                     !dm["brackets"]["targets"].is_object())) {
-      refuse("density_matrices.brackets", dm["brackets"], "is not an object with an object of targets");
+      refuse(raw_path, "density_matrices.brackets", dm["brackets"], "is not an object with an object of targets");
     }
     if (dm.contains("brackets")) {
       auto three = [](const nlohmann::json& a, double out[3]) {
@@ -727,31 +728,35 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
       for (auto it = targets.begin(); it != targets.end(); ++it) {
         const std::string at = "density_matrices.brackets.targets." + it.key();
         const nlohmann::json& e = it.value();
-        if (!e.is_object()) refuse(at, e, "is not an object");
+        if (!e.is_object()) refuse(raw_path, at, e, "is not an object");
         DensityBracket bracket;
         bracket.name = it.key();
         // The slopes are optional: only a bundle without the grey balance curve reads them (frame_print).
         if (e.contains("slopes")) {
           bracket.has_slopes = three(e["slopes"], bracket.slopes) && bracket.slopes[0] > 0.0 &&
                                bracket.slopes[1] > 0.0 && bracket.slopes[2] > 0.0;
-          if (!bracket.has_slopes) refuse(at + ".slopes", e["slopes"], "is not three positive numbers");
+          if (!bracket.has_slopes) refuse(raw_path, at + ".slopes", e["slopes"], "is not three positive numbers");
         }
         if (e.contains("grey_relative")) {
-          if (!e["grey_relative"].is_object()) refuse(at + ".grey_relative", e["grey_relative"], "is not an object");
+          if (!e["grey_relative"].is_object()) {
+            refuse(raw_path, at + ".grey_relative", e["grey_relative"], "is not an object");
+          }
           if (e["grey_relative"].contains("b")) {
             bracket.has_tilt = three(e["grey_relative"]["b"], bracket.tilt);
-            if (!bracket.has_tilt) refuse(at + ".grey_relative.b", e["grey_relative"]["b"], "is not three numbers");
+            if (!bracket.has_tilt) {
+              refuse(raw_path, at + ".grey_relative.b", e["grey_relative"]["b"], "is not three numbers");
+            }
           }
         }
         // A bracket without its mid grey is left out.
         if (e.contains("grey_light_density")) {
           if (!three(e["grey_light_density"], bracket.grey_light)) {
-            refuse(at + ".grey_light_density", e["grey_light_density"], "is not three numbers");
+            refuse(raw_path, at + ".grey_light_density", e["grey_light_density"], "is not three numbers");
           }
           // The bracket's mid grey as APD (bracket_mid_apd, through the APD matrix read above), which the grey balance
           // curve and the print read: finite numbers whose products or sum pass the range of a double give none.
           if (!std::isfinite(bracket_mid_apd(bundle, bracket))) {
-            refuse(at + ".grey_light_density", e["grey_light_density"],
+            refuse(raw_path, at + ".grey_light_density", e["grey_light_density"],
                    "gives a mid grey APD through density_matrices.academy_printing_density that is not finite");
           }
           bundle.density_brackets.push_back(bracket);
@@ -759,9 +764,11 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
       }
     }
   }
+}
 
-  // The film's grey balance curve: three rising columns on one light-density grid. A block that is not whole is left
-  // out, with a warning (a print then says the bundle has no grey balance curve).
+// The film's grey balance curve: three rising columns on one light-density grid. A block that is not whole is left
+// out, with a warning (a print then says the bundle has no grey balance curve).
+static void read_grey_balance_curves(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   if (j.contains("density_matrices") && j["density_matrices"].is_object() &&
       j["density_matrices"].contains("grey_balance_curves") &&
       j["density_matrices"]["grey_balance_curves"].is_object()) {
@@ -794,8 +801,11 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
                "three rising columns of one length): left out\n", raw_path.c_str());
     }
   }
+}
 
-  // The bundle's print ICCs, by print material: where each is, read when a print asks for it (BundlePrint).
+// The bundle's print ICCs, by print material: where each is, read when a print asks for it (BundlePrint).
+static void read_print_profiles(const nlohmann::json& j, const std::string& raw_path, const BundleFileReader& read_file,
+                                const std::string& json_file, ProfileBundle& bundle) {
   if (j.contains("print_profiles") && j["print_profiles"].is_object()) {
     auto text = [](const nlohmann::json& e, const char* key, const std::string& fallback) {
       return e.contains(key) && e[key].is_string() ? e[key].get<std::string>() : fallback;
@@ -859,11 +869,13 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
       bundle.prints.push_back(std::move(p));
     }
   }
+}
 
-  // The film stock's spectra, for a print material given as a file (print_emulation.cc). A block that is not whole is
-  // left out: such a print then has no matrix and says so. Whether a whole block's densities give a finite print matrix
-  // depends on the print material too, so that is checked where the matrix is computed (print_emulation.cc).
-  // log_exposure only selects the samples that enter that matrix, so its order is not checked.
+// The film stock's spectra, for a print material given as a file (print_emulation.cc). A block that is not whole is
+// left out: such a print then has no matrix and says so. Whether a whole block's densities give a finite print matrix
+// depends on the print material too, so that is checked where the matrix is computed (print_emulation.cc).
+// log_exposure only selects the samples that enter that matrix, so its order is not checked.
+static void read_film_model(const nlohmann::json& j, ProfileBundle& bundle) {
   if (j.contains("film_model") && j["film_model"].is_object()) {
     const nlohmann::json& fm = j["film_model"];
     auto numbers = [](const nlohmann::json& a, std::vector<double>& out) {
@@ -893,8 +905,10 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
     film.present = ok;
     if (ok) bundle.film_model = std::move(film);
   }
+}
 
-  // The colour path the bundle was measured in. Bundles from before the field are camera_raw_rgb.
+// The colour path the bundle was measured in. Bundles from before the field are camera_raw_rgb.
+static void read_input_space(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   const nlohmann::json& space = j.contains("input_space") ? j["input_space"] : nlohmann::json("camera_raw_rgb");
   if (space == "camera_raw_rgb") {
     bundle.input_space = InputSpace::kCameraRawRgb;
@@ -922,7 +936,7 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
     // refuses the bundle: left out, the scan would be converted without its correction.
     const nlohmann::json* m = nullptr;
     if (j.contains("crosstalk_profile") && !j["crosstalk_profile"].is_object() && !j["crosstalk_profile"].is_null()) {
-      refuse("crosstalk_profile", j["crosstalk_profile"], "is not an object");
+      refuse(raw_path, "crosstalk_profile", j["crosstalk_profile"], "is not an object");
     }
     if (j.contains("crosstalk_profile") && j["crosstalk_profile"].is_object()) {
       if (j["crosstalk_profile"].contains("crosstalk_correction_matrix")) {
@@ -945,27 +959,31 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
       bundle.has_crosstalk = true;
     }
   }
+}
 
-  // An exposure (the film base capture's, a bracket's) is shutter x ISO / 100 in seconds, taken as a float and divided
-  // by: the ISO is above 0 and both are within float range, and the product neither overflows nor rounds to 0.
-  static const char* const kBadExposure = "is not a positive float (shutter x ISO / 100, in seconds)";
-  auto exposure_ok = [](const std::string& shutter, double iso) {
-    const double t = shutter_to_seconds_d(shutter);
-    const double fmax = (double)std::numeric_limits<float>::max();
-    if (!(iso > 0.0 && iso <= fmax && t <= fmax)) return false;
-    const float e = (float)t * (float)iso / 100.0f;
-    return e > 0.0f && e <= std::numeric_limits<float>::max();
-  };
+// An exposure (the film base capture's, a bracket's) is shutter x ISO / 100 in seconds, taken as a float and divided
+// by: the ISO is above 0 and both are within float range, and the product neither overflows nor rounds to 0.
+static const char* const kBadExposure = "is not a positive float (shutter x ISO / 100, in seconds)";
+static bool exposure_ok(const std::string& shutter, double iso) {
+  const double t = shutter_to_seconds_d(shutter);
+  const double fmax = (double)std::numeric_limits<float>::max();
+  if (!(iso > 0.0 && iso <= fmax && t <= fmax)) return false;
+  const float e = (float)t * (float)iso / 100.0f;
+  return e > 0.0f && e <= std::numeric_limits<float>::max();
+}
 
-  // A shutter speed is a string ("1/8s") or a number of seconds, read as written (dump() keeps every digit).
-  auto shutter_text = [&](const std::string& field, const nlohmann::json& v) {
-    if (v.is_string()) return v.get<std::string>();
-    if (v.is_number()) return v.dump();
-    refuse(field, v, "is not a shutter speed (a string or a number of seconds)");
-    return std::string();
-  };
+// A shutter speed is a string ("1/8s") or a number of seconds, read as written (dump() keeps every digit).
+static std::string shutter_text(const std::string& raw_path, const std::string& field, const nlohmann::json& v) {
+  if (v.is_string()) return v.get<std::string>();
+  if (v.is_number()) return v.dump();
+  refuse(raw_path, field, v, "is not a shutter speed (a string or a number of seconds)");
+  return std::string();
+}
 
-  if (j.contains("film_base") && !j["film_base"].is_object()) refuse("film_base", j["film_base"], "is not an object");
+static void read_film_base(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
+  if (j.contains("film_base") && !j["film_base"].is_object()) {
+    refuse(raw_path, "film_base", j["film_base"], "is not an object");
+  }
   if (j.contains("film_base")) {
     const auto& fb = j["film_base"];
     // Each channel's base is a mean of light through the film: every channel is divided by it, and it is rounded to
@@ -988,12 +1006,12 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
     bundle.film_base_avg_d[1] = g_avg;
     bundle.film_base_avg_d[2] = b_avg;
     if (fb.contains("shutter")) {
-      bundle.film_base_shutter = shutter_text("film_base.shutter", fb["shutter"]);
+      bundle.film_base_shutter = shutter_text(raw_path, "film_base.shutter", fb["shutter"]);
       (void)shutter_to_seconds_d(bundle.film_base_shutter);
     }
     double iso = bundle.film_base_iso;
     if (fb.contains("iso")) {
-      if (!fb["iso"].is_number()) refuse("film_base.iso", fb["iso"], "is not a number");
+      if (!fb["iso"].is_number()) refuse(raw_path, "film_base.iso", fb["iso"], "is not a number");
       iso = fb["iso"].get<double>();
     }
     if (!exposure_ok(bundle.film_base_shutter, iso)) {
@@ -1006,136 +1024,131 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
     bundle.profile_film_base_rgb[2] = (int)std::round(b_avg);
     bundle.has_film_base = true;
   }
+}
 
-  if (!j.contains("targets") || !j["targets"].is_array()) {
-    throw std::runtime_error("profile bundle " + raw_path + " has no targets array");
+// A target of the bundle: its exposure, its patches and its ICC, added to the bundle unless it has no film profile.
+static void read_target(const nlohmann::json& tj, size_t ti, const std::string& raw_path,
+                        const BundleFileReader& read_file, ProfileBundle& bundle) {
+  const std::string at = "targets[" + std::to_string(ti) + "]";
+  if (!tj.is_object()) refuse(raw_path, at, tj, "is not an object");
+  BundleTarget tgt;
+  tgt.index = (int)bundle.targets.size();
+  tgt.name = "Target " + std::to_string(tgt.index + 1);
+  if (tj.contains("name")) {
+    if (!tj["name"].is_string()) refuse(raw_path, at + ".name", tj["name"], "is not a string");
+    tgt.name = tj["name"].get<std::string>();
+  }
+  if (tj.contains("iso")) {
+    if (!tj["iso"].is_number()) refuse(raw_path, at + ".iso", tj["iso"], "is not a number");
+    tgt.iso = tj["iso"].get<double>();
+  }
+  if (tj.contains("shutter")) tgt.shutter = shutter_text(raw_path, at + ".shutter", tj["shutter"]);
+
+  for (const char* key : {"target_ev", "ev"}) {
+    if (!tj.contains(key)) continue;
+    if (!tj[key].is_number()) refuse(raw_path, at + "." + key, tj[key], "is not a number");
+    if (!tgt.has_target_ev) {
+      tgt.has_target_ev = true;
+      tgt.target_ev = tj[key].get<double>();
+    }
   }
 
-  bundle.targets.clear();
-  for (size_t ti = 0; ti < j["targets"].size(); ++ti) {
-    const nlohmann::json& tj = j["targets"][ti];
-    const std::string at = "targets[" + std::to_string(ti) + "]";
-    if (!tj.is_object()) refuse(at, tj, "is not an object");
-    BundleTarget tgt;
-    tgt.index = (int)bundle.targets.size();
-    tgt.name = "Target " + std::to_string(tgt.index + 1);
-    if (tj.contains("name")) {
-      if (!tj["name"].is_string()) refuse(at + ".name", tj["name"], "is not a string");
-      tgt.name = tj["name"].get<std::string>();
-    }
-    if (tj.contains("iso")) {
-      if (!tj["iso"].is_number()) refuse(at + ".iso", tj["iso"], "is not a number");
-      tgt.iso = tj["iso"].get<double>();
-    }
-    if (tj.contains("shutter")) tgt.shutter = shutter_text(at + ".shutter", tj["shutter"]);
+  if (!exposure_ok(tgt.shutter, tgt.iso)) {
+    throw std::runtime_error("profile bundle " + raw_path + ": the exposure of target " + tgt.name + " (shutter " +
+                             tgt.shutter + ", ISO " + std::to_string(tgt.iso) + ") " + kBadExposure);
+  }
+  tgt.exposure_s = std::max(1e-6f, shutter_to_seconds(tgt.shutter) * float(tgt.iso) / 100.0f);
 
-    for (const char* key : {"target_ev", "ev"}) {
-      if (!tj.contains(key)) continue;
-      if (!tj[key].is_number()) refuse(at + "." + key, tj[key], "is not a number");
-      if (!tgt.has_target_ev) {
-        tgt.has_target_ev = true;
-        tgt.target_ev = tj[key].get<double>();
+  if (tj.contains("patches") && !tj["patches"].is_object()) {
+    refuse(raw_path, at + ".patches", tj["patches"], "is not an object");
+  }
+  if (tj.contains("patches")) {
+    std::vector<float> gs_g;
+    for (auto it = tj["patches"].begin(); it != tj["patches"].end(); ++it) {
+      const std::string pat = at + ".patches." + it.key();
+      if (!it.value().is_object()) refuse(raw_path, pat, it.value(), "is not an object");
+      // A patch without a green is not counted. Kept as a float (the grey wedge below reads these same entries).
+      if (!it.value().contains("g")) continue;
+      const nlohmann::json& gv = it.value()["g"];
+      // A patch's green is a light level the sensor read: above 0 once kept as a float (a level of 0 or below gives
+      // the bracket's enclosure an infinite or NaN width).
+      if (!gv.is_number() || !(gv.get<double>() <= (double)std::numeric_limits<float>::max()) ||
+          !((float)gv.get<double>() > 0.0f)) {
+        refuse(raw_path, pat + ".g", gv, "is not a number above 0 within float range");
+      }
+      tgt.patches_g.push_back((float)gv.get<double>());
+    }
+    // Tonal capacity of the grey wedge gs0..gs23, or of all patches without one.
+    for (int k = 0; k < 24; ++k) {
+      const std::string key = "gs" + std::to_string(k);
+      if (tj["patches"].contains(key) && tj["patches"][key].is_object() && tj["patches"][key].contains("g") &&
+          tj["patches"][key]["g"].is_number()) {
+        gs_g.push_back(tj["patches"][key]["g"].get<float>());
       }
     }
-
-    if (!exposure_ok(tgt.shutter, tgt.iso)) {
-      throw std::runtime_error("profile bundle " + raw_path + ": the exposure of target " + tgt.name + " (shutter " +
-                               tgt.shutter + ", ISO " + std::to_string(tgt.iso) + ") " + kBadExposure);
+    const std::vector<float>& cap_g = gs_g.empty() ? tgt.patches_g : gs_g;
+    if (!cap_g.empty()) {
+      const float mx = *std::max_element(cap_g.begin(), cap_g.end());
+      const float mn = *std::min_element(cap_g.begin(), cap_g.end());
+      tgt.tonal_capacity_ev = std::log2(mx / std::max(1e-6f, mn));
     }
-    tgt.exposure_s = std::max(1e-6f, shutter_to_seconds(tgt.shutter) * float(tgt.iso) / 100.0f);
-
-    if (tj.contains("patches") && !tj["patches"].is_object()) {
-      refuse(at + ".patches", tj["patches"], "is not an object");
+    if (!tgt.patches_g.empty()) {
+      tgt.tgt_min_g = *std::min_element(tgt.patches_g.begin(), tgt.patches_g.end());
+      tgt.tgt_max_g = *std::max_element(tgt.patches_g.begin(), tgt.patches_g.end());
     }
-    if (tj.contains("patches")) {
-      std::vector<float> gs_g;
-      for (auto it = tj["patches"].begin(); it != tj["patches"].end(); ++it) {
-        const std::string pat = at + ".patches." + it.key();
-        if (!it.value().is_object()) refuse(pat, it.value(), "is not an object");
-        // A patch without a green is not counted. Kept as a float (the grey wedge below reads these same entries).
-        if (!it.value().contains("g")) continue;
-        const nlohmann::json& gv = it.value()["g"];
-        // A patch's green is a light level the sensor read: above 0 once kept as a float (a level of 0 or below gives
-        // the bracket's enclosure an infinite or NaN width).
-        if (!gv.is_number() || !(gv.get<double>() <= (double)std::numeric_limits<float>::max()) ||
-            !((float)gv.get<double>() > 0.0f)) {
-          refuse(pat + ".g", gv, "is not a number above 0 within float range");
-        }
-        tgt.patches_g.push_back((float)gv.get<double>());
-      }
-      // Tonal capacity of the grey wedge gs0..gs23, or of all patches without one.
-      for (int k = 0; k < 24; ++k) {
-        const std::string key = "gs" + std::to_string(k);
-        if (tj["patches"].contains(key) && tj["patches"][key].is_object() && tj["patches"][key].contains("g") &&
-            tj["patches"][key]["g"].is_number()) {
-          gs_g.push_back(tj["patches"][key]["g"].get<float>());
-        }
-      }
-      const std::vector<float>& cap_g = gs_g.empty() ? tgt.patches_g : gs_g;
-      if (!cap_g.empty()) {
-        const float mx = *std::max_element(cap_g.begin(), cap_g.end());
-        const float mn = *std::min_element(cap_g.begin(), cap_g.end());
-        tgt.tonal_capacity_ev = std::log2(mx / std::max(1e-6f, mn));
-      }
-      if (!tgt.patches_g.empty()) {
-        tgt.tgt_min_g = *std::min_element(tgt.patches_g.begin(), tgt.patches_g.end());
-        tgt.tgt_max_g = *std::max_element(tgt.patches_g.begin(), tgt.patches_g.end());
-      }
-    }
-    if (tj.contains("profcheck_output")) {
-      const nlohmann::json& v = tj["profcheck_output"];
-      if (!v.is_string()) refuse(at + ".profcheck_output", v, "is not a string");
-      tgt.profcheck_output = v.get<std::string>();
-    }
-    for (const char* key : {"icc_profile_base64", "icc_profile"}) {
-      if (tj.contains(key) && !tj[key].is_string()) refuse(at + "." + key, tj[key], "is not a string");
-    }
-
-    // A bracket whose ICC is given (inline, or as a file) but cannot be read as a film profile refuses the bundle, as
-    // an ICC file that cannot be read does: a bundle short of a bracket would search the others. Base64 that does not
-    // decode, an empty profile and a refused layout are refused alike. A target given no ICC is skipped below.
-    bool have_icc = false;
-    if (tj.contains("icc_profile_base64") && tj["icc_profile_base64"].is_string()) {
-      have_icc = true;
-      if (!base64_decode(tj["icc_profile_base64"].get<std::string>(), tgt.icc_bytes)) {
-        throw std::runtime_error("profile bundle " + raw_path + ": the inline ICC profile of target " + tgt.name +
-                                 " is not valid base64");
-      }
-    } else if (tj.contains("icc_profile") && tj["icc_profile"].is_string()) {
-      const std::string icc_name = tj["icc_profile"].get<std::string>();
-      if (!read_file || !read_file(icc_name, tgt.icc_bytes)) {
-        throw std::runtime_error("profile bundle " + raw_path + ": cannot read ICC profile " + icc_name +
-                                 " of target " + tgt.name);
-      }
-      tgt.icc_file = icc_name;
-      have_icc = true;
-    }
-    if (have_icc) {
-      cmsHPROFILE hprof = tgt.icc_bytes.empty()
-                              ? nullptr
-                              : cmsOpenProfileFromMem(tgt.icc_bytes.data(), (cmsUInt32Number)tgt.icc_bytes.size());
-      const bool parsed = hprof && parse_film_profile_pipeline(hprof, tgt.film_prof);
-      if (hprof) cmsCloseProfile(hprof);
-      if (!parsed) {
-        throw std::runtime_error("profile bundle " + raw_path + ": the ICC profile of target " + tgt.name +
-                                 (tgt.icc_bytes.empty() ? " is empty" : " cannot be read as a film profile"));
-      }
-      tgt.film_prof.rebind_pointers();
-    }
-
-    if (tgt.film_prof.data.has_profile == 0) {
-      std::cerr << "Warning: Target '" << tgt.name << "' has no valid ICC profile; skipping" << std::endl;
-      continue;
-    }
-
-    tgt.index = (int)bundle.targets.size();
-    bundle.targets.push_back(std::move(tgt));
+  }
+  if (tj.contains("profcheck_output")) {
+    const nlohmann::json& v = tj["profcheck_output"];
+    if (!v.is_string()) refuse(raw_path, at + ".profcheck_output", v, "is not a string");
+    tgt.profcheck_output = v.get<std::string>();
+  }
+  for (const char* key : {"icc_profile_base64", "icc_profile"}) {
+    if (tj.contains(key) && !tj[key].is_string()) refuse(raw_path, at + "." + key, tj[key], "is not a string");
   }
 
-  if (bundle.targets.empty()) {
-    throw std::runtime_error("profile bundle " + raw_path + " has no valid targets");
+  // A bracket whose ICC is given (inline, or as a file) but cannot be read as a film profile refuses the bundle, as
+  // an ICC file that cannot be read does: a bundle short of a bracket would search the others. Base64 that does not
+  // decode, an empty profile and a refused layout are refused alike. A target given no ICC is skipped below.
+  bool have_icc = false;
+  if (tj.contains("icc_profile_base64") && tj["icc_profile_base64"].is_string()) {
+    have_icc = true;
+    if (!base64_decode(tj["icc_profile_base64"].get<std::string>(), tgt.icc_bytes)) {
+      throw std::runtime_error("profile bundle " + raw_path + ": the inline ICC profile of target " + tgt.name +
+                               " is not valid base64");
+    }
+  } else if (tj.contains("icc_profile") && tj["icc_profile"].is_string()) {
+    const std::string icc_name = tj["icc_profile"].get<std::string>();
+    if (!read_file || !read_file(icc_name, tgt.icc_bytes)) {
+      throw std::runtime_error("profile bundle " + raw_path + ": cannot read ICC profile " + icc_name +
+                               " of target " + tgt.name);
+    }
+    tgt.icc_file = icc_name;
+    have_icc = true;
+  }
+  if (have_icc) {
+    cmsHPROFILE hprof = tgt.icc_bytes.empty()
+                            ? nullptr
+                            : cmsOpenProfileFromMem(tgt.icc_bytes.data(), (cmsUInt32Number)tgt.icc_bytes.size());
+    const bool parsed = hprof && parse_film_profile_pipeline(hprof, tgt.film_prof);
+    if (hprof) cmsCloseProfile(hprof);
+    if (!parsed) {
+      throw std::runtime_error("profile bundle " + raw_path + ": the ICC profile of target " + tgt.name +
+                               (tgt.icc_bytes.empty() ? " is empty" : " cannot be read as a film profile"));
+    }
+    tgt.film_prof.rebind_pointers();
   }
 
+  if (tgt.film_prof.data.has_profile == 0) {
+    std::cerr << "Warning: Target '" << tgt.name << "' has no valid ICC profile; skipping" << std::endl;
+    return;
+  }
+
+  tgt.index = (int)bundle.targets.size();
+  bundle.targets.push_back(std::move(tgt));
+}
+
+// The nominal target and each target's display name.
+static void set_display_names(ProfileBundle& bundle) {
   int nominal_idx = -1;
   for (size_t i = 0; i < bundle.targets.size(); ++i) {
     if (bundle.targets[i].has_target_ev && std::abs(bundle.targets[i].target_ev) < 0.01) {
@@ -1198,6 +1211,34 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
       tgt.display_name = tgt.name;
     }
   }
+}
+
+// json_file: the file the bundle was read from (empty for one read from memory), which a station bundle's print ICCs
+// are read from again when a print asks for one.
+static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw_path,
+                                 const BundleFileReader& read_file, ProfileBundle& bundle,
+                                 const std::string& json_file) {
+  read_bundle_identity(j, raw_path, bundle);
+  read_normalization_target(j, raw_path, bundle);
+  read_density_matrices(j, raw_path, bundle);
+  read_grey_balance_curves(j, raw_path, bundle);
+  read_print_profiles(j, raw_path, read_file, json_file, bundle);
+  read_film_model(j, bundle);
+  read_input_space(j, raw_path, bundle);
+  read_film_base(j, raw_path, bundle);
+
+  if (!j.contains("targets") || !j["targets"].is_array()) {
+    throw std::runtime_error("profile bundle " + raw_path + " has no targets array");
+  }
+
+  bundle.targets.clear();
+  for (size_t ti = 0; ti < j["targets"].size(); ++ti) read_target(j["targets"][ti], ti, raw_path, read_file, bundle);
+
+  if (bundle.targets.empty()) {
+    throw std::runtime_error("profile bundle " + raw_path + " has no valid targets");
+  }
+
+  set_display_names(bundle);
 }
 
 // --------------------------------------------------------------------------------------------------------------------
