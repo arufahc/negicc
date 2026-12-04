@@ -848,6 +848,18 @@ void ClassifyState::classify_bare_light() {
       const float t = valley ? mh.center(val) : 0.5f * (mh.center(top) + mnext);
       std::vector<uint8_t> cand(N, 0);
       for (size_t i = 0; i < N; ++i) cand[i] = (cv.valid[i] && !black[i] && !light[i] && mall[i] >= t) ? 1 : 0;
+      // Hole-sized parts only (each at most 0.5% of the canvas, the size rule classify_unclipped_holes uses), such as
+      // unclipped perforations: the ring around them is mostly the edges of the hole, the strip and the holder, which
+      // count neither way, so only its flat pixels are compared: flat at the next mode's level or flat at another
+      // (negicc #404: unclipped holes three stops brighter than the rebate). With any larger part, every ring pixel
+      // counts.
+      bool holes_only = true;
+      {
+        Labels Lh;
+        components(cand, cv.valid, lum, W, H, Lh);
+        for (size_t c = 0; c < Lh.area.size(); ++c)
+          if (Lh.area[c] > 0.005 * (double)nvalid) holes_only = false;
+      }
       // The ring 3..5 px around the candidate: flat at the next mode's level (film base) or not (picture).
       std::vector<uint8_t> d1 = cand, d2 = cand;
       dilate(d1, W, H, 2);
@@ -856,7 +868,7 @@ void ClassifyState::classify_bare_light() {
       for (size_t i = 0; i < N; ++i) {
         if (!d2[i] || d1[i] || !cv.valid[i] || black[i]) continue;
         if (std::fabs(mall[i] - mnext) <= 0.2f && grad[i] < 0.06f) flat++;
-        else if (mall[i] >= mnext - 3.0f) other++;  // picture; the holder (far darker) does not count
+        else if (mall[i] >= mnext - 3.0f && (!holes_only || grad[i] < 0.06f)) other++;  // picture; not the holder
       }
       // Between film: rays along x and y from every 3rd pixel of the large candidate parts; film found for 6 px in a
       // row on both sides (within a fifth of the canvas) means the part lies between film.
