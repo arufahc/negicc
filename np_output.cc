@@ -1303,8 +1303,8 @@ static void put_film_base(ordered_json& j, const Sidecar& sc) {
   fb["profile_film_base_rgb"] = sc.profile_film_base_rgb;
   // The gains the white-light decode put on the camera channels to balance them on the film base (load_raw);
   // film_base_rgb and decode_rgb are read after them. Nine significant digits, which a single-precision gain
-  // round-trips through: with six decimals a replay from the sidecar (negicc-station's) balanced the mosaic with other
-  // gains.
+  // round-trips through: with six decimals a replay from the sidecar (the companion application's) balanced the
+  // mosaic with other gains.
   const float* k = sc.balance_gains;
   fb["balance_gains"] =
       k ? ordered_json{num(k[0], "%.9g"), num(k[1], "%.9g"), num(k[2], "%.9g")} : ordered_json(nullptr);

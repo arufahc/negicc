@@ -65,7 +65,7 @@ files, scripts, or source comments. Use relative paths instead.
   `pipeline.cc`, `print_emulation.cc`, `np_output.cc`, `tone_stage.cc`, `renderers.cc`, etc.), which reside in the
   global namespace.
   The shared pipeline files consumed by
-  `negicc-station` (the colour pipeline, flat field, image view, input curves and film base detector parts of
+  the companion application (the colour pipeline, flat field, image view, input curves and film base detector parts of
   `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `gpu_passes.cu`, `flat_field.cc`
   and the film base detector in `film_detector.cc`) use `namespace negicc`, and so do the joint curve fit's model and
   solver in `multi_target_optimizer.cc`, the TIFF and JPEG readers in

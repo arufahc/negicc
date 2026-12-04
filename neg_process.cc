@@ -16,8 +16,8 @@
 // neg_process, the program: converts film negative RAW scans with the profiles and intent adapters built into it.
 // This file holds its command line (parse_options, and result_args, its normalised form) and main. The declarations
 // of its print, film base, options, output and pipeline are parts of negicc.h; their code is print_emulation.cc,
-// np_input.cc (the film base), np_output.cc and pipeline.cc. Its inputs (np_input.cc) and the library negicc-station
-// also links (libnegicc_dinov3.a) are apart.
+// np_input.cc (the film base), np_output.cc and pipeline.cc. Its inputs (np_input.cc) and the library the companion
+// application also links (libnegicc_dinov3.a) are apart.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -331,8 +331,8 @@ int parse_options(int ac, char* av[], Options& o) {
     .scan<'g', float>()
     .default_value(0.0f);
   // A bundle conversion reads the film base from the scan (negicc_core.h: the rebate, else the thinnest film),
-  // as negicc-station's Auto does, or from a capture of unexposed film (--film_base, below; the film base part of
-  // negicc.h).
+  // as the companion application's Auto does, or from a capture of unexposed film (--film_base, below; the film base
+  // part of negicc.h).
   parser.add_argument("--film_stock")
     .help("Film stock of the built-in profile bundle and intent adapter: ektar100, portra160 or portra400. Without it "
           "(-p with an ICC profile or a bundle whose name names no stock with an adapter), the parameter search falls "
@@ -656,8 +656,9 @@ int parse_options(int ac, char* av[], Options& o) {
   }
   o.rot_cw = ((o.rot_cw % 360) + 360) % 360;   // 0, 90, 180 or 270: -90 is 270, 360 is 0
 
-  // The film format of the frame detector: --roi auto's search (35mm unless given, as negicc-station and the recorded
-  // parity cases), and, when given, the film base's frame detection with a given frame. auto asks for every format.
+  // The film format of the frame detector: --roi auto's search (35mm unless given, as the companion application and the
+  // recorded parity cases), and, when given, the film base's frame detection with a given frame. auto asks for every
+  // format.
   o.film_format_given = parser.is_used("--film_format");
   const std::string film_format_arg = parser.get<std::string>("--film_format");
   o.film_format = film_format_from_name(film_format_arg);
@@ -1078,8 +1079,8 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv) {
 //   A tri bundle (input_space camera_raw_rgb) converts the sensor RGB with its crosstalk correction; -r, -g and -b
 //   override it with one measured for this capture. A d65 bundle (rec2020_linear) converts LibRaw's white-light decode
 //   (the camera's daylight white balance and colour matrix, to linear Rec.2020) with no crosstalk correction, as
-//   negicc-station does, so it takes no -r, -g or -b, and no pixel shift. -p overrides the bundle with a negicc-station
-//   bundle JSON (e.g. to test parity with negicc-station) or a single ICC profile (for research).
+//   the companion application does, so it takes no -r, -g or -b, and no pixel shift. -p overrides the bundle with a
+//   bundle JSON from the companion application (e.g. to test parity with it) or a single ICC profile (for research).
 // - Four RAW files of a Sony A7R IV 4-shot pixel shift capture, merged into one image, the same way.
 // - A linear (demosaiced) DNG, e.g. a film scanner's, decoded by LibRaw as a RAW is: camera RGB and the bundle's
 //   crosstalk correction for a tri bundle, the DNG's colour data to linear Rec.2020 for a d65 bundle. A fourth
@@ -1092,10 +1093,10 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv) {
 //   to the first capture's exposure when all three record theirs. There is no crosstalk between the lights to
 //   correct, so the correction is the identity (-r, -g and -b give another). --flat applies to RAWs only.
 //
-// With a bundle, the film base is read from the scan itself, as negicc-station's Auto reads it (the film base detector
-// part of negicc_core.h): the unexposed film beside the frame (the rebate or a gap between frames) when the frame
-// detector finds it, else the thinnest film on the scan; the bundle's when neither gives one. The sidecar's film_base
-// records which.
+// With a bundle, the film base is read from the scan itself, as the companion application's Auto reads it (the film
+// base detector part of negicc_core.h): the unexposed film beside the frame (the rebate or a gap between frames) when
+// the frame detector finds it, else the thinnest film on the scan; the bundle's when neither gives one. The sidecar's
+// film_base records which.
 //
 // The parameter search (the calibration bracket, the exposure and the gains, solved with DINOv3 intent) runs
 // whenever a profile is given. With a bundle, on either light, --target, -E, --gain_g and --gain_b pin what they give
