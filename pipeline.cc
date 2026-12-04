@@ -1417,6 +1417,25 @@ static void restore_cached_auto(Setup& s, Scan& scan) {
   scan.has_auto_res = true;
 }
 
+// What the warnings about a film base read from a clipped scan offer: a shorter scan, and a capture of unexposed film
+// where it is taken (a single CFA RAW, on either light).
+static const char* clipped_base_remedy(const Options& o) {
+  return o.input_mode == InputMode::kRaw ? "give --film_base <capture of unexposed film> or scan at a shorter exposure"
+                                         : "scan at a shorter exposure";
+}
+
+// A film base read from the scan's rebate while the light around the film clipped (the frame detector's record): a
+// scan that long can make the rebate read wrong, though no sample of it is at the clip. A base from the thinnest film
+// is not said to be: on scans where both are read it agrees with the rebate. Said once, after the conversion's last
+// reading of the base (white light reads it twice, before and after the camera channels' balance). A rebate the
+// sensor clipped is never the base (detect_base refuses it and says so).
+static void warn_base_from_clipped_light(const Options& o, const Scan& scan) {
+  const negicc::FilmBaseDetection& fb = scan.film_base;
+  if (scan.has_given_base || !fb.is_rebate() || !fb.light_clipped) return;
+  log_warn("the light around the frame is clipped, so the film base read from the scan (the rebate) may be wrong; "
+           "%s\n", clipped_base_remedy(o));
+}
+
 // The film base read from the scan for a bundle conversion (the film base detector part of negicc_core.h): from the
 // whole half-size image (flat field applied) and the frame detector's base patch on the mosaic, as the companion
 // application's Auto reads it. On the zero-copy CFA path (Sony RAWs, pixel shift) that is the station's reading; the
@@ -1438,10 +1457,7 @@ static void detect_base(const Options& o, const Setup& s, Scan& scan, const negi
   // A base at the sensor's clip: the rebate's patch refused for it, or the thinnest film the base is then read
   // from at the clip itself.
   const bool from_thinnest = found && fb.source == negicc::kFilmBaseSourceStatistics;
-  // A capture of unexposed film is the other remedy where it is taken (a single CFA RAW, on either light).
-  const char* clip_remedy = o.input_mode == InputMode::kRaw
-                                ? "give --film_base <capture of unexposed film> or scan at a shorter exposure"
-                                : "scan at a shorter exposure";
+  const char* clip_remedy = clipped_base_remedy(o);
   if (from_thinnest && fb.thinnest_clipped) {
     log_warn("the scan clips its film base (%s at the sensor's clip): the base read from it is the clip, below the "
              "true base; %s\n",
@@ -2252,6 +2268,7 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   scan.frame_is_whole = bbox[0] == 0 && bbox[1] == 0 && bbox[2] == half_w && bbox[3] == half_h;
   // Step 3 & Step 4: zero-copy RgbView over the half-size image, cropped and oriented in place.
   negicc::RgbView half_view = read_base(o, s, scan, d, raw);
+  warn_base_from_clipped_light(o, scan);
   negicc::RgbView frame =
       half_view.crop_and_orient(bbox[0], bbox[1], bbox[2], bbox[3], scan.rot_cw, scan.hflip, scan.vflip);
   // A single RAW's or linear DNG's base detection (find_frame, below) serves the floor as on the CFA path; TIFF,
@@ -2655,6 +2672,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         scan.base_det_format = base_params.format;
       }
       detect_base(o, s, scan, full_half_view, has_det ? &mosaic_det : nullptr, src_w, src_h, cfa_white_level);
+      warn_base_from_clipped_light(o, scan);
       if (has_det) {
         floor_det = mosaic_det;
         has_floor_det = true;
