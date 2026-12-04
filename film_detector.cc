@@ -1936,8 +1936,13 @@ struct FormatResult {
   float auto_conf = -1.0f;
 };
 
-// A reading bounded its frame at both ends (rather than laying the format's length around a picture run).
-inline bool bounded(const FormatResult& r) { return r.det.reason.find("frame_ends_unbounded") == std::string::npos; }
+// A reading bounded its frame at both ends (rather than laying the format's length around a picture run), with
+// transverse edges strong enough to be the frame's ends: a weak one (weak_transverse_edges) may be a band inside the
+// picture (strip_confidence), so it does not bound the frame (#317).
+inline bool bounded(const FormatResult& r) {
+  return r.det.reason.find("frame_ends_unbounded") == std::string::npos &&
+         r.det.reason.find("weak_transverse_edges") == std::string::npos;
+}
 
 // A canvas class on the film: picture or base, and on a positive also its dense (dark) parts.
 struct FilmClass {
