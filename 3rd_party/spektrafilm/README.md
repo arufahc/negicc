@@ -29,4 +29,9 @@ table and input curves, which derive from this data; the pictures made through o
 
 The profiles are models built from datasheets and have not been compared with real prints.
 
+`kg3.h` is spektrafilm's Schott KG3 heat filter transmission
+(`src/spektrafilm/data/filters/heat_absorbing/schott/KG3.csv` at the same commit, row for row, under spektrafilm's
+GPL-3.0), the filter of the TH-KG3 printer lamp the profiles name; `print_emulation.cc` reads it as spektrafilm does.
+The header says how it was exported.
+
 To add a print material, copy its spektrafilm profile into `profiles/`, add its hash to `SHA256SUMS`, and rebuild.

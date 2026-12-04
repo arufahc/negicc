@@ -24344,23 +24344,23 @@
    "spektrafilm_sha256": "0db98e5b8e2ed5248696e62bc39b7f21459a8812d64049b1275d7be995af873b",
    "reference_bracket": "Target 4",
    "icc_profile": "print_fujifilm_crystal_archive_typeii.icc",
-   "icc_profile_sha256": "2a50c6228c211412f09aa59c1c122b000ca246404a642c36aeb8734bcde3e92f"
+   "icc_profile_sha256": "8126ace81df7ed0d334bad1949adebf056a99dbb50e7e76ba858a21d9224c415"
   },
   "kodak_2383": {
    "name": "Kodak Vision 2383",
-   "viewing_illuminant": "D55",
+   "viewing_illuminant": "K75P",
    "spektrafilm_sha256": "eb7fdfa3b75a909bf5c400802f7401160c8017ed1ac3e8e0d1c8448d56fbe184",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_2383.icc",
-   "icc_profile_sha256": "9a4d2960b12710eec96d303e3ea1d48183f001eb5efdc687c366341f6b270cca"
+   "icc_profile_sha256": "e0f9980451bff20247d81e9e0fcdb9e04e70587f95986a079ecf1ff5e79a4f20"
   },
   "kodak_2393": {
    "name": "Kodak Vision Premier 2393",
-   "viewing_illuminant": "D55",
+   "viewing_illuminant": "K75P",
    "spektrafilm_sha256": "b564aece5e9fe43a5c7878d661a8c260c9f73a647a55899596c78487c79678dc",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_2393.icc",
-   "icc_profile_sha256": "3680ed97f195c97e2220da16a8abf5bcf593f722971519348c94bbdffb5e7604"
+   "icc_profile_sha256": "b326d9060ad7a81d394068e7382edcdf5a5211784aa48d42b00fba5101cd1236"
   },
   "kodak_ektacolor_edge": {
    "name": "Kodak Ektacolor Edge",
@@ -24368,7 +24368,7 @@
    "spektrafilm_sha256": "5db23694d478c35cc0f96d42f94da79e552b2f8eb0853767449a24ac0f0f890e",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_ektacolor_edge.icc",
-   "icc_profile_sha256": "b0f83dbe3708c59034df2d569e99ab36fb82dbc1d3afa598a58c590412cacb9e"
+   "icc_profile_sha256": "e6ba18a1123043cfc1dcb029d1f9ecd28632ae7ec427de4336f32d115cc307c0"
   },
   "kodak_endura_premier": {
    "name": "Kodak Professional Endura Premier",
@@ -24376,7 +24376,7 @@
    "spektrafilm_sha256": "fd37807d61eb730cda54e85d36640e35a0f8da58666bfc6aa83db888b2e364c2",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_endura_premier.icc",
-   "icc_profile_sha256": "303a20954b655dcc29a885de46f6b8fa63b10e2b052ad92181076321eba042b1"
+   "icc_profile_sha256": "f0cabf1abe3b3405060c85640e390bcafa4907b3d3de4fbf9ce022156f8e10a5"
   },
   "kodak_portra_endura": {
    "name": "Kodak Professional Portra Endura",
@@ -24384,7 +24384,7 @@
    "spektrafilm_sha256": "e3bb6069e02d088d8080d38ce28035816038f62786e2aff9176bf4aeeb4820a0",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_portra_endura.icc",
-   "icc_profile_sha256": "5f7847b6de9c4a6184e36e8670a2e7888c482dc1bd5084262c752ee5169d2534"
+   "icc_profile_sha256": "9e0e61dfd0ae77cd39d1c80ddcf2aff590cf66e0d72500668620efdfdcbfe4b0"
   },
   "kodak_supra_endura": {
    "name": "Kodak Professional Supra Endura",
@@ -24392,7 +24392,7 @@
    "spektrafilm_sha256": "3a0928013effbb33e81acd01db426937faa3a12021a267c54b4d96e916286bd6",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_supra_endura.icc",
-   "icc_profile_sha256": "1df02271b2cbb787550cd31c9a00155ae13aecdcf7be28666a7e710b5bb75a1b"
+   "icc_profile_sha256": "e18f4b56514bed1901f890ba4294a5f68cfc76763f86ff6c183145be08c42430"
   },
   "kodak_ultra_endura": {
    "name": "Kodak Professional Ultra Endura",
@@ -24400,17 +24400,17 @@
    "spektrafilm_sha256": "319fa2514e9a6809fd09ce587c4f714effc035e7f9ebaeb3b55d9bc1b52c2a72",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_ultra_endura.icc",
-   "icc_profile_sha256": "b8d805317baf6dab3c0201ea30cd98abc745b721725f674a10f0e8b9207e1ea4"
+   "icc_profile_sha256": "59d6e028b4d02fcde1c8a53916c65f29ebfe3ea0a8265ebc3d4bfe11ae68eea4"
   }
  },
  "export": {
   "bundle_key": "Portra400-A7R4-D65",
   "stock_key": "portra400",
   "source_file": "profile_Portra400-A7R4-D65_20261004_002832.json",
-  "source_sha256": "50670acccb96c3d66224fef98b955e96ca58fdf6136b184da7eaa7b1d934441e",
+  "source_sha256": "f77044eb2e3fadf5b67d48797f4c21bbc147b898e28369904f14821de9138e83",
   "adapter": "models/dinov3-small_portra400",
   "exported_by": "negicc-station tools/export_negicc_data.py",
-  "station_commit": "61131ad4d9cb638f5761d954d5ced594c783d98b",
+  "station_commit": "fd84634c6f5a61a7d00d2b24797f8ef8e8e91d8a-dirty",
   "tilt_form": "own"
  }
 }

@@ -49,3 +49,8 @@
   `xxd -i`: the two sRGB profiles the sRGB outputs embed and `LargeRGB_elle_V2_g18.h` (ProPhoto primaries, D50, gamma
   461/256), which `-P prophoto` embeds, from `profiles/LargeRGB-elle-V2-g18.icc` of
   [elles_icc_profiles](https://github.com/ellelstone/elles_icc_profiles) at `23c6ae3`.
+- `colour/kinoton_75p.h`: the Kinoton 75P projector's relative spectral power, exported from
+  [colour-science](https://github.com/colour-science/colour) 0.4.7's `DATA_LIGHT_SOURCES_COMMON["Kinoton 75P"]` (380 to
+  780 nm at 2 nm, as that file writes it; BSD-3-Clause, Copyright 2013 Colour Developers, whose notice, conditions and
+  disclaimer the header carries). It is the viewing light spektrafilm's two print films name (`print_emulation.cc`,
+  interpolated linearly onto the 1 nm grid). The header says how it was exported.

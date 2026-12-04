@@ -468,7 +468,8 @@ bin_out/neg_process.o: neg_process.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
-bin_out/print_emulation.o: print_emulation.cc $(NP_HDRS) $(BUILD_STAMP)
+bin_out/print_emulation.o: print_emulation.cc $(NP_HDRS) 3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h \
+                           $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 

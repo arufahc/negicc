@@ -66,8 +66,8 @@ The print materials are spektrafilm's print profiles (Andrea Volpato, CC BY-SA 4
 | File | Print material | Viewed under |
 |---|---|---|
 | `print_fujifilm_crystal_archive_typeii.icc` | Fujifilm Crystal Archive Type II | D50 |
-| `print_kodak_2383.icc` | Kodak Vision 2383 | D55 |
-| `print_kodak_2393.icc` | Kodak Vision Premier 2393 | D55 |
+| `print_kodak_2383.icc` | Kodak Vision 2383 | K75P |
+| `print_kodak_2393.icc` | Kodak Vision Premier 2393 | K75P |
 | `print_kodak_ektacolor_edge.icc` | Kodak Ektacolor Edge | D50 |
 | `print_kodak_endura_premier.icc` | Kodak Professional Endura Premier | D50 |
 | `print_kodak_portra_endura.icc` | Kodak Professional Portra Endura | D50 |
@@ -110,7 +110,8 @@ the print        log E_c = aim_c - (pd_c - 0.70)  ->  the material's dye amounts
   brackets whose A_mid enclose A, held beyond the end ones, so at a bracket's own A_mid it is that bracket's tilt.
 - **M**, the bundle's matrix for Academy Printing Density (`film_to_measure` times `light_to_film`).
 - **Q L**, from the light's density to the density the print material reads: Q from the film model's dye amounts
-  to the print's own density under a 3200 K printer lamp, least squares over the film's sample colours
+  to the print's own density under its printer lamp (TH-KG3, a 3400 K blackbody through a Schott KG3 heat filter),
+  least squares over the film's sample colours
   (negicc `DESIGN.md`, "The print matrix").
 - **aim**, the exposure of each layer that prints an 18 % grey; the bracket's mid grey prints there.
 

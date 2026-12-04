@@ -2226,9 +2226,11 @@ struct PrintMaterial {
 // A print material from its spektrafilm print profile (a JSON with info and data), for the film of one bundle.
 // Computed here:
 //
-//   the print's own density   read with its layers' sensitivity under a 3200 K blackbody printer lamp
-//   the observer              the CIE 1931 2 degree observer (the print code's CIE tables) under D50 for a paper, D55
-//                             for a print film (info.support), adapted to D65 with Bradford for sRGB
+//   the print's own density   read with its layers' sensitivity under the profile's printer lamp, TH-KG3 (a 3200 K
+//                             blackbody for a profile that names none)
+//   the observer              the CIE 1931 2 degree observer (the print code's CIE tables) under the profile's viewing
+//                             light (info.viewing_illuminant: D50, D55, D65 or K75P; D50 for a paper and D55 for a
+//                             print film by info.support when it names none), adapted to D65 with Bradford for sRGB
 //   aim                       the exposure of each layer that prints an 18 % grey
 //   the print matrix          Q L inv(M) for each measure of the bundle, computed as Q inv(F) when the measure has
 //                             no light_density_factors: F its film_to_measure (dye amounts to the measure's density),
@@ -2238,11 +2240,11 @@ struct PrintMaterial {
 //                             log exposure -1.5 and 1.0, each with 27 colour variations). P M = Q L for every
 //                             measure, so the bracket's uncalibrated APD slopes apply once
 //
-// The profile is checked first: info.stage "printing", info.support paper or film (it picks the viewing light),
-// log_exposure ascending with one row of density_curves per value, each layer's curve rising with exposure (by more
-// than 0.5 over the profile, never more than 0.02 below its highest value so far) and each layer's log_sensitivity
-// peaking within 6 (log10) of the most sensitive layer's. --print loads a file given to it at option time, without a
-// bundle, so every rule here stops a wrong file before any frame is converted.
+// The profile is checked first: info.stage "printing", info.support paper or film (it picks the viewing light when
+// info.viewing_illuminant names none), log_exposure ascending with one row of density_curves per value, each layer's
+// curve rising with exposure (by more than 0.5 over the profile, never more than 0.02 below its highest value so far)
+// and each layer's log_sensitivity peaking within 6 (log10) of the most sensitive layer's. --print loads a file given
+// to it at option time, without a bundle, so every rule here stops a wrong file before any frame is converted.
 //
 // id names the material when the profile's info.stock is not a string. False with why in err; a bundle without a
 // film_model gives a material without matrices, which frame_print refuses, and one whose film_model gives a matrix
