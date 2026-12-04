@@ -328,6 +328,10 @@ constexpr double kCieD55[kCieSamples] = {
 // (the profile bundle part of negicc.h).
 static_assert(kCieSamples == kSpectralSamples && kCieFirstNm == kSpectralFirstNm, "the CIE tables' grid");
 
+// The linearised Bradford chromatic adaptation matrix of ICC.1:2022 Annex E.3 (equation E.1), XYZ to its cone-like
+// space: the print's one adaptation, from the viewing light's white to the print ICC's D50 PCS and to the CLF's D65.
+constexpr double kBradford[9] = {0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
+
 // ---- Density (DESIGN.md 5.2) ----------------------------------------------------------------------------------------
 
 void density_encode_in_place(uint16_t* pixels, int width, int height, int channels, const float merged[9],
@@ -786,10 +790,10 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
       m.white[c] += m.observer[c][i];
     }
   }
-  // XYZ under the viewing light to linear sRGB, adapted to D65 with CAT02. cat02: the CIECAM02 chromatic adaptation
-  // matrix (CIE 159:2004). xyz_to_srgb: XYZ D65 -> linear sRGB as Bruce Lindbloom tabulates it (brucelindbloom.com,
-  // computed with ASTM E308-01's D65 white 0.95047, 1, 1.08883).
-  const double cat02[9] = {0.7328, 0.4296, -0.1624, -0.7036, 1.6975, 0.0061, 0.0030, 0.0136, 0.9834};
+  // XYZ under the viewing light to linear sRGB, adapted to D65 with Bradford (kBradford), as the print ICC adapts a
+  // print film's light to its D50 PCS. xyz_to_srgb: XYZ D65 -> linear sRGB as Bruce Lindbloom tabulates it
+  // (brucelindbloom.com, computed with ASTM E308-01's D65 white 0.95047, 1, 1.08883).
+  const double* bradford = kBradford;
   const double xyz_to_srgb[9] = {3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108,
                                  0.0415560, 0.0556434,  -0.2040259, 1.0572252};
   // D65 as the matrix has it (the XYZ it takes to sRGB 1, 1, 1), so the viewing light's white lands on sRGB white
@@ -798,11 +802,12 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   invert3(xyz_to_srgb, srgb_to_xyz);
   for (int r = 0; r < 3; ++r) d65[r] = srgb_to_xyz[r * 3] + srgb_to_xyz[r * 3 + 1] + srgb_to_xyz[r * 3 + 2];
   double cat_inverse[9], scaled[9];
-  invert3(cat02, cat_inverse);
+  invert3(bradford, cat_inverse);
   for (int r = 0; r < 3; ++r) {
-    const double to = cat02[r * 3] * d65[0] + cat02[r * 3 + 1] * d65[1] + cat02[r * 3 + 2] * d65[2];
-    const double from = cat02[r * 3] * m.white[0] + cat02[r * 3 + 1] * m.white[1] + cat02[r * 3 + 2] * m.white[2];
-    for (int c = 0; c < 3; ++c) scaled[r * 3 + c] = cat02[r * 3 + c] * to / from;
+    const double to = bradford[r * 3] * d65[0] + bradford[r * 3 + 1] * d65[1] + bradford[r * 3 + 2] * d65[2];
+    const double from =
+        bradford[r * 3] * m.white[0] + bradford[r * 3 + 1] * m.white[1] + bradford[r * 3 + 2] * m.white[2];
+    for (int c = 0; c < 3; ++c) scaled[r * 3 + c] = bradford[r * 3 + c] * to / from;
   }
   multiply3(cat_inverse, scaled, scaled);
   multiply3(xyz_to_srgb, scaled, m.to_srgb);
@@ -1126,12 +1131,11 @@ std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], c
     inv[8] = (a[0] * a[4] - a[1] * a[3]) / det;
   }
   for (int r = 0; r < 3; ++r) w[r] = inv[r * 3] + inv[r * 3 + 1] + inv[r * 3 + 2];
-  // The PCS: the identity for a paper (D50), Bradford from the light's white to D50 for a print film. B: the linearised
-  // Bradford matrix of ICC.1:2022 Annex E.3 (equation E.1). D50 is the PCS white as an ICC profile stores it
-  // (kPcsWhite), which the table's wtpt and the header's illuminant carry too.
+  // The PCS: the identity for a paper (D50), Bradford (kBradford) from the light's white to D50 for a print film. D50 is
+  // the PCS white as an ICC profile stores it (kPcsWhite), which the table's wtpt and the header's illuminant carry too.
   double pcs[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   if (m.viewing_illuminant != "D50") {
-    static const double B[9] = {0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
+    const double* B = kBradford;
     const double* d50 = negicc::kPcsWhite;
     double src[3] = {m.white[0] / m.white[1], 1.0, m.white[2] / m.white[1]}, gain[3];
     for (int r = 0; r < 3; ++r) {

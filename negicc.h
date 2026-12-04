@@ -2228,7 +2228,7 @@ struct PrintMaterial {
 //
 //   the print's own density   read with its layers' sensitivity under a 3200 K blackbody printer lamp
 //   the observer              the CIE 1931 2 degree observer (the print code's CIE tables) under D50 for a paper, D55
-//                             for a print film (info.support), adapted to D65 with CAT02 for sRGB
+//                             for a print film (info.support), adapted to D65 with Bradford for sRGB
 //   aim                       the exposure of each layer that prints an 18 % grey
 //   the print matrix          Q L inv(M) for each measure of the bundle, computed as Q inv(F) when the measure has
 //                             no light_density_factors: F its film_to_measure (dye amounts to the measure's density),
