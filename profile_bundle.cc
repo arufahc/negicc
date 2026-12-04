@@ -1028,8 +1028,8 @@ static void read_input_space(const nlohmann::json& j, const std::string& raw_pat
     const bool top = j.contains("crosstalk_correction_matrix") && !j["crosstalk_correction_matrix"].is_null();
     if (nested || top) {
       throw std::runtime_error("profile bundle " + raw_path + ": a rec2020_linear bundle must not carry a crosstalk "
-                               "correction matrix (re-export it from negicc-station, whose "
-                               "tools/fix_d65_profiles.py removed it)");
+                               "correction matrix (re-export it from the companion application, which leaves it "
+                               "out)");
     }
     // crosstalk_matrix stays the identity and has_crosstalk false.
   } else {
