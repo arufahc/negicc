@@ -1657,6 +1657,7 @@ inline bool is_image(uint8_t c) { return c == CL_IMAGE; }
 inline bool is_valid(uint8_t c) { return c != CL_INVALID; }
 inline bool is_hard(uint8_t c) { return c == CL_LIGHT || c == CL_DARK; }
 inline bool is_light(uint8_t c) { return c == CL_LIGHT; }
+inline bool is_dark(uint8_t c) { return c == CL_DARK; }
 inline bool is_gap(uint8_t c) { return c == CL_BASE || c == CL_LIGHT || c == CL_DARK; }
 
 // Edge position near t0 in a profile p of picture fractions (rising: picture lies after the edge). Each position t
@@ -2538,14 +2539,16 @@ void StripRead::frame_candidates() {
         r.x1 = c + 0.5f * L_exp;
       }
     }
-    // A length laid past a measured end stops at the first holder column on the way (90% DARK or LIGHT over the band,
-    // the full-column test of refine_band_edges): the frame does not run on over the holder (negicc #437, a nominal
-    // length laid from the bounded end over the holder strip at the image's edge). Not at the image's edge, which the
-    // crop clips anyway. A frame stopped this way stays partial (below), so its confidence does not rise.
+    // A length laid past a measured end stops at the first holder column on the way (90% DARK over the band, the
+    // full-column test of refine_band_edges on the holder's class): the frame does not run on over the holder (negicc
+    // #437, a nominal length laid from the bounded end over the holder strip at the image's edge). Not at a LIGHT
+    // column: picture brighter than a misread base, at the image's border, is LIGHT too (classify_unclipped_holes), and
+    // a frame stopped there lost its picture. Not at the image's edge, which the crop clips anyway. A frame stopped this
+    // way stays partial (below), so its confidence does not rise.
     bool stopped_at_holder = false;
     if (r.x0 < meas_x0 - 0.5f) {
       for (int x = (int)meas_x0 - 1; x >= 0 && x >= (int)std::floor(r.x0); --x) {
-        if (col_frac(v, x, (int)fr.y0, (int)fr.y1, is_hard) >= 0.9f) {
+        if (col_frac(v, x, (int)fr.y0, (int)fr.y1, is_dark) >= 0.9f) {
           if (r.x0 < (float)(x + 1)) {
             r.x0 = (float)(x + 1);
             stopped_at_holder = true;
@@ -2556,7 +2559,7 @@ void StripRead::frame_candidates() {
     }
     if (r.x1 > meas_x1 + 0.5f) {
       for (int x = (int)meas_x1; x < VW && x <= (int)std::ceil(r.x1); ++x) {
-        if (col_frac(v, x, (int)fr.y0, (int)fr.y1, is_hard) >= 0.9f) {
+        if (col_frac(v, x, (int)fr.y0, (int)fr.y1, is_dark) >= 0.9f) {
           if (r.x1 > (float)x) {
             r.x1 = (float)x;
             stopped_at_holder = true;
