@@ -539,6 +539,108 @@ void parse_profile_stem(const std::string& raw_name, std::string& bundle_key, st
   stock_key = stock_key.substr(0, stock_key.find('_'));
 }
 
+// --------------------------------------------------------------------------------------------------------------------
+// Profiles
+// --------------------------------------------------------------------------------------------------------------------
+
+bool is_directory(const std::string& path) {
+  std::error_code ec;
+  return std::filesystem::is_directory(path, ec);
+}
+
+bool is_regular_file(const std::string& path) {
+  std::error_code ec;
+  return std::filesystem::is_regular_file(path, ec);
+}
+
+static bool path_exists_file_or_dir(const std::string& path) {
+  return is_regular_file(path) || is_directory(path);
+}
+
+std::string resolve_profile_path(const std::string& input_path) {
+  if (path_exists_file_or_dir(input_path)) {
+    return input_path;
+  }
+  std::string alt = "profiles/" + input_path;
+  if (path_exists_file_or_dir(alt)) {
+    return alt;
+  }
+  if (input_path.rfind("icc_out/", 0) == 0) {
+    std::string remapped = "profiles/" + input_path.substr(8);
+    if (path_exists_file_or_dir(remapped)) {
+      return remapped;
+    }
+  }
+  size_t last_slash = input_path.find_last_of("/\\");
+  if (last_slash != std::string::npos) {
+    std::string base = "profiles/" + input_path.substr(last_slash + 1);
+    if (path_exists_file_or_dir(base)) {
+      return base;
+    }
+  }
+  return input_path;
+}
+
+bool load_film_profile(const std::string& raw_path, ParsedFilmProfile& prof) {
+  std::string resolved_path = resolve_profile_path(raw_path);
+  cmsHPROFILE hprof = cmsOpenProfileFromFile(resolved_path.c_str(), "r");
+  if (!hprof) {
+    log_error("Cannot open film ICC profile: %s\n", raw_path.c_str());
+    return false;
+  }
+  if (!parse_film_profile_pipeline(hprof, prof)) {
+    log_error("Film ICC profile %s cannot be read as a film profile\n", resolved_path.c_str());
+    cmsCloseProfile(hprof);
+    return false;
+  }
+  cmsCloseProfile(hprof);
+  log_info("Reading input ICC profile: %s\n", resolved_path.c_str());
+  return true;
+}
+
+bool load_bundle_arg(const std::string& arg, ProfileBundle& bundle) {
+  std::string resolved = resolve_profile_path(arg);
+  if (is_directory(resolved)) resolved = (std::filesystem::path(resolved) / "bundle.json").string();
+  if (!is_regular_file(resolved) || !is_json_bundle(resolved)) return false;
+  load_profile_bundle(resolved, bundle);
+  return true;
+}
+
+int read_profile(const std::string& prof_name, unsigned **prof_out, unsigned *size) {
+  // The profile's size is the first field of its header (ICC.1 7.2.2): it must be the file's size, checked before
+  // anything is allocated, and the bytes must open as a profile (Little CMS checks the header and the tag table).
+  std::string resolved = resolve_profile_path(prof_name);
+  std::error_code ec;
+  const bool regular = std::filesystem::is_regular_file(resolved, ec);
+  const uintmax_t file_size = regular ? std::filesystem::file_size(resolved, ec) : 0;
+  FILE *fp = regular && !ec ? fopen(resolved.c_str(), "rb") : nullptr;
+  if (fp) {
+    uint32_t declared = 0;
+    if (fread(&declared, 4, 1, fp) == 1 && (declared = ntohl(declared)) == file_size) {
+      fseek(fp, 0, SEEK_SET);
+      *size = declared;
+      *prof_out = (unsigned *)malloc(*size);
+      if (*prof_out && fread(*prof_out, 1, *size, fp) == *size) {
+        cmsHPROFILE prof = cmsOpenProfileFromMem(*prof_out, *size);
+        if (prof) {
+          cmsCloseProfile(prof);
+          fclose(fp);
+          return 0;
+        }
+      }
+      if (*prof_out) free(*prof_out);
+      *prof_out = nullptr;
+    }
+    fclose(fp);
+  }
+  log_error("Cannot read ICC profile: %s\n", prof_name.c_str());
+  return -1;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Profile bundles: read, then parse
+// ---------------------------------------------------------------------------------------------------------------------
+
 static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw_path,
                                  const BundleFileReader& read_file, ProfileBundle& bundle,
                                  const std::string& json_file = "");
@@ -1239,104 +1341,6 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
   }
 
   set_display_names(bundle);
-}
-
-// --------------------------------------------------------------------------------------------------------------------
-// Profiles
-// --------------------------------------------------------------------------------------------------------------------
-
-bool is_directory(const std::string& path) {
-  std::error_code ec;
-  return std::filesystem::is_directory(path, ec);
-}
-
-bool is_regular_file(const std::string& path) {
-  std::error_code ec;
-  return std::filesystem::is_regular_file(path, ec);
-}
-
-static bool path_exists_file_or_dir(const std::string& path) {
-  return is_regular_file(path) || is_directory(path);
-}
-
-std::string resolve_profile_path(const std::string& input_path) {
-  if (path_exists_file_or_dir(input_path)) {
-    return input_path;
-  }
-  std::string alt = "profiles/" + input_path;
-  if (path_exists_file_or_dir(alt)) {
-    return alt;
-  }
-  if (input_path.rfind("icc_out/", 0) == 0) {
-    std::string remapped = "profiles/" + input_path.substr(8);
-    if (path_exists_file_or_dir(remapped)) {
-      return remapped;
-    }
-  }
-  size_t last_slash = input_path.find_last_of("/\\");
-  if (last_slash != std::string::npos) {
-    std::string base = "profiles/" + input_path.substr(last_slash + 1);
-    if (path_exists_file_or_dir(base)) {
-      return base;
-    }
-  }
-  return input_path;
-}
-
-bool load_film_profile(const std::string& raw_path, ParsedFilmProfile& prof) {
-  std::string resolved_path = resolve_profile_path(raw_path);
-  cmsHPROFILE hprof = cmsOpenProfileFromFile(resolved_path.c_str(), "r");
-  if (!hprof) {
-    log_error("Cannot open film ICC profile: %s\n", raw_path.c_str());
-    return false;
-  }
-  if (!parse_film_profile_pipeline(hprof, prof)) {
-    log_error("Film ICC profile %s cannot be read as a film profile\n", resolved_path.c_str());
-    cmsCloseProfile(hprof);
-    return false;
-  }
-  cmsCloseProfile(hprof);
-  log_info("Reading input ICC profile: %s\n", resolved_path.c_str());
-  return true;
-}
-
-bool load_bundle_arg(const std::string& arg, ProfileBundle& bundle) {
-  std::string resolved = resolve_profile_path(arg);
-  if (is_directory(resolved)) resolved = (std::filesystem::path(resolved) / "bundle.json").string();
-  if (!is_regular_file(resolved) || !is_json_bundle(resolved)) return false;
-  load_profile_bundle(resolved, bundle);
-  return true;
-}
-
-int read_profile(const std::string& prof_name, unsigned **prof_out, unsigned *size) {
-  // The profile's size is the first field of its header (ICC.1 7.2.2): it must be the file's size, checked before
-  // anything is allocated, and the bytes must open as a profile (Little CMS checks the header and the tag table).
-  std::string resolved = resolve_profile_path(prof_name);
-  std::error_code ec;
-  const bool regular = std::filesystem::is_regular_file(resolved, ec);
-  const uintmax_t file_size = regular ? std::filesystem::file_size(resolved, ec) : 0;
-  FILE *fp = regular && !ec ? fopen(resolved.c_str(), "rb") : nullptr;
-  if (fp) {
-    uint32_t declared = 0;
-    if (fread(&declared, 4, 1, fp) == 1 && (declared = ntohl(declared)) == file_size) {
-      fseek(fp, 0, SEEK_SET);
-      *size = declared;
-      *prof_out = (unsigned *)malloc(*size);
-      if (*prof_out && fread(*prof_out, 1, *size, fp) == *size) {
-        cmsHPROFILE prof = cmsOpenProfileFromMem(*prof_out, *size);
-        if (prof) {
-          cmsCloseProfile(prof);
-          fclose(fp);
-          return 0;
-        }
-      }
-      if (*prof_out) free(*prof_out);
-      *prof_out = nullptr;
-    }
-    fclose(fp);
-  }
-  log_error("Cannot read ICC profile: %s\n", prof_name.c_str());
-  return -1;
 }
 
 // --------------------------------------------------------------------------------------------------------------------
