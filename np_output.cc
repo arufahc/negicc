@@ -43,9 +43,11 @@
 
 // ====================================================================================================================
 // Output: code
-// The picture's 16-bit TIFF with its ICC profile, the JSON sidecar beside the output, and the density file (TIFF or
-// DPX) with its print CLFs.
+// The picture's 16-bit TIFF with its ICC profile, the density file (TIFF or DPX) with its print CLFs, and the JSON
+// sidecar beside the output, written and then read back.
 // ====================================================================================================================
+
+// ---- The picture's TIFF ---------------------------------------------------------------------------------------------
 
 bool prophoto_output(negicc::WideOutput* w) {
   // Each profile's colorants as the columns of its RGB -> PCS matrix, and the ProPhoto profile's curve.
@@ -180,6 +182,340 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   }
   return 0;
 }
+
+// ---- The density file (TIFF or DPX) and the print's CLFs ------------------------------------------------------------
+
+namespace {
+
+// The capture's time as the TIFF and DPX date fields write it, "YYYY:MM:DD HH:MM:SS"; empty when the input records
+// none, so that the file is the same on every run (its replay included) and claims no time it does not know, and when
+// the time cannot be converted or its year takes more than the field's four digits.
+std::string date_time(long long timestamp, char sep) {
+  if (timestamp <= 0) return "";
+  time_t t = (time_t)timestamp;
+  struct tm tm_buf;
+  if (!localtime_r(&t, &tm_buf)) return "";
+  char buf[80];
+  const int n = snprintf(buf, sizeof buf, "%04d:%02d:%02d%c%02d:%02d:%02d", tm_buf.tm_year + 1900, tm_buf.tm_mon + 1,
+                         tm_buf.tm_mday, sep, tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+  if (n != (int)sizeof "YYYY:MM:DD HH:MM:SS" - 1) return "";
+  return buf;
+}
+
+// Ends a write: on a failed one (a full disk, say) the file is removed, unless the output is a device or a pipe, so
+// that nothing is left half written.
+int finish_write(const std::string& path, bool ok) {
+  if (ok) return 0;
+  log_error("Failed to write %s\n", path.c_str());
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(path, ec)) remove(path.c_str());
+  return -1;
+}
+
+// ---- TIFF (little-endian, one strip) --------------------------------------------------------------------------------
+struct TiffEntry {
+  uint16_t tag, type;
+  uint32_t count, value;
+};
+
+void put16(std::vector<uint8_t>& b, uint16_t v) {
+  b.push_back((uint8_t)(v & 0xff));
+  b.push_back((uint8_t)(v >> 8));
+}
+void put32(std::vector<uint8_t>& b, uint32_t v) {
+  for (int k = 0; k < 4; ++k) b.push_back((uint8_t)((v >> (8 * k)) & 0xff));
+}
+
+// ---- DPX (big-endian) -----------------------------------------------------------------------------------------------
+void be16(uint8_t* p, uint16_t v) {
+  p[0] = (uint8_t)(v >> 8);
+  p[1] = (uint8_t)(v & 0xff);
+}
+void be32(uint8_t* p, uint32_t v) {
+  p[0] = (uint8_t)(v >> 24);
+  p[1] = (uint8_t)((v >> 16) & 0xff);
+  p[2] = (uint8_t)((v >> 8) & 0xff);
+  p[3] = (uint8_t)(v & 0xff);
+}
+void be_float(uint8_t* p, float f) {
+  uint32_t v;
+  memcpy(&v, &f, 4);
+  be32(p, v);
+}
+void put_str(uint8_t* p, size_t field, const std::string& s) {
+  memcpy(p, s.data(), std::min(field - 1, s.size()));
+}
+
+}  // namespace
+
+// Not write_tiff's header (LibRaw's, tiff_head.h): the metadata JSON in ImageDescription is longer than the 512 bytes
+// that header holds for it, and this file has no ICC profile, EXIF or GPS fields. Its directory is built here,
+// little-endian on every host.
+int write_density_tiff(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
+                       const std::string& description, const DensityFileInfo& info) {
+  const uint64_t strip_bytes = (uint64_t)width * (uint64_t)height * 6;
+  // The values that do not fit an entry, laid out after the IFD.
+  const std::string date = date_time(info.timestamp, ' ');
+  std::vector<TiffEntry> entries;
+  std::vector<uint8_t> extra;
+  const int n_entries = 17 + (date.empty() ? 0 : 1) + (info.make.empty() ? 0 : 1) + (info.model.empty() ? 0 : 1);
+  const uint32_t ifd_offset = 8;
+  const uint32_t extra_offset = ifd_offset + 2 + (uint32_t)n_entries * 12 + 4;
+  auto add_extra = [&](const void* data, size_t n) {
+    const uint32_t at = extra_offset + (uint32_t)extra.size();
+    const uint8_t* p = (const uint8_t*)data;
+    extra.insert(extra.end(), p, p + n);
+    if (extra.size() % 2) extra.push_back(0);
+    return at;
+  };
+  // An ASCII value with its terminating NUL; four bytes or fewer are stored in the entry itself (TIFF 6.0).
+  auto ascii = [&](uint16_t tag, const std::string& s) {
+    const uint32_t n = (uint32_t)s.size() + 1;
+    if (n <= 4) {
+      uint32_t v = 0;
+      for (uint32_t k = 0; k < n; ++k) v |= (uint32_t)(uint8_t)s[k] << (8 * k);   // the bytes in file order
+      entries.push_back({tag, 2, n, v});
+      return;
+    }
+    entries.push_back({tag, 2, n, add_extra(s.c_str(), n)});
+  };
+  const uint16_t bps[3] = {16, 16, 16};
+  const uint32_t res[2] = {300, 1};
+  entries.push_back({254, 4, 1, 0});                       // NewSubfileType
+  entries.push_back({256, 4, 1, (uint32_t)width});         // ImageWidth
+  entries.push_back({257, 4, 1, (uint32_t)height});        // ImageLength
+  {
+    std::vector<uint8_t> b;
+    for (uint16_t v : bps) put16(b, v);
+    entries.push_back({258, 3, 3, add_extra(b.data(), b.size())});  // BitsPerSample
+  }
+  entries.push_back({259, 3, 1, 1});                       // Compression: none
+  entries.push_back({262, 3, 1, 2});                       // PhotometricInterpretation: RGB
+  ascii(270, description);                                 // ImageDescription
+  if (!info.make.empty()) ascii(271, info.make);
+  if (!info.model.empty()) ascii(272, info.model);
+  const size_t strip_entry = entries.size();
+  entries.push_back({273, 4, 1, 0});                       // StripOffsets (filled below)
+  entries.push_back({274, 3, 1, 1});                       // Orientation: top left
+  entries.push_back({277, 3, 1, 3});                       // SamplesPerPixel
+  entries.push_back({278, 4, 1, (uint32_t)height});        // RowsPerStrip
+  entries.push_back({279, 4, 1, (uint32_t)strip_bytes});   // StripByteCounts
+  {
+    std::vector<uint8_t> b;
+    put32(b, res[0]);
+    put32(b, res[1]);
+    const uint32_t at = add_extra(b.data(), b.size());
+    entries.push_back({282, 5, 1, at});                    // XResolution
+    entries.push_back({283, 5, 1, at});                    // YResolution
+  }
+  entries.push_back({284, 3, 1, 1});                       // PlanarConfiguration: chunky
+  entries.push_back({296, 3, 1, 2});                       // ResolutionUnit: inch
+  ascii(305, info.software);                               // Software
+  if (!date.empty()) ascii(306, date);                     // DateTime: the capture's, when the input records one
+  if ((int)entries.size() != n_entries) {
+    log_error("Internal error: the TIFF directory has %d entries, expected %d\n", (int)entries.size(), n_entries);
+    return -1;
+  }
+  // A classic TIFF addresses its data with 32-bit offsets: the strip, after the header and the values laid out after
+  // the IFD (the description among them), must end within them.
+  if ((uint64_t)extra_offset + extra.size() + strip_bytes > 0xffffff00ull) {
+    log_error("The image is too large for a TIFF file (%dx%d, %zu bytes of metadata)\n", width, height,
+              description.size());
+    return -1;
+  }
+  const uint32_t data_offset = extra_offset + (uint32_t)extra.size();
+  entries[strip_entry].value = data_offset;
+
+  std::vector<uint8_t> head;
+  head.push_back('I');
+  head.push_back('I');
+  put16(head, 42);
+  put32(head, ifd_offset);
+  put16(head, (uint16_t)entries.size());
+  for (const TiffEntry& e : entries) {
+    put16(head, e.tag);
+    put16(head, e.type);
+    put32(head, e.count);
+    if (e.type == 3 && e.count == 1) {
+      put16(head, (uint16_t)e.value);
+      put16(head, 0);
+    } else {
+      put32(head, e.value);
+    }
+  }
+  put32(head, 0);  // no further directory
+  head.insert(head.end(), extra.begin(), extra.end());
+
+  FILE* fp = fopen(path.c_str(), "wb");
+  if (!fp) {
+    log_error("Cannot open %s for writing\n", path.c_str());
+    return -1;
+  }
+  bool ok = fwrite(head.data(), 1, head.size(), fp) == head.size();
+  // The samples little-endian, as the header says ("II"), whatever the host's byte order; three per pixel.
+  std::vector<uint8_t> row((size_t)width * 6);
+  for (int j = 0; ok && j < height; ++j) {
+    const uint16_t* src = pixels + (size_t)j * width * channels;
+    for (int i = 0; i < width; ++i) {
+      for (int c = 0; c < 3; ++c) {
+        const uint16_t v = src[(size_t)i * channels + c];
+        row[(size_t)i * 6 + 2 * c] = (uint8_t)(v & 0xff);
+        row[(size_t)i * 6 + 2 * c + 1] = (uint8_t)(v >> 8);
+      }
+    }
+    ok = fwrite(row.data(), 1, row.size(), fp) == row.size();
+  }
+  ok = (fclose(fp) == 0) && ok;
+  return finish_write(path, ok);
+}
+
+int write_density_dpx(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
+                      const std::string& description, const DensityEncoding& enc, DensityMeasure measure,
+                      const DensityFileInfo& info) {
+  if (enc.bits != 10) {
+    log_error("Internal error: a DPX holds 10-bit density codes\n");
+    return -1;
+  }
+  // The layout is SMPTE ST 268:2014's (DPX, header version V2.0): the file (768 bytes, 5.1), image (640, 5.2) and
+  // image source (256, 5.3, the orientation information below) headers make the generic 1664, the film (256, 6.1) and
+  // television (128, 6.2) headers the industry 384, so the user-defined data starts at 2048 (clause 7; at most 1 MiB,
+  // 4.1). An undefined integer or real field holds all ones (4.2). Descriptor 50 is R, G, B (Table 1); transfer and
+  // colorimetric codes 0 and 1 are user defined and printing density (Tables 5A and 5B); packing 1 is filled to 32-bit
+  // words, method A (Table 3B).
+  // The user-defined data: a 32-byte identification, then the metadata JSON; the image starts on a multiple of 8.
+  const uint32_t kHeader = 2048, kUserId = 32, kMaxUser = 1024 * 1024;
+  uint32_t user_size = kUserId + (uint32_t)description.size() + 1;
+  user_size = (user_size + 7u) & ~7u;
+  if (user_size > kMaxUser) {
+    log_error("The density metadata (%u bytes) does not fit a DPX file's user data (1 MiB)\n", user_size);
+    return -1;
+  }
+  const uint64_t image_bytes = (uint64_t)width * (uint64_t)height * 4;
+  const uint32_t image_offset = kHeader + user_size;
+  if (image_bytes + image_offset > 0xffffff00ull) {
+    log_error("The image is too large for a DPX file (%dx%d)\n", width, height);
+    return -1;
+  }
+  std::vector<uint8_t> h(image_offset, 0);
+  uint8_t* p = h.data();
+  // File information (768 bytes).
+  memcpy(p, "SDPX", 4);
+  be32(p + 4, image_offset);
+  put_str(p + 8, 8, "V2.0");
+  be32(p + 16, (uint32_t)(image_offset + image_bytes));
+  be32(p + 20, 1);                 // a new frame
+  be32(p + 24, 1664);              // generic header: file, image and orientation information
+  be32(p + 28, 384);               // industry header: film and television
+  be32(p + 32, user_size);
+  {
+    const size_t slash = path.find_last_of("/\\");
+    put_str(p + 36, 100, slash == std::string::npos ? path : path.substr(slash + 1));
+  }
+  put_str(p + 136, 24, date_time(info.timestamp, ':'));   // the capture's time, as the TIFF's DateTime (none: blank)
+  put_str(p + 160, 100, info.software);
+  be32(p + 660, 0xffffffffu);      // not encrypted
+  // Image information (640 bytes).
+  uint8_t* im = p + 768;
+  be16(im, 0);                     // left to right, top to bottom
+  be16(im + 2, 1);                 // one image element
+  be32(im + 4, (uint32_t)width);
+  be32(im + 8, (uint32_t)height);
+  uint8_t* el = im + 12;
+  be32(el, 0);                     // unsigned
+  be32(el + 4, (uint32_t)enc.offset);                                      // reference low: the film base
+  be_float(el + 8, 0.0f);
+  be32(el + 12, (uint32_t)enc.max_code());                                 // reference high
+  be_float(el + 16, (float)(enc.max_code() - enc.offset) / (float)enc.scale);
+  el[20] = 50;                     // descriptor: R, G, B
+  // The transfer characteristic and the colorimetric specification: 1, printing density, for RP 180 (the Cineon
+  // convention) and for Academy Printing Density (the code tools know; the element's description says ADX); 0, user
+  // defined, for Status M, which is not a printing density.
+  const uint8_t kind = measure == kDensityStatusM ? 0 : 1;
+  el[21] = kind;
+  el[22] = kind;
+  el[23] = 10;                     // bits
+  be16(el + 24, 1);                // packing: filled to 32-bit words, method A
+  be16(el + 26, 0);                // no run-length encoding
+  be32(el + 28, image_offset);
+  be32(el + 32, 0);
+  be32(el + 36, 0);
+  put_str(el + 40, 32, measure == kDensityStatusM ? "Status M density above base"
+                           : measure == kDensityRp180 ? "RP 180 printing density"
+                                                      : "ADX10, SMPTE ST 2065-3");
+  for (int k = 1; k < 8; ++k) memset(im + 12 + k * 72, 0, 72);
+  // Orientation information (256 bytes): undefined but for the original size and the input device.
+  uint8_t* orient = p + 1408;
+  be32(orient, 0);
+  be32(orient + 4, 0);
+  memset(orient + 8, 0xff, 8);     // centre: undefined
+  be32(orient + 16, (uint32_t)width);
+  be32(orient + 20, (uint32_t)height);
+  put_str(orient + 148, 32, info.model.empty() ? info.make : info.model);
+  memset(orient + 212, 0xff, 8);   // border validity
+  be32(orient + 220, 1);           // pixel aspect ratio 1:1
+  be32(orient + 224, 1);
+  // Film information (256 bytes) and television information (128 bytes): undefined.
+  uint8_t* film = p + 1664;
+  memset(film + 48, 0xff, 20);     // frame position, sequence length, held count, frame rate, shutter angle
+  uint8_t* tv = p + 1920;
+  memset(tv, 0xff, 52);
+  // User-defined data.
+  put_str(p + kHeader, kUserId, "negicc.density/1");
+  memcpy(p + kHeader + kUserId, description.data(), description.size());
+
+  FILE* fp = fopen(path.c_str(), "wb");
+  if (!fp) {
+    log_error("Cannot open %s for writing\n", path.c_str());
+    return -1;
+  }
+  bool ok = fwrite(h.data(), 1, h.size(), fp) == h.size();
+  std::vector<uint8_t> row((size_t)width * 4);
+  for (int j = 0; ok && j < height; ++j) {
+    const uint16_t* src = pixels + (size_t)j * width * channels;
+    for (int i = 0; i < width; ++i) {
+      const uint32_t r = src[(size_t)i * channels] & 0x3ffu, g = src[(size_t)i * channels + 1] & 0x3ffu,
+                     b = src[(size_t)i * channels + 2] & 0x3ffu;
+      be32(&row[(size_t)i * 4], (r << 22) | (g << 12) | (b << 2));
+    }
+    ok = fwrite(row.data(), 4, (size_t)width, fp) == (size_t)width;
+  }
+  ok = (fclose(fp) == 0) && ok;
+  return finish_write(path, ok);
+}
+
+void remove_print_clfs(const DensityPrints& prints) {
+  for (const std::string& path : prints.paths) remove(path.c_str());
+}
+
+int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints) {
+  // Every material's nodes before any file is written, so a material with none writes nothing.
+  std::vector<std::string> nodes;
+  for (size_t k = 0; k < prints.frames.size(); ++k) {
+    nodes.push_back(print_clf_nodes(prints.materials[k]));
+    if (nodes.back().empty()) {
+      log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
+                prints.materials[k].id.c_str());
+      return 1;
+    }
+  }
+  for (size_t k = 0; k < prints.frames.size(); ++k) {
+    const FramePrint& print = prints.frames[k];
+    const std::string clf = frame_print_clf(rec, print, nodes[k]);
+    FILE* f = fopen(prints.paths[k].c_str(), "wb");
+    const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
+    if ((f && fclose(f) != 0) || !ok) {
+      log_error("Cannot write '%s'\n", prints.paths[k].c_str());
+      remove_print_clfs(prints);
+      return 1;
+    }
+    log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
+             prints.paths[k].c_str(), print.name.c_str(), print.bracket.c_str(), print.exposure, print.slopes[0],
+             print.slopes[1], print.slopes[2]);
+  }
+  return 0;
+}
+
+// ---- The JSON sidecar: written, then read back ----------------------------------------------------------------------
 
 #ifndef NEGICC_GIT_VERSION
 #define NEGICC_GIT_VERSION "master"
@@ -1877,336 +2213,4 @@ bool try_load_cached_sidecar(const Options& o, Setup& s) {
     log_info("Not reusing %s: %s; converting from scratch\n", sidecar_path.c_str(), why.c_str());
   }
   return ok;
-}
-
-// ---- The density file (TIFF or DPX) and the print's CLFs ------------------------------------------------------------
-
-namespace {
-
-// The capture's time as the TIFF and DPX date fields write it, "YYYY:MM:DD HH:MM:SS"; empty when the input records
-// none, so that the file is the same on every run (its replay included) and claims no time it does not know, and when
-// the time cannot be converted or its year takes more than the field's four digits.
-std::string date_time(long long timestamp, char sep) {
-  if (timestamp <= 0) return "";
-  time_t t = (time_t)timestamp;
-  struct tm tm_buf;
-  if (!localtime_r(&t, &tm_buf)) return "";
-  char buf[80];
-  const int n = snprintf(buf, sizeof buf, "%04d:%02d:%02d%c%02d:%02d:%02d", tm_buf.tm_year + 1900, tm_buf.tm_mon + 1,
-                         tm_buf.tm_mday, sep, tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
-  if (n != (int)sizeof "YYYY:MM:DD HH:MM:SS" - 1) return "";
-  return buf;
-}
-
-// Ends a write: on a failed one (a full disk, say) the file is removed, unless the output is a device or a pipe, so
-// that nothing is left half written.
-int finish_write(const std::string& path, bool ok) {
-  if (ok) return 0;
-  log_error("Failed to write %s\n", path.c_str());
-  std::error_code ec;
-  if (std::filesystem::is_regular_file(path, ec)) remove(path.c_str());
-  return -1;
-}
-
-// ---- TIFF (little-endian, one strip) --------------------------------------------------------------------------------
-struct TiffEntry {
-  uint16_t tag, type;
-  uint32_t count, value;
-};
-
-void put16(std::vector<uint8_t>& b, uint16_t v) {
-  b.push_back((uint8_t)(v & 0xff));
-  b.push_back((uint8_t)(v >> 8));
-}
-void put32(std::vector<uint8_t>& b, uint32_t v) {
-  for (int k = 0; k < 4; ++k) b.push_back((uint8_t)((v >> (8 * k)) & 0xff));
-}
-
-// ---- DPX (big-endian) -----------------------------------------------------------------------------------------------
-void be16(uint8_t* p, uint16_t v) {
-  p[0] = (uint8_t)(v >> 8);
-  p[1] = (uint8_t)(v & 0xff);
-}
-void be32(uint8_t* p, uint32_t v) {
-  p[0] = (uint8_t)(v >> 24);
-  p[1] = (uint8_t)((v >> 16) & 0xff);
-  p[2] = (uint8_t)((v >> 8) & 0xff);
-  p[3] = (uint8_t)(v & 0xff);
-}
-void be_float(uint8_t* p, float f) {
-  uint32_t v;
-  memcpy(&v, &f, 4);
-  be32(p, v);
-}
-void put_str(uint8_t* p, size_t field, const std::string& s) {
-  memcpy(p, s.data(), std::min(field - 1, s.size()));
-}
-
-}  // namespace
-
-// Not write_tiff's header (LibRaw's, tiff_head.h): the metadata JSON in ImageDescription is longer than the 512 bytes
-// that header holds for it, and this file has no ICC profile, EXIF or GPS fields. Its directory is built here,
-// little-endian on every host.
-int write_density_tiff(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
-                       const std::string& description, const DensityFileInfo& info) {
-  const uint64_t strip_bytes = (uint64_t)width * (uint64_t)height * 6;
-  // The values that do not fit an entry, laid out after the IFD.
-  const std::string date = date_time(info.timestamp, ' ');
-  std::vector<TiffEntry> entries;
-  std::vector<uint8_t> extra;
-  const int n_entries = 17 + (date.empty() ? 0 : 1) + (info.make.empty() ? 0 : 1) + (info.model.empty() ? 0 : 1);
-  const uint32_t ifd_offset = 8;
-  const uint32_t extra_offset = ifd_offset + 2 + (uint32_t)n_entries * 12 + 4;
-  auto add_extra = [&](const void* data, size_t n) {
-    const uint32_t at = extra_offset + (uint32_t)extra.size();
-    const uint8_t* p = (const uint8_t*)data;
-    extra.insert(extra.end(), p, p + n);
-    if (extra.size() % 2) extra.push_back(0);
-    return at;
-  };
-  // An ASCII value with its terminating NUL; four bytes or fewer are stored in the entry itself (TIFF 6.0).
-  auto ascii = [&](uint16_t tag, const std::string& s) {
-    const uint32_t n = (uint32_t)s.size() + 1;
-    if (n <= 4) {
-      uint32_t v = 0;
-      for (uint32_t k = 0; k < n; ++k) v |= (uint32_t)(uint8_t)s[k] << (8 * k);   // the bytes in file order
-      entries.push_back({tag, 2, n, v});
-      return;
-    }
-    entries.push_back({tag, 2, n, add_extra(s.c_str(), n)});
-  };
-  const uint16_t bps[3] = {16, 16, 16};
-  const uint32_t res[2] = {300, 1};
-  entries.push_back({254, 4, 1, 0});                       // NewSubfileType
-  entries.push_back({256, 4, 1, (uint32_t)width});         // ImageWidth
-  entries.push_back({257, 4, 1, (uint32_t)height});        // ImageLength
-  {
-    std::vector<uint8_t> b;
-    for (uint16_t v : bps) put16(b, v);
-    entries.push_back({258, 3, 3, add_extra(b.data(), b.size())});  // BitsPerSample
-  }
-  entries.push_back({259, 3, 1, 1});                       // Compression: none
-  entries.push_back({262, 3, 1, 2});                       // PhotometricInterpretation: RGB
-  ascii(270, description);                                 // ImageDescription
-  if (!info.make.empty()) ascii(271, info.make);
-  if (!info.model.empty()) ascii(272, info.model);
-  const size_t strip_entry = entries.size();
-  entries.push_back({273, 4, 1, 0});                       // StripOffsets (filled below)
-  entries.push_back({274, 3, 1, 1});                       // Orientation: top left
-  entries.push_back({277, 3, 1, 3});                       // SamplesPerPixel
-  entries.push_back({278, 4, 1, (uint32_t)height});        // RowsPerStrip
-  entries.push_back({279, 4, 1, (uint32_t)strip_bytes});   // StripByteCounts
-  {
-    std::vector<uint8_t> b;
-    put32(b, res[0]);
-    put32(b, res[1]);
-    const uint32_t at = add_extra(b.data(), b.size());
-    entries.push_back({282, 5, 1, at});                    // XResolution
-    entries.push_back({283, 5, 1, at});                    // YResolution
-  }
-  entries.push_back({284, 3, 1, 1});                       // PlanarConfiguration: chunky
-  entries.push_back({296, 3, 1, 2});                       // ResolutionUnit: inch
-  ascii(305, info.software);                               // Software
-  if (!date.empty()) ascii(306, date);                     // DateTime: the capture's, when the input records one
-  if ((int)entries.size() != n_entries) {
-    log_error("Internal error: the TIFF directory has %d entries, expected %d\n", (int)entries.size(), n_entries);
-    return -1;
-  }
-  // A classic TIFF addresses its data with 32-bit offsets: the strip, after the header and the values laid out after
-  // the IFD (the description among them), must end within them.
-  if ((uint64_t)extra_offset + extra.size() + strip_bytes > 0xffffff00ull) {
-    log_error("The image is too large for a TIFF file (%dx%d, %zu bytes of metadata)\n", width, height,
-              description.size());
-    return -1;
-  }
-  const uint32_t data_offset = extra_offset + (uint32_t)extra.size();
-  entries[strip_entry].value = data_offset;
-
-  std::vector<uint8_t> head;
-  head.push_back('I');
-  head.push_back('I');
-  put16(head, 42);
-  put32(head, ifd_offset);
-  put16(head, (uint16_t)entries.size());
-  for (const TiffEntry& e : entries) {
-    put16(head, e.tag);
-    put16(head, e.type);
-    put32(head, e.count);
-    if (e.type == 3 && e.count == 1) {
-      put16(head, (uint16_t)e.value);
-      put16(head, 0);
-    } else {
-      put32(head, e.value);
-    }
-  }
-  put32(head, 0);  // no further directory
-  head.insert(head.end(), extra.begin(), extra.end());
-
-  FILE* fp = fopen(path.c_str(), "wb");
-  if (!fp) {
-    log_error("Cannot open %s for writing\n", path.c_str());
-    return -1;
-  }
-  bool ok = fwrite(head.data(), 1, head.size(), fp) == head.size();
-  // The samples little-endian, as the header says ("II"), whatever the host's byte order; three per pixel.
-  std::vector<uint8_t> row((size_t)width * 6);
-  for (int j = 0; ok && j < height; ++j) {
-    const uint16_t* src = pixels + (size_t)j * width * channels;
-    for (int i = 0; i < width; ++i) {
-      for (int c = 0; c < 3; ++c) {
-        const uint16_t v = src[(size_t)i * channels + c];
-        row[(size_t)i * 6 + 2 * c] = (uint8_t)(v & 0xff);
-        row[(size_t)i * 6 + 2 * c + 1] = (uint8_t)(v >> 8);
-      }
-    }
-    ok = fwrite(row.data(), 1, row.size(), fp) == row.size();
-  }
-  ok = (fclose(fp) == 0) && ok;
-  return finish_write(path, ok);
-}
-
-int write_density_dpx(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
-                      const std::string& description, const DensityEncoding& enc, DensityMeasure measure,
-                      const DensityFileInfo& info) {
-  if (enc.bits != 10) {
-    log_error("Internal error: a DPX holds 10-bit density codes\n");
-    return -1;
-  }
-  // The layout is SMPTE ST 268:2014's (DPX, header version V2.0): the file (768 bytes, 5.1), image (640, 5.2) and
-  // image source (256, 5.3, the orientation information below) headers make the generic 1664, the film (256, 6.1) and
-  // television (128, 6.2) headers the industry 384, so the user-defined data starts at 2048 (clause 7; at most 1 MiB,
-  // 4.1). An undefined integer or real field holds all ones (4.2). Descriptor 50 is R, G, B (Table 1); transfer and
-  // colorimetric codes 0 and 1 are user defined and printing density (Tables 5A and 5B); packing 1 is filled to 32-bit
-  // words, method A (Table 3B).
-  // The user-defined data: a 32-byte identification, then the metadata JSON; the image starts on a multiple of 8.
-  const uint32_t kHeader = 2048, kUserId = 32, kMaxUser = 1024 * 1024;
-  uint32_t user_size = kUserId + (uint32_t)description.size() + 1;
-  user_size = (user_size + 7u) & ~7u;
-  if (user_size > kMaxUser) {
-    log_error("The density metadata (%u bytes) does not fit a DPX file's user data (1 MiB)\n", user_size);
-    return -1;
-  }
-  const uint64_t image_bytes = (uint64_t)width * (uint64_t)height * 4;
-  const uint32_t image_offset = kHeader + user_size;
-  if (image_bytes + image_offset > 0xffffff00ull) {
-    log_error("The image is too large for a DPX file (%dx%d)\n", width, height);
-    return -1;
-  }
-  std::vector<uint8_t> h(image_offset, 0);
-  uint8_t* p = h.data();
-  // File information (768 bytes).
-  memcpy(p, "SDPX", 4);
-  be32(p + 4, image_offset);
-  put_str(p + 8, 8, "V2.0");
-  be32(p + 16, (uint32_t)(image_offset + image_bytes));
-  be32(p + 20, 1);                 // a new frame
-  be32(p + 24, 1664);              // generic header: file, image and orientation information
-  be32(p + 28, 384);               // industry header: film and television
-  be32(p + 32, user_size);
-  {
-    const size_t slash = path.find_last_of("/\\");
-    put_str(p + 36, 100, slash == std::string::npos ? path : path.substr(slash + 1));
-  }
-  put_str(p + 136, 24, date_time(info.timestamp, ':'));   // the capture's time, as the TIFF's DateTime (none: blank)
-  put_str(p + 160, 100, info.software);
-  be32(p + 660, 0xffffffffu);      // not encrypted
-  // Image information (640 bytes).
-  uint8_t* im = p + 768;
-  be16(im, 0);                     // left to right, top to bottom
-  be16(im + 2, 1);                 // one image element
-  be32(im + 4, (uint32_t)width);
-  be32(im + 8, (uint32_t)height);
-  uint8_t* el = im + 12;
-  be32(el, 0);                     // unsigned
-  be32(el + 4, (uint32_t)enc.offset);                                      // reference low: the film base
-  be_float(el + 8, 0.0f);
-  be32(el + 12, (uint32_t)enc.max_code());                                 // reference high
-  be_float(el + 16, (float)(enc.max_code() - enc.offset) / (float)enc.scale);
-  el[20] = 50;                     // descriptor: R, G, B
-  // The transfer characteristic and the colorimetric specification: 1, printing density, for RP 180 (the Cineon
-  // convention) and for Academy Printing Density (the code tools know; the element's description says ADX); 0, user
-  // defined, for Status M, which is not a printing density.
-  const uint8_t kind = measure == kDensityStatusM ? 0 : 1;
-  el[21] = kind;
-  el[22] = kind;
-  el[23] = 10;                     // bits
-  be16(el + 24, 1);                // packing: filled to 32-bit words, method A
-  be16(el + 26, 0);                // no run-length encoding
-  be32(el + 28, image_offset);
-  be32(el + 32, 0);
-  be32(el + 36, 0);
-  put_str(el + 40, 32, measure == kDensityStatusM ? "Status M density above base"
-                           : measure == kDensityRp180 ? "RP 180 printing density"
-                                                      : "ADX10, SMPTE ST 2065-3");
-  for (int k = 1; k < 8; ++k) memset(im + 12 + k * 72, 0, 72);
-  // Orientation information (256 bytes): undefined but for the original size and the input device.
-  uint8_t* orient = p + 1408;
-  be32(orient, 0);
-  be32(orient + 4, 0);
-  memset(orient + 8, 0xff, 8);     // centre: undefined
-  be32(orient + 16, (uint32_t)width);
-  be32(orient + 20, (uint32_t)height);
-  put_str(orient + 148, 32, info.model.empty() ? info.make : info.model);
-  memset(orient + 212, 0xff, 8);   // border validity
-  be32(orient + 220, 1);           // pixel aspect ratio 1:1
-  be32(orient + 224, 1);
-  // Film information (256 bytes) and television information (128 bytes): undefined.
-  uint8_t* film = p + 1664;
-  memset(film + 48, 0xff, 20);     // frame position, sequence length, held count, frame rate, shutter angle
-  uint8_t* tv = p + 1920;
-  memset(tv, 0xff, 52);
-  // User-defined data.
-  put_str(p + kHeader, kUserId, "negicc.density/1");
-  memcpy(p + kHeader + kUserId, description.data(), description.size());
-
-  FILE* fp = fopen(path.c_str(), "wb");
-  if (!fp) {
-    log_error("Cannot open %s for writing\n", path.c_str());
-    return -1;
-  }
-  bool ok = fwrite(h.data(), 1, h.size(), fp) == h.size();
-  std::vector<uint8_t> row((size_t)width * 4);
-  for (int j = 0; ok && j < height; ++j) {
-    const uint16_t* src = pixels + (size_t)j * width * channels;
-    for (int i = 0; i < width; ++i) {
-      const uint32_t r = src[(size_t)i * channels] & 0x3ffu, g = src[(size_t)i * channels + 1] & 0x3ffu,
-                     b = src[(size_t)i * channels + 2] & 0x3ffu;
-      be32(&row[(size_t)i * 4], (r << 22) | (g << 12) | (b << 2));
-    }
-    ok = fwrite(row.data(), 4, (size_t)width, fp) == (size_t)width;
-  }
-  ok = (fclose(fp) == 0) && ok;
-  return finish_write(path, ok);
-}
-
-void remove_print_clfs(const DensityPrints& prints) {
-  for (const std::string& path : prints.paths) remove(path.c_str());
-}
-
-int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints) {
-  // Every material's nodes before any file is written, so a material with none writes nothing.
-  std::vector<std::string> nodes;
-  for (size_t k = 0; k < prints.frames.size(); ++k) {
-    nodes.push_back(print_clf_nodes(prints.materials[k]));
-    if (nodes.back().empty()) {
-      log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
-                prints.materials[k].id.c_str());
-      return 1;
-    }
-  }
-  for (size_t k = 0; k < prints.frames.size(); ++k) {
-    const FramePrint& print = prints.frames[k];
-    const std::string clf = frame_print_clf(rec, print, nodes[k]);
-    FILE* f = fopen(prints.paths[k].c_str(), "wb");
-    const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
-    if ((f && fclose(f) != 0) || !ok) {
-      log_error("Cannot write '%s'\n", prints.paths[k].c_str());
-      remove_print_clfs(prints);
-      return 1;
-    }
-    log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
-             prints.paths[k].c_str(), print.name.c_str(), print.bracket.c_str(), print.exposure, print.slopes[0],
-             print.slopes[1], print.slopes[2]);
-  }
-  return 0;
 }
