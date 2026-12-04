@@ -375,6 +375,13 @@ int parse_options(int ac, char* av[], Options& o) {
           "carries that print's A, g and b. On a white-light bundle the print takes no curve fit. Without a name, "
           "--print lists the print materials built in. Without --print the brackets' chart profiles render the scene.")
     .append();
+  parser.add_argument("--print_preflash")
+    .help("With --print, pre-flash the print material: a uniform exposure before the picture, as a fraction of the "
+          "exposure that prints the material's 18 % grey (0 to 0.1; default 0, none). It softens the highlights and "
+          "lowers the paper's white a little; the print's search measures its A with the flash in. On a density output "
+          "every material's CLF takes it.")
+    .scan<'g', double>()
+    .default_value(0.0);
   parser.add_argument("--roi")
     .help("ROI crop in sensor coordinates: x y w h [rot_cw [hflip [vflip]]], or 'auto [h|v]'. 'auto' reads the film "
           "base around a negative's frame; a positive (slide) scan has none, so it usually falls back to the full "
@@ -903,6 +910,17 @@ int parse_options(int ac, char* av[], Options& o) {
       }
     }
   }
+  // --print_preflash: a fraction from 0 to kMaxPrintPreflash, for a print.
+  o.print_preflash = parser.get<double>("--print_preflash");
+  if (!(o.print_preflash >= 0.0 && o.print_preflash <= kMaxPrintPreflash)) {
+    log_error("--print_preflash must be from 0 to %g (a fraction of the exposure that prints the 18 %% grey)\n",
+              kMaxPrintPreflash);
+    return 1;
+  }
+  if (parser.is_used("--print_preflash") && o.prints.empty()) {
+    log_error("--print_preflash needs --print (it pre-flashes the print material)\n");
+    return 1;
+  }
   // A print is made by its own search: no given bracket, exposure or gains with --print, on a picture or a density
   // output, so that no print differs silently from its Auto; re-running the same command reproduces it.
   if (!o.prints.empty() && (o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given)) {
@@ -987,7 +1005,7 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv) {
       {"", "--list_profiles", 0, false},  {"", "--dino_backend", 1, false},     {"", "--dino_iters", 1, false},
       {"", "--target", 1, false},         {"", "--bundle_target", 1, false},    {"", "--fit_curves", 1, false},
       {"", "--flat", 1, false},           {"", "--tone_stage", 1, false},       {"", "--film_base", 1, false},
-      {"", "--print", 1, false},           {"", "--check_renderer", 0, true},
+      {"", "--print", 1, false},           {"", "--check_renderer", 0, true},    {"", "--print_preflash", 1, false},
       {"", "--probe_intent", 1, true},    {"", "--probe_params", 1, true},      {"", "--probe_stops", -16, true},
   };
   auto is_number = [](const std::string& t) {

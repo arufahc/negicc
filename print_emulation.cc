@@ -1513,8 +1513,19 @@ bool set_print_icc_curves(std::vector<uint8_t>& icc, const PrintCurves& curves) 
   return true;
 }
 
+void apply_print_preflash(PrintMaterial& m, double f) {
+  if (!(f > 0.0)) return;
+  for (int c = 0; c < 3; ++c) {
+    const double flash = f * std::pow(10.0, m.aim[c]);
+    std::vector<double> flashed(m.log_exposure.size());
+    for (size_t i = 0; i < m.log_exposure.size(); ++i)
+      flashed[i] = interp(m.log_exposure, m.curves[c], std::log10(std::pow(10.0, m.log_exposure[i]) + flash));
+    m.curves[c] = std::move(flashed);
+  }
+}
+
 bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& print, BracketPrints& out,
-                            std::string& err) {
+                            std::string& err, double preflash) {
   if (!bundle.grey_balance.present) {
     return err = "the profile bundle has no grey_balance_curves (a print ICC is computed from them): rebuild it with "
                  "the profile-building tools", false;
@@ -1540,6 +1551,7 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     found = f != nullptr;
   }
   if (!found) return err = "no such print material", false;
+  apply_print_preflash(material, preflash);
   const double* p = apd_print_matrix(bundle, material);
   if (!p) {
     const std::string& why = material.no_print_matrix[kDensityApd];
@@ -1580,7 +1592,8 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     out.file_sha256 = picosha2::hash256_hex_string(file_text);
   }
   for (const BundlePrint& bp : bundle.prints) {
-    if (is_print_file(print) || bp.id != print) continue;
+    // The bundle's print ICC is made without a flash: with one (preflash) the table is computed here.
+    if (is_print_file(print) || bp.id != print || preflash > 0.0) continue;
     // Read now, when the print asks for it (BundlePrint).
     std::vector<uint8_t> icc;
     if (!bp.read_icc || !bp.read_icc(icc, err)) return false;
@@ -2018,6 +2031,7 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
     }
     materials.push_back(std::move(material));
   }
+  for (PrintMaterial& material : materials) apply_print_preflash(material, rec.print_preflash);
   if (!materials.empty() && (!rec.bundle || !rec.bundle->film_model.present)) {
     out.error = "no print CLF: the profile bundle has no film_model, which a print's matrix is computed from: rebuild "
                 "it with the profile-building tools";
@@ -2067,6 +2081,7 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
                                    : p.from_curve ? "the film's grey balance curve at the bracket's mid grey, the "
                                                     "slopes times one plus the bracket's tilt"
                                                   : "the bracket's entry in the profile set"}};
+      if (rec.print_preflash > 0.0) one["preflash"] = rec.print_preflash;   // --print_preflash, in the CLF's curve
       if (p.print_searched) {
         one["mid_grey_a"] = p.a;
         one["gains"] = {p.gain_g, p.gain_b};

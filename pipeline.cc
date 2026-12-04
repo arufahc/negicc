@@ -579,7 +579,7 @@ static int prepare_print(const Options& o, Setup& s) {
       const std::string& print = o.prints.front();
       BracketPrints prints;
       std::string why;
-      if (!bracket_print_profiles(bundle, print, prints, why)) {
+      if (!bracket_print_profiles(bundle, print, prints, why, o.print_preflash)) {
         log_error("--print %s: %s\n", print.c_str(), why.c_str());
         return 1;
       }
@@ -1766,7 +1766,7 @@ static bool density_print_searches(const Options& o, Setup& s, const negicc::Rgb
     auto m = std::make_unique<Material>();
     BracketPrints& prints = m->prints;
     std::string why;
-    if (!bracket_print_profiles(bundle, id, prints, why)) {
+    if (!bracket_print_profiles(bundle, id, prints, why, o.print_preflash)) {
       log_error("--print %s: %s\n", id.c_str(), why.c_str());
       return false;
     }
@@ -3596,6 +3596,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
     }
     rec.print_search = s.density_print_search;
     rec.tool_version = std::string("neg_process ") + neg_process_version();
+    rec.print_preflash = o.print_preflash;
     // The prints of the file (the print part of negicc.h), for the print materials --print names: how the frame
     // prints on each, recorded in the metadata, and the CLFs that go beside it. Without --print there are none.
     const DensityPrints prints = density_prints(rec, o.output, o.prints);
@@ -3702,6 +3703,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   sc.print_file_sha256 = s.print_file_sha256;
   if (s.is_bundle) sc.bundle_files = bundle_side_files(s.bundle);
   sc.print_from_bundle = s.print_from_bundle;
+  sc.print_preflash = o.print_preflash;
   std::string print_bracket_name;   // a picture print's bracket as recorded: nearest its final A
   if (!s.print_profs.empty()) {
     sc.print_a = s.print_a;
