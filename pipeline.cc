@@ -60,6 +60,8 @@ nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, cons
 // solve, convert and write.
 // ====================================================================================================================
 
+// ---- The scan's own helpers -----------------------------------------------------------------------------------------
+
 void LibRawDeleter::operator()(LibRaw* p) const {
   if (!p) return;
   p->free_image();
@@ -95,6 +97,8 @@ RgbInput Scan::image() {
   }
   return img;
 }
+
+// ---- The backends: the render and the conversion kernel, on the CPU or the GPU --------------------------------------
 
 // The debayer's and the merge's arguments for a region of a mosaic.
 static negicc::GrainAwareDebayerArgs debayer_args(const MosaicInput& in, const Region& region, int dst_w, int dst_h,
@@ -313,6 +317,8 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
   }
 }
 
+// ---- Shared by the stages: the output space's checks, the print's white, the search's renderer ----------------------
+
 // Whether -P makes its decisions as -P srgb does: srgb itself, and prophoto, which writes the sRGB render's decisions
 // (the search, the curve fit, the tone stage, the shadow alternative and their checks, all made on the sRGB render)
 // in ProPhoto without the sRGB gamut's clamp at 0 (negicc_core.h convert_pixel_prophoto).
@@ -398,6 +404,11 @@ static PreviewRenderer* search_renderer(const Options& o, const Setup& s) {
   if (o.check_renderer && !s.renderer) return &pass_through_renderer();
   return s.renderer.get();
 }
+
+// ---- prepare: Options in, Setup out ---------------------------------------------------------------------------------
+// What the profile and the options decide before the scan is read: the flat field, the film profile, the light, the
+// density output, the print, the crosstalk, the search's plan, a replay's records, the search's networks and its
+// renderer.
 
 // The film profile: a profile bundle (-p, or the built-in one of --film_stock and --light_source) or an ICC profile;
 // a --target bracket. Sets bundle, is_bundle, film_prof_arg, has_profile and manual_target_idx.
@@ -1110,6 +1121,8 @@ int prepare(const Options& o, Setup& s) {
   return 0;
 }
 
+// ---- finish_search_passes: after the search's last pass -------------------------------------------------------------
+
 int finish_search_passes(const Options& o, Setup& s) {
   if (auto* g = dynamic_cast<GpuRenderer*>(s.renderer.get())) {
     if (g->binds + g->renders + g->clips > 0) {
@@ -1146,6 +1159,10 @@ int finish_search_passes(const Options& o, Setup& s) {
   }
   return 0;
 }
+
+// ---- decode: Setup and the input in, Scan out -----------------------------------------------------------------------
+// The scan read and analysed at half size: the film base, the frame, the search (or a replay's or a reused result)
+// and the stages after it.
 
 // --target, -E, --gain_g and --gain_b on a pinned search (Setup::pinned_search): held by the search and the curve
 // fit, which solve the rest.
@@ -2771,6 +2788,8 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   return 0;
 }
 
+// ---- begin_conversion and render: the conversion's starting values, and the full-size image -------------------------
+
 int begin_conversion(const Options& o, const Setup& s, Conversion& c) {
   const std::vector<int> unit_fb = {1, 1, 1};
   c.exposure_comp = o.exposure_comp;
@@ -2852,6 +2871,10 @@ int render(const Options& o, const Setup& s, Scan& scan, Backend& backend) {
   scan.t_raw_decode_ms += (omp_get_wtime() - t_step5_debayer_0) * 1000.0;
   return 0;
 }
+
+// ---- solve: Scan in, Conversion out ---------------------------------------------------------------------------------
+// The conversion parameters: E, g and b, the matrix, the bracket's profile, the shoulder and the tone check, and
+// the choice between the search's result and its shadow alternative.
 
 static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool quiet = false) {
   ProfileBundle& bundle = s.bundle;
@@ -3287,6 +3310,9 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   return 0;
 }
 
+// ---- convert: Conversion in, the output's pixels out ----------------------------------------------------------------
+// The density output, or the picture through the colour pipeline, the tone stage and the output space's encoding.
+
 int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend& backend) {
   OutputSpec& out = c.out;
   if (s.density) {
@@ -3515,6 +3541,9 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   log_info("Processing time: %f\n", t_end - t_start);
   return 0;
 }
+
+// ---- write: the output file and its sidecar -------------------------------------------------------------------------
+// The picture's TIFF, or the density file with its print CLFs, and the JSON sidecar that records the conversion.
 
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   LibRaw* proc = scan.proc.get();
