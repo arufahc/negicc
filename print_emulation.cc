@@ -40,8 +40,9 @@
 
 // ====================================================================================================================
 // Print: code
-// The density output's encoding and metadata, the print materials (built in and spektrafilm files), a frame's print,
-// its print CLF's text and the print ICC profiles' bytes: what the print part of negicc.h declares.
+// The density output's encoding and metadata, the print materials (built in and spektrafilm files), the print ICC
+// profiles' bytes, the print's exposure (PrintContinuum), and a frame's print with its CLF's text: what the print part
+// of negicc.h declares, in the order of DESIGN.md section 5.
 // ====================================================================================================================
 
 // ---- BEGIN CIE TABLES (written by the companion profiling tools, not in this repository) ----
@@ -327,6 +328,8 @@ constexpr double kCieD55[kCieSamples] = {
 // (the profile bundle part of negicc.h).
 static_assert(kCieSamples == kSpectralSamples && kCieFirstNm == kSpectralFirstNm, "the CIE tables' grid");
 
+// ---- Density (DESIGN.md 5.2) ----------------------------------------------------------------------------------------
+
 void density_encode_in_place(uint16_t* pixels, int width, int height, int channels, const float merged[9],
                              double base_level, const double m[9], const DensityEncoding& enc, DensityClip& clip) {
   const double inv_base = 1.0 / base_level;
@@ -461,7 +464,7 @@ bool density_balance_offset(const DensityRecord& rec, double offset[3], double* 
 }
 
 
-// ---- The print of a density file (the print part of negicc.h) -------------------------------------------------------
+// ---- The print material and its matrix (DESIGN.md 5.3) --------------------------------------------------------------
 
 namespace {
 
@@ -887,291 +890,6 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   return true;
 }
 
-std::string print_clf_nodes(const PrintMaterial& m, int curve_points, int cube) {
-  char buf[256];
-  std::string s;
-  s.reserve((size_t)cube * cube * cube * 40 + (size_t)curve_points * 40 + 4096);
-  // log E = aim - (D - grey)
-  s += "  <Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <Array dim=\"3 4\">\n";
-  for (int i = 0; i < 3; ++i) {
-    snprintf(buf, sizeof buf, "      %d %d %d %.10g\n", i == 0 ? -1 : 0, i == 1 ? -1 : 0, i == 2 ? -1 : 0,
-             m.aim[i] + m.grey_density);
-    s += buf;
-  }
-  s += "    </Array>\n  </Matrix>\n";
-  // Every value written is a finite number, or there is no CLF (an empty text): the exposure range, the curves' scale
-  // and the cube.
-  const double lo = m.log_exposure.front(), hi = m.log_exposure.back();
-  if (!std::isfinite(hi - lo)) return {};
-  snprintf(buf, sizeof buf,
-           "  <Range inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <minInValue>%.10g</minInValue>\n"
-           "    <maxInValue>%.10g</maxInValue>\n    <minOutValue>0</minOutValue>\n    <maxOutValue>1</maxOutValue>\n"
-           "  </Range>\n",
-           lo, hi);
-  s += buf;
-  snprintf(buf, sizeof buf, "  <LUT1D inBitDepth=\"32f\" outBitDepth=\"32f\" interpolation=\"linear\">\n"
-                            "    <Array dim=\"%d 3\">\n", curve_points);
-  s += buf;
-  double top = 0.0;
-  for (int c = 0; c < 3; ++c) top = std::max(top, *std::max_element(m.curves[c].begin(), m.curves[c].end()));
-  top = std::ceil(top * 10.0) / 10.0;
-  if (!std::isfinite(top) || !std::isfinite(1.0 / top)) return {};
-  for (int i = 0; i < curve_points; ++i) {
-    const double x = lo + (hi - lo) * i / (curve_points - 1);
-    snprintf(buf, sizeof buf, "      %.6g %.6g %.6g\n", interp(m.log_exposure, m.curves[0], x),
-             interp(m.log_exposure, m.curves[1], x), interp(m.log_exposure, m.curves[2], x));
-    s += buf;
-  }
-  s += "    </Array>\n  </LUT1D>\n";
-  snprintf(buf, sizeof buf, "  <Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <Array dim=\"3 3\">\n"
-                            "      %.10g 0 0\n      0 %.10g 0\n      0 0 %.10g\n    </Array>\n  </Matrix>\n",
-           1.0 / top, 1.0 / top, 1.0 / top);
-  s += buf;
-  snprintf(buf, sizeof buf, "  <LUT3D inBitDepth=\"32f\" outBitDepth=\"32f\" interpolation=\"tetrahedral\">\n"
-                            "    <Array dim=\"%d %d %d 3\">\n", cube, cube, cube);
-  s += buf;
-  // The cube: dye amounts 0..top on each axis, blue changing fastest, to linear sRGB, relative to the paper's white:
-  // each of X, Y and Z scaled by the viewing light's over the paper's (the ICC's media-relative colorimetry), so the
-  // paper renders at the display's white, as the print ICC's picture does (pipeline.cc: the print's white).
-  double paper[3], rel[3];
-  print_paper_xyz(m, paper);
-  for (int c = 0; c < 3; ++c) rel[c] = m.white[c] / paper[c];
-  const size_t points = (size_t)cube * cube * cube;
-  std::vector<double> rgb(points * 3);
-  #pragma omp parallel for schedule(static)
-  for (long long idx = 0; idx < (long long)points; ++idx) {
-    const int b = (int)(idx % cube), g = (int)((idx / cube) % cube), r = (int)(idx / ((long long)cube * cube));
-    const double amount[3] = {top * r / (cube - 1), top * g / (cube - 1), top * b / (cube - 1)};
-    double xyz[3];
-    amounts_to_xyz(m, amount, xyz);
-    for (int c = 0; c < 3; ++c) xyz[c] *= rel[c];
-    for (int c = 0; c < 3; ++c) {
-      rgb[idx * 3 + c] = m.to_srgb[c * 3] * xyz[0] + m.to_srgb[c * 3 + 1] * xyz[1] + m.to_srgb[c * 3 + 2] * xyz[2];
-    }
-  }
-  if (!std::all_of(rgb.begin(), rgb.end(), [](double v) { return std::isfinite(v); })) return {};
-  for (size_t idx = 0; idx < points; ++idx) {
-    snprintf(buf, sizeof buf, "      %.6g %.6g %.6g\n", rgb[idx * 3], rgb[idx * 3 + 1], rgb[idx * 3 + 2]);
-    s += buf;
-  }
-  s += "    </Array>\n  </LUT3D>\n";
-  // monCurveRev with exponent 2.4 and offset 0.055: the sRGB encoding (IEC 61966-2-1) as the Academy's Common LUT
-  // Format v3.0 Exponent element writes it.
-  s += "  <Exponent inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"monCurveRev\">\n"
-       "    <ExponentParams exponent=\"2.4\" offset=\"0.055\" />\n  </Exponent>\n";
-  return s;
-}
-
-bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FramePrint& out, std::string& err) {
-  if (!rec.bundle || !rec.matrix) return err = "no bundle", false;
-  const ProfileBundle& bundle = *rec.bundle;
-  // The film model the bundle's density matrices were fitted on names the material's matrix for this film.
-  const nlohmann::json fit_record = nlohmann::json::parse(bundle.density_fit_json, nullptr, false);
-  const std::string film = fit_record.is_object() ? fit_record.value("film_dye_spectra", std::string()) : std::string();
-  const PrintMaterial::ToPrint* to_print = material.to_print_for((int)rec.measure, film);
-  if (!to_print) {
-    const std::string& why = material.no_print_matrix[(int)rec.measure];
-    return err = why.empty() ? "no print matrix for this measure and this film" : why, false;
-  }
-  if (bundle.targets.empty()) return err = "the bundle has no brackets", false;
-  FramePrint p;
-  p.id = material.id;
-  p.name = material.name;
-  p.grey_density = material.grey_density;
-  for (int k = 0; k < 9; ++k) p.to_print[k] = to_print->m[k];
-  p.to_print_for = to_print->film;
-  // The frame's bracket and exposure: the search's, else the middle bracket at its own exposure. A material with its
-  // own print search (a density run with --print, on either light) takes that search's A, E and gains (below).
-  p.searched = rec.has_balance && rec.balance_e > 0.0;
-  p.bracket = p.searched ? rec.balance_target : bundle.targets[bundle.targets.size() / 2].name;
-  p.exposure = p.searched ? rec.balance_e : 1.0;
-  const auto own = rec.print_search.find(material.id);
-  const bool by_print = own != rec.print_search.end() && bundle.grey_balance.present &&
-                        bundle.density_matrix[kDensityApd].present;
-  if (by_print) {
-    p.searched = true;
-    p.print_searched = true;
-    p.bracket = own->second.bracket;
-    p.exposure = own->second.e;
-    p.a = own->second.a;
-    p.gain_g = own->second.g;
-    p.gain_b = own->second.b;
-    p.converged = own->second.converged;
-    p.steps = own->second.steps;
-    for (int c = 0; c < 3; ++c) p.last_move[c] = own->second.last_move[c];
-    p.above_knee = own->second.above_knee;
-    for (int c = 0; c < 3; ++c) p.past_knee[c] = own->second.past_knee[c], p.past_cut[c] = own->second.past_cut[c];
-    p.stopped_by = own->second.stopped_by;
-    p.a0 = own->second.a0;
-    p.target_l = own->second.target_l;
-    for (int c = 0; c < 3; ++c) {
-      p.above_white[c] = own->second.above_white[c];
-      p.at_white[c] = own->second.at_white[c];
-    }
-    p.knobs = own->second.knobs;
-    p.knobs_limited = own->second.knobs_limited;
-    p.knob_base_a = own->second.knob_base_a;
-    p.knob_base_g = own->second.knob_base_g;
-    p.knob_base_b = own->second.knob_base_b;
-    for (int c = 0; c < 3; ++c) p.knob_grey_lab[c] = own->second.knob_grey_lab[c];
-    for (int c = 0; c < 3; ++c) p.knob_given[c] = own->second.knob_given[c];
-  }
-  const DensityBracket* bracket = nullptr;
-  for (const DensityBracket& b : bundle.density_brackets) {
-    if (b.name == p.bracket) bracket = &b;
-  }
-  if (!bracket) {
-    return err = "the bundle has no density_matrices.brackets entry for " + p.bracket +
-                 ": rebuild it with the profile-building tools", false;
-  }
-  // The exposure E multiplies the light's channels before the bracket's profile reads them: the film that the
-  // profile reads as its mid grey is denser by log10(E) in every light channel, through the measure's matrix.
-  // A bundle with the film's grey balance curve: the mid grey and the slopes are the curve's, as in its
-  // print ICCs.
-  const double* m = rec.matrix->m;
-  const double shift = std::log10(p.exposure);
-  double light[3] = {bracket->grey_light[0], bracket->grey_light[1], bracket->grey_light[2]};
-  for (int c = 0; c < 3; ++c) p.slopes[c] = bracket->slopes[c];
-  if (by_print) {
-    // The print at its own search's mid grey A, as the picture conversion renders it: the curve's grey and tangent at
-    // A, and the brackets' tilt at A (print_tilt_at: linear in A between the two brackets around it).
-    curve_grey_at(bundle, p.a, light);
-    curve_slopes_at(bundle, p.a, p.slopes);
-    double t[3];
-    print_tilt_at(bundle, p.a, t);
-    for (int c = 0; c < 3; ++c) p.slopes[c] *= 1.0 + t[c];
-    p.from_curve = true;
-  } else if (bundle.grey_balance.present && bundle.density_matrix[kDensityApd].present) {
-    curve_grey(bundle, *bracket, light);
-    curve_slopes(bundle, *bracket, p.slopes);
-    // The bracket's tilt relative to the curve, as its print ICC's curves take it: (G_c - A_mid)(1 + t_c) has the
-    // slope (1 + t_c) times the curve's at the mid grey.
-    for (int c = 0; c < 3; ++c) p.slopes[c] *= 1.0 + bracket->tilt[c];
-    p.from_curve = true;
-  } else if (!bracket->has_slopes) {
-    return err = "the bundle has neither grey_balance_curves nor slopes for " + p.bracket +
-                 ": rebuild it with the profile-building tools", false;
-  }
-  for (int c = 0; c < 3; ++c) {
-    p.grey[c] = 0.0;
-    for (int k = 0; k < 3; ++k) p.grey[c] += m[c * 3 + k] * (light[k] + shift);
-  }
-  out = p;
-  return true;
-}
-
-// The density offsets bal the print CLF applies for the frame's colour balance, level included (the zero-sum offsets
-// plus the mean taken out of them): from the material's own print search's gains when it has one, else from the
-// picture conversion's search. False when there is no balance (bal is then zero).
-static bool print_balance(const DensityRecord& rec, const FramePrint& print, double bal[3]) {
-  DensityRecord own = rec;   // the material's own print search: its gains in place of the picture conversion's
-  if (print.print_searched) {
-    own.has_balance = true;
-    own.balance_e = print.exposure;
-    own.balance_g = print.gain_g;
-    own.balance_b = print.gain_b;
-  }
-  double mean = 0.0;
-  const bool balanced = density_balance_offset(own, bal, &mean);
-  for (int c = 0; c < 3; ++c) bal[c] += mean;
-  return balanced;
-}
-
-std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, const std::string& nodes) {
-  // x: the file's code / max code.  D_j = (x_j * max - offset) / (scale * k_j);  with the balance bal and the frame's
-  // mid grey,  pd_i = grey_density + s_i * sum_j P_ij (D_j + bal_j - grey_j).
-  //
-  // bal is the whole of what the search's gains g and b do to the density, level included (the zero-sum offsets and
-  // the mean taken out of them). The conversion renders as the chart's mid grey the film that is denser than it by
-  // log10 E, log10 E g and log10 E b in the light's channels; with grey carrying log10 E and bal the rest, that film
-  // comes out at grey_density in all three channels.
-  const DensityEncoding& e = rec.encoding;
-  const double max_code = (double)e.max_code();
-  double bal[3];
-  const bool balanced = print_balance(rec, print, bal);
-  double a[9], b[3];
-  for (int i = 0; i < 3; ++i) {
-    double shift = 0.0;
-    for (int j = 0; j < 3; ++j) {
-      const double p = print.slopes[i] * print.to_print[i * 3 + j];
-      a[i * 3 + j] = p * max_code / (e.scale * e.k[j]);
-      shift += p * (bal[j] - print.grey[j] - e.offset / (e.scale * e.k[j]));
-    }
-    b[i] = print.grey_density + shift;
-  }
-  // Names come from a bundle and a print material file: escaped, and the text built without a fixed buffer.
-  auto xml = [](const std::string& text) {
-    std::string out;
-    for (char ch : text) {
-      switch (ch) {
-        case '&': out += "&amp;"; break;
-        case '<': out += "&lt;"; break;
-        case '>': out += "&gt;"; break;
-        case '"': out += "&quot;"; break;
-        default: out += ch;
-      }
-    }
-    return out;
-  };
-  auto num = [](const char* format, double a, double b, double c) {
-    char text[96];
-    snprintf(text, sizeof text, format, a, b, c);
-    return std::string(text);
-  };
-  char buf[256];
-  const std::string print_name = xml(print.name);
-  std::string s = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-  s += "<ProcessList id=\"negicc.print." + xml(print.id) + "\" name=\"" + print_name + "\" compCLFversion=\"3.0\">\n";
-  snprintf(buf, sizeof buf, "%s density in %d bits, code = %d + %d k D", density_measure_name(rec.measure), e.bits,
-           e.offset, e.scale);
-  s += "  <Description>This frame (" + xml(rec.bundle_key) + ", " + buf + ") printed on " + print_name +
-       ", as sRGB. The first Matrix takes the file's code values to the print's printing density with the frame's "
-       "colour balance, density offsets " + num("%+.4f %+.4f %+.4f", bal[0], bal[1], bal[2]) +
-       (balanced ? "" : " (no balance was found: none applied)") + ", and slopes " +
-       num("%.4f %.4f %.4f", print.slopes[0], print.slopes[1], print.slopes[2]) +
-       " about the frame's mid grey, density " + num("%.4f %.4f %.4f", print.grey[0], print.grey[1], print.grey[2]) +
-       ". " +
-       (print.print_searched
-            ? "The mid grey is the film's grey balance curve's grey at the print's own mid grey A " +
-                  num("%.4f", print.a, 0.0, 0.0) +
-                  ", which this material's own print search found on this frame, with that search's exposure and "
-                  "gains (the nearest bracket: " + xml(print.bracket) +
-                  "); balanced, it prints as the print's mid grey. "
-                  "The slopes are that curve's contrast there times one plus the brackets' tilt at A (grey_relative.b, "
-                  "linear in A between the brackets): they give the film's grey scale equal contrast in the three "
-                  "channels"
-            : print.from_curve
-                  ? "The mid grey is the film's grey balance curve's grey at the green density of the chart's mid grey "
-                    "on the bracket " + xml(print.bracket) +
-                        (print.searched ? " and at the exposure the picture conversion's search gave this frame"
-                                        : " (no search: the middle bracket)") +
-                        "; balanced, it prints as the print's mid grey. The slopes are that curve's contrast there "
-                        "times one plus the bracket's tilt (grey_relative.b): they give the film's grey scale equal "
-                        "contrast in the three channels"
-                  : "The mid grey is the chart's on the bracket " + xml(print.bracket) +
-                        (print.searched ? " and at the exposure the picture conversion's search gave this frame"
-                                        : " (no search: the middle bracket)") +
-                        "; balanced, it prints as the print's mid grey. The slopes are the bracket's in the film's "
-                        "profile: they give the film's grey scale equal contrast in the three channels") +
-       ". The density file holds none of this. Add a constant to the three offsets of the first Matrix to print "
-       "lighter (+) or darker (-), 0.30 a stop.</Description>\n";
-  s += "  <Description>The 1D and 3D tables are derived by neg_process from the print profile of this material in "
-       "spektrafilm (Andrea Volpato, https://github.com/andreavolpato/spektrafilm): its curve per layer resampled, "
-       "and its dye spectra computed into colours. CC BY-SA 4.0, "
-       "https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt. The matrices are computed "
-       "by neg_process and are not spektrafilm's data. A model, not compared with a real print.</Description>\n";
-  s += "  <InputDescriptor>density code values</InputDescriptor>\n  <OutputDescriptor>sRGB</OutputDescriptor>\n";
-  s += "  <Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <Array dim=\"3 4\">\n";
-  for (int i = 0; i < 3; ++i) {
-    snprintf(buf, sizeof buf, "      %.10g %.10g %.10g %.10g\n", a[i * 3], a[i * 3 + 1], a[i * 3 + 2], b[i]);
-    s += buf;
-  }
-  s += "    </Array>\n  </Matrix>\n";
-  s += nodes;
-  s += "</ProcessList>\n";
-  return s;
-}
-
 bool is_print_file(const std::string& name) {
   return name.find_first_of("/\\") != std::string::npos ||
          (name.size() > 5 && name.substr(name.size() - 5) == ".json");
@@ -1212,130 +930,8 @@ bool read_print_file(const std::string& path, std::string& text, std::string& st
   return true;
 }
 
-DensityPrints density_prints(const DensityRecord& rec, const std::string& output,
-                             const std::vector<std::string>& print_ids) {
-  DensityPrints out;
-  if (print_ids.empty()) return out;
-  // The materials asked for: built-in ones by id (or all of them), and spektrafilm print profiles by path, whose
-  // matrices are computed here for the bundle's film.
-  const bool all = std::find(print_ids.begin(), print_ids.end(), "all") != print_ids.end();
-  std::vector<PrintMaterial> materials;
-  for (PrintMaterial& material : builtin_print_materials(rec.bundle)) {
-    if (all || std::find(print_ids.begin(), print_ids.end(), material.id) != print_ids.end()) {
-      materials.push_back(std::move(material));
-    }
-  }
-  for (const std::string& id : print_ids) {
-    if (!is_print_file(id)) continue;
-    std::string text, stem, err;
-    PrintMaterial material;
-    if (!read_print_file(id, text, stem, err) || !rec.bundle ||
-        !load_spektrafilm_print(text, stem, *rec.bundle, material, err)) {
-      out.error = "no print CLF for " + id + ": " + (err.empty() ? "no profile bundle" : err);
-      return out;
-    }
-    materials.push_back(std::move(material));
-  }
-  if (!materials.empty() && (!rec.bundle || !rec.bundle->film_model.present)) {
-    out.error = "no print CLF: the profile bundle has no film_model, which a print's matrix is computed from: rebuild "
-                "it with the profile-building tools";
-    return out;
-  }
-  for (PrintMaterial& material : materials) {
-    FramePrint print;
-    std::string err;
-    // Two materials of one id would share a CLF name: the first is kept.
-    const std::string path = output + "." + material.id + ".clf";
-    if (std::find(out.paths.begin(), out.paths.end(), path) != out.paths.end()) {
-      log_warn("--print names the print material %s twice: its CLF is written once, for the first (built-in "
-               "materials before files)\n", material.id.c_str());
-      continue;
-    }
-    if (!frame_print(rec, material, print, err)) {
-      out.error = "no print CLF for " + material.id + ": " + err;
-      return out;
-    }
-    out.paths.push_back(output + "." + material.id + ".clf");
-    out.materials.push_back(std::move(material));
-    out.frames.push_back(print);
-  }
-  if (out.frames.empty()) return out;
-  using nlohmann::ordered_json;
-  ordered_json j;
-  const std::vector<FramePrint>* prints = &out.frames;
-  {
-    // How the frame prints on each print material: computed for this frame, applied by the CLF beside the file.
-    ordered_json materials = ordered_json::object();
-    for (const FramePrint& p : *prints) {
-      const double* t = p.to_print;
-      ordered_json one = {
-          {"print", p.name},
-          {"to_print_density", {{t[0], t[1], t[2]}, {t[3], t[4], t[5]}, {t[6], t[7], t[8]}}},
-          {"to_print_density_for", p.to_print_for},
-          {"bracket", p.bracket},
-          {"bracket_from", p.print_searched ? "the print's own search on this frame, on this material (the bracket "
-                                              "nearest its mid grey A, named only: the tilt is interpolated at A)"
-                           : p.searched ? "the picture conversion's search on this frame"
-                                        : "the middle bracket (no search)"},
-          {"exposure", p.exposure},
-          {"frame_grey_density", {p.grey[0], p.grey[1], p.grey[2]}},
-          {"slopes", {p.slopes[0], p.slopes[1], p.slopes[2]}},
-          {"grey_and_slopes_from", p.print_searched ? "the film's grey balance curve at the print's own mid grey A, "
-                                                      "the slopes times one plus the brackets' tilt at A"
-                                   : p.from_curve ? "the film's grey balance curve at the bracket's mid grey, the "
-                                                    "slopes times one plus the bracket's tilt"
-                                                  : "the bracket's entry in the profile set"}};
-      if (p.print_searched) {
-        one["mid_grey_a"] = p.a;
-        one["gains"] = {p.gain_g, p.gain_b};
-        double bal[3];
-        print_balance(rec, p, bal);
-        one["balance"] = {bal[0], bal[1], bal[2]};   // the formula's balance for this material, as its CLF applies it
-        one["search"] = {{"a0", p.a0}, {"target_L", p.target_l},
-                         {"converged", p.converged}, {"stopped_by", p.stopped_by}, {"steps", p.steps},
-                         {"last_move", {p.last_move[0], p.last_move[1], p.last_move[2]}},
-                         {"above_knee_pct", 100.0 * p.above_knee},
-                         {"past_knee_pct", {100.0 * p.past_knee[0], 100.0 * p.past_knee[1], 100.0 * p.past_knee[2]}},
-                         {"past_cut_pct", {100.0 * p.past_cut[0], 100.0 * p.past_cut[1], 100.0 * p.past_cut[2]}},
-                         {"above_white_pct",
-                          {100.0 * p.above_white[0], 100.0 * p.above_white[1], 100.0 * p.above_white[2]}},
-                         {"at_white_pct", {100.0 * p.at_white[0], 100.0 * p.at_white[1], 100.0 * p.at_white[2]}}};
-        if (p.knobs) {
-          one["knobs"] = {{"what", "--brightness, --tint and --warmth on this print: mid_grey_a and gains are the "
-                                   "moved ones (A, g and b solved on the print's profile, E held), from the search's"},
-                          {"brightness", p.knob_given[0]}, {"tint", p.knob_given[1]}, {"warmth", p.knob_given[2]},
-                          {"search", {{"a", p.knob_base_a}, {"g", p.knob_base_g}, {"b", p.knob_base_b}}},
-                          {"grey_lab", {p.knob_grey_lab[0], p.knob_grey_lab[1], p.knob_grey_lab[2]}},
-                          {"limited", p.knobs_limited}};
-        }
-      }
-      materials[p.id] = one;
-    }
-    j["print"] = {
-        {"what", "how this frame prints on each print material: the frame's mid grey lands on the print's mid grey, "
-                 "and the slopes give the film's grey scale equal contrast in the three channels. With the print's own "
-                 "search on a material, under either light, the mid grey A, the exposure and the gains are that "
-                 "search's, and the mid grey and the slopes are the film's grey balance curve's at A "
-                 "(density_matrices.grey_balance_curves). Otherwise the bracket and the exposure are the picture "
-                 "conversion's search's; the mid grey and the slopes are the film's grey balance curve's at the "
-                 "bracket's mid grey, or the bracket's in the profile set (density_matrices.brackets) "
-                 "(grey_and_slopes_from). The curve's slopes are multiplied by one plus the brackets' tilt "
-                 "(grey_relative.b) at the mid grey"},
-        {"formula", "print density = 0.70 + slopes * (to_print_density @ (D + balance - frame_grey_density)), "
-                    "balance = the material's balance where it has its own print search (materials.<id>.balance, "
-                    "from its gains), else suggested_balance.density_offset + density_offset_mean_removed"},
-        {"applied", "no: the densities are as read. The CLF beside the file for each print material "
-                    "(<output>.<print>.clf) applies the balance, the exposure and the slopes; apply them once, there "
-                    "or by hand, not both"},
-        {"materials", materials}};
-  }
-  // A print file's name (a material's id) need not be UTF-8: written as the sidecar's writer writes it.
-  out.metadata_json = j["print"].dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
-  return out;
-}
 
-
-// ---- The print ICC --------------------------------------------------------------------------------------------------
+// ---- The print ICC (DESIGN.md 5.4) ----------------------------------------------------------------------------------
 
 namespace {
 
@@ -1772,34 +1368,6 @@ bool set_print_icc_curves(std::vector<uint8_t>& icc, const PrintCurves& curves) 
   return true;
 }
 
-void PrintContinuum::tilt_at(double a, double t[3]) const { print_tilt_at(a_mid, tilt, a, t); }
-
-PrintCurves PrintContinuum::curves_at(double a, const double gains[3]) const {
-  static const double zero[3] = {0.0, 0.0, 0.0};
-  if (a_mid.empty()) return bracket_print_curves(g, paper, a, n0, zero, gains);
-  double t[3];
-  tilt_at(a, t);
-  return bracket_print_curves(g, paper, a, n0, t, gains);
-}
-
-void PrintContinuum::trc_at(double a, const double gains[3], std::vector<float> trc[3]) const {
-  const PrintCurves cv = curves_at(a, gains);
-  for (int c = 0; c < 3; ++c) {
-    trc[c].resize(cv[c].size());
-    for (size_t i = 0; i < cv[c].size(); ++i)
-      trc[c][i] = (float)std::lround(std::min(std::max(cv[c][i], 0.0), 1.0) * 65535.0) / 65535.0f;
-  }
-}
-
-void PrintContinuum::set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3]) const {
-  trc_at(a, gains, prof.in_trc);
-  for (int c = 0; c < 3; ++c) prof.data.in_trc_size[c] = (int)prof.in_trc[c].size();
-  prof.rebind_pointers();
-}
-
-double PrintContinuum::a_lo() const { return *std::min_element(g.apd[1].begin(), g.apd[1].end()); }
-double PrintContinuum::a_hi() const { return *std::max_element(g.apd[1].begin(), g.apd[1].end()); }
-
 bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& print, BracketPrints& out,
                             std::string& err) {
   if (!bundle.grey_balance.present) {
@@ -1962,4 +1530,443 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
   out.continuum.paper = paper;
   out.continuum.n0 = n0;
   return true;
+}
+
+// ---- The print's exposure and its curves (DESIGN.md 5.5) ------------------------------------------------------------
+
+void PrintContinuum::tilt_at(double a, double t[3]) const { print_tilt_at(a_mid, tilt, a, t); }
+
+PrintCurves PrintContinuum::curves_at(double a, const double gains[3]) const {
+  static const double zero[3] = {0.0, 0.0, 0.0};
+  if (a_mid.empty()) return bracket_print_curves(g, paper, a, n0, zero, gains);
+  double t[3];
+  tilt_at(a, t);
+  return bracket_print_curves(g, paper, a, n0, t, gains);
+}
+
+void PrintContinuum::trc_at(double a, const double gains[3], std::vector<float> trc[3]) const {
+  const PrintCurves cv = curves_at(a, gains);
+  for (int c = 0; c < 3; ++c) {
+    trc[c].resize(cv[c].size());
+    for (size_t i = 0; i < cv[c].size(); ++i)
+      trc[c][i] = (float)std::lround(std::min(std::max(cv[c][i], 0.0), 1.0) * 65535.0) / 65535.0f;
+  }
+}
+
+void PrintContinuum::set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3]) const {
+  trc_at(a, gains, prof.in_trc);
+  for (int c = 0; c < 3; ++c) prof.data.in_trc_size[c] = (int)prof.in_trc[c].size();
+  prof.rebind_pointers();
+}
+
+double PrintContinuum::a_lo() const { return *std::min_element(g.apd[1].begin(), g.apd[1].end()); }
+double PrintContinuum::a_hi() const { return *std::max_element(g.apd[1].begin(), g.apd[1].end()); }
+
+// ---- The density file's print CLF (DESIGN.md 5.9) -------------------------------------------------------------------
+
+std::string print_clf_nodes(const PrintMaterial& m, int curve_points, int cube) {
+  char buf[256];
+  std::string s;
+  s.reserve((size_t)cube * cube * cube * 40 + (size_t)curve_points * 40 + 4096);
+  // log E = aim - (D - grey)
+  s += "  <Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <Array dim=\"3 4\">\n";
+  for (int i = 0; i < 3; ++i) {
+    snprintf(buf, sizeof buf, "      %d %d %d %.10g\n", i == 0 ? -1 : 0, i == 1 ? -1 : 0, i == 2 ? -1 : 0,
+             m.aim[i] + m.grey_density);
+    s += buf;
+  }
+  s += "    </Array>\n  </Matrix>\n";
+  // Every value written is a finite number, or there is no CLF (an empty text): the exposure range, the curves' scale
+  // and the cube.
+  const double lo = m.log_exposure.front(), hi = m.log_exposure.back();
+  if (!std::isfinite(hi - lo)) return {};
+  snprintf(buf, sizeof buf,
+           "  <Range inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <minInValue>%.10g</minInValue>\n"
+           "    <maxInValue>%.10g</maxInValue>\n    <minOutValue>0</minOutValue>\n    <maxOutValue>1</maxOutValue>\n"
+           "  </Range>\n",
+           lo, hi);
+  s += buf;
+  snprintf(buf, sizeof buf, "  <LUT1D inBitDepth=\"32f\" outBitDepth=\"32f\" interpolation=\"linear\">\n"
+                            "    <Array dim=\"%d 3\">\n", curve_points);
+  s += buf;
+  double top = 0.0;
+  for (int c = 0; c < 3; ++c) top = std::max(top, *std::max_element(m.curves[c].begin(), m.curves[c].end()));
+  top = std::ceil(top * 10.0) / 10.0;
+  if (!std::isfinite(top) || !std::isfinite(1.0 / top)) return {};
+  for (int i = 0; i < curve_points; ++i) {
+    const double x = lo + (hi - lo) * i / (curve_points - 1);
+    snprintf(buf, sizeof buf, "      %.6g %.6g %.6g\n", interp(m.log_exposure, m.curves[0], x),
+             interp(m.log_exposure, m.curves[1], x), interp(m.log_exposure, m.curves[2], x));
+    s += buf;
+  }
+  s += "    </Array>\n  </LUT1D>\n";
+  snprintf(buf, sizeof buf, "  <Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <Array dim=\"3 3\">\n"
+                            "      %.10g 0 0\n      0 %.10g 0\n      0 0 %.10g\n    </Array>\n  </Matrix>\n",
+           1.0 / top, 1.0 / top, 1.0 / top);
+  s += buf;
+  snprintf(buf, sizeof buf, "  <LUT3D inBitDepth=\"32f\" outBitDepth=\"32f\" interpolation=\"tetrahedral\">\n"
+                            "    <Array dim=\"%d %d %d 3\">\n", cube, cube, cube);
+  s += buf;
+  // The cube: dye amounts 0..top on each axis, blue changing fastest, to linear sRGB, relative to the paper's white:
+  // each of X, Y and Z scaled by the viewing light's over the paper's (the ICC's media-relative colorimetry), so the
+  // paper renders at the display's white, as the print ICC's picture does (pipeline.cc: the print's white).
+  double paper[3], rel[3];
+  print_paper_xyz(m, paper);
+  for (int c = 0; c < 3; ++c) rel[c] = m.white[c] / paper[c];
+  const size_t points = (size_t)cube * cube * cube;
+  std::vector<double> rgb(points * 3);
+  #pragma omp parallel for schedule(static)
+  for (long long idx = 0; idx < (long long)points; ++idx) {
+    const int b = (int)(idx % cube), g = (int)((idx / cube) % cube), r = (int)(idx / ((long long)cube * cube));
+    const double amount[3] = {top * r / (cube - 1), top * g / (cube - 1), top * b / (cube - 1)};
+    double xyz[3];
+    amounts_to_xyz(m, amount, xyz);
+    for (int c = 0; c < 3; ++c) xyz[c] *= rel[c];
+    for (int c = 0; c < 3; ++c) {
+      rgb[idx * 3 + c] = m.to_srgb[c * 3] * xyz[0] + m.to_srgb[c * 3 + 1] * xyz[1] + m.to_srgb[c * 3 + 2] * xyz[2];
+    }
+  }
+  if (!std::all_of(rgb.begin(), rgb.end(), [](double v) { return std::isfinite(v); })) return {};
+  for (size_t idx = 0; idx < points; ++idx) {
+    snprintf(buf, sizeof buf, "      %.6g %.6g %.6g\n", rgb[idx * 3], rgb[idx * 3 + 1], rgb[idx * 3 + 2]);
+    s += buf;
+  }
+  s += "    </Array>\n  </LUT3D>\n";
+  // monCurveRev with exponent 2.4 and offset 0.055: the sRGB encoding (IEC 61966-2-1) as the Academy's Common LUT
+  // Format v3.0 Exponent element writes it.
+  s += "  <Exponent inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"monCurveRev\">\n"
+       "    <ExponentParams exponent=\"2.4\" offset=\"0.055\" />\n  </Exponent>\n";
+  return s;
+}
+
+bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FramePrint& out, std::string& err) {
+  if (!rec.bundle || !rec.matrix) return err = "no bundle", false;
+  const ProfileBundle& bundle = *rec.bundle;
+  // The film model the bundle's density matrices were fitted on names the material's matrix for this film.
+  const nlohmann::json fit_record = nlohmann::json::parse(bundle.density_fit_json, nullptr, false);
+  const std::string film = fit_record.is_object() ? fit_record.value("film_dye_spectra", std::string()) : std::string();
+  const PrintMaterial::ToPrint* to_print = material.to_print_for((int)rec.measure, film);
+  if (!to_print) {
+    const std::string& why = material.no_print_matrix[(int)rec.measure];
+    return err = why.empty() ? "no print matrix for this measure and this film" : why, false;
+  }
+  if (bundle.targets.empty()) return err = "the bundle has no brackets", false;
+  FramePrint p;
+  p.id = material.id;
+  p.name = material.name;
+  p.grey_density = material.grey_density;
+  for (int k = 0; k < 9; ++k) p.to_print[k] = to_print->m[k];
+  p.to_print_for = to_print->film;
+  // The frame's bracket and exposure: the search's, else the middle bracket at its own exposure. A material with its
+  // own print search (a density run with --print, on either light) takes that search's A, E and gains (below).
+  p.searched = rec.has_balance && rec.balance_e > 0.0;
+  p.bracket = p.searched ? rec.balance_target : bundle.targets[bundle.targets.size() / 2].name;
+  p.exposure = p.searched ? rec.balance_e : 1.0;
+  const auto own = rec.print_search.find(material.id);
+  const bool by_print = own != rec.print_search.end() && bundle.grey_balance.present &&
+                        bundle.density_matrix[kDensityApd].present;
+  if (by_print) {
+    p.searched = true;
+    p.print_searched = true;
+    p.bracket = own->second.bracket;
+    p.exposure = own->second.e;
+    p.a = own->second.a;
+    p.gain_g = own->second.g;
+    p.gain_b = own->second.b;
+    p.converged = own->second.converged;
+    p.steps = own->second.steps;
+    for (int c = 0; c < 3; ++c) p.last_move[c] = own->second.last_move[c];
+    p.above_knee = own->second.above_knee;
+    for (int c = 0; c < 3; ++c) p.past_knee[c] = own->second.past_knee[c], p.past_cut[c] = own->second.past_cut[c];
+    p.stopped_by = own->second.stopped_by;
+    p.a0 = own->second.a0;
+    p.target_l = own->second.target_l;
+    for (int c = 0; c < 3; ++c) {
+      p.above_white[c] = own->second.above_white[c];
+      p.at_white[c] = own->second.at_white[c];
+    }
+    p.knobs = own->second.knobs;
+    p.knobs_limited = own->second.knobs_limited;
+    p.knob_base_a = own->second.knob_base_a;
+    p.knob_base_g = own->second.knob_base_g;
+    p.knob_base_b = own->second.knob_base_b;
+    for (int c = 0; c < 3; ++c) p.knob_grey_lab[c] = own->second.knob_grey_lab[c];
+    for (int c = 0; c < 3; ++c) p.knob_given[c] = own->second.knob_given[c];
+  }
+  const DensityBracket* bracket = nullptr;
+  for (const DensityBracket& b : bundle.density_brackets) {
+    if (b.name == p.bracket) bracket = &b;
+  }
+  if (!bracket) {
+    return err = "the bundle has no density_matrices.brackets entry for " + p.bracket +
+                 ": rebuild it with the profile-building tools", false;
+  }
+  // The exposure E multiplies the light's channels before the bracket's profile reads them: the film that the
+  // profile reads as its mid grey is denser by log10(E) in every light channel, through the measure's matrix.
+  // A bundle with the film's grey balance curve: the mid grey and the slopes are the curve's, as in its
+  // print ICCs.
+  const double* m = rec.matrix->m;
+  const double shift = std::log10(p.exposure);
+  double light[3] = {bracket->grey_light[0], bracket->grey_light[1], bracket->grey_light[2]};
+  for (int c = 0; c < 3; ++c) p.slopes[c] = bracket->slopes[c];
+  if (by_print) {
+    // The print at its own search's mid grey A, as the picture conversion renders it: the curve's grey and tangent at
+    // A, and the brackets' tilt at A (print_tilt_at: linear in A between the two brackets around it).
+    curve_grey_at(bundle, p.a, light);
+    curve_slopes_at(bundle, p.a, p.slopes);
+    double t[3];
+    print_tilt_at(bundle, p.a, t);
+    for (int c = 0; c < 3; ++c) p.slopes[c] *= 1.0 + t[c];
+    p.from_curve = true;
+  } else if (bundle.grey_balance.present && bundle.density_matrix[kDensityApd].present) {
+    curve_grey(bundle, *bracket, light);
+    curve_slopes(bundle, *bracket, p.slopes);
+    // The bracket's tilt relative to the curve, as its print ICC's curves take it: (G_c - A_mid)(1 + t_c) has the
+    // slope (1 + t_c) times the curve's at the mid grey.
+    for (int c = 0; c < 3; ++c) p.slopes[c] *= 1.0 + bracket->tilt[c];
+    p.from_curve = true;
+  } else if (!bracket->has_slopes) {
+    return err = "the bundle has neither grey_balance_curves nor slopes for " + p.bracket +
+                 ": rebuild it with the profile-building tools", false;
+  }
+  for (int c = 0; c < 3; ++c) {
+    p.grey[c] = 0.0;
+    for (int k = 0; k < 3; ++k) p.grey[c] += m[c * 3 + k] * (light[k] + shift);
+  }
+  out = p;
+  return true;
+}
+
+// The density offsets bal the print CLF applies for the frame's colour balance, level included (the zero-sum offsets
+// plus the mean taken out of them): from the material's own print search's gains when it has one, else from the
+// picture conversion's search. False when there is no balance (bal is then zero).
+static bool print_balance(const DensityRecord& rec, const FramePrint& print, double bal[3]) {
+  DensityRecord own = rec;   // the material's own print search: its gains in place of the picture conversion's
+  if (print.print_searched) {
+    own.has_balance = true;
+    own.balance_e = print.exposure;
+    own.balance_g = print.gain_g;
+    own.balance_b = print.gain_b;
+  }
+  double mean = 0.0;
+  const bool balanced = density_balance_offset(own, bal, &mean);
+  for (int c = 0; c < 3; ++c) bal[c] += mean;
+  return balanced;
+}
+
+std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, const std::string& nodes) {
+  // x: the file's code / max code.  D_j = (x_j * max - offset) / (scale * k_j);  with the balance bal and the frame's
+  // mid grey,  pd_i = grey_density + s_i * sum_j P_ij (D_j + bal_j - grey_j).
+  //
+  // bal is the whole of what the search's gains g and b do to the density, level included (the zero-sum offsets and
+  // the mean taken out of them). The conversion renders as the chart's mid grey the film that is denser than it by
+  // log10 E, log10 E g and log10 E b in the light's channels; with grey carrying log10 E and bal the rest, that film
+  // comes out at grey_density in all three channels.
+  const DensityEncoding& e = rec.encoding;
+  const double max_code = (double)e.max_code();
+  double bal[3];
+  const bool balanced = print_balance(rec, print, bal);
+  double a[9], b[3];
+  for (int i = 0; i < 3; ++i) {
+    double shift = 0.0;
+    for (int j = 0; j < 3; ++j) {
+      const double p = print.slopes[i] * print.to_print[i * 3 + j];
+      a[i * 3 + j] = p * max_code / (e.scale * e.k[j]);
+      shift += p * (bal[j] - print.grey[j] - e.offset / (e.scale * e.k[j]));
+    }
+    b[i] = print.grey_density + shift;
+  }
+  // Names come from a bundle and a print material file: escaped, and the text built without a fixed buffer.
+  auto xml = [](const std::string& text) {
+    std::string out;
+    for (char ch : text) {
+      switch (ch) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        default: out += ch;
+      }
+    }
+    return out;
+  };
+  auto num = [](const char* format, double a, double b, double c) {
+    char text[96];
+    snprintf(text, sizeof text, format, a, b, c);
+    return std::string(text);
+  };
+  char buf[256];
+  const std::string print_name = xml(print.name);
+  std::string s = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+  s += "<ProcessList id=\"negicc.print." + xml(print.id) + "\" name=\"" + print_name + "\" compCLFversion=\"3.0\">\n";
+  snprintf(buf, sizeof buf, "%s density in %d bits, code = %d + %d k D", density_measure_name(rec.measure), e.bits,
+           e.offset, e.scale);
+  s += "  <Description>This frame (" + xml(rec.bundle_key) + ", " + buf + ") printed on " + print_name +
+       ", as sRGB. The first Matrix takes the file's code values to the print's printing density with the frame's "
+       "colour balance, density offsets " + num("%+.4f %+.4f %+.4f", bal[0], bal[1], bal[2]) +
+       (balanced ? "" : " (no balance was found: none applied)") + ", and slopes " +
+       num("%.4f %.4f %.4f", print.slopes[0], print.slopes[1], print.slopes[2]) +
+       " about the frame's mid grey, density " + num("%.4f %.4f %.4f", print.grey[0], print.grey[1], print.grey[2]) +
+       ". " +
+       (print.print_searched
+            ? "The mid grey is the film's grey balance curve's grey at the print's own mid grey A " +
+                  num("%.4f", print.a, 0.0, 0.0) +
+                  ", which this material's own print search found on this frame, with that search's exposure and "
+                  "gains (the nearest bracket: " + xml(print.bracket) +
+                  "); balanced, it prints as the print's mid grey. "
+                  "The slopes are that curve's contrast there times one plus the brackets' tilt at A (grey_relative.b, "
+                  "linear in A between the brackets): they give the film's grey scale equal contrast in the three "
+                  "channels"
+            : print.from_curve
+                  ? "The mid grey is the film's grey balance curve's grey at the green density of the chart's mid grey "
+                    "on the bracket " + xml(print.bracket) +
+                        (print.searched ? " and at the exposure the picture conversion's search gave this frame"
+                                        : " (no search: the middle bracket)") +
+                        "; balanced, it prints as the print's mid grey. The slopes are that curve's contrast there "
+                        "times one plus the bracket's tilt (grey_relative.b): they give the film's grey scale equal "
+                        "contrast in the three channels"
+                  : "The mid grey is the chart's on the bracket " + xml(print.bracket) +
+                        (print.searched ? " and at the exposure the picture conversion's search gave this frame"
+                                        : " (no search: the middle bracket)") +
+                        "; balanced, it prints as the print's mid grey. The slopes are the bracket's in the film's "
+                        "profile: they give the film's grey scale equal contrast in the three channels") +
+       ". The density file holds none of this. Add a constant to the three offsets of the first Matrix to print "
+       "lighter (+) or darker (-), 0.30 a stop.</Description>\n";
+  s += "  <Description>The 1D and 3D tables are derived by neg_process from the print profile of this material in "
+       "spektrafilm (Andrea Volpato, https://github.com/andreavolpato/spektrafilm): its curve per layer resampled, "
+       "and its dye spectra computed into colours. CC BY-SA 4.0, "
+       "https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt. The matrices are computed "
+       "by neg_process and are not spektrafilm's data. A model, not compared with a real print.</Description>\n";
+  s += "  <InputDescriptor>density code values</InputDescriptor>\n  <OutputDescriptor>sRGB</OutputDescriptor>\n";
+  s += "  <Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <Array dim=\"3 4\">\n";
+  for (int i = 0; i < 3; ++i) {
+    snprintf(buf, sizeof buf, "      %.10g %.10g %.10g %.10g\n", a[i * 3], a[i * 3 + 1], a[i * 3 + 2], b[i]);
+    s += buf;
+  }
+  s += "    </Array>\n  </Matrix>\n";
+  s += nodes;
+  s += "</ProcessList>\n";
+  return s;
+}
+
+DensityPrints density_prints(const DensityRecord& rec, const std::string& output,
+                             const std::vector<std::string>& print_ids) {
+  DensityPrints out;
+  if (print_ids.empty()) return out;
+  // The materials asked for: built-in ones by id (or all of them), and spektrafilm print profiles by path, whose
+  // matrices are computed here for the bundle's film.
+  const bool all = std::find(print_ids.begin(), print_ids.end(), "all") != print_ids.end();
+  std::vector<PrintMaterial> materials;
+  for (PrintMaterial& material : builtin_print_materials(rec.bundle)) {
+    if (all || std::find(print_ids.begin(), print_ids.end(), material.id) != print_ids.end()) {
+      materials.push_back(std::move(material));
+    }
+  }
+  for (const std::string& id : print_ids) {
+    if (!is_print_file(id)) continue;
+    std::string text, stem, err;
+    PrintMaterial material;
+    if (!read_print_file(id, text, stem, err) || !rec.bundle ||
+        !load_spektrafilm_print(text, stem, *rec.bundle, material, err)) {
+      out.error = "no print CLF for " + id + ": " + (err.empty() ? "no profile bundle" : err);
+      return out;
+    }
+    materials.push_back(std::move(material));
+  }
+  if (!materials.empty() && (!rec.bundle || !rec.bundle->film_model.present)) {
+    out.error = "no print CLF: the profile bundle has no film_model, which a print's matrix is computed from: rebuild "
+                "it with the profile-building tools";
+    return out;
+  }
+  for (PrintMaterial& material : materials) {
+    FramePrint print;
+    std::string err;
+    // Two materials of one id would share a CLF name: the first is kept.
+    const std::string path = output + "." + material.id + ".clf";
+    if (std::find(out.paths.begin(), out.paths.end(), path) != out.paths.end()) {
+      log_warn("--print names the print material %s twice: its CLF is written once, for the first (built-in "
+               "materials before files)\n", material.id.c_str());
+      continue;
+    }
+    if (!frame_print(rec, material, print, err)) {
+      out.error = "no print CLF for " + material.id + ": " + err;
+      return out;
+    }
+    out.paths.push_back(output + "." + material.id + ".clf");
+    out.materials.push_back(std::move(material));
+    out.frames.push_back(print);
+  }
+  if (out.frames.empty()) return out;
+  using nlohmann::ordered_json;
+  ordered_json j;
+  const std::vector<FramePrint>* prints = &out.frames;
+  {
+    // How the frame prints on each print material: computed for this frame, applied by the CLF beside the file.
+    ordered_json materials = ordered_json::object();
+    for (const FramePrint& p : *prints) {
+      const double* t = p.to_print;
+      ordered_json one = {
+          {"print", p.name},
+          {"to_print_density", {{t[0], t[1], t[2]}, {t[3], t[4], t[5]}, {t[6], t[7], t[8]}}},
+          {"to_print_density_for", p.to_print_for},
+          {"bracket", p.bracket},
+          {"bracket_from", p.print_searched ? "the print's own search on this frame, on this material (the bracket "
+                                              "nearest its mid grey A, named only: the tilt is interpolated at A)"
+                           : p.searched ? "the picture conversion's search on this frame"
+                                        : "the middle bracket (no search)"},
+          {"exposure", p.exposure},
+          {"frame_grey_density", {p.grey[0], p.grey[1], p.grey[2]}},
+          {"slopes", {p.slopes[0], p.slopes[1], p.slopes[2]}},
+          {"grey_and_slopes_from", p.print_searched ? "the film's grey balance curve at the print's own mid grey A, "
+                                                      "the slopes times one plus the brackets' tilt at A"
+                                   : p.from_curve ? "the film's grey balance curve at the bracket's mid grey, the "
+                                                    "slopes times one plus the bracket's tilt"
+                                                  : "the bracket's entry in the profile set"}};
+      if (p.print_searched) {
+        one["mid_grey_a"] = p.a;
+        one["gains"] = {p.gain_g, p.gain_b};
+        double bal[3];
+        print_balance(rec, p, bal);
+        one["balance"] = {bal[0], bal[1], bal[2]};   // the formula's balance for this material, as its CLF applies it
+        one["search"] = {{"a0", p.a0}, {"target_L", p.target_l},
+                         {"converged", p.converged}, {"stopped_by", p.stopped_by}, {"steps", p.steps},
+                         {"last_move", {p.last_move[0], p.last_move[1], p.last_move[2]}},
+                         {"above_knee_pct", 100.0 * p.above_knee},
+                         {"past_knee_pct", {100.0 * p.past_knee[0], 100.0 * p.past_knee[1], 100.0 * p.past_knee[2]}},
+                         {"past_cut_pct", {100.0 * p.past_cut[0], 100.0 * p.past_cut[1], 100.0 * p.past_cut[2]}},
+                         {"above_white_pct",
+                          {100.0 * p.above_white[0], 100.0 * p.above_white[1], 100.0 * p.above_white[2]}},
+                         {"at_white_pct", {100.0 * p.at_white[0], 100.0 * p.at_white[1], 100.0 * p.at_white[2]}}};
+        if (p.knobs) {
+          one["knobs"] = {{"what", "--brightness, --tint and --warmth on this print: mid_grey_a and gains are the "
+                                   "moved ones (A, g and b solved on the print's profile, E held), from the search's"},
+                          {"brightness", p.knob_given[0]}, {"tint", p.knob_given[1]}, {"warmth", p.knob_given[2]},
+                          {"search", {{"a", p.knob_base_a}, {"g", p.knob_base_g}, {"b", p.knob_base_b}}},
+                          {"grey_lab", {p.knob_grey_lab[0], p.knob_grey_lab[1], p.knob_grey_lab[2]}},
+                          {"limited", p.knobs_limited}};
+        }
+      }
+      materials[p.id] = one;
+    }
+    j["print"] = {
+        {"what", "how this frame prints on each print material: the frame's mid grey lands on the print's mid grey, "
+                 "and the slopes give the film's grey scale equal contrast in the three channels. With the print's own "
+                 "search on a material, under either light, the mid grey A, the exposure and the gains are that "
+                 "search's, and the mid grey and the slopes are the film's grey balance curve's at A "
+                 "(density_matrices.grey_balance_curves). Otherwise the bracket and the exposure are the picture "
+                 "conversion's search's; the mid grey and the slopes are the film's grey balance curve's at the "
+                 "bracket's mid grey, or the bracket's in the profile set (density_matrices.brackets) "
+                 "(grey_and_slopes_from). The curve's slopes are multiplied by one plus the brackets' tilt "
+                 "(grey_relative.b) at the mid grey"},
+        {"formula", "print density = 0.70 + slopes * (to_print_density @ (D + balance - frame_grey_density)), "
+                    "balance = the material's balance where it has its own print search (materials.<id>.balance, "
+                    "from its gains), else suggested_balance.density_offset + density_offset_mean_removed"},
+        {"applied", "no: the densities are as read. The CLF beside the file for each print material "
+                    "(<output>.<print>.clf) applies the balance, the exposure and the slopes; apply them once, there "
+                    "or by hand, not both"},
+        {"materials", materials}};
+  }
+  // A print file's name (a material's id) need not be UTF-8: written as the sidecar's writer writes it.
+  out.metadata_json = j["print"].dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
+  return out;
 }
