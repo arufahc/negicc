@@ -973,8 +973,8 @@ spectrum, the film base and the encoding as JSON, in a TIFF's `ImageDescription`
 
 **The CLF** (`<output>.<material>.clf`) renders the file as the print. Its first node is a matrix for the frame; the
 other nodes are the print material's (`print_clf_nodes`): density → log exposure, the curve per layer (4096-point
-LUT1D), dye amounts → linear sRGB (45-point LUT3D: XYZ under the viewing light adapted to D65 with CAT02, where the
-print ICC adapts a print film's D55 to the PCS's D50 with Bradford), the sRGB curve. On the file's code `q` (code over
+LUT1D), dye amounts → linear sRGB (45-point LUT3D: XYZ under the viewing light adapted to D65 with Bradford, as the
+print ICC adapts a print film's D55 to the PCS's D50), the sRGB curve. On the file's code `q` (code over
 the largest code):
 
 ```
