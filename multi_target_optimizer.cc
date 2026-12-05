@@ -4141,10 +4141,13 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
     curr.g = scr.g;
     curr.b = scr.b;
   }
-  ConversionParams best = curr;
-  double a = a0, best_a = a0;
-  float best_err = INFINITY, prev_err = INFINITY;
-  std::vector<float> best_mu, best_sg;
+  // Every step visited: its A, parameters, residual, predicted field and black share (the step kept is chosen among
+  // them after the loop).
+  struct Visited { double a; ConversionParams p; float err, black; std::vector<float> mu, sg; };
+  std::vector<Visited> visited;
+  static const float kCeil[3] = {255.0f, 255.0f, 255.0f};
+  double a = a0;
+  float prev_err = INFINITY;
   bool stop_next = false;
   for (int it = 0; it < std::max(1, opts.max_steps); ++it) {
     set_curves_at(a);
@@ -4157,16 +4160,11 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
     }
     const float err = fr.residual(preview, mu, sg);
     cr.steps = it + 1;
-    if (err < best_err) {
-      best_err = err;
-      best = curr;
-      best_a = a;
-      best_mu = mu;
-      best_sg = sg;
-    }
+    // The step's share of the inner crop with a channel black-clipped, in one clip pass (percent).
+    visited.push_back({a, curr, err, fr.highlight_clip(0, {curr}, kCeil)[0].black_any, mu, sg});
     if (opts.verbose) {
       std::cout << "  continuous step " << it + 1 << ": A " << a << " g " << curr.g << " b " << curr.b << " residual "
-                << err << "\n";
+                << err << " black " << visited.back().black << " %\n";
     }
     if (stop_next || (std::isfinite(prev_err) && std::fabs(err - prev_err) <= TOL_REL_ERR * prev_err)) {
       cr.converged = true;
@@ -4249,6 +4247,20 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
     curr.b = next.b;
     stop_next = move <= TOL_PARAM;   // the moved parameters are rendered and scored once more
   }
+  // The step kept: the lowest residual among the visited steps whose black share is within kToneClipAllowance of the
+  // lowest visited (the first visited on a tie). The search's path does not depend on it.
+  float least_black = INFINITY;
+  for (const Visited& v : visited) least_black = std::min(least_black, v.black);
+  const float black_allow = least_black + (float)(kToneClipAllowance * 100.0);   // the clip pass counts in percent
+  size_t kept = 0;
+  for (size_t i = 0; i < visited.size(); ++i)
+    if (visited[i].black <= black_allow && (visited[kept].black > black_allow || visited[i].err < visited[kept].err))
+      kept = i;
+  const ConversionParams best = visited[kept].p;
+  const double best_a = visited[kept].a;
+  const float best_err = visited[kept].err;
+  const std::vector<float>& best_mu = visited[kept].mu;
+  const std::vector<float>& best_sg = visited[kept].sg;
   // --probe_intent: what the network predicts from the print at the result's g, b and A moved by each probe stop
   // (stops of printing exposure, A + stop log10 2); written beside the search, which goes on to convert. Each record's
   // e is the search's E, in its units as the scene probe's: e_norm on TriLED (the base at n0), 1 on white light, where
