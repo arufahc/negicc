@@ -2062,9 +2062,11 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   }
 
   // Step 5: the clip fallback (ClipFallbackOutcome): move to the next bracket when the chosen one white-clips.
-  // It reads the white-clip share and the median L*, which no ceiling enters (the ceiling counts only exc).
+  // It reads the white-clip share and the median L*, which no ceiling enters (the ceiling counts only exc). The pass
+  // counts exc at sRGB 242, which the highlight pullback (Step 6) reads at these same parameters.
   static const float kCeil[3] = {255.0f, 255.0f, 255.0f};
-  const ClipStats hc0 = fr.highlight_clip(chosen.target_idx, {params}, kCeil)[0];
+  const float ceil_242[3] = {242.0f, 242.0f, 242.0f};
+  const ClipStats hc0 = fr.highlight_clip(chosen.target_idx, {params}, ceil_242)[0];
   const float clip_0 = hc0.white_clip / 100.0f;
   out.clip_fallback_white_clip = clip_0;
   out.clip_fallback = ClipFallbackOutcome::kNotNeeded;
@@ -2133,12 +2135,15 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   // The pullback is skipped after the clip fallback took the next bracket, on a one-bracket bundle, and with a pinned
   // E: it only moves E or the bracket.
   if (out.clip_fallback != ClipFallbackOutcome::kTaken && bundle.targets.size() > 1 && !pin_e) {
-    const float ceil_242[3] = {242.0f, 242.0f, 242.0f};
     const float ceil_235[3] = {235.0f, 235.0f, 235.0f};
-    const ClipStats hc_242 = fr.highlight_clip(chosen.target_idx, {params}, ceil_242)[0];
-    const ClipStats hc_235 = fr.highlight_clip(chosen.target_idx, {params}, ceil_235)[0];
+    // Step 5's pass: the clip fallback did not take the next bracket, so the bracket and the parameters are its.
+    const ClipStats& hc_242 = hc0;
     const float exc_242 = max_excess(hc_242);
-    const float exc_235 = max_excess(hc_235);
+    // The share above 235 enters tier 2 alone, on bracket index 3 and above, when the share above 242 has not decided
+    // it; it is measured only then.
+    const bool tier2_reads_235 = hc_242.median_L >= 48.0f && !(exc_242 >= 0.075f) && chosen.target_idx >= 3;
+    const float exc_235 =
+        tier2_reads_235 ? max_excess(fr.highlight_clip(chosen.target_idx, {params}, ceil_235)[0]) : 0.0f;
     Enclosure enc_chosen{};
     const bool has_enc_chosen = bounds_of(chosen.target_idx, enc_chosen);
     const bool tier1_hi = (hc_242.median_L >= 58.0f) && (exc_242 >= 0.022f);
