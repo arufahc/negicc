@@ -1005,17 +1005,20 @@ balance curve at that search's `A`, `E`, `g` and `b`, as the print ICC's curves 
 matrix, which keeps its form with slopes 1 and the grey at 0:
 
 ```
-d_c           = (M⁻¹ D)_c − log10 E − log10 gain_c       Matrix negicc.print.light_density, onto the curve's range
+d_c           = (M_m⁻¹ D)_c − log10 E − log10 gain_c      Matrix negicc.print.light_density, onto the curve's range
 α_c           = (G_c(d_c) − A)(1 + t_c(A))               LUT1D negicc.print.grey_balance_curve, 4096 points
-print density = 0.70 + P M (ψ ⊙ α),   ψ = M⁻¹ (1, 1, 1)  the frame's matrix (APD's M, the material's P)
+print density = g_d + P M_a (ψ ⊙ α),   ψ = M_a⁻¹ (1, 1, 1)  the frame's matrix
 ```
 
-`gain` is (1, `g`, `b`). So a grey of the film prints as the picture prints it all along the curve, not only at the mid
-grey. The file's metadata records the search's `balance` (`print.materials.<material>.balance`). The CLF and the picture
-differ on film thinner than its base: the picture takes it through the soft knee (2.5), which the print ICC's curves
-undo only up to `unknee(x)` = 0.95 + 0.05 atanh(0.998) ≈ 1.12 (0.13 below the base's light density at `E = g = b = 1`),
-while the density file keeps it down to its lowest code (density −0.19 in Status M and RP 180; −0.19, −0.21 and −0.20 in
-APD, through its channel factors). The print CLF is relative to the paper's white like the print ICC.
+`M_m` is the measure's density matrix (the file's), `M_a` the bundle's APD matrix and `P` the material's APD print
+matrix; `gain` is (1, `g`, `b`) and `g_d` the material's grey density (0.70). The curve's range is its table's, `start`
+to `start + step (n − 1)`; outside it the LUT1D holds its end values, as the picture's curves do. A grey of the film
+prints as the picture prints it all along the curve. The file's metadata records the search's `balance`
+(`print.materials.<material>.balance`). The CLF and the picture differ on film thinner than its base: the picture takes
+it through the soft knee (2.5), which the print ICC's curves undo only up to `unknee(x)` = 0.95 + 0.05 atanh(0.998) ≈
+1.12 (0.13 below the base's light density at `E = g = b = 1`), while the density file keeps it down to its lowest code
+(density −0.19 in Status M and RP 180; −0.19, −0.21 and −0.20 in APD, through its channel factors). The print CLF is
+relative to the paper's white like the print ICC.
 
 | Parameter | Value | Purpose |
 |---|---|---|

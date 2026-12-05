@@ -2302,9 +2302,11 @@ struct FramePrint {
 bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FramePrint& out, std::string& err);
 
 // A Common LUT Format (CLF, ST 2136-1) transform for one density file and one print material: the file's code values
-// (0-1) to the print, as sRGB. Its first node is a Matrix for the frame, with the balance (density_balance_offset),
-// the exposure and the slopes of FramePrint; nodes is the print material's own (print_clf_nodes). This is the only
-// place the balance, the exposure and the slopes are applied.
+// (0-1) to the print, as sRGB. With the material's own print search (print_searched), its first nodes carry the film's
+// grey balance curve at that search's A, E and gains, then a Matrix to the printing density; otherwise its first node
+// is a Matrix for the frame, with the balance (density_balance_offset), the exposure and the slopes of FramePrint.
+// nodes is the print material's own (print_clf_nodes). This is the only place the balance, the exposure and the
+// slopes are applied. Empty when a matrix it inverts cannot be inverted.
 std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, const std::string& nodes);
 
 // The print materials built into neg_process (3rd_party/spektrafilm/profiles/<id>.json), in the order of their ids,

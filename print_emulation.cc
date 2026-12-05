@@ -1920,32 +1920,25 @@ static bool print_balance(const DensityRecord& rec, const FramePrint& print, dou
 // on their output, so the CLF prints a grey of the film as the picture does all along the film's grey balance curve
 // (bracket_print_curves, without the knee, the Paper_c step and n0's table):
 //   1. Matrix "light density": the file's code x to each light channel's density as the print's curves read it,
-//      d_c = (M^-1 D)_c - log10 E - log10 gain_c (D the measure's density, M its matrix; E and the gains the print
-//      search's), scaled from the curve's range [start, start + step (n - 1)] onto the LUT1D's [0, 1].
-//   2. LUT1D "grey balance curve", 4096 points on that range: alpha_c = (G_c(d_c) - A)(1 + t_c(A)).
-//   3. The first matrix on alpha: printing density = grey_density + Q L (psi alpha), Q L = P M (APD), psi = M^-1 (1, 1,
-//      1): its slope form with slopes 1 and grey 0.
+//      d_c = (M_m^-1 D)_c - log10 E - log10 gain_c (D the measure's density, M_m the measure's matrix; E and the gains
+//      the print search's), scaled from the curve's range [start, start + step (n - 1)] onto the LUT1D's [0, 1].
+//   2. LUT1D "grey balance curve", 4096 points on that range: alpha_c = (G_c(d_c) - A)(1 + t_c(A)). Outside the range
+//      the LUT1D holds its end values, as on_grid does for the picture's curves.
+//   3. The frame's matrix on alpha: printing density = grey_density + P M_a (psi alpha), M_a the bundle's APD matrix,
+//      P the material's APD print matrix, psi = M_a^-1 (1, 1, 1): its slope form with slopes 1 and grey 0.
+// Empty when M_m or M_a cannot be inverted.
 static std::string print_curve_nodes(const DensityRecord& rec, const FramePrint& print, double a[9], double b[3]) {
   const ProfileBundle& bundle = *rec.bundle;
   const GreyBalanceCurves& g = bundle.grey_balance;
   const DensityEncoding& e = rec.encoding;
   const double max_code = (double)e.max_code();
-  auto inv3 = [](const double* m, double* o) {
-    const double det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
-                       m[2] * (m[3] * m[7] - m[4] * m[6]);
-    o[0] = (m[4] * m[8] - m[5] * m[7]) / det;  o[1] = (m[2] * m[7] - m[1] * m[8]) / det;
-    o[2] = (m[1] * m[5] - m[2] * m[4]) / det;  o[3] = (m[5] * m[6] - m[3] * m[8]) / det;
-    o[4] = (m[0] * m[8] - m[2] * m[6]) / det;  o[5] = (m[2] * m[3] - m[0] * m[5]) / det;
-    o[6] = (m[3] * m[7] - m[4] * m[6]) / det;  o[7] = (m[1] * m[6] - m[0] * m[7]) / det;
-    o[8] = (m[0] * m[4] - m[1] * m[3]) / det;
-  };
   size_t n = g.apd[0].size();
   for (int c = 1; c < 3; ++c) n = std::min(n, g.apd[c].size());
   const double lo = g.start, hi = g.start + g.step * (double)(n - 1), span = hi - lo;
   const double gains[3] = {1.0, print.gain_g, print.gain_b};
   // 1. code -> light density, scaled.
   double minv[9], m1[9], b1[3];
-  inv3(rec.matrix->m, minv);
+  if (!invert3(rec.matrix->m, minv)) return {};
   for (int c = 0; c < 3; ++c) {
     double off = -std::log10(print.exposure) - std::log10(gains[c]);
     for (int j = 0; j < 3; ++j) {
@@ -1966,7 +1959,7 @@ static std::string print_curve_nodes(const DensityRecord& rec, const FramePrint&
   // 3. the first matrix on alpha.
   const double* mapd = bundle.density_matrix[kDensityApd].m;
   double mi[9], w[3];
-  inv3(mapd, mi);
+  if (!invert3(mapd, mi)) return {};
   for (int r = 0; r < 3; ++r) w[r] = mi[r * 3] + mi[r * 3 + 1] + mi[r * 3 + 2];
   for (int i = 0; i < 3; ++i) {
     for (int j = 0; j < 3; ++j) {
@@ -2086,7 +2079,11 @@ std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, c
        "https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt. The matrices are computed "
        "by neg_process and are not spektrafilm's data. A model, not compared with a real print.</Description>\n";
   s += "  <InputDescriptor>density code values</InputDescriptor>\n  <OutputDescriptor>sRGB</OutputDescriptor>\n";
-  if (print.print_searched) s += print_curve_nodes(rec, print, a, b);
+  if (print.print_searched) {
+    const std::string curve = print_curve_nodes(rec, print, a, b);
+    if (curve.empty()) return {};
+    s += curve;
+  }
   s += "  <Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <Array dim=\"3 4\">\n";
   for (int i = 0; i < 3; ++i) {
     snprintf(buf, sizeof buf, "      %.10g %.10g %.10g %.10g\n", a[i * 3], a[i * 3 + 1], a[i * 3 + 2], b[i]);
