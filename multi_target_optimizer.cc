@@ -2200,10 +2200,12 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
 
   // The clip fallback and the pullback move E after the loop froze x_hi; measure it once more at the final parameters
   // (the same pre-shoulder pass on the inner crop) so the written image's shoulder matches its highlights. The
-  // guard stays that of the converged iteration.
+  // guard stays that of the converged iteration. The chosen step measured x_hi and q995 at its own (E, g, b) in that
+  // same pass, so when the final parameters are still those, its values are kept.
   {
-    float q995 = 0.0f;
-    params.shoulder = fr.measure_shoulder(chosen.target_idx, params, &q995);
+    float q995 = chosen.shoulder_q995;
+    const bool moved = params.e != chosen.params.e || params.g != chosen.params.g || params.b != chosen.params.b;
+    if (moved) params.shoulder = fr.measure_shoulder(chosen.target_idx, params, &q995);
     chosen.shoulder_q995 = q995;
     negicc::PipelineConfig pc{};
     negicc::set_shoulder(pc, params.shoulder);
