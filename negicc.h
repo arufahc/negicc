@@ -557,6 +557,10 @@ struct FilmModel {
   std::vector<double> dye[3], base;           // spectral densities, kSpectralSamples samples
   std::vector<double> log_exposure;           // of each sample; it selects those the print matrix is fitted to
   std::vector<double> neutral[3];             // dye amounts along log_exposure
+  // The longest wavelength every column of the film's data is measured at (density_matrices.fit.
+  // film_data_measured_nm, its second value); the film passes no light beyond it. Infinite when the bundle records
+  // none.
+  double measured_to_nm = INFINITY;
 };
 
 // The film's grey balance curve (density_matrices.grey_balance_curves, under either light): for each light channel c,

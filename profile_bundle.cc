@@ -1005,6 +1005,14 @@ static void read_film_model(const nlohmann::json& j, ProfileBundle& bundle) {
            film.neutral[c].size() == film.log_exposure.size();
     }
     film.present = ok;
+    if (ok && j.contains("density_matrices") && j["density_matrices"].is_object() &&
+        j["density_matrices"].contains("fit") && j["density_matrices"]["fit"].is_object()) {
+      const nlohmann::json& fit = j["density_matrices"]["fit"];
+      if (fit.contains("film_data_measured_nm") && fit["film_data_measured_nm"].is_array() &&
+          fit["film_data_measured_nm"].size() == 2 && fit["film_data_measured_nm"][1].is_number()) {
+        film.measured_to_nm = fit["film_data_measured_nm"][1].get<double>();
+      }
+    }
     if (ok) bundle.film_model = std::move(film);
   }
 }
