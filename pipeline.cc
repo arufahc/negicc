@@ -3630,76 +3630,62 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
 // ---- write: the output file and its sidecar -------------------------------------------------------------------------
 // The picture's TIFF, or the density file with its print CLFs, and the JSON sidecar that records the conversion.
 
-int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
+// The density file and its print CLFs: the density record, the prints --print names, and the file. The record's JSON
+// goes to density_json for the sidecar. Returns 0, or nonzero when a print or a file cannot be made.
+static int write_density(const Options& o, const Setup& s, Scan& scan, Conversion& c, std::string& density_json) {
   LibRaw* proc = scan.proc.get();
-  const std::string& attach_profile = c.out.attach_profile;
-  const OutputEncoding encoding = c.out.encoding;
-  const int out_w = proc->imgdata.sizes.iwidth, out_h = proc->imgdata.sizes.iheight;
-
-  const nlohmann::ordered_json used = conversion_used(o, s, scan, c);
-
-  const double t_tiff_0 = omp_get_wtime();
-  int ret = 0;
-  std::string density_json;
-  if (s.density) {
-    // The density file and its metadata (the print part of negicc.h): the same record in the file and in the sidecar.
-    DensityRecord rec;
-    rec.measure = o.density_measure;
-    rec.encoding = c.density.encoding;
-    rec.container = o.output_dpx ? "dpx" : "tiff";
-    rec.bundle_key = s.bundle.key;
-    const double* fb = scan.film_base_rgb() ? scan.film_base_rgb() : s.bundle.film_base_avg_d;
-    for (int k = 0; k < 3; ++k) rec.film_base_rgb[k] = fb[k];
-    rec.film_base_source = scan.film_base.found ? scan.film_base.source : "bundle";
-    rec.matrix = &s.bundle.density_matrix[o.density_measure];
-    rec.bundle = &s.bundle;
-    rec.clip = &c.density.clip;
-    if (c.station_params) {
-      rec.has_balance = true;
-      rec.balance_e = (*c.station_params)[0];
-      rec.balance_g = (*c.station_params)[1];
-      rec.balance_b = (*c.station_params)[2];
-      rec.balance_target = c.bundle_target_name;
-    }
-    rec.print_search = s.density_print_search;
-    rec.tool_version = std::string("neg_process ") + neg_process_version();
-    rec.print_preflash = o.print_preflash;
-    // The prints of the file (the print part of negicc.h), for the print materials --print names: how the frame
-    // prints on each, recorded in the metadata, and the CLFs that go beside it. Without --print there are none.
-    const DensityPrints prints = density_prints(rec, o.output, o.prints);
-    // A print asked for and not made fails the run, as on a picture output (and writes nothing, below).
-    if (!prints.error.empty()) log_error("--print: %s\n", prints.error.c_str());
-    rec.print_json = prints.metadata_json;
-    density_json = density_metadata_json(rec);
-    DensityFileInfo info;
-    info.make = proc->imgdata.idata.make;
-    info.model = proc->imgdata.idata.model;
-    info.software = rec.tool_version;
-    info.timestamp = (long long)proc->imgdata.other.timestamp;
-    const RgbInput img = scan.image();
-    // The CLFs first: one that cannot be written stops the run before the density file exists, and a density file
-    // that cannot be written takes its CLFs with it. Nothing is left half done.
-    ret = prints.error.empty() ? write_print_clfs(rec, prints) : 1;
-    if (ret == 0) {
-      log_info("Writing %s '%s'\n", o.output_dpx ? "DPX" : "TIFF", o.output.c_str());
-      ret = o.output_dpx ? write_density_dpx(o.output, img.pixels, img.width, img.height, img.channels, density_json,
-                                             c.density.encoding, o.density_measure, info)
-                         : write_density_tiff(o.output, img.pixels, img.width, img.height, img.channels, density_json,
-                                              info);
-      if (ret != 0) remove_print_clfs(prints);
-    }
-  } else {
-    log_info("Writing TIFF '%s'\n", o.output.c_str());
-    ret = write_tiff(proc, attach_profile, o.output, s.is_bundle ? c.embedded_icc : std::vector<uint8_t>{},
-                     scan.rgb3.empty() ? nullptr : scan.rgb3.data());
+  int ret;
+  // The density file and its metadata (the print part of negicc.h): the same record in the file and in the sidecar.
+  DensityRecord rec;
+  rec.measure = o.density_measure;
+  rec.encoding = c.density.encoding;
+  rec.container = o.output_dpx ? "dpx" : "tiff";
+  rec.bundle_key = s.bundle.key;
+  const double* fb = scan.film_base_rgb() ? scan.film_base_rgb() : s.bundle.film_base_avg_d;
+  for (int k = 0; k < 3; ++k) rec.film_base_rgb[k] = fb[k];
+  rec.film_base_source = scan.film_base.found ? scan.film_base.source : "bundle";
+  rec.matrix = &s.bundle.density_matrix[o.density_measure];
+  rec.bundle = &s.bundle;
+  rec.clip = &c.density.clip;
+  if (c.station_params) {
+    rec.has_balance = true;
+    rec.balance_e = (*c.station_params)[0];
+    rec.balance_g = (*c.station_params)[1];
+    rec.balance_b = (*c.station_params)[2];
+    rec.balance_target = c.bundle_target_name;
   }
-  scan.t_tiff_write_ms = (omp_get_wtime() - t_tiff_0) * 1000.0;
-
-  if (ret != 0 || o.no_metadata) {
-    unlink((o.output + ".json").c_str());
-    return ret;
+  rec.print_search = s.density_print_search;
+  rec.tool_version = std::string("neg_process ") + neg_process_version();
+  rec.print_preflash = o.print_preflash;
+  // The prints of the file (the print part of negicc.h), for the print materials --print names: how the frame
+  // prints on each, recorded in the metadata, and the CLFs that go beside it. Without --print there are none.
+  const DensityPrints prints = density_prints(rec, o.output, o.prints);
+  // A print asked for and not made fails the run, as on a picture output (and writes nothing, below).
+  if (!prints.error.empty()) log_error("--print: %s\n", prints.error.c_str());
+  rec.print_json = prints.metadata_json;
+  density_json = density_metadata_json(rec);
+  DensityFileInfo info;
+  info.make = proc->imgdata.idata.make;
+  info.model = proc->imgdata.idata.model;
+  info.software = rec.tool_version;
+  info.timestamp = (long long)proc->imgdata.other.timestamp;
+  const RgbInput img = scan.image();
+  // The CLFs first: one that cannot be written stops the run before the density file exists, and a density file
+  // that cannot be written takes its CLFs with it. Nothing is left half done.
+  ret = prints.error.empty() ? write_print_clfs(rec, prints) : 1;
+  if (ret == 0) {
+    log_info("Writing %s '%s'\n", o.output_dpx ? "DPX" : "TIFF", o.output.c_str());
+    ret = o.output_dpx ? write_density_dpx(o.output, img.pixels, img.width, img.height, img.channels, density_json,
+                                           c.density.encoding, o.density_measure, info)
+                       : write_density_tiff(o.output, img.pixels, img.width, img.height, img.channels, density_json,
+                                            info);
+    if (ret != 0) remove_print_clfs(prints);
   }
+  return ret;
+}
 
+// The output's colour space as the sidecar names it, from its encoding and the profile attached.
+static std::string colorspace_name(const Options& o, OutputEncoding encoding, const std::string& attach_profile) {
   std::string cs_name = "camera-linear";
   if (encoding == ENCODE_SRGB) {
     cs_name = "srgb";
@@ -3714,18 +3700,28 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   } else if (encoding == ENCODE_PROPHOTO) {
     cs_name = "prophoto";
   }
+  return cs_name;
+}
 
+// Where the frame came from, as the sidecar names it: auto (or auto_fallback), cli, or none.
+static std::string roi_source_name(const Options& o, const Scan& scan) {
   std::string roi_source = "none";
   if (o.roi_auto) {
     roi_source = (scan.frame_det.conf < kLowFrameConfidence) ? "auto_fallback" : "auto";
   } else if (scan.has_roi) {
     roi_source = "cli";
   }
+  return roi_source;
+}
 
-  // A bundle conversion takes the film base read from the scan (Scan::film_base), else the bundle's.
-  const bool film_base_applied = s.is_bundle && scan.film_base.found;
-
-  Sidecar sc;
+// The sidecar's contents (np_output.cc write_json_sidecar): the conversion, its inputs, the search, the print and
+// the tone stage, recorded into sc from the run's options, setup, scan and conversion.
+static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& scan, Conversion& c,
+                         const nlohmann::ordered_json& used, const std::string& density_json,
+                         const std::string& cs_name, const std::string& roi_source, bool film_base_applied) {
+  LibRaw* proc = scan.proc.get();
+  const OutputEncoding encoding = c.out.encoding;
+  const int out_w = proc->imgdata.sizes.iwidth, out_h = proc->imgdata.sizes.iheight;
   sc.output_path = o.output;
   sc.argc = o.argc;
   sc.argv = o.argv;
@@ -3903,6 +3899,40 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
     sc.tone_stage_plan = &scan.cand.tone_stage;
     sc.tone_plan = &scan.cand.tone_plan;
   }
+}
+
+int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
+  LibRaw* proc = scan.proc.get();
+  const std::string& attach_profile = c.out.attach_profile;
+  const OutputEncoding encoding = c.out.encoding;
+
+  const nlohmann::ordered_json used = conversion_used(o, s, scan, c);
+
+  const double t_tiff_0 = omp_get_wtime();
+  int ret = 0;
+  std::string density_json;
+  if (s.density) {
+    ret = write_density(o, s, scan, c, density_json);
+  } else {
+    log_info("Writing TIFF '%s'\n", o.output.c_str());
+    ret = write_tiff(proc, attach_profile, o.output, s.is_bundle ? c.embedded_icc : std::vector<uint8_t>{},
+                     scan.rgb3.empty() ? nullptr : scan.rgb3.data());
+  }
+  scan.t_tiff_write_ms = (omp_get_wtime() - t_tiff_0) * 1000.0;
+
+  if (ret != 0 || o.no_metadata) {
+    unlink((o.output + ".json").c_str());
+    return ret;
+  }
+
+  const std::string cs_name = colorspace_name(o, encoding, attach_profile);
+  const std::string roi_source = roi_source_name(o, scan);
+
+  // A bundle conversion takes the film base read from the scan (Scan::film_base), else the bundle's.
+  const bool film_base_applied = s.is_bundle && scan.film_base.found;
+
+  Sidecar sc;
+  fill_sidecar(sc, o, s, scan, c, used, density_json, cs_name, roi_source, film_base_applied);
   write_json_sidecar(sc);
   return 0;
 }
