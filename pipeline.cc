@@ -3398,77 +3398,80 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
 // ---- convert: Conversion in, the output's pixels out ----------------------------------------------------------------
 // The density output, or the picture through the colour pipeline, the tone stage and the output space's encoding.
 
-int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend& backend) {
+// The density file's pixels from the scan, in place, with c.density and c.out's encoding set. Returns 0.
+static int convert_density(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   OutputSpec& out = c.out;
-  if (s.density) {
-    // The density output (the print part of negicc.h): the film base's merged matrix as the station builds it
-    // (crosstalk correction and film base scale, the scan's exposure ratio with the bundle's own base), E = g = b = 1,
-    // then the log and the measure's matrix. No knee, no film profile.
-    out.encoding = ENCODE_DENSITY;
-    const double t_start = omp_get_wtime();
-    double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
-    scan.scan_exposure(*scan.proc, scan_shutter_s, scan_iso);
-    DensityOutput& d = c.density;
-    compute_station_merged_matrix(s.bundle, scan_shutter_s, scan_iso, scan.film_base_rgb(),
-                                  scan.film_base_rgb() != nullptr, d.merged, nullptr, nullptr);
-    d.base_level = s.bundle.normalization_target / 65535.0;
-    d.encoding = density_encoding(o.output_dpx, o.density_measure);
-    const DensityMatrix& dm = s.bundle.density_matrix[o.density_measure];
-    const RgbInput img = scan.image();
-    density_encode_in_place(img.pixels, img.width, img.height, img.channels, d.merged, d.base_level, dm.m, d.encoding,
-                            d.clip);
-    const double px = (double)std::max<uint64_t>(1, d.clip.pixels);
-    // The film base is the zero of a density file. Read from a capture or the scan's rebate it is measured; taken from
-    // the thinnest film of a frame with no unexposed film in view, or from the bundle's roll, it is an estimate, and
-    // every density is off by its error, differently per channel and per frame.
-    // The remedy: a capture of unexposed film (--film_base) on TriLED, where the input takes one (triled_base_remedy);
-    // on white light, which takes no capture, a scan with the rebate in view (white_base_remedy).
-    const char* remedy = s.white_light ? white_base_remedy(o) : triled_base_remedy(o);
-    if (!scan.film_base.found || scan.film_base.source == "bundle") {
-      log_warn("the film base is the profile bundle's own, not this roll's: the densities are relative to another "
-               "roll's base; %s\n", remedy);
-    } else if (scan.film_base.source == "statistics") {
-      log_warn("the film base was estimated from the thinnest film on this frame, as no usable rebate was found%s: the "
-               "densities are too low wherever the frame has no unexposed film; %s\n",
-               rebate_reason(scan.film_base).c_str(), remedy);
-    }
-    if (scan.print_floor_applied && scan.print_floor_k > 1.0f) {
-      log_warn("with --print, the density file is written against the film base raised %.3fx (the base as found: %s) "
-               "to be no darker than the picture's thinnest film, as the print takes it, so that the CLF prints the "
-               "picture's print; the same frame without --print is written against the base as found (the sidecar's "
-               "film_base.print_floor)\n",
-               scan.print_floor_k, scan.print_floor_found_source.c_str());
-    }
-    {
-      // Much of the frame thinner than the base, or at the density floor: the film base is probably wrong.
-      double low = 0.0, floor = 0.0;
-      for (int k = 0; k < 3; ++k) {
-        low = std::max(low, (double)d.clip.low[k] / px);
-        floor = std::max(floor, (double)d.clip.floor[k] / px);
-      }
-      if (low > 0.05) {
-        log_warn("%.1f%% of the output's pixels are thinner than the film base by more than the encoding holds. The "
-                 "count is over the whole output: bare light beside the film counts too, so crop to the frame "
-                 "(--roi) before reading it as the film. If the output is the frame, the film base is probably too "
-                 "dark (see the sidecar's film_base)\n", 100.0 * low);
-      }
-      if (floor > 0.05) {
-        log_warn("%.1f%% of the pixels are at the density floor (%.1f): the film base is probably too bright, or the "
-                 "scan is underexposed\n", 100.0 * floor, -std::log10(kDensityMinT));
-      }
-    }
-    log_info("Density (%s, %d bits, code = %d + %d k D, k = %.2f %.2f %.2f): clamped below 0 %.3f%% %.3f%% %.3f%%, "
-             "above %d %.3f%% %.3f%% %.3f%% of the pixels (R G B)\n",
-             density_measure_name(o.density_measure), d.encoding.bits, d.encoding.offset, d.encoding.scale,
-             d.encoding.k[0], d.encoding.k[1], d.encoding.k[2],
-             100.0 * d.clip.low[0] / px, 100.0 * d.clip.low[1] / px, 100.0 * d.clip.low[2] / px, d.encoding.max_code(),
-             100.0 * d.clip.high[0] / px, 100.0 * d.clip.high[1] / px, 100.0 * d.clip.high[2] / px);
-    const double t_end = omp_get_wtime();
-    scan.t_full_conversion_ms = (t_end - t_start) * 1000.0;
-    log_info("Processing time: %f\n", t_end - t_start);
-    (void)backend;
-    return 0;
+  // The density output (the print part of negicc.h): the film base's merged matrix as the station builds it
+  // (crosstalk correction and film base scale, the scan's exposure ratio with the bundle's own base), E = g = b = 1,
+  // then the log and the measure's matrix. No knee, no film profile.
+  out.encoding = ENCODE_DENSITY;
+  const double t_start = omp_get_wtime();
+  double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+  scan.scan_exposure(*scan.proc, scan_shutter_s, scan_iso);
+  DensityOutput& d = c.density;
+  compute_station_merged_matrix(s.bundle, scan_shutter_s, scan_iso, scan.film_base_rgb(),
+                                scan.film_base_rgb() != nullptr, d.merged, nullptr, nullptr);
+  d.base_level = s.bundle.normalization_target / 65535.0;
+  d.encoding = density_encoding(o.output_dpx, o.density_measure);
+  const DensityMatrix& dm = s.bundle.density_matrix[o.density_measure];
+  const RgbInput img = scan.image();
+  density_encode_in_place(img.pixels, img.width, img.height, img.channels, d.merged, d.base_level, dm.m, d.encoding,
+                          d.clip);
+  const double px = (double)std::max<uint64_t>(1, d.clip.pixels);
+  // The film base is the zero of a density file. Read from a capture or the scan's rebate it is measured; taken from
+  // the thinnest film of a frame with no unexposed film in view, or from the bundle's roll, it is an estimate, and
+  // every density is off by its error, differently per channel and per frame.
+  // The remedy: a capture of unexposed film (--film_base) on TriLED, where the input takes one (triled_base_remedy);
+  // on white light, which takes no capture, a scan with the rebate in view (white_base_remedy).
+  const char* remedy = s.white_light ? white_base_remedy(o) : triled_base_remedy(o);
+  if (!scan.film_base.found || scan.film_base.source == "bundle") {
+    log_warn("the film base is the profile bundle's own, not this roll's: the densities are relative to another "
+             "roll's base; %s\n", remedy);
+  } else if (scan.film_base.source == "statistics") {
+    log_warn("the film base was estimated from the thinnest film on this frame, as no usable rebate was found%s: the "
+             "densities are too low wherever the frame has no unexposed film; %s\n",
+             rebate_reason(scan.film_base).c_str(), remedy);
   }
+  if (scan.print_floor_applied && scan.print_floor_k > 1.0f) {
+    log_warn("with --print, the density file is written against the film base raised %.3fx (the base as found: %s) "
+             "to be no darker than the picture's thinnest film, as the print takes it, so that the CLF prints the "
+             "picture's print; the same frame without --print is written against the base as found (the sidecar's "
+             "film_base.print_floor)\n",
+             scan.print_floor_k, scan.print_floor_found_source.c_str());
+  }
+  {
+    // Much of the frame thinner than the base, or at the density floor: the film base is probably wrong.
+    double low = 0.0, floor = 0.0;
+    for (int k = 0; k < 3; ++k) {
+      low = std::max(low, (double)d.clip.low[k] / px);
+      floor = std::max(floor, (double)d.clip.floor[k] / px);
+    }
+    if (low > 0.05) {
+      log_warn("%.1f%% of the output's pixels are thinner than the film base by more than the encoding holds. The "
+               "count is over the whole output: bare light beside the film counts too, so crop to the frame "
+               "(--roi) before reading it as the film. If the output is the frame, the film base is probably too "
+               "dark (see the sidecar's film_base)\n", 100.0 * low);
+    }
+    if (floor > 0.05) {
+      log_warn("%.1f%% of the pixels are at the density floor (%.1f): the film base is probably too bright, or the "
+               "scan is underexposed\n", 100.0 * floor, -std::log10(kDensityMinT));
+    }
+  }
+  log_info("Density (%s, %d bits, code = %d + %d k D, k = %.2f %.2f %.2f): clamped below 0 %.3f%% %.3f%% %.3f%%, "
+           "above %d %.3f%% %.3f%% %.3f%% of the pixels (R G B)\n",
+           density_measure_name(o.density_measure), d.encoding.bits, d.encoding.offset, d.encoding.scale,
+           d.encoding.k[0], d.encoding.k[1], d.encoding.k[2],
+           100.0 * d.clip.low[0] / px, 100.0 * d.clip.low[1] / px, 100.0 * d.clip.low[2] / px, d.encoding.max_code(),
+           100.0 * d.clip.high[0] / px, 100.0 * d.clip.high[1] / px, 100.0 * d.clip.high[2] / px);
+  const double t_end = omp_get_wtime();
+  scan.t_full_conversion_ms = (t_end - t_start) * 1000.0;
+  log_info("Processing time: %f\n", t_end - t_start);
+  return 0;
+}
+
+// The output colour space chosen by -P: out's encoding, the profile to attach, and for ProPhoto or an ICC profile its
+// colorants or opened profile. Without -P, a film profile's own (none for a bundle). False if a profile cannot be read.
+static bool choose_output_space(const Options& o, const Setup& s, OutputSpec& out) {
   if (!o.colorspace.empty()) {
     const std::string& colorspace_str = o.colorspace;
     if (colorspace_str == "srgb") {
@@ -3483,7 +3486,7 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
       // The sRGB render's decisions, written in ProPhoto: export_pc below stays the sRGB output's.
       if (!prophoto_output(&out.wide)) {
         log_error("Cannot read the embedded sRGB and ProPhoto profiles' colorants and curve\n");
-        return 1;
+        return false;
       }
       out.encoding = ENCODE_PROPHOTO;
       out.attach_profile = "prophoto";
@@ -3493,7 +3496,7 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
       out.custom = cmsOpenProfileFromFile(resolved_custom.c_str(), "r");
       if (!out.custom) {
         log_error("Cannot read output ICC profile: %s\n", colorspace_str.c_str());
-        return 1;
+        return false;
       }
       out.xyz = cmsCreateXYZProfile();   // an RGB profile with a transform from PCS XYZ (prepare checked it)
       out.encoding = ENCODE_CUSTOM;
@@ -3504,13 +3507,13 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
     out.encoding = ENCODE_NONE;
     if (!s.is_bundle) out.attach_profile = s.film_prof_arg;
   }
+  return true;
+}
 
-  const double t_start = omp_get_wtime();
-  // The shared pipeline (the colour pipeline part of negicc_core.h) with the frozen shoulder: the stage every consumer
-  // runs. Only the sRGB encoding applies it.
-  const negicc::PipelineConfig export_pc =
-      make_pipeline_config(c.film_prof.data, c.knee, c.shoulder.x_hi,
-                           out.encoding == ENCODE_PROPHOTO ? ENCODE_SRGB : out.encoding);
+// The full-size conversion with the colour pipeline export_pc: through the tone stage on an sRGB or ProPhoto output
+// when the run has one (scan.cand.has_tone), with its clip check, curve and shares written to scan; else without it.
+static void convert_through_tone_stage(const Options& o, Scan& scan, const Conversion& c, const OutputSpec& out,
+                                       const negicc::PipelineConfig& export_pc, Backend& backend) {
   // The tone stage (the tone stage part of negicc_core.h): this run's plan, or the recorded curve on a replay, applied
   // in the conversion kernel (negicc_core.h apply_tone) between the display value and the sRGB encoding. Under the
   // knobs the curve is the one without them, applied after them: on a replay the recorded curve, as recorded; on a
@@ -3615,6 +3618,20 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   } else {
     backend.convert(out, export_pc, c.merged_matrix, scan.image());
   }
+}
+
+int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend& backend) {
+  OutputSpec& out = c.out;
+  if (s.density) return convert_density(o, s, scan, c);
+  if (!choose_output_space(o, s, out)) return 1;
+
+  const double t_start = omp_get_wtime();
+  // The shared pipeline (the colour pipeline part of negicc_core.h) with the frozen shoulder: the stage every consumer
+  // runs. Only the sRGB encoding applies it.
+  const negicc::PipelineConfig export_pc =
+      make_pipeline_config(c.film_prof.data, c.knee, c.shoulder.x_hi,
+                           out.encoding == ENCODE_PROPHOTO ? ENCODE_SRGB : out.encoding);
+  convert_through_tone_stage(o, scan, c, out, export_pc, backend);
   scan.full_size_conversion = backend.convert_ran;
   if (out.encoding == ENCODE_CUSTOM) {
     cmsCloseProfile(out.xyz);
