@@ -1876,6 +1876,10 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
     print_tilt_at(bundle, p.a, t);
     for (int c = 0; c < 3; ++c) p.slopes[c] *= 1.0 + t[c];
     p.from_curve = true;
+    // The CLF's grey balance curve node prints through the material's APD matrix, as the picture does.
+    const PrintMaterial::ToPrint* apd = material.to_print_for(kDensityApd, film);
+    if (!apd) return err = "no print matrix for APD and this film", false;
+    for (int k = 0; k < 9; ++k) p.to_print_apd[k] = apd->m[k];
   } else if (bundle.grey_balance.present && bundle.density_matrix[kDensityApd].present) {
     curve_grey(bundle, *bracket, light);
     curve_slopes(bundle, *bracket, p.slopes);
@@ -1910,6 +1914,79 @@ static bool print_balance(const DensityRecord& rec, const FramePrint& print, dou
   const bool balanced = density_balance_offset(own, bal, &mean);
   for (int c = 0; c < 3; ++c) bal[c] += mean;
   return balanced;
+}
+
+// A material with its own print search: the two nodes before the CLF's first matrix, and that matrix's numbers (a, b)
+// on their output, so the CLF prints a grey of the film as the picture does all along the film's grey balance curve
+// (bracket_print_curves, without the knee, the Paper_c step and n0's table):
+//   1. Matrix "light density": the file's code x to each light channel's density as the print's curves read it,
+//      d_c = (M_m^-1 D)_c - log10 E - log10 gain_c (D the measure's density, M_m the measure's matrix; E and the gains
+//      the print search's), scaled from the curve's range [start, start + step (n - 1)] onto the LUT1D's [0, 1].
+//   2. LUT1D "grey balance curve", 4096 points on that range: alpha_c = (G_c(d_c) - A)(1 + t_c(A)). Outside the range
+//      the LUT1D holds its end values, as on_grid does for the picture's curves.
+//   3. The frame's matrix on alpha: printing density = grey_density + P M_a (psi alpha), M_a the bundle's APD matrix,
+//      P the material's APD print matrix, psi = M_a^-1 (1, 1, 1): its slope form with slopes 1 and grey 0.
+// Empty when M_m or M_a cannot be inverted.
+static std::string print_curve_nodes(const DensityRecord& rec, const FramePrint& print, double a[9], double b[3]) {
+  const ProfileBundle& bundle = *rec.bundle;
+  const GreyBalanceCurves& g = bundle.grey_balance;
+  const DensityEncoding& e = rec.encoding;
+  const double max_code = (double)e.max_code();
+  size_t n = g.apd[0].size();
+  for (int c = 1; c < 3; ++c) n = std::min(n, g.apd[c].size());
+  const double lo = g.start, hi = g.start + g.step * (double)(n - 1), span = hi - lo;
+  const double gains[3] = {1.0, print.gain_g, print.gain_b};
+  // 1. code -> light density, scaled.
+  double minv[9], m1[9], b1[3];
+  if (!invert3(rec.matrix->m, minv)) return {};
+  for (int c = 0; c < 3; ++c) {
+    double off = -std::log10(print.exposure) - std::log10(gains[c]);
+    for (int j = 0; j < 3; ++j) {
+      m1[c * 3 + j] = minv[c * 3 + j] * max_code / (e.scale * e.k[j]) / span;
+      off -= minv[c * 3 + j] * e.offset / (e.scale * e.k[j]);
+    }
+    b1[c] = (off - lo) / span;
+  }
+  // 2. the curve.
+  double t[3];
+  print_tilt_at(bundle, print.a, t);
+  const int points = kPrintIccPoints;
+  std::vector<double> lut((size_t)points * 3);
+  for (int i = 0; i < points; ++i) {
+    const double d = lo + span * (double)i / (points - 1);
+    for (int c = 0; c < 3; ++c) lut[(size_t)i * 3 + c] = (on_grid(g.apd[c], g.start, g.step, d) - print.a) * (1.0 + t[c]);
+  }
+  // 3. the first matrix on alpha.
+  const double* mapd = bundle.density_matrix[kDensityApd].m;
+  double mi[9], w[3];
+  if (!invert3(mapd, mi)) return {};
+  for (int r = 0; r < 3; ++r) w[r] = mi[r * 3] + mi[r * 3 + 1] + mi[r * 3 + 2];
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      double ql = 0.0;
+      for (int k = 0; k < 3; ++k) ql += print.to_print_apd[i * 3 + k] * mapd[k * 3 + j];
+      a[i * 3 + j] = ql * w[j];
+    }
+    b[i] = print.grey_density;
+  }
+  char buf[160];
+  std::string s = "  <Matrix id=\"negicc.print.light_density\" name=\"light density\" inBitDepth=\"32f\" "
+                  "outBitDepth=\"32f\">\n    <Array dim=\"3 4\">\n";
+  for (int i = 0; i < 3; ++i) {
+    snprintf(buf, sizeof buf, "      %.10g %.10g %.10g %.10g\n", m1[i * 3], m1[i * 3 + 1], m1[i * 3 + 2], b1[i]);
+    s += buf;
+  }
+  s += "    </Array>\n  </Matrix>\n";
+  snprintf(buf, sizeof buf,
+           "  <LUT1D id=\"negicc.print.grey_balance_curve\" name=\"grey balance curve\" inBitDepth=\"32f\" "
+           "outBitDepth=\"32f\" interpolation=\"linear\">\n    <Array dim=\"%d 3\">\n", points);
+  s += buf;
+  for (int i = 0; i < points; ++i) {
+    snprintf(buf, sizeof buf, "      %.8g %.8g %.8g\n", lut[(size_t)i * 3], lut[(size_t)i * 3 + 1], lut[(size_t)i * 3 + 2]);
+    s += buf;
+  }
+  s += "    </Array>\n  </LUT1D>\n";
+  return s;
 }
 
 std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, const std::string& nodes) {
@@ -1959,43 +2036,54 @@ std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, c
   s += "<ProcessList id=\"negicc.print." + xml(print.id) + "\" name=\"" + print_name + "\" compCLFversion=\"3.0\">\n";
   snprintf(buf, sizeof buf, "%s density in %d bits, code = %d + %d k D", density_measure_name(rec.measure), e.bits,
            e.offset, e.scale);
-  s += "  <Description>This frame (" + xml(rec.bundle_key) + ", " + buf + ") printed on " + print_name +
-       ", as sRGB. The first Matrix takes the file's code values to the print's printing density with the frame's "
-       "colour balance, density offsets " + num("%+.4f %+.4f %+.4f", bal[0], bal[1], bal[2]) +
-       (balanced ? "" : " (no balance was found: none applied)") + ", and slopes " +
-       num("%.4f %.4f %.4f", print.slopes[0], print.slopes[1], print.slopes[2]) +
-       " about the frame's mid grey, density " + num("%.4f %.4f %.4f", print.grey[0], print.grey[1], print.grey[2]) +
-       ". " +
-       (print.print_searched
-            ? "The mid grey is the film's grey balance curve's grey at the print's own mid grey A " +
-                  num("%.4f", print.a, 0.0, 0.0) +
-                  ", which this material's own print search found on this frame, with that search's exposure and "
-                  "gains (the nearest bracket: " + xml(print.bracket) +
-                  "); balanced, it prints as the print's mid grey. "
-                  "The slopes are that curve's contrast there times one plus the brackets' tilt at A (grey_relative.b, "
-                  "linear in A between the brackets): they give the film's grey scale equal contrast in the three "
-                  "channels"
-            : print.from_curve
-                  ? "The mid grey is the film's grey balance curve's grey at the green density of the chart's mid grey "
-                    "on the bracket " + xml(print.bracket) +
-                        (print.searched ? " and at the exposure the picture conversion's search gave this frame"
-                                        : " (no search: the middle bracket)") +
-                        "; balanced, it prints as the print's mid grey. The slopes are that curve's contrast there "
-                        "times one plus the bracket's tilt (grey_relative.b): they give the film's grey scale equal "
-                        "contrast in the three channels"
-                  : "The mid grey is the chart's on the bracket " + xml(print.bracket) +
-                        (print.searched ? " and at the exposure the picture conversion's search gave this frame"
-                                        : " (no search: the middle bracket)") +
-                        "; balanced, it prints as the print's mid grey. The slopes are the bracket's in the film's "
-                        "profile: they give the film's grey scale equal contrast in the three channels") +
-       ". The density file holds none of this. Add a constant to the three offsets of the first Matrix to print "
-       "lighter (+) or darker (-), 0.30 a stop.</Description>\n";
+  if (print.print_searched) {
+    // The material's own print search: the CLF follows the picture along the film's grey balance curve.
+    s += "  <Description>This frame (" + xml(rec.bundle_key) + ", " + buf + ") printed on " + print_name +
+         ", as sRGB, as this material's own print search found it on this frame: exposure " +
+         num("%.4f", print.exposure, 0.0, 0.0) + ", gains " + num("%.4f %.4f", print.gain_g, print.gain_b, 0.0) +
+         " (green, blue), mid grey A " + num("%.4f", print.a, 0.0, 0.0) + " (the nearest bracket: " +
+         xml(print.bracket) + "). The Matrix \"light density\" takes the file's code values to each light channel's "
+         "density as the print reads it, with that exposure and those gains, scaled onto the film's grey balance "
+         "curve's range; the LUT1D \"grey balance curve\" is that curve at A, times one plus the brackets' tilt at A "
+         "(grey_relative.b, linear in A between the brackets); the next Matrix takes it to the print's printing "
+         "density. A grey of the film prints as the picture prints it, all along the curve. The density file holds "
+         "none of this. Add a constant to the three offsets of the Matrix after the curve to print lighter (+) or "
+         "darker (-), 0.30 a stop.</Description>\n";
+  } else {
+    s += "  <Description>This frame (" + xml(rec.bundle_key) + ", " + buf + ") printed on " + print_name +
+         ", as sRGB. The first Matrix takes the file's code values to the print's printing density with the frame's "
+         "colour balance, density offsets " + num("%+.4f %+.4f %+.4f", bal[0], bal[1], bal[2]) +
+         (balanced ? "" : " (no balance was found: none applied)") + ", and slopes " +
+         num("%.4f %.4f %.4f", print.slopes[0], print.slopes[1], print.slopes[2]) +
+         " about the frame's mid grey, density " + num("%.4f %.4f %.4f", print.grey[0], print.grey[1], print.grey[2]) +
+         ". " +
+         (print.from_curve
+              ? "The mid grey is the film's grey balance curve's grey at the green density of the chart's mid grey "
+                "on the bracket " + xml(print.bracket) +
+                    (print.searched ? " and at the exposure the picture conversion's search gave this frame"
+                                    : " (no search: the middle bracket)") +
+                    "; balanced, it prints as the print's mid grey. The slopes are that curve's contrast there "
+                    "times one plus the bracket's tilt (grey_relative.b): they give the film's grey scale equal "
+                    "contrast in the three channels"
+              : "The mid grey is the chart's on the bracket " + xml(print.bracket) +
+                    (print.searched ? " and at the exposure the picture conversion's search gave this frame"
+                                    : " (no search: the middle bracket)") +
+                    "; balanced, it prints as the print's mid grey. The slopes are the bracket's in the film's "
+                    "profile: they give the film's grey scale equal contrast in the three channels") +
+         ". The density file holds none of this. Add a constant to the three offsets of the first Matrix to print "
+         "lighter (+) or darker (-), 0.30 a stop.</Description>\n";
+  }
   s += "  <Description>The 1D and 3D tables are derived by neg_process from the print profile of this material in "
        "spektrafilm (Andrea Volpato, https://github.com/andreavolpato/spektrafilm): its curve per layer resampled, "
        "and its dye spectra computed into colours. CC BY-SA 4.0, "
        "https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt. The matrices are computed "
        "by neg_process and are not spektrafilm's data. A model, not compared with a real print.</Description>\n";
   s += "  <InputDescriptor>density code values</InputDescriptor>\n  <OutputDescriptor>sRGB</OutputDescriptor>\n";
+  if (print.print_searched) {
+    const std::string curve = print_curve_nodes(rec, print, a, b);
+    if (curve.empty()) return {};
+    s += curve;
+  }
   s += "  <Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n    <Array dim=\"3 4\">\n";
   for (int i = 0; i < 3; ++i) {
     snprintf(buf, sizeof buf, "      %.10g %.10g %.10g %.10g\n", a[i * 3], a[i * 3 + 1], a[i * 3 + 2], b[i]);

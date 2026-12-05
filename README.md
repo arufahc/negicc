@@ -133,12 +133,6 @@ Print emulation models shining a printer lamp through the negative onto darkroom
 Eight materials from [spektrafilm](https://github.com/andreavolpato/spektrafilm) are built in — six papers (such as
 Kodak Portra Endura) and two print films (Kodak Vision 2383 and 2393); `--print` alone lists them.
 
-![A negative as negicc's picture, as a print on Portra Endura and as a print on Vision
-2383](samples/print_emulation.jpg)
-
-*Left to right: scene colour matching, the print on Portra Endura paper, the print on Vision 2383 print film, each as
-its search left it. Rendered with negicc `1d154d7`.*
-
 There are two ways to run it, and both give the same print, apart from the two differences given below:
 
 1. **Print material ICC (`--print <material> -P srgb`)** — writes the print directly as a 16-bit sRGB TIFF through
@@ -173,13 +167,6 @@ Under the narrow-band RGB LED (`--light_source tri`), the print ICC reproduces t
 from to 0.06 to 0.14 ΔE₀₀ on average: that is its table's sampling error, and the model itself has not been compared
 with a real print. Under white light (`--light_source d65`), where the lamp and camera spectra are not measured, a
 printed chart patch differs from the RGB-LED print by 4.1 to 4.6 ΔE₀₀ on average ([DESIGN.md](DESIGN.md) 5.4, 5.10).
-
-![The same negative as negicc's picture and as a print on each of the eight print
-materials](samples/print_materials_triled.jpg)
-
-*Top left: scene colour matching (without `--print`). Then the six papers and the two print films, each matched to the
-scene conversion's mean L\* with `--brightness` (the offset in stops is in each cell's title). Rendered with negicc
-`1d154d7`.*
 
 From a white-light scan (`--light_source d65`), the two ways are:
 
@@ -428,10 +415,8 @@ percentile). They differ most at black: 1.2 % of the picture has a channel at bl
 through the CLF, all of the difference in the thinnest film, at or near its base, which the two paths handle
 differently ([Print emulation](#print-emulation)).
 
-The RAW files, the pictures above and their prints under [Print emulation](#print-emulation) belong to the
-photographers who posted them. The top row of the white-light print figure there is
-[Mauritius Mountain with River Mouth](https://discuss.pixls.us/t/50730/1), posted by gsinha, 2025-06-16, taken with a
-Canon EOS 5DS R. No copyright is claimed on them here. If one of them is yours and you want it removed, open an issue.
+The RAW files, the pictures above and the prints made from them belong to the photographers who posted them. No
+copyright is claimed on them here. If one of them is yours and you want it removed, open an issue.
 
 ## Options
 
