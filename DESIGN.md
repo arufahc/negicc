@@ -795,7 +795,9 @@ computed:
   defines it; a profile that names none takes a 3200 K blackbody, and one that names another lamp is refused), least
   squares with no
   offset on the film model's neutral scale between log exposure −1.5 and 1.0, each point with 27 colour variations
-  (each dye amount times `exp(0.184 z)`, `z` = −1, 0, 1);
+  (each dye amount times `exp(0.184 z)`, `z` = −1, 0, 1). The film is taken as opaque beyond the longest wavelength
+  its data is measured at (`density_matrices.fit.film_data_measured_nm`: 700 nm on Portra 400, 695 nm on Portra 160,
+  680 nm on Ektar 100), as spektrafilm takes it;
 - **the print matrix** `P = Q L M⁻¹` for each measure, so `P M = Q L` (for a measure without `φ`, `P = Q F⁻¹`).
 
 The print of a printing density `pd`, per layer `c` and wavelength `λ`:
@@ -1093,7 +1095,8 @@ the matrices fit the model less closely: RMS up to 0.012 (Status M), 0.018 (RP 1
 up to 0.15, 0.22 and 0.20, each largest in green.
 
 The datasheets give no base density below about 400 nm or above about 700 nm, and the nearest measured value is held
-there; RP 180 blue and APD red respond partly outside that range (`response_outside_film_data`).
+there; RP 180 blue and APD red respond partly outside that range (`response_outside_film_data`). The print material's
+own density, `Q`, takes the film as opaque beyond that range (5.3).
 
 **The spectral data**, all on 380 to 780 nm at 1 nm:
 
