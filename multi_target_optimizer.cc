@@ -1102,8 +1102,14 @@ class SearchFrame {
       // picture's median moved by up to 19 L*.
       const bool rel_conv = bundle_.has_crosstalk && (!pullback_search || err <= prev_err) && rel <= TOL_REL_ERR;
       const bool past_min = !bundle_.has_crosstalk && it >= 2 && err >= prev_err && prev_err > best_err;
-      if (it > 0 && (dp <= TOL_PARAM || rel_conv || past_min)) {
+      // Step 0's search returned its start exactly: step 1 would measure the same x_hi, render the same preview,
+      // predict the same field and search to the same parameters again, then stop on dp = 0 with step 0 still the
+      // best (its residual is not lower). The loop stops here instead, when a step 1 would have run.
+      const bool start_held =
+          it == 0 && it + 1 < max_steps_ && next.e == curr.e && next.g == curr.g && next.b == curr.b;
+      if (start_held || (it > 0 && (dp <= TOL_PARAM || rel_conv || past_min))) {
         if (verbose_ && past_min) std::cout << "    T" << target_idx + 1 << ": residual passed minimum, keeping best\n";
+        if (verbose_ && start_held) std::cout << "    T" << target_idx + 1 << ": step 0 kept its start\n";
         status = FixedPointStatus::kConverged;
         break;
       }
