@@ -947,8 +947,6 @@ The papers' whites (the Portra 400 TriLED set's print ICCs):
 Ultra Endura's base density is as spektrafilm's profile gives it, two to two and a half times the other papers';
 it has not been checked against a data sheet.
 
-![negicc's picture and the eight print materials, each by its own print search](samples/print_materials_triled.jpg)
-
 ## 5.8 The film base of a print
 
 A print's level is relative to the film base (5.6, step 1), so a base darker than the film's thinnest areas would
