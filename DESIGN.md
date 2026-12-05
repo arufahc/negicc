@@ -859,6 +859,13 @@ tilt (`print_tilt_at`). For a new `A` only the three input curves are computed a
 after the knee, so film at the base's density never passes the knee whatever the gains; the input matrix carries `E`
 alone.
 
+**Pre-flash** (`--print_preflash f`, 0 to 0.10, default 0): a uniform exposure on the print material before the
+picture, `f` times each layer's exposure that prints the 18 % grey, `logE_c' = log10(10^logE_c + f · 10^aim_c)`. The
+material's curves are read so on their own grid when it is loaded, so its colour, its paper curve and table, its paper
+white and the CLF's curve all take it, and the bundle's print ICC (made without one) is not used. `aim` stays where it
+was, so the print's search measures `A` with the flash in. The flash lifts the print's lightest tones off the paper's
+white and lowers that white a little; the sidecar records it (`profile.print.preflash`).
+
 ## 5.6 The print's search
 
 A print is searched on its own profile, not on the chart profiles: its lightness once and continuously in `A`, its

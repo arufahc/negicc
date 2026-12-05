@@ -1337,6 +1337,7 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
                                                   num(sc.print_paper_xyz[1], "%.6g"),
                                                   num(sc.print_paper_xyz[2], "%.6g")};
       j["profile"]["print"]["a"] = num(sc.print_a, "%.17g");
+      if (sc.print_preflash > 0.0) j["profile"]["print"]["preflash"] = num(sc.print_preflash, "%.9g");
       if (std::isfinite(sc.print_bracket_a_mid))
         j["profile"]["print"]["bracket_a_mid"] = num(sc.print_bracket_a_mid, "%.17g");
       // The brackets' tilt (grey_relative.b) at that A, linear in A between brackets.
@@ -1453,6 +1454,8 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // A print: the replay renders it too, from the same file when the material was given as one (its id may be a
   // built-in material's, or none).
   if (!sc.print_id.empty()) cli.insert(cli.end(), {"--print", sc.print_file.empty() ? sc.print_id : sc.print_file});
+  if (!sc.print_id.empty() && sc.print_preflash > 0.0)
+    cli.insert(cli.end(), {"--print_preflash", num_str(sc.print_preflash, "%.9g")});
   // A density output takes no exposure, gains or bracket: its replay is the frame, --fit_curves off when a white-light
   // run without --print turned the fit off (for its suggested balance), and the --print materials and any knobs on
   // their CLFs as given: with --print the base not a capture is raised to the picture's thinnest film
@@ -1473,6 +1476,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
     if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
     for (const std::string& m : sc.density_prints) cli.insert(cli.end(), {"--print", m});   // once per material
     if (!sc.density_prints.empty()) {
+      if (sc.print_preflash > 0.0) cli.insert(cli.end(), {"--print_preflash", num_str(sc.print_preflash, "%.9g")});
       if (sc.brightness != 0.0f) cli.insert(cli.end(), {"--brightness", num_str(sc.brightness, "%.9g")});
       if (sc.tint != 0.0f) cli.insert(cli.end(), {"--tint", num_str(sc.tint, "%.9g")});
       if (sc.warmth != 0.0f) cli.insert(cli.end(), {"--warmth", num_str(sc.warmth, "%.9g")});

@@ -2138,6 +2138,7 @@ struct DensityRecord {
   double balance_e = 1.0, balance_g = 1.0, balance_b = 1.0;
   std::string balance_target;
   std::string tool_version;
+  double print_preflash = 0.0;        // --print_preflash: the flash every print material's CLF takes (0: none)
   // The metadata's "print" block, as JSON text: how the frame prints on each print material
   // (DensityPrints::metadata_json). Empty: none.
   std::string print_json;
@@ -2445,8 +2446,22 @@ struct BracketPrints {
   bool from_bundle = false;                    // the table is the bundle's print ICC's, else computed here
   std::vector<std::vector<uint8_t>> icc;       // per bundle.targets, in its order
 };
+
+// The largest --print_preflash: a tenth of the 18 % grey's exposure, beyond which the flash alone prints near the toe
+// of the steeper papers' curves.
+constexpr double kMaxPrintPreflash = 0.10;
+
+// A pre-flash on a print material (--print_preflash): a uniform exposure f times each layer's exposure that prints the
+// 18 % grey (its aim, as loaded) added before the picture, logE' = log10(10^logE + f 10^aim_c); the material's curves
+// are read so on their own grid, so every use of them (its colour, its paper curve and table, its paper white, the
+// CLF's curve) takes the flash. The aim is left where it was, so the print's search re-meters with the flash in. f 0
+// (none) leaves the material as it is.
+void apply_print_preflash(PrintMaterial& m, double f);
+
+// The print profiles of every bracket on one material. preflash: --print_preflash's fraction (apply_print_preflash), 0
+// for none; with a flash the bundle's own print ICC, made without one, is not used.
 bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& print, BracketPrints& out,
-                            std::string& err);
+                            std::string& err, double preflash = 0.0);
 
 // ====================================================================================================================
 // Film base: declarations
@@ -2594,6 +2609,9 @@ struct Options {
   // picture output the first is the print the conversion renders; with a density output a CLF is written beside the
   // file for each.
   std::vector<std::string> prints;
+  // --print_preflash: a uniform exposure on the print material before the picture, as a fraction of each layer's
+  // exposure that prints the 18 % grey (0 to kMaxPrintPreflash; 0, the default, none).
+  double print_preflash = 0.0;
   bool no_metadata = false;
 };
 
@@ -2778,6 +2796,7 @@ struct Sidecar {
   // the frame's log-average cell prints at L* 50).
   double print_a = NAN, print_bracket_a_mid = NAN, print_a0 = NAN;
   double print_tilt[3] = {NAN, NAN, NAN};   // the brackets' tilt at the A the print used (print_tilt_at)
+  double print_preflash = 0.0;              // --print_preflash (0: none, and no record field)
   // The paper's white the print is relative to (PCS D50).
   double print_paper_xyz[3] = {negicc::kPcsWhite[0], negicc::kPcsWhite[1], negicc::kPcsWhite[2]};
   bool print_searched = false, print_converged = false;
