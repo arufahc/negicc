@@ -2294,14 +2294,19 @@ struct FramePrint {
   double knob_base_a = NAN, knob_base_g = 1.0, knob_base_b = 1.0, knob_grey_lab[3] = {0, 0, 0};
   double knob_given[3] = {0, 0, 0};            // brightness, tint, warmth as given
   double grey_density = 0.70;
+  // The material's print matrix for APD, the picture's: with its own print search (print_searched) the CLF carries the
+  // film's grey balance curve in two nodes before its first matrix, which takes it through this (frame_print_clf).
+  double to_print_apd[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 };
 // False, with why in err, when the bundle has nothing for the bracket or the material has no matrix for the measure.
 bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FramePrint& out, std::string& err);
 
 // A Common LUT Format (CLF, ST 2136-1) transform for one density file and one print material: the file's code values
-// (0-1) to the print, as sRGB. Its first node is a Matrix for the frame, with the balance (density_balance_offset),
-// the exposure and the slopes of FramePrint; nodes is the print material's own (print_clf_nodes). This is the only
-// place the balance, the exposure and the slopes are applied.
+// (0-1) to the print, as sRGB. With the material's own print search (print_searched), its first nodes carry the film's
+// grey balance curve at that search's A, E and gains, then a Matrix to the printing density; otherwise its first node
+// is a Matrix for the frame, with the balance (density_balance_offset), the exposure and the slopes of FramePrint.
+// nodes is the print material's own (print_clf_nodes). This is the only place the balance, the exposure and the
+// slopes are applied. Empty when a matrix it inverts cannot be inverted.
 std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, const std::string& nodes);
 
 // The print materials built into neg_process (3rd_party/spektrafilm/profiles/<id>.json), in the order of their ids,
