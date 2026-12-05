@@ -982,11 +982,11 @@ code = offset + scale × κ_c D_c        10 bits (.dpx): 95 + 500 κ D        16
 transmittance below 0.0001 is held there (density 4.0) and counted. The file carries the matrix, the light's
 spectrum, the film base and the encoding as JSON, in a TIFF's `ImageDescription` or a DPX's user data.
 
-**The CLF** (`<output>.<material>.clf`) renders the file as the print. Its first node is a matrix for the frame; the
-other nodes are the print material's (`print_clf_nodes`): density → log exposure, the curve per layer (4096-point
-LUT1D), dye amounts → linear sRGB (45-point LUT3D: XYZ under the viewing light adapted to D65 with Bradford, as the
-print ICC adapts a print film's viewing light to the PCS's D50), the sRGB curve. On the file's code `q` (code over
-the largest code):
+**The CLF** (`<output>.<material>.clf`) renders the file as the print. Its first node is a matrix for the frame (with
+the print's own search, two nodes before it: below); the other nodes are the print material's (`print_clf_nodes`):
+density → log exposure, the curve per layer (4096-point LUT1D), dye amounts → linear sRGB (45-point LUT3D: XYZ under the
+viewing light adapted to D65 with Bradford, as the print ICC adapts a print film's viewing light to the PCS's D50), the
+sRGB curve. On the file's code `q` (code over the largest code):
 
 ```
 D             = (q × largest code − offset) / (scale κ)
@@ -998,13 +998,24 @@ S_c           = (γ_green / γ_c) (1 + t_c(A)),   γ_c = Σ_j M_cj dn_j/dA      
 
 `dn_j/dA = 1 / G_j'(n_j)`, a central difference of one table step: the slopes are the curve's tangent at `A` times
 `1 + t_c`, the slope of `(G_c − A)(1 + t_c)`, as in the print ICC's curves. Multiplied by `S`, the film's grey scale has
-equal contrast in the three channels. With `--print` the density run searches each material's print (5.6) and its
-CLF carries that `A`, `g` and `b`, so the CLF prints what the picture output prints; its `balance` is then computed
-from that search's gains, and the file's metadata records it (`print.materials.<material>.balance`). The two differ
-on film thinner than its base: the picture takes it through the soft knee (2.5), which the print ICC's curves undo
-only up to `unknee(x)` = 0.95 + 0.05 atanh(0.998) ≈ 1.12 (0.13 below the base's light density at `E = g = b = 1`),
-while the density file keeps it down to its lowest code (density −0.19 in Status M and RP 180; −0.19, −0.21 and −0.20
-in APD, through its channel factors). The print CLF is relative to the paper's white like the print ICC.
+equal contrast in the three channels.
+
+With `--print` the density run searches each material's print (5.6), and its CLF carries the whole of the film's grey
+balance curve at that search's `A`, `E`, `g` and `b`, as the print ICC's curves do, in two nodes before the frame's
+matrix, which keeps its form with slopes 1 and the grey at 0:
+
+```
+d_c           = (M⁻¹ D)_c − log10 E − log10 gain_c       Matrix negicc.print.light_density, onto the curve's range
+α_c           = (G_c(d_c) − A)(1 + t_c(A))               LUT1D negicc.print.grey_balance_curve, 4096 points
+print density = 0.70 + P M (ψ ⊙ α),   ψ = M⁻¹ (1, 1, 1)  the frame's matrix (APD's M, the material's P)
+```
+
+`gain` is (1, `g`, `b`). So a grey of the film prints as the picture prints it all along the curve, not only at the mid
+grey. The file's metadata records the search's `balance` (`print.materials.<material>.balance`). The CLF and the picture
+differ on film thinner than its base: the picture takes it through the soft knee (2.5), which the print ICC's curves
+undo only up to `unknee(x)` = 0.95 + 0.05 atanh(0.998) ≈ 1.12 (0.13 below the base's light density at `E = g = b = 1`),
+while the density file keeps it down to its lowest code (density −0.19 in Status M and RP 180; −0.19, −0.21 and −0.20 in
+APD, through its channel factors). The print CLF is relative to the paper's white like the print ICC.
 
 | Parameter | Value | Purpose |
 |---|---|---|
@@ -1017,7 +1028,7 @@ in APD, through its channel factors). The print CLF is relative to the paper's w
 | Curve table, colour table | 4096 points; 45 points a side | The CLF's LUT1D and LUT3D. |
 
 A CLF fits the one file it is named after: its first matrix holds that file's code scale, measure and channel
-factors. To print lighter or darker, add a constant to the three offsets of the first matrix; 0.30 is a stop. The
+factors. To print lighter or darker, add a constant to the three offsets of the frame's matrix; 0.30 is a stop. The
 CLF's tables derive from spektrafilm's print profiles and carry their licence notice (CC BY-SA 4.0).
 
 ## 5.10 White-light scans

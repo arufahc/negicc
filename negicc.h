@@ -2294,6 +2294,9 @@ struct FramePrint {
   double knob_base_a = NAN, knob_base_g = 1.0, knob_base_b = 1.0, knob_grey_lab[3] = {0, 0, 0};
   double knob_given[3] = {0, 0, 0};            // brightness, tint, warmth as given
   double grey_density = 0.70;
+  // The material's print matrix for APD, the picture's: with its own print search (print_searched) the CLF carries the
+  // film's grey balance curve in two nodes before its first matrix, which takes it through this (frame_print_clf).
+  double to_print_apd[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 };
 // False, with why in err, when the bundle has nothing for the bracket or the material has no matrix for the measure.
 bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FramePrint& out, std::string& err);
