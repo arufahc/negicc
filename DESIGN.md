@@ -797,7 +797,11 @@ computed:
   offset on the film model's neutral scale between log exposure −1.5 and 1.0, each point with 27 colour variations
   (each dye amount times `exp(0.184 z)`, `z` = −1, 0, 1). The film is taken as opaque beyond the longest wavelength
   its data is measured at (`density_matrices.fit.film_data_measured_nm`: 700 nm on Portra 400, 695 nm on Portra 160,
-  680 nm on Ektar 100), as spektrafilm takes it;
+  680 nm on Ektar 100). Below the first measured wavelength (400 nm on all three) the film's dyes and base keep their
+  values at that wavelength. That part of the response is small: 1.1–3.5 % of the blue layer's on every material, and
+  5.5 % of the red layer's on Vision 2383, through the film's mid grey. spektrafilm takes the film as opaque at both
+  ends: a film profile's densities are NaN outside its data (Portra 400's `base_density` at 380–395 and 705–780 nm),
+  and `density_to_light` (`utils/conversions.py`) passes no light where the density is NaN;
 - **the print matrix** `P = Q L M⁻¹` for each measure, so `P M = Q L` (for a measure without `φ`, `P = Q F⁻¹`).
 
 The print of a printing density `pd`, per layer `c` and wavelength `λ`:
@@ -1096,7 +1100,7 @@ up to 0.15, 0.22 and 0.20, each largest in green.
 
 The datasheets give no base density below about 400 nm or above about 700 nm, and the nearest measured value is held
 there; RP 180 blue and APD red respond partly outside that range (`response_outside_film_data`). The print material's
-own density, `Q`, takes the film as opaque beyond that range (5.3).
+own density, `Q`, takes the film as opaque above that range and holds it below (5.3).
 
 **The spectral data**, all on 380 to 780 nm at 1 nm:
 
