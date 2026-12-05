@@ -952,15 +952,19 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   }
   multiply3(cat_inverse, scaled, scaled);
   multiply3(xyz_to_srgb, scaled, m.to_srgb);
-  // aim: the exposure of each layer at which the print is an 18 % grey under its light. Newton's method on the three
-  // exposures, with the Jacobian by differences.
+  // aim: the exposure of each layer at which the print is an 18 % grey under its light, neutral against the paper's
+  // white (print_paper_xyz), the white the print is shown relative to: Y 0.18 with the paper's chromaticity. Newton's
+  // method on the three exposures, with the Jacobian by differences.
+  double paper[3], grey[3];
+  print_paper_xyz(m, paper);
+  for (int c = 0; c < 3; ++c) grey[c] = 0.18 * paper[c] / paper[1];
   double e[3] = {0.0, 0.0, 0.0};
   for (int iteration = 0; iteration < 50; ++iteration) {
     double xyz[3], f[3], jac[9], inverse[9];
     exposure_to_xyz(m, e, xyz);
     double worst = 0.0;
     for (int c = 0; c < 3; ++c) {
-      f[c] = xyz[c] - 0.18 * m.white[c];
+      f[c] = xyz[c] - grey[c];
       worst = std::max(worst, std::fabs(f[c]));
     }
     if (worst < 1e-13) break;
@@ -984,7 +988,7 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   double check[3];
   exposure_to_xyz(m, e, check);
   for (int c = 0; c < 3; ++c) {
-    if (!(std::fabs(check[c] - 0.18 * m.white[c]) < 1e-6)) {
+    if (!(std::fabs(check[c] - grey[c]) < 1e-6)) {
       err = "the print's curves do not reach an 18 % grey";
       return false;
     }

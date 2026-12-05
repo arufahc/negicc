@@ -2193,7 +2193,8 @@ bool density_balance_offset(const DensityRecord& rec, double offset[3], double* 
 //     dye amounts   delta_c = curve_c(logE_c)                    (linear interpolation, held at the ends)
 //     transmittance tau(lambda) = 10^-(sum_c delta_c dye_c(lambda) + base(lambda))
 //     XYZ           = sum_lambda tau(lambda) observer(lambda)
-// and a printing density pd is exposed as logE = aim - (pd - grey_density), aim the exposure that prints an 18 % grey.
+// and a printing density pd is exposed as logE = aim - (pd - grey_density), aim the exposure that prints an 18 % grey
+// neutral against the paper's white.
 
 struct PrintMaterial {
   std::string id, name, viewing_illuminant;
@@ -2232,7 +2233,8 @@ struct PrintMaterial {
 //   the observer              the CIE 1931 2 degree observer (the print code's CIE tables) under the profile's viewing
 //                             light (info.viewing_illuminant: D50, D55, D65 or K75P; D50 for a paper and D55 for a
 //                             print film by info.support when it names none), adapted to D65 with Bradford for sRGB
-//   aim                       the exposure of each layer that prints an 18 % grey
+//   aim                       the exposure of each layer that prints an 18 % grey neutral against the paper's white
+//                             (print_paper_xyz): Y 0.18 with the paper's chromaticity
 //   the print matrix          Q L inv(M) for each measure of the bundle, computed as Q inv(F) when the measure has
 //                             no light_density_factors: F its film_to_measure (dye amounts to the measure's density),
 //                             L the bundle's light_to_film, M = F L diag(alpha) the measure's full matrix, and Q the
