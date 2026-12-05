@@ -797,9 +797,9 @@ computed:
   offset on the film model's neutral scale between log exposure −1.5 and 1.0, each point with 27 colour variations
   (each dye amount times `exp(0.184 z)`, `z` = −1, 0, 1). The film is taken as opaque beyond the longest wavelength
   its data is measured at (`density_matrices.fit.film_data_measured_nm`: 700 nm on Portra 400, 695 nm on Portra 160,
-  680 nm on Ektar 100). Below the first measured wavelength (400 nm on all three) the film's dyes and base keep their
-  values at that wavelength. That part of the response is small: 1.1–3.5 % of the blue layer's on every material, and
-  5.5 % of the red layer's on Vision 2383, through the film's mid grey. spektrafilm takes the film as opaque at both
+  680 nm on Ektar 100). Below the first measured wavelength (400 nm on Portra 400, 405 nm on Portra 160 and Ektar
+  100) the film's dyes and base keep their values at that wavelength. That part of the response is small: through
+  Portra 400's mid grey, 1.1–3.5 % of the blue layer's on every material and 5.5 % of the red layer's on Vision 2383. spektrafilm takes the film as opaque at both
   ends: a film profile's densities are NaN outside its data (Portra 400's `base_density` at 380–395 and 705–780 nm),
   and `density_to_light` (`utils/conversions.py`) passes no light where the density is NaN;
 - **the print matrix** `P = Q L M⁻¹` for each measure, so `P M = Q L` (for a measure without `φ`, `P = Q F⁻¹`).
