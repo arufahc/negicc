@@ -501,6 +501,11 @@ int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints) {
   for (size_t k = 0; k < prints.frames.size(); ++k) {
     const FramePrint& print = prints.frames[k];
     const std::string clf = frame_print_clf(rec, print, nodes[k]);
+    if (clf.empty()) {
+      log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n", print.id.c_str());
+      remove_print_clfs(prints);
+      return 1;
+    }
     FILE* f = fopen(prints.paths[k].c_str(), "wb");
     const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
     if ((f && fclose(f) != 0) || !ok) {
