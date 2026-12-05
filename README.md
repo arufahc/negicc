@@ -415,10 +415,8 @@ percentile). They differ most at black: 1.2 % of the picture has a channel at bl
 through the CLF, all of the difference in the thinnest film, at or near its base, which the two paths handle
 differently ([Print emulation](#print-emulation)).
 
-The RAW files, the pictures above and their prints under [Print emulation](#print-emulation) belong to the
-photographers who posted them. The top row of the white-light print figure there is
-[Mauritius Mountain with River Mouth](https://discuss.pixls.us/t/50730/1), posted by gsinha, 2025-06-16, taken with a
-Canon EOS 5DS R. No copyright is claimed on them here. If one of them is yours and you want it removed, open an issue.
+The RAW files, the pictures above and the prints made from them belong to the photographers who posted them. No
+copyright is claimed on them here. If one of them is yours and you want it removed, open an issue.
 
 ## Options
 
