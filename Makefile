@@ -359,6 +359,15 @@ bin_out/libnegicc_dinov3.a: $(DINOV3_OBJS) $(BUILD_STAMP)
 lib: bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(LCMS2_LIB) $(ZLIB_LIB) $(TIFF_LIB) $(JPEG_LIB)
 
 GIT_VERSION ?= $(shell git describe --always --dirty --tags --exclude latest 2>/dev/null || echo "master")
+# The version np_output.o embeds, rewritten only when it changes: a build at another commit rebuilds np_output.o, so
+# the binary names the commit it was built from.
+VERSION_STAMP = bin_out/.git_version
+$(shell mkdir -p bin_out; printf '%s\n' '$(GIT_VERSION)' > $(VERSION_STAMP).tmp; \
+        if ! cmp -s $(VERSION_STAMP).tmp $(VERSION_STAMP) 2>/dev/null; then \
+            mv $(VERSION_STAMP).tmp $(VERSION_STAMP); \
+        else \
+            rm -f $(VERSION_STAMP).tmp; \
+        fi)
 
 # The film frame detector and the film base detector.
 bin_out/film_detector.o: film_detector.cc negicc_core.h $(BUILD_STAMP)
@@ -474,7 +483,7 @@ bin_out/print_emulation.o: print_emulation.cc $(NP_HDRS) 3rd_party/colour/kinoto
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
 # The version the TIFF, the sidecar and --version name.
-bin_out/np_output.o: np_output.cc $(NP_HDRS) $(BUILD_STAMP)
+bin_out/np_output.o: np_output.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -DNEGICC_GIT_VERSION="\"$(GIT_VERSION)\"" -c $< -o $@
 
@@ -527,7 +536,7 @@ endif
 clean: clean_lib
 
 clean_lib:
-	rm -f bin_out/*.o bin_out/*.a bin_out/*.S bin_out/.use_cuda_* $(EMBED_MANIFEST)
+	rm -f bin_out/*.o bin_out/*.a bin_out/*.S bin_out/.use_cuda_* $(EMBED_MANIFEST) $(VERSION_STAMP)
 
 clean_all: clean_lib
 	rm -rf bin_out/libraw bin_out/libraw.a bin_out/libraw.ldlibs bin_out/.libraw_jpeg_* bin_out/lcms2 bin_out/zlib \
