@@ -815,6 +815,12 @@ class SearchFrame {
     c.resize(picture.size());
     for (size_t i = 0; i < picture.size(); ++i) c[i] = picture[i] - optimiser[i];
   }
+  // The corrections measured so far, per bracket (update_correction), and their restoration: each bracket in saved
+  // gets its saved correction back, and every other bracket keeps its own.
+  std::map<int, std::vector<float>> corrections() const { return correction_; }
+  void restore_corrections(const std::map<int, std::vector<float>>& saved) {
+    for (const auto& [target_idx, c] : saved) correction_[target_idx] = c;
+  }
 
   // The inner crop rendered to 8-bit sRGB through bracket target_idx at params: what DINOv3 sees. out is crop_.w x
   // crop_.h pixels, row-major, 3 bytes each; DINOv3 resamples it to its input size.
@@ -1885,6 +1891,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   };
   if (!mean_field(mu1, sig1)) return false;
   fr.set_lightness_target(mu1, sig1);
+  // The bootstrap renders' corrections, which the highlight pullback's re-search starts from (Step 6).
+  const std::map<int, std::vector<float>> boot_corrections = fr.corrections();
 
   // --probe_intent: what the network predicts from chosen renders (ParamSearchOptions::probe_path), then stop.
   if (!opts.probe_path.empty()) {
@@ -2147,18 +2155,14 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       // against the same bootstrap field as the main search: it differs from it by its penalties on E outside the
       // calibrated range, not by its window or its field, so the field is not predicted again. The screening starts,
       // as the first one did, from the bootstrap renders' corrections, which the tournament has since replaced: each
-      // metered bracket is rendered again at its bootstrap parameters to measure its correction (no inference). When no
-      // bracket metered there are no bootstrap renders to repeat, and each bracket starts from its latest measured
-      // correction: the tournament's last for the two finalists, which it rendered again (and the clip fallback's for
-      // the bracket it tried, when it ran), and for every other bracket the one measured before the first screening
-      // (the bootstrap's render for its own bracket, a render at its e_center for the others), which nothing has
-      // rendered since. That is the best information each bracket has. No test frame reaches this case.
-      if (!depths.empty()) {
-        for (const auto& r : renders) {
-          fr.render_preview(r.first, {r.second, boot_g, boot_b}, preview);
-          fr.update_correction(r.first, {r.second, boot_g, boot_b}, preview);
-        }
-      }
+      // metered bracket gets back the correction its bootstrap render measured (boot_corrections), the value a render
+      // at its bootstrap parameters would measure again. When no bracket metered there are no bootstrap renders, and
+      // each bracket starts from its latest measured correction: the tournament's last for the two finalists, which it
+      // rendered again (and the clip fallback's for the bracket it tried, when it ran), and for every other bracket the
+      // one measured before the first screening (the bootstrap's render for its own bracket, a render at its e_center
+      // for the others), which nothing has rendered since. That is the best information each bracket has. No test
+      // frame reaches this case.
+      if (!depths.empty()) fr.restore_corrections(boot_corrections);
       std::vector<FixedPointResult> res_adaptive;
       if (!tournament(screen_all(depths, mu1, sig1, true), true, res_adaptive)) return false;
       if (const FixedPointResult* win_res = winner(res_adaptive, tourney_score)) {
