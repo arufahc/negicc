@@ -26115,7 +26115,7 @@
    "spektrafilm_sha256": "0db98e5b8e2ed5248696e62bc39b7f21459a8812d64049b1275d7be995af873b",
    "reference_bracket": "Target 4",
    "icc_profile": "print_fujifilm_crystal_archive_typeii.icc",
-   "icc_profile_sha256": "3d12e9f0be55833ca7e91a85cee603007d5d79baf50465fd2cfd423b847e2a34"
+   "icc_profile_sha256": "6d1a673ec3cb4a4dae0f7190d8fbc0c8d1ae8acfed8af41fefdac66d8d771fc9"
   },
   "kodak_2383": {
    "name": "Kodak Vision 2383",
@@ -26123,7 +26123,7 @@
    "spektrafilm_sha256": "eb7fdfa3b75a909bf5c400802f7401160c8017ed1ac3e8e0d1c8448d56fbe184",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_2383.icc",
-   "icc_profile_sha256": "64232f1fad1f318d6493a47832b0fc8eaf8a1e335a32051a442ba46339ee438f"
+   "icc_profile_sha256": "4aae31ae7df163563582ac90bdbd571c30cf8cae3a880617178f5f7c1fdfc036"
   },
   "kodak_2393": {
    "name": "Kodak Vision Premier 2393",
@@ -26131,7 +26131,7 @@
    "spektrafilm_sha256": "b564aece5e9fe43a5c7878d661a8c260c9f73a647a55899596c78487c79678dc",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_2393.icc",
-   "icc_profile_sha256": "98543587f9dbbfed454b9d5a3c182e739a1f5280ed984742e1a7683bea475e9c"
+   "icc_profile_sha256": "25119df1f4d2ca2fca8438a53a75890fe339505a733d2c059259d57020428ad3"
   },
   "kodak_ektacolor_edge": {
    "name": "Kodak Ektacolor Edge",
@@ -26139,7 +26139,7 @@
    "spektrafilm_sha256": "5db23694d478c35cc0f96d42f94da79e552b2f8eb0853767449a24ac0f0f890e",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_ektacolor_edge.icc",
-   "icc_profile_sha256": "87c8b590619207f97e01603be71cdc7f5bbfaf0a423e3a2cb1926906036ae721"
+   "icc_profile_sha256": "b57ce3f34095e32ba608ef142163e35dd5c3e340e097cf834ca6a1bcd6bdb1e4"
   },
   "kodak_endura_premier": {
    "name": "Kodak Professional Endura Premier",
@@ -26147,7 +26147,7 @@
    "spektrafilm_sha256": "fd37807d61eb730cda54e85d36640e35a0f8da58666bfc6aa83db888b2e364c2",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_endura_premier.icc",
-   "icc_profile_sha256": "0cae5e01c2e93df600a92bdca416914bff9893dfbab6dad904284f87c9cbba6c"
+   "icc_profile_sha256": "4a4c10618322f808ddb0e7a9d186ca3b56120e5b6b37439372943205f6135307"
   },
   "kodak_portra_endura": {
    "name": "Kodak Professional Portra Endura",
@@ -26155,7 +26155,7 @@
    "spektrafilm_sha256": "e3bb6069e02d088d8080d38ce28035816038f62786e2aff9176bf4aeeb4820a0",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_portra_endura.icc",
-   "icc_profile_sha256": "7b687df250c69674e9162d8f6092d420517f1a01ac2db4b442c78782204b1d7e"
+   "icc_profile_sha256": "6cdf87e0f7e7ae097127295f529e0f2d190b190a0e851cb8182041c2127aa127"
   },
   "kodak_supra_endura": {
    "name": "Kodak Professional Supra Endura",
@@ -26163,7 +26163,7 @@
    "spektrafilm_sha256": "3a0928013effbb33e81acd01db426937faa3a12021a267c54b4d96e916286bd6",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_supra_endura.icc",
-   "icc_profile_sha256": "e59d7c492495b5712e4526cc1c5ab7b03fc36289c6066a0525cadf03abe20531"
+   "icc_profile_sha256": "2191387b2afccf086e210496cde1ad561a479888c8cb6e1e27d7d49c8c64d2dd"
   },
   "kodak_ultra_endura": {
    "name": "Kodak Professional Ultra Endura",
@@ -26171,17 +26171,17 @@
    "spektrafilm_sha256": "319fa2514e9a6809fd09ce587c4f714effc035e7f9ebaeb3b55d9bc1b52c2a72",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_ultra_endura.icc",
-   "icc_profile_sha256": "04b4e7c0315c92a17f995ad130bbbc90ad88cefa42dbcad9ba202fb634c74a85"
+   "icc_profile_sha256": "a0e7bdd3141069ea675c0c6b4063c17671c2201f8171582f7e325ad8590ba261"
   }
  },
  "export": {
   "bundle_key": "Ektar100-A7R4-TriLED",
   "stock_key": "ektar100",
   "source_file": "profile_Ektar100-A7R4-TriLED_20261003_183828.json",
-  "source_sha256": "d69267d3741a2a95814c8f2058c0c93a8886d4387fa16a7567b2590baad39c15",
+  "source_sha256": "6ce292408a41ce17f1cd28bced79748fa280de27356d51126c880d668bb0ee65",
   "adapter": "models/dinov3-small_ektar100",
   "exported_by": "negicc-station tools/export_negicc_data.py",
-  "station_commit": "fd84634c6f5a61a7d00d2b24797f8ef8e8e91d8a-dirty",
+  "station_commit": "db061cfee053a1521ff021c60ff64091f3bb203e",
   "tilt_form": "own"
  }
 }
