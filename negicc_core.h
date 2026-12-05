@@ -2119,6 +2119,55 @@ struct ProfileBundle;  // the profile bundle part of negicc.h
 bool load_embedded_bundle(const std::string& key, ProfileBundle& bundle);
 
 // ====================================================================================================================
+// Interpolation
+// ====================================================================================================================
+
+// The Akima interpolant of the points (x, y) at each of at, as scipy.interpolate.Akima1DInterpolator computes it
+// (method "akima", no extrapolation): spektrafilm reads its filters' transmission this way, and the print's TH-KG3 lamp
+// is read so from spektrafilm's Schott KG3 table. x strictly increasing; a point outside [x0, x(n-1)], or fewer than two
+// points, gives NaN there.
+inline std::vector<double> akima_interpolate(const std::vector<double>& x, const std::vector<double>& y,
+                                             const std::vector<double>& at) {
+  const size_t n = x.size();
+  std::vector<double> out(at.size(), NAN);
+  if (n < 2 || y.size() != n) return out;
+  // The slopes at the breakpoints, t; with two points the line between them.
+  std::vector<double> t(n);
+  if (n == 2) {
+    t[0] = t[1] = (y[1] - y[0]) / (x[1] - x[0]);
+  } else {
+    // m: the segments' slopes, with two more at each end extrapolated linearly (m[2 .. n] are the segments').
+    std::vector<double> m(n + 3);
+    for (size_t i = 0; i + 1 < n; ++i) m[i + 2] = (y[i + 1] - y[i]) / (x[i + 1] - x[i]);
+    m[1] = 2.0 * m[2] - m[3];
+    m[0] = 2.0 * m[1] - m[2];
+    m[n + 1] = 2.0 * m[n] - m[n - 1];
+    m[n + 2] = 2.0 * m[n + 1] - m[n];
+    std::vector<double> dm(n + 2), f12(n);
+    for (size_t i = 0; i + 1 < n + 3; ++i) dm[i] = std::fabs(m[i + 1] - m[i]);
+    double fmax = -INFINITY;
+    for (size_t i = 0; i < n; ++i) fmax = std::max(fmax, f12[i] = dm[i + 2] + dm[i]);
+    for (size_t i = 0; i < n; ++i) {
+      t[i] = 0.5 * (m[i + 3] + m[i]);   // where the slope is not defined (m1 == m2 != m3 == m4)
+      if (f12[i] > 1e-9 * fmax) t[i] = m[i + 1] + (dm[i] / f12[i]) * (m[i + 2] - m[i + 1]);
+    }
+  }
+  // The cubic Hermite piece of the interval holding each point, in scipy's PPoly form; none outside [x0, x(n-1)].
+  for (size_t k = 0; k < at.size(); ++k) {
+    const double q = at[k];
+    if (!(q >= x[0] && q <= x[n - 1])) continue;
+    size_t i = std::upper_bound(x.begin(), x.end(), q) - x.begin();
+    i = std::min(std::max<size_t>(i, 1), n - 1) - 1;
+    const double h = x[i + 1] - x[i], slope = (y[i + 1] - y[i]) / h;
+    const double c1 = (t[i] + t[i + 1] - 2.0 * slope) / h;
+    const double c[4] = {c1 / h, (slope - t[i]) / h - c1, t[i], y[i]};
+    const double d = q - x[i];
+    out[k] = ((c[0] * d + c[1]) * d + c[2]) * d + c[3];
+  }
+  return out;
+}
+
+// ====================================================================================================================
 // Messages: neg_process's progress, warnings and errors
 // ====================================================================================================================
 

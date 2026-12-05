@@ -730,11 +730,12 @@ print is then looked at under a viewing light. The emulation models that chain f
 2. **The film's curves.** The chart's grey steps give the film's grey balance curve `G_c`: for a light density in one
    channel, the density of the film's grey in APD. Each bracket also gives its mid grey and its tilt `t_c`.
 3. **APD and the printing density.** A standard measure's response curves (APD, RP 180, Status M) give `F`; the print
-   material's spectral sensitivity under a 3200 K lamp gives `Q`. Together they take the film's density to the density
-   the print material's layers read.
+   material's spectral sensitivity under its printer lamp gives `Q`. Together they take the film's density to the
+   density the print material's layers read.
 4. **The print material.** A spektrafilm print profile gives each layer's curve (dye amount against log exposure),
    the dyes' spectra and the base.
-5. **The viewing condition.** The print's spectrum under D50 (paper) or D55 (print film), through the CIE 1931 2°
+5. **The viewing condition.** The print's spectrum under its viewing light (D50 for a paper, the K75P projector for a
+   print film), through the CIE 1931 2°
    observer, gives XYZ, shown relative to the paper's white.
 
 The print's exposure is one number, `A`, the APD of the film's grey that prints as the print's mid grey. Steps 1 to
@@ -784,11 +785,14 @@ A print material is a spektrafilm print profile, read as published: eight are bu
 (`3rd_party/spektrafilm/profiles/`), and `--print <file>` takes another (`load_spektrafilm_print`). From it are
 computed:
 
-- **the observer**: the CIE 1931 2° observer under D50 for a paper, D55 for a print film, by the profile's `support`
-  (its `viewing_illuminant`, K75P on the two print films, is not read);
+- **the observer**: the CIE 1931 2° observer under the profile's `viewing_illuminant`: D50 on the six papers, K75P
+  (the Kinoton 75P cinema projector) on the two print films; D55 and D65 are taken too. A profile that names none
+  takes D50 for a paper and D55 for a print film (its `support`); one that names another light is refused;
 - **aim**: each layer's log exposure that prints an 18 % grey;
-- **`Q`**: the 3×3 from the film's dye amounts to the print's own density (its layers' sensitivity under a 3200 K
-  blackbody lamp, no heat filter, in place of the profile's `reference_illuminant`, TH-KG3), least squares with no
+- **`Q`**: the 3×3 from the film's dye amounts to the print's own density (its layers' sensitivity under the profile's
+  `reference_illuminant`, TH-KG3 on all eight: a 3400 K blackbody through a Schott KG3 heat filter, as spektrafilm
+  defines it; a profile that names none takes a 3200 K blackbody, and one that names another lamp is refused), least
+  squares with no
   offset on the film model's neutral scale between log exposure −1.5 and 1.0, each point with 27 colour variations
   (each dye amount times `exp(0.184 z)`, `z` = −1, 0, 1);
 - **the print matrix** `P = Q L M⁻¹` for each measure, so `P M = Q L` (for a measure without `φ`, `P = Q F⁻¹`).
@@ -813,7 +817,7 @@ three 4096-entry input curves, a 45³ table, identity output curves), so the con
 dL_c    = −log10(unknee(x_c) g_c / n0)                light density; (g_r, g_g, g_b) = (1, g, b), applied after the knee
 alpha_c = (G_c(dL_c) − A) (1 + t_c(A))                APD above the print's mid grey; equal in all channels on a grey
 pd      = 0.70 + Q L (ψ ∘ alpha),   ψ = M⁻¹ (1, 1, 1)   M for APD; ψ ∘ alpha the light density of that grey
-XYZ     = the print of pd (5.3), adapted from D55 to D50 (Bradford) for a print film
+XYZ     = the print of pd (5.3), adapted from its viewing light to D50 (Bradford) for a print film
 ```
 
 **What goes in the curves and what in the table.** A 3D table samples a paper's S-curve badly, so the curve goes in
@@ -924,14 +928,14 @@ The papers' whites (the Portra 400 TriLED set's print ICCs):
 
 | Material | Light | `Y` of the base | `L*` | `a*` | `b*` |
 |---|---|---|---|---|---|
-| Fujifilm Crystal Archive Type II | D50 | 0.823 | 92.7 | +0.07 | +0.45 |
-| Kodak Ektacolor Edge | D50 | 0.783 | 90.9 | +0.16 | +0.06 |
-| Kodak Professional Endura Premier | D50 | 0.783 | 90.9 | +0.56 | −2.73 |
-| Kodak Professional Portra Endura | D50 | 0.809 | 92.1 | +0.15 | +0.80 |
-| Kodak Professional Supra Endura | D50 | 0.823 | 92.7 | +0.09 | +0.39 |
-| Kodak Professional Ultra Endura | D50 | 0.619 | 82.9 | +0.62 | −4.10 |
-| Kodak Vision 2383 (print film) | D55 | 0.862 | 94.4 | +0.23 | +5.97 |
-| Kodak Vision Premier 2393 (print film) | D55 | 0.865 | 94.5 | −0.12 | +1.84 |
+| Fujifilm Crystal Archive Type II | D50 | 0.828 | 92.9 | +0.11 | +0.29 |
+| Kodak Ektacolor Edge | D50 | 0.787 | 91.1 | +0.21 | +0.00 |
+| Kodak Professional Endura Premier | D50 | 0.788 | 91.1 | +0.57 | −2.75 |
+| Kodak Professional Portra Endura | D50 | 0.814 | 92.3 | +0.17 | +0.77 |
+| Kodak Professional Supra Endura | D50 | 0.828 | 92.9 | +0.10 | +0.34 |
+| Kodak Professional Ultra Endura | D50 | 0.623 | 83.1 | +0.60 | −4.11 |
+| Kodak Vision 2383 (print film) | K75P | 0.869 | 94.7 | +0.16 | +5.88 |
+| Kodak Vision Premier 2393 (print film) | K75P | 0.873 | 94.9 | −0.09 | +1.79 |
 
 Ultra Endura's base density is as spektrafilm's profile gives it, two to two and a half times the other papers';
 it has not been checked against a data sheet.
@@ -974,7 +978,7 @@ spectrum, the film base and the encoding as JSON, in a TIFF's `ImageDescription`
 **The CLF** (`<output>.<material>.clf`) renders the file as the print. Its first node is a matrix for the frame; the
 other nodes are the print material's (`print_clf_nodes`): density → log exposure, the curve per layer (4096-point
 LUT1D), dye amounts → linear sRGB (45-point LUT3D: XYZ under the viewing light adapted to D65 with Bradford, as the
-print ICC adapts a print film's D55 to the PCS's D50), the sRGB curve. On the file's code `q` (code over
+print ICC adapts a print film's viewing light to the PCS's D50), the sRGB curve. On the file's code `q` (code over
 the largest code):
 
 ```
@@ -1001,8 +1005,8 @@ in APD, through its channel factors). The print CLF is relative to the paper's w
 | Zero | the film base (2.3, 5.8) | Bare film is density 0. |
 | Density floor | 4.0 | A transmittance below 0.0001 is held there. |
 | Mid grey lands on | 0.70 | Where the print's 18 % grey prints; the constant cancels inside the CLF. |
-| Printer lamp | 3200 K blackbody | With the material's sensitivity it defines the density the material reads. |
-| Viewing light | D50 paper, D55 print film | The print's colour is computed under it. |
+| Printer lamp | TH-KG3 (a 3400 K blackbody through a Schott KG3 filter) | With the material's sensitivity it defines the density the material reads. |
+| Viewing light | D50 paper, K75P print film | The print's colour is computed under it. |
 | Curve table, colour table | 4096 points; 45 points a side | The CLF's LUT1D and LUT3D. |
 
 A CLF fits the one file it is named after: its first matrix holds that file's code scale, measure and channel
@@ -1079,7 +1083,9 @@ there; RP 180 blue and APD red respond partly outside that range (`response_outs
 | The film's dye spectra, base and neutral scale | `L`, `F`, `Q` | `bundle.json` `film_model` (spektrafilm's film profile) |
 | Status M, RP 180 and APD response curves | `F` | not shipped |
 | The print material's sensitivity, curves, dyes and base | `Q`, the print | the spektrafilm print profile |
-| The CIE 1931 2° observer, D50, D55 | the print | `print_emulation.cc` |
+| The CIE 1931 2° observer, D50, D55, D65 | the print | `print_emulation.cc` |
+| The Kinoton 75P projector (colour-science's table) | the print films' viewing light | `3rd_party/colour/kinoton_75p.h` |
+| The Schott KG3 filter (spektrafilm's table) | the TH-KG3 printer lamp | `3rd_party/spektrafilm/kg3.h` |
 
 The camera has no spectral data here; the crosstalk correction stands in for its response curves.
 

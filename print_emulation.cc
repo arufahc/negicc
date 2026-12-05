@@ -34,9 +34,11 @@
 #include <utility>
 #include <vector>
 
+#include "colour/kinoton_75p.h"
 #include "negicc.h"
 #include "nlohmann/json.hpp"
 #include "picosha2/picosha2.h"
+#include "spektrafilm/kg3.h"
 
 // ====================================================================================================================
 // Print: code
@@ -46,11 +48,13 @@
 // ====================================================================================================================
 
 // ---- BEGIN CIE TABLES (written by the companion profiling tools, not in this repository) ----
-// The CIE 1931 2 degree standard observer and the relative spectral power of CIE illuminants D50 and D55, on
-// 380-780 nm at 1 nm, as colour-science 0.4.7 gives them (D50 and D55 interpolated from the CIE's 5 nm tables).
+// The CIE 1931 2 degree standard observer and the relative spectral power of CIE illuminants D50, D55 and D65,
+// on 380-780 nm at 1 nm, as colour-science 0.4.7 gives them (D50, D55 and D65 interpolated from the CIE's 5 nm
+// tables).
 // Three z_bar values at 650-652 nm are interpolation residue of the order of 1e-22, one of them negative, where the
 // CIE's table is 0. Used for the colour of a print. export_cie_header.py of the companion profiling tools writes
-// and checks this block from a CSV whose SHA-256 begins b69d080c7b908b1e; nothing in this repository does.
+// and checks this block from two CSVs whose SHA-256s begin b69d080c7b908b1e (the observer, D50, D55) and 40e0ae9841d38b1e
+// (D65); nothing in this repository does.
 constexpr int kCieSamples = 401;
 constexpr double kCieFirstNm = 380.0;   // 1 nm steps
 
@@ -323,6 +327,60 @@ constexpr double kCieD55[kCieSamples] = {
     62.0466, 64.36, 66.6734, 68.9868, 71.3002, 73.6136, 75.927, 75.516,
     75.105, 74.694, 74.283, 73.872, 73.4612, 73.0504, 72.6396, 72.2288,
     71.818};
+
+// D65
+constexpr double kCieD65[kCieSamples] = {
+    49.9755, 50.4428, 50.91, 51.3773, 51.8445, 52.3118, 52.7791, 53.2464,
+    53.7136, 54.1809, 54.6482, 57.4589, 60.2695, 63.0802, 65.8908, 68.7015,
+    71.5122, 74.3229, 77.1335, 79.9442, 82.7549, 83.628, 84.5011, 85.3742,
+    86.2473, 87.1204, 87.9935, 88.8666, 89.7398, 90.6129, 91.486, 91.6806,
+    91.8752, 92.0697, 92.2643, 92.4589, 92.6535, 92.8481, 93.0426, 93.2372,
+    93.4318, 92.7568, 92.0819, 91.4069, 90.732, 90.057, 89.3821, 88.7071,
+    88.0322, 87.3572, 86.6823, 88.5006, 90.3188, 92.1371, 93.9553, 95.7736,
+    97.5919, 99.4102, 101.228, 103.047, 104.865, 106.079, 107.293, 108.508,
+    109.722, 110.936, 112.15, 113.365, 114.579, 115.794, 117.008, 117.088,
+    117.169, 117.249, 117.33, 117.41, 117.49, 117.571, 117.651, 117.732,
+    117.812, 117.517, 117.222, 116.926, 116.631, 116.336, 116.041, 115.746,
+    115.451, 115.156, 114.861, 114.967, 115.073, 115.18, 115.286, 115.392,
+    115.498, 115.604, 115.711, 115.817, 115.923, 115.212, 114.501, 113.789,
+    113.078, 112.367, 111.656, 110.945, 110.233, 109.522, 108.811, 108.865,
+    108.919, 108.974, 109.028, 109.082, 109.136, 109.191, 109.245, 109.3,
+    109.354, 109.199, 109.044, 108.888, 108.733, 108.578, 108.423, 108.268,
+    108.112, 107.957, 107.802, 107.501, 107.2, 106.898, 106.597, 106.296,
+    105.995, 105.694, 105.392, 105.091, 104.79, 105.08, 105.37, 105.659,
+    105.949, 106.239, 106.529, 106.819, 107.109, 107.399, 107.689, 107.361,
+    107.032, 106.704, 106.375, 106.047, 105.719, 105.39, 105.062, 104.733,
+    104.405, 104.369, 104.333, 104.297, 104.261, 104.225, 104.189, 104.153,
+    104.118, 104.082, 104.046, 103.641, 103.237, 102.832, 102.428, 102.023,
+    101.618, 101.214, 100.809, 100.405, 100, 99.6334, 99.2668, 98.9003,
+    98.5337, 98.1671, 97.8005, 97.4339, 97.0674, 96.7008, 96.3342, 96.2796,
+    96.225, 96.1703, 96.1157, 96.0611, 96.0065, 95.9519, 95.8972, 95.8426,
+    95.788, 95.0778, 94.3675, 93.6573, 92.947, 92.2368, 91.5266, 90.8163,
+    90.1061, 89.3958, 88.6856, 88.8177, 88.9497, 89.0818, 89.2138, 89.3459,
+    89.478, 89.61, 89.7421, 89.8741, 90.0062, 89.9655, 89.9248, 89.884,
+    89.8433, 89.8026, 89.7619, 89.7212, 89.6805, 89.6398, 89.5991, 89.4091,
+    89.219, 89.029, 88.8389, 88.6489, 88.4589, 88.2688, 88.0788, 87.8887,
+    87.6987, 87.2577, 86.8167, 86.3756, 85.9346, 85.4936, 85.0526, 84.6116,
+    84.1706, 83.7296, 83.2886, 83.3297, 83.3707, 83.4118, 83.4528, 83.4939,
+    83.535, 83.576, 83.6171, 83.6581, 83.6992, 83.332, 82.9647, 82.5975,
+    82.2302, 81.863, 81.4958, 81.1285, 80.7613, 80.394, 80.0268, 80.0456,
+    80.0644, 80.0831, 80.1019, 80.1207, 80.1395, 80.1583, 80.177, 80.1958,
+    80.2146, 80.4209, 80.6272, 80.8336, 81.0399, 81.2462, 81.4525, 81.6588,
+    81.8652, 82.0715, 82.2778, 81.8784, 81.4791, 81.0797, 80.6804, 80.281,
+    79.8816, 79.4823, 79.0829, 78.6836, 78.2842, 77.4279, 76.5716, 75.7153,
+    74.859, 74.0027, 73.1464, 72.2901, 71.4339, 70.5776, 69.7213, 69.9101,
+    70.0989, 70.2876, 70.4764, 70.6652, 70.854, 71.0428, 71.2315, 71.4203,
+    71.6091, 71.8831, 72.1571, 72.431, 72.705, 72.979, 73.253, 73.527,
+    73.801, 74.075, 74.349, 73.0745, 71.8, 70.5255, 69.251, 67.9765,
+    66.702, 65.4275, 64.153, 62.8785, 61.604, 62.4322, 63.2603, 64.0885,
+    64.9166, 65.7448, 66.573, 67.4011, 68.2293, 69.0574, 69.8856, 70.4057,
+    70.9259, 71.446, 71.9662, 72.4863, 73.0064, 73.5266, 74.0467, 74.5669,
+    75.087, 73.9376, 72.7881, 71.6387, 70.4892, 69.3398, 68.1904, 67.041,
+    65.8915, 64.7421, 63.5927, 61.8752, 60.1578, 58.4403, 56.7229, 55.0054,
+    53.288, 51.5705, 49.8531, 48.1356, 46.4182, 48.4569, 50.4956, 52.5344,
+    54.5731, 56.6118, 58.6505, 60.6892, 62.728, 64.7667, 66.8054, 66.4631,
+    66.1209, 65.7786, 65.4364, 65.0941, 64.7518, 64.4096, 64.0673, 63.7251,
+    63.3828};
 // ---- END CIE TABLES ----
 // The block above is written by the companion tools with its own grid constants: they are the film model's
 // (the profile bundle part of negicc.h).
@@ -331,6 +389,72 @@ static_assert(kCieSamples == kSpectralSamples && kCieFirstNm == kSpectralFirstNm
 // The linearised Bradford chromatic adaptation matrix of ICC.1:2022 Annex E.3 (equation E.1), XYZ to its cone-like
 // space: the print's one adaptation, from the viewing light's white to the print ICC's D50 PCS and to the CLF's D65.
 constexpr double kBradford[9] = {0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
+
+// The temperature of the TH-KG3 printer lamp's blackbody, spektrafilm's (illuminants.py, standard_illuminant("TH-KG3")):
+// with the Schott KG3 filter (3rd_party/spektrafilm/kg3.h) it is the lamp spektrafilm's print profiles name.
+constexpr double kThKg3Kelvin = 3400.0;
+
+// A blackbody's relative spectral radiance at nm: Planck's law in relative units, with the second radiation constant
+// c2 = 1.4388e-2 m K that ITS-90 fixes, the value colour-science's blackbody (which spektrafilm computes TH-KG3 with)
+// takes too.
+static double planck_relative(double nm, double kelvin) {
+  const double metres = nm * 1e-9;
+  return 1.0 / (std::pow(metres, 5) * (std::exp(1.4388e-2 / (metres * kelvin)) - 1.0));
+}
+
+namespace {
+
+// The 1 nm grid's wavelengths (kCieFirstNm on, kCieSamples of them).
+std::vector<double> grid_nm() {
+  std::vector<double> nm(kCieSamples);
+  for (int i = 0; i < kCieSamples; ++i) nm[i] = kCieFirstNm + i;
+  return nm;
+}
+
+// The TH-KG3 printer lamp on the grid as spektrafilm computes it: a kThKg3Kelvin blackbody through the Schott KG3
+// filter, whose transmission is read as spektrafilm's load_filter reads it (rows of a wavelength that repeats dropped
+// after its first, ascending) and Akima-interpolated (akima_interpolate) onto the grid. Relative: the print's density
+// is read with it as a ratio.
+const std::vector<double>& th_kg3_lamp() {
+  static const std::vector<double> lamp = [] {
+    std::vector<std::pair<double, double>> rows;
+    for (int r = 0; r < kSchottKg3Rows; ++r) {
+      bool seen = false;
+      for (const auto& p : rows) seen = seen || p.first == kSchottKg3[r][0];
+      if (!seen) rows.push_back({kSchottKg3[r][0], kSchottKg3[r][1]});
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<double> x, y;
+    for (const auto& p : rows) {
+      x.push_back(p.first);
+      y.push_back(p.second);
+    }
+    const std::vector<double> nm = grid_nm(), transmission = akima_interpolate(x, y, nm);
+    std::vector<double> out(kCieSamples);
+    for (int i = 0; i < kCieSamples; ++i) out[i] = planck_relative(nm[i], kThKg3Kelvin) * transmission[i];
+    return out;
+  }();
+  return lamp;
+}
+
+// The Kinoton 75P projector on the grid: colour-science's 2 nm table (3rd_party/colour/kinoton_75p.h), interpolated
+// linearly as colour-science interpolates it.
+const std::vector<double>& kinoton_75p_light() {
+  static const std::vector<double> light = [] {
+    std::vector<double> x(kKinoton75PSamples), y(kKinoton75P, kKinoton75P + kKinoton75PSamples);
+    for (int i = 0; i < kKinoton75PSamples; ++i) x[i] = kKinoton75PFirstNm + kKinoton75PStepNm * i;
+    std::vector<double> out(kCieSamples);
+    for (int i = 0; i < kCieSamples; ++i) {
+      const double nm = kCieFirstNm + i;
+      const size_t j = std::min<size_t>(std::upper_bound(x.begin(), x.end(), nm) - x.begin(), x.size() - 1);
+      out[i] = j == 0 ? y[0] : y[j - 1] + (y[j] - y[j - 1]) * (nm - x[j - 1]) / (x[j] - x[j - 1]);
+    }
+    return out;
+  }();
+  return light;
+}
+
+}  // namespace
 
 // ---- Density (DESIGN.md 5.2) ----------------------------------------------------------------------------------------
 
@@ -637,11 +761,11 @@ bool film_to_print_density(const FilmModel& film, const std::vector<double> resp
 
 namespace {
 
-// Whether a parsed JSON is a spektrafilm profile of a print material neg_process can print with: info.stage
-// "printing", info.support paper or film (it picks the viewing light), log_exposure ascending with one row of
-// density_curves per value, each layer's curve rising with exposure, and each layer's log_sensitivity peaking within 6
-// (log10) of the most sensitive layer's. False with why in err. Only load_spektrafilm_print calls it, so one reader
-// holds every rule.
+// Whether a parsed JSON is a spektrafilm profile of a print material neg_process can print with: info.stage "printing",
+// info.support paper or film (it picks the viewing light when info.viewing_illuminant names none), log_exposure
+// ascending with one row of density_curves per value, each layer's curve rising with exposure, and each layer's
+// log_sensitivity peaking within 6 (log10) of the most sensitive layer's. False with why in err. Only
+// load_spektrafilm_print calls it, so one reader holds every rule.
 bool check_spektrafilm_print(const nlohmann::json& j, std::string& err) {
   if (!j.is_object() || !j.contains("data") || !j["data"].is_object())
     return err = "not a spektrafilm profile (no data)", false;
@@ -741,7 +865,26 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   PrintMaterial m;
   m.id = info_string(info, "stock", id);
   m.name = info_string(info, "name", m.id);
-  m.viewing_illuminant = info["support"] == "paper" ? "D50" : "D55";
+  // The viewing light: info.viewing_illuminant when the profile names one (D50, D55, D65 or K75P, the lights with a
+  // table above), else D50 for a paper and D55 for a print film (info.support). The printer lamp: info.
+  // reference_illuminant when named (TH-KG3), else a 3200 K blackbody. A light named with no table is refused.
+  m.viewing_illuminant = info_string(info, "viewing_illuminant", info["support"] == "paper" ? "D50" : "D55");
+  const double* light = m.viewing_illuminant == "D50"   ? kCieD50
+                        : m.viewing_illuminant == "D55" ? kCieD55
+                        : m.viewing_illuminant == "D65" ? kCieD65
+                        : m.viewing_illuminant == "K75P" ? kinoton_75p_light().data()
+                                                         : nullptr;
+  if (!light) {
+    err = "the spektrafilm print profile's info.viewing_illuminant is \"" + m.viewing_illuminant +
+          "\": neg_process takes D50, D55, D65 or K75P";
+    return false;
+  }
+  const std::string lamp_name = info_string(info, "reference_illuminant", "");
+  if (!lamp_name.empty() && lamp_name != "TH-KG3") {
+    err = "the spektrafilm print profile's info.reference_illuminant is \"" + lamp_name +
+          "\": neg_process takes TH-KG3";
+    return false;
+  }
   std::vector<double> w, sensitivity[3];
   bool ok = d.contains("wavelengths") && read_vector(d["wavelengths"], w) && w.size() >= 2 &&
             std::is_sorted(w.begin(), w.end()) && d.contains("log_sensitivity") && d.contains("channel_density") &&
@@ -758,14 +901,13 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
     err = "a field of the spektrafilm print profile is missing or malformed";
     return false;
   }
-  // What the print's own density is read with: each layer's sensitivity under the printer lamp, a 3200 K blackbody.
-  // Planck's law in relative units, with the second radiation constant c2 = 1.4388e-2 m K that ITS-90 fixes.
+  // What the print's own density is read with: each layer's sensitivity under the printer lamp, TH-KG3 (th_kg3_lamp)
+  // or, for a profile that names none, a 3200 K blackbody (planck_relative).
   std::vector<double> response[3];
   for (int c = 0; c < 3; ++c) {
     response[c].resize(kCieSamples);
     for (int i = 0; i < kCieSamples; ++i) {
-      const double metres = (kCieFirstNm + i) * 1e-9;
-      const double lamp = 1.0 / (std::pow(metres, 5) * (std::exp(1.4388e-2 / (metres * 3200.0)) - 1.0));
+      const double lamp = !lamp_name.empty() ? th_kg3_lamp()[i] : planck_relative(kCieFirstNm + i, 3200.0);
       response[c][i] = sensitivity[c][i] * lamp;
     }
     // 10^log_sensitivity times the lamp, and their sum, as doubles: a value above what a double holds has none.
@@ -778,7 +920,6 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
     }
   }
   // The observer under the viewing light, Y of the light 1; the print's white is the light itself.
-  const double* light = m.viewing_illuminant == "D50" ? kCieD50 : kCieD55;
   const double* cmf[3] = {kCieXBar, kCieYBar, kCieZBar};
   double light_y = 0.0;
   for (int i = 0; i < kCieSamples; ++i) light_y += light[i] * kCieYBar[i];
