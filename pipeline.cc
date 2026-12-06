@@ -3682,7 +3682,7 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
 // goes to density_json for the sidecar, the prints to prints; opened is set once the density file is opened for
 // writing. Returns 0, or nonzero when a print or a file cannot be made.
 static int write_density(const Options& o, const Setup& s, Scan& scan, Conversion& c, std::string& density_json,
-                         DensityPrints& prints, bool& opened) {
+                         DensityPrints& prints, OutputSet& outs, bool& opened) {
   LibRaw* proc = scan.proc.get();
   int ret;
   // The density file and its metadata (the print part of negicc.h): the same record in the file and in the sidecar.
@@ -3719,17 +3719,25 @@ static int write_density(const Options& o, const Setup& s, Scan& scan, Conversio
   info.model = proc->imgdata.idata.model;
   info.software = rec.tool_version;
   info.timestamp = (long long)proc->imgdata.other.timestamp;
+  info.file_name = o.output;   // the DPX header names the output, not the temporary file it is written to
   const RgbInput img = scan.image();
-  // The CLFs first: one that cannot be written stops the run before the density file exists, and a density file
-  // that cannot be written takes its CLFs with it. Nothing is left half done.
-  ret = prints.error.empty() ? write_print_clfs(rec, prints) : 1;
+  if (!prints.error.empty()) return 1;
+  // The CLFs, then the density file, each to its staged temporary (OutputSet): the run's write renames them all only
+  // when every one is written.
+  std::vector<std::string> clf_tmp;
+  for (const std::string& p : prints.paths) {
+    clf_tmp.push_back(outs.stage(p));
+    if (clf_tmp.back().empty()) return 1;
+  }
+  const std::string out_tmp = outs.stage(o.output);
+  if (out_tmp.empty()) return 1;
+  ret = write_print_clfs(rec, prints, clf_tmp);
   if (ret == 0) {
     log_info("Writing %s '%s'\n", o.output_dpx ? "DPX" : "TIFF", o.output.c_str());
-    ret = o.output_dpx ? write_density_dpx(o.output, img.pixels, img.width, img.height, img.channels, density_json,
+    ret = o.output_dpx ? write_density_dpx(out_tmp, img.pixels, img.width, img.height, img.channels, density_json,
                                            c.density.encoding, o.density_measure, info, &opened)
-                       : write_density_tiff(o.output, img.pixels, img.width, img.height, img.channels, density_json,
+                       : write_density_tiff(out_tmp, img.pixels, img.width, img.height, img.channels, density_json,
                                             info, &opened);
-    if (ret != 0) remove_print_clfs(prints, prints.paths.size());
   }
   return ret;
 }
@@ -3963,22 +3971,36 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   std::string density_json;
   DensityPrints prints;
   bool opened = false;
+  // Every output goes to a temporary file beside it and is renamed into place only when all are written: a run that
+  // fails leaves each file that was there as it was (OutputSet).
+  OutputSet outs;
   if (s.density) {
-    ret = write_density(o, s, scan, c, density_json, prints, opened);
+    ret = write_density(o, s, scan, c, density_json, prints, outs, opened);
   } else {
-    log_info("Writing TIFF '%s'\n", o.output.c_str());
-    ret = write_tiff(proc, attach_profile, o.output, s.is_bundle ? c.embedded_icc : std::vector<uint8_t>{},
-                     scan.rgb3.empty() ? nullptr : scan.rgb3.data(), &opened);
+    const std::string out_tmp = outs.stage(o.output);
+    if (out_tmp.empty()) {
+      ret = 1;
+    } else {
+      log_info("Writing TIFF '%s'\n", o.output.c_str());
+      ret = write_tiff(proc, attach_profile, out_tmp, s.is_bundle ? c.embedded_icc : std::vector<uint8_t>{},
+                       scan.rgb3.empty() ? nullptr : scan.rgb3.data(), &opened);
+    }
   }
   scan.t_tiff_write_ms = (omp_get_wtime() - t_tiff_0) * 1000.0;
 
-  // An older sidecar describes the picture that was at the output: it goes when this run replaced or removed that
-  // picture (opened the output for writing) and failed, and with --no-metadata, whose picture replaces it. A run that
-  // never reached the output leaves it. Every failure exits 1.
+  // An older sidecar describes the picture that was at the output. A failed run replaced nothing, so the sidecar stays,
+  // except where the output is a device or a pipe written directly and its writing began. With --no-metadata it goes
+  // once the picture that replaces it is in place. Every failure exits 1.
   const std::string json_path = o.output + ".json";
-  if (o.no_metadata || (ret != 0 && opened)) unlink(json_path.c_str());
-  if (ret != 0) return 1;
-  if (o.no_metadata) return 0;
+  if (ret != 0) {
+    if (opened && outs.any_direct()) unlink(json_path.c_str());
+    return 1;
+  }
+  if (o.no_metadata) {
+    if (!outs.commit()) return 1;
+    unlink(json_path.c_str());
+    return 0;
+  }
 
   const std::string cs_name = colorspace_name(o, encoding, attach_profile);
   const std::string roi_source = roi_source_name(o, scan);
@@ -3988,14 +4010,9 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
 
   Sidecar sc;
   fill_sidecar(sc, o, s, scan, c, used, density_json, cs_name, roi_source, film_base_applied);
-  if (!write_json_sidecar(sc)) {
-    // A sidecar that cannot be written fails the run, and the output goes with its CLFs and the older sidecar, so
-    // that a failed run leaves no output without its record.
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(o.output, ec)) unlink(o.output.c_str());
-    remove_print_clfs(prints, prints.paths.size());
-    unlink(json_path.c_str());
-    return 1;
-  }
-  return 0;
+  // The sidecar last: staged and written, then every output renamed into place, the sidecar after the files it
+  // describes. A sidecar that cannot be written fails the run, which replaces nothing.
+  const std::string json_tmp = outs.stage(json_path);
+  if (json_tmp.empty() || !write_json_sidecar(sc, json_tmp)) return 1;
+  return outs.commit() ? 0 : 1;
 }
