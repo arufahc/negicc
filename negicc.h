@@ -2639,8 +2639,11 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv);
 
 // Writes proc's image (or rgb3, 3 samples a pixel, in its place) as a 16-bit TIFF to output with the ICC profile
 // attach_profile names ("srgb", "srgb-g10", "prophoto" or a file) or, when that is empty, embedded_icc. 0 on success.
+// *opened (when given) is set once output is opened for writing, so a caller knows a failed write replaced or removed
+// what was there; the density writers below do the same.
 int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::string& output,
-               const std::vector<uint8_t>& embedded_icc = {}, const uint16_t* rgb3 = nullptr);
+               const std::vector<uint8_t>& embedded_icc = {}, const uint16_t* rgb3 = nullptr,
+               bool* opened = nullptr);
 
 // The ProPhoto output's matrix and curve (-P prophoto), read from the two profiles neg_process embeds: the matrix
 // from linear sRGB to linear ProPhoto is the ProPhoto profile's colorants inverted, times the sRGB profile's
@@ -2659,15 +2662,16 @@ struct DensityFileInfo {
 // word, big-endian; the transfer and colorimetric codes and the element's description name the measure) with it in the
 // user-defined data. 0 on success.
 int write_density_tiff(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
-                       const std::string& description, const DensityFileInfo& info);
+                       const std::string& description, const DensityFileInfo& info, bool* opened = nullptr);
 int write_density_dpx(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
                       const std::string& description, const DensityEncoding& enc, DensityMeasure measure,
-                      const DensityFileInfo& info);
+                      const DensityFileInfo& info, bool* opened = nullptr);
 
 // Writes the print CLFs of a density file (density_prints, the print part). 0 on success; a CLF that cannot be
 // written removes those written before it and returns 1.
 int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints);
-void remove_print_clfs(const DensityPrints& prints);
+// Removes the first count CLFs of prints, the ones a run wrote, and only where they are regular files.
+void remove_print_clfs(const DensityPrints& prints, size_t count);
 
 // What the sidecar records.
 // An input's size and CRC-32 (file_fingerprint), kept so a run hashes each input once: the sidecar loader's check and
@@ -2836,6 +2840,7 @@ FileFingerprint memory_fingerprint(const void* data, size_t size);
 // with this run's strings as they would be recorded. Valid UTF-8 comes back unchanged.
 std::string utf8_replaced(const std::string& s);
 
+// Writes <output>.json; false, after an error, when it cannot be written (the run then fails).
 bool write_json_sidecar(const Sidecar& sc);
 
 // Whether a path a previous run's sidecar records names this run's path (pipeline.cc).

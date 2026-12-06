@@ -104,7 +104,7 @@ bool prophoto_output(negicc::WideOutput* w) {
 // the ICC profile, in the host's byte order; write_density_tiff (below) builds its own directory, since the density
 // file's metadata JSON does not fit the header's 512-byte description field.
 int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::string& output,
-               const std::vector<uint8_t>& embedded_icc, const uint16_t* rgb3) {
+               const std::vector<uint8_t>& embedded_icc, const uint16_t* rgb3, bool* opened) {
   unsigned* output_profile = NULL;
   unsigned profile_size = 0;
   bool dynamically_allocated = false;
@@ -151,6 +151,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
     if (dynamically_allocated && output_profile) free(output_profile);
     return -1;
   }
+  if (opened) *opened = true;
   bool ok = fwrite(&header, sizeof(header), 1, fp) == 1;
   if (ok && profile_size) {
     ok = fwrite(output_profile, profile_size, 1, fp) == 1;
@@ -252,7 +253,7 @@ void put_str(uint8_t* p, size_t field, const std::string& s) {
 // that header holds for it, and this file has no ICC profile, EXIF or GPS fields. Its directory is built here,
 // little-endian on every host.
 int write_density_tiff(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
-                       const std::string& description, const DensityFileInfo& info) {
+                       const std::string& description, const DensityFileInfo& info, bool* opened) {
   const uint64_t strip_bytes = (uint64_t)width * (uint64_t)height * 6;
   // The values that do not fit an entry, laid out after the IFD.
   const std::string date = date_time(info.timestamp, ' ');
@@ -351,6 +352,7 @@ int write_density_tiff(const std::string& path, const uint16_t* pixels, int widt
     log_error("Cannot open %s for writing\n", path.c_str());
     return -1;
   }
+  if (opened) *opened = true;
   bool ok = fwrite(head.data(), 1, head.size(), fp) == head.size();
   // The samples little-endian, as the header says ("II"), whatever the host's byte order; three per pixel.
   std::vector<uint8_t> row((size_t)width * 6);
@@ -371,7 +373,7 @@ int write_density_tiff(const std::string& path, const uint16_t* pixels, int widt
 
 int write_density_dpx(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
                       const std::string& description, const DensityEncoding& enc, DensityMeasure measure,
-                      const DensityFileInfo& info) {
+                      const DensityFileInfo& info, bool* opened) {
   if (enc.bits != 10) {
     log_error("Internal error: a DPX holds 10-bit density codes\n");
     return -1;
@@ -468,6 +470,7 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
     log_error("Cannot open %s for writing\n", path.c_str());
     return -1;
   }
+  if (opened) *opened = true;
   bool ok = fwrite(h.data(), 1, h.size(), fp) == h.size();
   std::vector<uint8_t> row((size_t)width * 4);
   for (int j = 0; ok && j < height; ++j) {
@@ -483,8 +486,10 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
   return finish_write(path, ok);
 }
 
-void remove_print_clfs(const DensityPrints& prints) {
-  for (const std::string& path : prints.paths) remove(path.c_str());
+void remove_print_clfs(const DensityPrints& prints, size_t count) {
+  std::error_code ec;
+  for (size_t k = 0; k < count && k < prints.paths.size(); ++k)
+    if (std::filesystem::is_regular_file(prints.paths[k], ec)) unlink(prints.paths[k].c_str());
 }
 
 int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints) {
@@ -503,14 +508,14 @@ int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints) {
     const std::string clf = frame_print_clf(rec, print, nodes[k]);
     if (clf.empty()) {
       log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n", print.id.c_str());
-      remove_print_clfs(prints);
+      remove_print_clfs(prints, k);
       return 1;
     }
     FILE* f = fopen(prints.paths[k].c_str(), "wb");
     const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
     if ((f && fclose(f) != 0) || !ok) {
       log_error("Cannot write '%s'\n", prints.paths[k].c_str());
-      remove_print_clfs(prints);
+      remove_print_clfs(prints, k);
       return 1;
     }
     log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
@@ -1706,7 +1711,7 @@ bool write_json_sidecar(const Sidecar& sc) {
   const std::string tmp_path = json_path + ".tmp";
   FILE* fp = fopen(tmp_path.c_str(), "w");
   if (!fp) {
-    log_warn("Cannot open sidecar file %s for writing\n", tmp_path.c_str());
+    log_error("Cannot open sidecar file %s for writing\n", tmp_path.c_str());
     return false;
   }
   // Paths and arguments need not be UTF-8; invalid bytes are written as U+FFFD rather than failing.
@@ -1714,12 +1719,12 @@ bool write_json_sidecar(const Sidecar& sc) {
   const bool write_ok = fwrite(text.data(), 1, text.size(), fp) == text.size();
   const bool close_ok = fclose(fp) == 0;
   if (!write_ok || !close_ok) {
-    log_warn("Failed to flush/close sidecar %s\n", tmp_path.c_str());
+    log_error("Failed to flush/close sidecar %s\n", tmp_path.c_str());
     unlink(tmp_path.c_str());
     return false;
   }
   if (rename(tmp_path.c_str(), json_path.c_str()) != 0) {
-    log_warn("Failed to rename sidecar from %s to %s\n", tmp_path.c_str(), json_path.c_str());
+    log_error("Failed to rename sidecar from %s to %s\n", tmp_path.c_str(), json_path.c_str());
     unlink(tmp_path.c_str());
     return false;
   }
