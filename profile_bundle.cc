@@ -703,12 +703,21 @@ static void refuse(const std::string& raw_path, const std::string& field, const 
 static void read_bundle_identity(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   bundle.path = raw_path;
   if (j.contains("export") && j["export"].is_object()) {
-    bundle.key = j["export"].value("bundle_key", "");
-    bundle.source_file = j["export"].value("source_file", "");
+    const nlohmann::json& e = j["export"];
+    for (const char* key : {"bundle_key", "source_file"}) {
+      if (e.contains(key) && !e[key].is_string()) {
+        refuse(raw_path, std::string("export.") + key, e[key], "is not a string");
+      }
+    }
+    bundle.key = e.value("bundle_key", "");
+    bundle.source_file = e.value("source_file", "");
   }
   if (bundle.key.empty()) {
     std::string stock;
     parse_profile_stem(raw_path, bundle.key, stock);
+  }
+  for (const char* key : {"camera_name", "camera_model"}) {
+    if (j.contains(key) && !j[key].is_string()) refuse(raw_path, key, j[key], "is not a string");
   }
   bundle.camera_name = j.value("camera_name", j.value("camera_model", "Unknown"));
   if (j.contains("camera_models")) {
@@ -808,6 +817,10 @@ static void read_density_matrices(const nlohmann::json& j, const std::string& ra
       }
       for (int c = 0; c < 3; ++c) out.light_density_factors[c] = factor[c];
       out.present = true;
+      if (node.contains("target_curves") && !node["target_curves"].is_string()) {
+        refuse(raw_path, std::string("density_matrices.") + key + ".target_curves", node["target_curves"],
+               "is not a string");
+      }
       out.target_curves = node.value("target_curves", std::string());
     }
     // What a print of a density file takes from the chart, per exposure bracket (print_emulation.cc): the mid grey as
@@ -1002,6 +1015,7 @@ static void read_film_model(const nlohmann::json& j, const std::string& raw_path
     return true;
   };
   FilmModel film;
+  if (fm.contains("name") && !fm["name"].is_string()) return leave_out("film_model.name", "is not a string");
   film.name = fm.value("name", std::string());
   if (!fm.contains("base_density") || !numbers(fm["base_density"], film.base) ||
       film.base.size() != (size_t)kSpectralSamples)
@@ -1009,9 +1023,12 @@ static void read_film_model(const nlohmann::json& j, const std::string& raw_path
   if (!fm.contains("log_exposure") || !numbers(fm["log_exposure"], film.log_exposure) ||
       film.log_exposure.size() < 2)
     return leave_out("film_model.log_exposure", "is not two or more finite numbers");
-  if (!fm.contains("wavelength_nm") || !fm["wavelength_nm"].is_object() ||
-      fm["wavelength_nm"].value("start", 0.0) != kSpectralFirstNm ||
-      fm["wavelength_nm"].value("step", 0.0) != kSpectralStepNm) {
+  auto grid = [&](const char* key, double want) {
+    const nlohmann::json& w = fm["wavelength_nm"];
+    return w.contains(key) && w[key].is_number() && w[key].get<double>() == want;
+  };
+  if (!fm.contains("wavelength_nm") || !fm["wavelength_nm"].is_object() || !grid("start", kSpectralFirstNm) ||
+      !grid("step", kSpectralStepNm)) {
     char why[96];
     snprintf(why, sizeof why, "is not {\"start\": %g, \"step\": %g}", kSpectralFirstNm, kSpectralStepNm);
     return leave_out("film_model.wavelength_nm", why);
