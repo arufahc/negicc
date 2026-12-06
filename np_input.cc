@@ -1901,6 +1901,24 @@ bool read_film_base_capture(const std::string& path, const int* roi, const negic
                                       out, err)) {
     return false;
   }
+  // The same region on the view without the flat field (the frame detector reads no flat field): the given region's
+  // half-size pixels as film_base_from_capture takes them, or the kept tiles.
+  {
+    std::vector<std::array<int, 4>> tiles;
+    if (out.roi_source == "given") {
+      const int hx = roi[0] / 2, hy = roi[1] / 2;
+      const int hw = std::max(1, std::min(half_w - hx, (roi[0] + roi[2] + 1) / 2 - hx));
+      const int hh = std::max(1, std::min(half_h - hy, (roi[1] + roi[3] + 1) / 2 - hy));
+      tiles.push_back({hx, hy, hw, hh});
+    } else if (out.roi_source == "tiles") {
+      tiles = out.kept_tiles;
+    }
+    std::string e2;
+    if (!tiles.empty() && !negicc::film_base_over_tiles(raw_view, raw_view, white_level, tiles, path,
+                                                         out.unflat_decode_rgb, e2)) {
+      for (double& v : out.unflat_decode_rgb) v = 0.0;
+    }
+  }
 
   // The capture's exposure: EXIF, else LibRaw's.
   // As the scan's (Scan::scan_exposure): a capture that records none is taken at 1/8 s and ISO 100, with a warning.

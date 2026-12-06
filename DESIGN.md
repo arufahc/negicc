@@ -152,6 +152,11 @@ in this order (`pipeline.cc`, `film_detector.cc`: `detect_film_base`):
    a capture only), read under the same light (the profile's input space) and, on white light, with the same bundle
    (`capture.read_with.bundle`), whose base the second reading was balanced to; another record is left with a
    warning.
+   On TriLED the capture also gives the frame detector its film base, in place of the detector's own estimate
+   (`film_detector.cc`: `classify_film_base`): the median over the same region or kept tiles of the half-size view
+   without the flat field (the detector reads the mosaic without it), times `capture.exposure_scale`, divided by the
+   scan's white level. The detector caps it per channel at its clip level, 98 % of the channel's maximum where the
+   scan shows a clipped plateau (none elsewhere): a level above the clip is not one the scan shows.
 2. **The rebate**: the frame detector's patch of unexposed film beside the frame, the median of its inner part (15 %
    inset on each side), refused when the thinnest film in the scan outshines it by more than 0.5 stop, and on TriLED
    when the sensor clipped it (more than 0.1 % of its pixels at 98 % of the white level in a channel, read before the

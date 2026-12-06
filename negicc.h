@@ -3215,6 +3215,9 @@ struct Scan {
   std::string print_floor_frame;
   float print_floor_frame_conf = -1.0f;
   bool has_base_capture = false;
+  // The capture's base for the frame detector (FilmBaseCapture::unflat_decode_rgb x exposure_scale), when read.
+  bool has_detector_base = false;
+  double detector_base[3] = {0.0, 0.0, 0.0};
   FilmBaseCapture base_capture;
   std::string base_capture_json;         // the capture record for the sidecar (film_base.capture)
   // The white-light decode's gains on the camera channels (ChannelBalance); 1, 1, 1: the mosaic was left as it was.

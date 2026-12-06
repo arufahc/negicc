@@ -2277,6 +2277,15 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
                        det_sensor_h, scan_shutter_s, scan_iso);
 }
 
+// The capture's base given to the frame detector, in its units (sample / white of the mosaic it reads).
+static void give_detector_base(const Scan& scan, float white, FrameDetectionParams& p) {
+  if (!scan.has_detector_base || !(white > 0.0f)) return;
+  p.film_base_given = true;
+  for (int c = 0; c < 3; ++c) p.film_base[c] = (float)(scan.detector_base[c] / white);
+  log_info("Frame detector film base (given): %.5f %.5f %.5f of white %.1f\n", p.film_base[0], p.film_base[1],
+           p.film_base[2], white);
+}
+
 static bool find_frame_given(const Options& o, Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
   FrameDetection& base_det = d.base_det;
   bool& has_base_det = d.has_base_det;
@@ -2307,6 +2316,7 @@ static bool find_frame_auto(Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]
     return false;
   }
   det_params.crop_align = mosaic.step;
+  give_detector_base(scan, mosaic.white, det_params);
   detect_frame_or_fallback(mosaic, det_params, scan.frame_det);
   scan.base_det_format = det_params.format;   // read_base takes this detection for the base
   scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
@@ -2416,6 +2426,13 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     }
     const FilmBaseCapture& cap = scan.base_capture;
     scan.has_base_capture = true;
+    // The frame detector's base: the capture's region without the flat field, at the scan's exposure (RGB LED only;
+    // the white-light capture gives none, and the detector reads its own base there).
+    if (!s.white_light && cap.unflat_decode_rgb[0] > 0.0 && cap.unflat_decode_rgb[1] > 0.0 &&
+        cap.unflat_decode_rgb[2] > 0.0) {
+      scan.has_detector_base = true;
+      for (int c = 0; c < 3; ++c) scan.detector_base[c] = cap.unflat_decode_rgb[c] * cap.exposure_scale;
+    }
     scan.has_given_base = true;
     scan.given_base = negicc::FilmBaseDetection{};
     scan.given_base.found = true;
@@ -2580,6 +2597,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         return 1;
       }
       d.det_params.crop_align = mosaic.step;
+      give_detector_base(scan, mosaic.white, d.det_params);
       detect_frame_or_fallback(mosaic, d.det_params, scan.frame_det);
       scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
     }
