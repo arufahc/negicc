@@ -896,10 +896,11 @@ at white below score the picture the conversion writes.
    current `A`, steps of 0.1 APD downhill to bracket the minimum, then golden section to 0.001, with `g` and `b`
    optimised at each `A` (`E` pinned). It stops when the residual changes by 1.5 % or less, or one step after the
    parameters move by 0.02 or less (`A` counted in stops, `ΔA / log10 2`); at most 8 steps.
-6. **The step kept.** Each step's render is also measured by one clip pass (`SearchFrame::highlight_clip`): the share
-   of the inner crop with a channel black-clipped (`black_any`). Of the visited steps whose share is within
-   `kToneClipAllowance` (0.5 percentage points) of the lowest visited, the search keeps the one with the lowest
-   residual. The pass reads the print's curves at the step's `A` with `g` and `b` in the matrix, as the scene's clip
+6. **The step kept.** Each step's render is also measured by one clip pass (`SearchFrame::highlight_clip`): the shares
+   of the inner crop with a channel black-clipped (`black_any`) and with a channel white-clipped (`white_clip`). Their
+   sum counts a black pixel and a white pixel alike; a pixel clipped at both ends is rare and counts twice. Of the
+   visited steps whose sum is within `kToneClipAllowance` (0.5 percentage points) of the least visited, the search
+   keeps the one with the lowest residual, the first visited on a tie. The pass reads the print's curves at the step's `A` with `g` and `b` in the matrix, as the scene's clip
    passes do, not in the curves after the knee. The choice does not change the search's path.
 
 There is no tournament, clip fallback or highlight pullback: there is no bracket to change, and the print's white is

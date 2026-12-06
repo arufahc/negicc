@@ -1812,8 +1812,9 @@ inline const double kStopDensity = std::log10(2.0);
 // A, measures the optimiser's correction, predicts a* b* (L* is the lightness target) and solves A (bracketed by steps
 // of 0.1 APD downhill from the current A, then golden section to 0.001, each A with g and b by the optimiser, E
 // pinned). The scene loop's thresholds stop it (A counted in stops, dA / log10 2). The step kept is the lowest-residual
-// one among the visited steps whose share of the inner crop with a channel black-clipped (one clip pass per step) is
-// within kToneClipAllowance of the lowest visited. No tournament, no bracket fallback, no highlight pullback.
+// one among the visited steps whose share of the inner crop clipped at either end (a channel black-clipped plus a
+// channel white-clipped, from one clip pass per step) is within kToneClipAllowance of the least visited. No
+// tournament, no bracket fallback, no highlight pullback.
 // ParamSearchResult::target_idx is the bracket whose A_mid is nearest A.
 // The print's film base held no darker than the picture's thinnest film, for a base that is not a capture (the
 // scan's rebate or statistics, or the bundle's): a base darker than the thinnest film would push thin film past the
