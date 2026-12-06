@@ -294,11 +294,15 @@ out dust, scratches, clipped areas, and anything that is not the colour of film 
 film (on white light, only what is less orange than the base, so a warmer lamp than the profile's still finds it).
 `--film_base base.ARW:x,y,w,h` gives the region in sensor pixels. With an RGB-LED profile set it needs a Sony RAW;
 on white light any RAW, read before and after its colour balance as the scan's own base is. The capture must record
-its shutter speed and ISO. Give the same `--flat` as for the scan.
+its shutter speed and ISO. Give the same `--flat` as for the scan. With an RGB-LED profile set the capture also gives
+the frame detector (`--roi auto`) its film base, so that the picture's deepest shadows are not taken for unexposed film
+where no rebate shows.
 
 A later run to the same output, with the same inputs, the same `--flat`, the same light and, on white light, the
-same profile set, takes that base back from `<output>.json`, so the capture is not needed again. `--film_base scan`
-reads the base from the scan itself instead. Without a capture, and with no earlier capture recorded for the output,
+same profile set, takes that base back from `<output>.json`, so the capture is not needed again. On TriLED it
+takes back the frame detector's base too (`film_base.capture.unflat_decode_rgb`), so `--roi auto` lays the same box
+as the run that read the capture; a record written before that field was added gives the conversion its base, and the
+detector then estimates its own. `--film_base scan` reads the base from the scan itself instead. Without a capture, and with no earlier capture recorded for the output,
 the base is read from the scan.
 
 ### The flat field

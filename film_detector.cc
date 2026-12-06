@@ -38,7 +38,10 @@
 //                          colour and the exposure cancel; space decides what levels cannot (bare light lies outside
 //                          the film and reaches the border, a carrier is large, flat and reaches the border, holes
 //                          are small, and clipped film, unlike clipped bare light, is neither a band nor an area
-//                          whose lines are light from carrier to carrier).
+//                          whose lines are light from carrier to carrier). A film base given with a negative
+//                          (FrameDetectionParams::film_base, from a capture of unexposed film) replaces the
+//                          detector's own estimate, capped per channel at the clipped light's level (from the box
+//                          maxima of 1) where the scan shows a clipped plateau.
 //  5. detect_one_format    for one film format:
 //     a. rectangle search  non-image pixels on long lines (line gate) feed a search for the largest rectangle of the
 //                          frame's aspect with few non-image pixels inside (integral image), for both orientations;
@@ -57,6 +60,8 @@
 //                          Without an axis hint, a square frame, a reading that is not confident, or one that found no
 //                          film gap on the axis the border vote named is read again on the other strip axis; the other
 //                          reading replaces it when it has evidence of its own and wins better_strip (try_alt).
+//                          A second reading that saw no strip edge and found a worse rectangle than the first
+//                          does not count its width as evidence of its own.
 //     c. refine_edge_full  each edge of the primary moved to the steepest log-luminance step within a few pixels, on
 //                          the full-resolution image (bilinear samples, 48 profiles per edge).
 //  6. detect_film_frame    the format (or the best of all formats for AUTO), the crop (largest axis-aligned rectangle
@@ -652,11 +657,12 @@ struct ClassInfo {
 // classify's working state, which its steps below share: each step reads what earlier steps set and sets its own
 // members (named in its comment). The canvas planes are allocated by the steps, as classify allocated them.
 struct ClassifyState {
-  ClassifyState(const Canvas& c, FilmPolarity p, ClassInfo& i)
-      : cv(c), pol(p), ci(i), W(c.w), H(c.h), N((size_t)c.w * c.h) {}
+  ClassifyState(const Canvas& c, FilmPolarity p, ClassInfo& i, const float* gb)
+      : cv(c), pol(p), ci(i), given_base(gb), W(c.w), H(c.h), N((size_t)c.w * c.h) {}
   const Canvas& cv;
   const FilmPolarity pol;
   ClassInfo& ci;
+  const float* given_base;  // FrameDetectionParams::film_base when given, else null
   const int W, H;
   const size_t N;
   // classify_levels
@@ -982,6 +988,14 @@ void ClassifyState::classify_clipped_film() {
 
 // Film base: ci.base, ci.base_valid, and base_lum and base_q (the comment inside).
 void ClassifyState::classify_film_base() {
+  // A film base given (FrameDetectionParams::film_base, from a capture of unexposed film) replaces the estimate below.
+  if (given_base) {
+    for (int c = 0; c < 3; ++c) ci.base[c] = given_base[c];
+    ci.base_valid = true;
+    base_lum = (ci.base[0] + ci.base[1] + ci.base[2]) / 3.0f;
+    base_q = std::log2(ci.base[0] / ci.base[2]);
+    return;
+  }
   // Film base. A first estimate from the film's percentiles (the thinnest film for a negative, the densest for a
   // slide). For a negative then the brightest mode of m (modes holding >= 0.4% of the film) whose pixels (within 0.15
   // stop) form large connected regions, rebate bands and gaps (parts of >= 0.15% of the valid canvas, >= 0.3% in all),
@@ -1441,8 +1455,8 @@ void ClassifyState::classify_base_reclass() {
 // most 6 float or label planes and ~6 byte masks are live at once; the holder test adds one float plane only when a
 // large dark part at the border fails its per-pixel flatness test.
 // The steps are below in this order; each says what it sets in the shared state (ClassifyState).
-void classify(const Canvas& cv, FilmPolarity pol, ClassInfo& ci) {
-  ClassifyState s(cv, pol, ci);
+void classify(const Canvas& cv, FilmPolarity pol, const float* given_base, ClassInfo& ci) {
+  ClassifyState s(cv, pol, ci, given_base);
   s.classify_levels();
   s.classify_clipped_light();
   s.classify_levels_and_flatness();
@@ -1947,6 +1961,7 @@ struct FormatResult {
   // On a square format, when both strip axes were read and frame the same square: the higher of their confidences,
   // which the auto format choice weighs instead of det.conf. -1 otherwise.
   float auto_conf = -1.0f;
+  int strip_edges_seen = 0;  // the strip edges the reading saw: 0, 1 or 2 (StripRead::edge0, edge1)
 };
 
 // A reading bounded its frame at both ends (rather than laying the format's length around a picture run), with
@@ -2950,6 +2965,7 @@ void StripRead::strip_confidence(FormatResult& res_out) {
   }
   out.conf = conf;
   out.reason = join(reasons);
+  res_out.strip_edges_seen = (int)edge0 + (int)edge1;
 }
 
 // 5b. The strip model, in the view (strip along view x), along the strip axis tr: false when the rectangle search
@@ -3055,7 +3071,13 @@ void second_axis_reading(const FormatCtx& fc, bool tr0, FormatResult& res) {
       // it bounded where the first reading laid the nominal length, or a confidence well above the first reading's
       // (by 0.25: the first reading's own flags, such as weak_transverse_edges or no_film_base, then say it is the
       // doubtful one).
-      const bool alt_evidence = alt.det.n_gaps > 0 || alt.score > res.score || evidence(alt) > evidence(res) ||
+      // Where its rectangle is worse than the first reading's, its width counts as evidence of its own only when it saw
+      // a strip edge: a partial width scores 0 because a 120 frame taller than the sensor shows one strip edge at most,
+      // which does not hold for none; with no strip edge seen and a worse rectangle the second reading's width scores
+      // -1, as a contradicted one. On a square format both readings share one rectangle (equal scores), and the width
+      // keeps its score. The first reading's evidence is unchanged.
+      const int alt_width_evidence = evidence(alt) - (alt.strip_edges_seen == 0 && alt.score < res.score ? 1 : 0);
+      const bool alt_evidence = alt.det.n_gaps > 0 || alt.score > res.score || alt_width_evidence > evidence(res) ||
                                 (bounded(alt) && !bounded(res)) || alt.det.conf >= res.det.conf + 0.25f;
       const bool width_ok_any = res.det.reason.find("strip_width_mismatch") == std::string::npos ||
                                 alt.det.reason.find("strip_width_mismatch") == std::string::npos;
@@ -3290,6 +3312,9 @@ bool detect_film_frame(const FilmImage& im, const FrameDetectionParams& params, 
   // crop's half sizes are scaled by 1 - 2 inset, which must stay positive.
   if (!(P.max_rotation_deg >= 0.0f && P.max_rotation_deg <= kMaxRotationDeg)) return false;
   if (!(P.crop_inset >= 0.0f && P.crop_inset < 0.5f)) return false;
+  if (P.film_base_given)
+    for (float b : P.film_base)
+      if (!std::isfinite(b) || !(b > 0.0f)) return false;
 
   // 1. Work image: ww x wh, long side <= work_size.
   WorkImage wi;
@@ -3318,7 +3343,15 @@ bool detect_film_frame(const FilmImage& im, const FrameDetectionParams& params, 
   Canvas cv;
   build_canvas(wi, theta, clip_level, cv);
   ClassInfo ci;
-  classify(cv, P.polarity, ci);
+  // A given base (negative only) no brighter than the scan's clip level (clip_level above, per channel; no cap where
+  // the scan shows no clipped plateau): a level above the clip cannot be one the scan shows.
+  float given_base[3];
+  const float* gb = nullptr;
+  if (P.film_base_given && P.polarity == FILM_NEGATIVE) {
+    for (int c = 0; c < 3; ++c) given_base[c] = std::min(P.film_base[c], clip_level[c]);
+    gb = given_base;
+  }
+  classify(cv, P.polarity, gb, ci);
 
   // 5. The format given, or the best of all. Each format's rectangle score (how well a frame of its aspect fits) is
   // weighed by
