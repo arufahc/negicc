@@ -2639,10 +2639,36 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv);
 // neg_process's output: the picture's 16-bit TIFF with its ICC profile, the density file (a 16-bit TIFF or a 10-bit
 // DPX) with its print CLFs, and the JSON sidecar beside the output. Their code is np_output.cc.
 
+// A run's outputs, written under temporary names and renamed into place together, so that a run that fails leaves
+// every file that was there as it was. stage() gives the path a writer opens for a final path: <real>.<pid>.tmp,
+// created here (O_EXCL, mode 0666 under the umask) in the folder of <real>, the final path with its symbolic links
+// followed, so a rename never crosses filesystems and replacing a link's file writes through the link. A final path
+// that is a folder is refused; one that exists and is not a regular file (a device, a pipe) is written directly, as it
+// was. commit() checks that every final path is absent or a regular file, gives each temporary the mode of the file it
+// replaces, and renames them in the order staged (the sidecar last). discard() removes the temporaries; the destructor
+// discards what was not committed.
+class OutputSet {
+ public:
+  ~OutputSet() { discard(); }
+  // The path to write final_path through, or empty after an error: final_path is a folder, its folder is not
+  // writable, or the temporary file cannot be created.
+  std::string stage(const std::string& final_path);
+  bool commit();
+  void discard();
+  // Whether any output is written directly (a device or a pipe): a failed write may then have changed it.
+  bool any_direct() const;
+
+ private:
+  struct Staged {
+    std::string real, tmp;   // tmp empty: written directly at real
+  };
+  std::vector<Staged> staged_;
+};
+
 // Writes proc's image (or rgb3, 3 samples a pixel, in its place) as a 16-bit TIFF to output with the ICC profile
 // attach_profile names ("srgb", "srgb-g10", "prophoto" or a file) or, when that is empty, embedded_icc. 0 on success.
-// *opened (when given) is set once output is opened for writing, so a caller knows a failed write replaced or removed
-// what was there; the density writers below do the same.
+// *opened (when given) is set once output is opened for writing; the density writers below do the same. Each writer
+// writes the path it is given: OutputSet::stage's temporary, or a device or pipe directly.
 int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::string& output,
                const std::vector<uint8_t>& embedded_icc = {}, const uint16_t* rgb3 = nullptr,
                bool* opened = nullptr);
@@ -2657,6 +2683,7 @@ struct DensityFileInfo {
   std::string make, model;            // the camera
   std::string software;               // "neg_process <version>"
   long long timestamp = 0;            // the capture's time (seconds since the epoch); 0 or less: no date written
+  std::string file_name;              // the DPX header's file name: the final output's (empty: the path written's)
 };
 
 // Writes density codes (width x height, `channels` samples a pixel, the first three R, G, B) to a 16-bit RGB TIFF with
@@ -2669,11 +2696,10 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
                       const std::string& description, const DensityEncoding& enc, DensityMeasure measure,
                       const DensityFileInfo& info, bool* opened = nullptr);
 
-// Writes the print CLFs of a density file (density_prints, the print part). 0 on success; a CLF that cannot be
-// written removes those written before it and returns 1.
-int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints);
-// Removes the first count CLFs of prints, the ones a run wrote, and only where they are regular files.
-void remove_print_clfs(const DensityPrints& prints, size_t count);
+// Writes the print CLFs of a density file (density_prints, the print part), CLF k to write_paths[k] (its staged path;
+// prints.paths[k] is its final name). 0 on success, 1 when one cannot be written.
+int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints,
+                     const std::vector<std::string>& write_paths);
 
 // What the sidecar records.
 // An input's size and CRC-32 (file_fingerprint), kept so a run hashes each input once: the sidecar loader's check and
@@ -2842,8 +2868,9 @@ FileFingerprint memory_fingerprint(const void* data, size_t size);
 // with this run's strings as they would be recorded. Valid UTF-8 comes back unchanged.
 std::string utf8_replaced(const std::string& s);
 
-// Writes <output>.json; false, after an error, when it cannot be written (the run then fails).
-bool write_json_sidecar(const Sidecar& sc);
+// Writes the sidecar of <output> (<output>.json) to path, its staged path; false, after an error, when it cannot be
+// written (the run then fails).
+bool write_json_sidecar(const Sidecar& sc, const std::string& path);
 
 // Whether a path a previous run's sidecar records names this run's path (pipeline.cc).
 bool paths_match(const std::string& recorded, const std::string& path);

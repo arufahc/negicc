@@ -19,8 +19,12 @@
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
+
+#include <cerrno>
 
 #include <algorithm>
 #include <cmath>
@@ -98,6 +102,104 @@ bool prophoto_output(negicc::WideOutput* w) {
       w->m[3 * r + c] = (float)(inv[3 * r] * s[c] + inv[3 * r + 1] * s[3 + c] + inv[3 * r + 2] * s[6 + c]);
   w->inv_gamma = (float)(1.0 / gamma);
   return true;
+}
+
+// ---- The run's outputs, staged and renamed together (OutputSet, negicc.h) ------------------------------------------
+
+namespace {
+
+// path with its symbolic links followed, the last element included, so that a link at the output is written through.
+// A link that cannot be read, or one of more than 40 links, is left as it is.
+std::string follow_links(const std::string& path) {
+  namespace fs = std::filesystem;
+  fs::path p(path);
+  std::error_code ec;
+  for (int i = 0; i < 40 && fs::is_symlink(fs::symlink_status(p, ec)); ++i) {
+    const fs::path target = fs::read_symlink(p, ec);
+    if (ec) break;
+    p = (target.is_absolute() ? target : p.parent_path() / target).lexically_normal();
+  }
+  return p.string();
+}
+
+}  // namespace
+
+std::string OutputSet::stage(const std::string& final_path) {
+  namespace fs = std::filesystem;
+  const std::string real = follow_links(final_path);
+  std::error_code ec;
+  const fs::file_status st = fs::status(real, ec);
+  if (fs::is_directory(st)) {
+    log_error("Cannot write %s: it is a folder; nothing was written\n", real.c_str());
+    return "";
+  }
+  if (fs::exists(st) && !fs::is_regular_file(st)) {   // a device or a pipe: written directly, as before
+    staged_.push_back({real, ""});
+    return real;
+  }
+  const std::string tmp = real + "." + std::to_string((long long)getpid()) + ".tmp";
+  // A file of this name is left from an earlier process that had this pid (no other process has it now).
+  const int flags = O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC;
+  int fd = open(tmp.c_str(), flags, 0666);
+  if (fd < 0 && errno == EEXIST && unlink(tmp.c_str()) == 0) fd = open(tmp.c_str(), flags, 0666);
+  if (fd < 0) {
+    const int err = errno;
+    const fs::path folder = fs::path(real).has_parent_path() ? fs::path(real).parent_path() : fs::path(".");
+    if (err == EACCES || err == EROFS || err == EPERM) {
+      log_error("Cannot write in %s: the folder is not writable (%s); nothing was written\n", folder.string().c_str(),
+                strerror(err));
+    } else {
+      log_error("Cannot create %s (%s); nothing was written\n", tmp.c_str(), strerror(err));
+    }
+    return "";
+  }
+  close(fd);
+  staged_.push_back({real, tmp});
+  return tmp;
+}
+
+bool OutputSet::commit() {
+  namespace fs = std::filesystem;
+  // Every final path absent or a regular file before the first rename, so a folder or another file in the way replaces
+  // nothing.
+  for (const Staged& f : staged_) {
+    if (f.tmp.empty()) continue;
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(f.real, ec);
+    if (fs::exists(st) && !fs::is_regular_file(st)) {
+      log_error("Cannot write %s: something other than a file is there; nothing was replaced\n", f.real.c_str());
+      discard();
+      return false;
+    }
+  }
+  for (size_t i = 0; i < staged_.size(); ++i) {
+    Staged& f = staged_[i];
+    if (f.tmp.empty()) continue;
+    // A replaced file keeps its permission bits; a new one has the umask's, as fopen gives.
+    struct stat old_st;
+    if (stat(f.real.c_str(), &old_st) == 0 && S_ISREG(old_st.st_mode)) chmod(f.tmp.c_str(), old_st.st_mode & 07777);
+    if (rename(f.tmp.c_str(), f.real.c_str()) != 0) {
+      log_error("Cannot rename %s to %s (%s)\n", f.tmp.c_str(), f.real.c_str(), strerror(errno));
+      discard();
+      return false;
+    }
+    f.tmp.clear();
+    f.real.clear();
+  }
+  staged_.clear();
+  return true;
+}
+
+void OutputSet::discard() {
+  for (const Staged& f : staged_)
+    if (!f.tmp.empty()) unlink(f.tmp.c_str());
+  staged_.clear();
+}
+
+bool OutputSet::any_direct() const {
+  for (const Staged& f : staged_)
+    if (f.tmp.empty() && !f.real.empty()) return true;
+  return false;
 }
 
 // Why two TIFF writers: this one writes LibRaw's TIFF header (tiff_head.h), with the camera's EXIF and GPS fields and
@@ -410,8 +512,9 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
   be32(p + 28, 384);               // industry header: film and television
   be32(p + 32, user_size);
   {
-    const size_t slash = path.find_last_of("/\\");
-    put_str(p + 36, 100, slash == std::string::npos ? path : path.substr(slash + 1));
+    const std::string& named = info.file_name.empty() ? path : info.file_name;
+    const size_t named_slash = named.find_last_of("/\\");
+    put_str(p + 36, 100, named_slash == std::string::npos ? named : named.substr(named_slash + 1));
   }
   put_str(p + 136, 24, date_time(info.timestamp, ':'));   // the capture's time, as the TIFF's DateTime (none: blank)
   put_str(p + 160, 100, info.software);
@@ -486,13 +589,8 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
   return finish_write(path, ok);
 }
 
-void remove_print_clfs(const DensityPrints& prints, size_t count) {
-  std::error_code ec;
-  for (size_t k = 0; k < count && k < prints.paths.size(); ++k)
-    if (std::filesystem::is_regular_file(prints.paths[k], ec)) unlink(prints.paths[k].c_str());
-}
-
-int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints) {
+int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints,
+                     const std::vector<std::string>& write_paths) {
   // Every material's nodes before any file is written, so a material with none writes nothing.
   std::vector<std::string> nodes;
   for (size_t k = 0; k < prints.frames.size(); ++k) {
@@ -508,14 +606,12 @@ int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints) {
     const std::string clf = frame_print_clf(rec, print, nodes[k]);
     if (clf.empty()) {
       log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n", print.id.c_str());
-      remove_print_clfs(prints, k);
       return 1;
     }
-    FILE* f = fopen(prints.paths[k].c_str(), "wb");
+    FILE* f = fopen(write_paths[k].c_str(), "wb");
     const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
     if ((f && fclose(f) != 0) || !ok) {
       log_error("Cannot write '%s'\n", prints.paths[k].c_str());
-      remove_print_clfs(prints, k);
       return 1;
     }
     log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
@@ -1686,7 +1782,7 @@ static void put_timings(ordered_json& j, const Sidecar& sc) {
   j["timings_ms"] = t;
 }
 
-bool write_json_sidecar(const Sidecar& sc) {
+bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   ordered_json j;
   j["schema"] = "negicc.neg_process.sidecar/1";
   j["tool"] = {{"name", "neg_process"}, {"version", NEGICC_GIT_VERSION}};
@@ -1706,12 +1802,11 @@ bool write_json_sidecar(const Sidecar& sc) {
   put_output(j, sc);
   put_timings(j, sc);
 
-  // Written to a temporary file and renamed, so a reader never sees a partial sidecar.
-  const std::string json_path = sc.output_path + ".json";
-  const std::string tmp_path = json_path + ".tmp";
-  FILE* fp = fopen(tmp_path.c_str(), "w");
+  // path is the sidecar's staged temporary (OutputSet), renamed with the run's other outputs: a reader never sees a
+  // partial sidecar.
+  FILE* fp = fopen(path.c_str(), "w");
   if (!fp) {
-    log_error("Cannot open sidecar file %s for writing\n", tmp_path.c_str());
+    log_error("Cannot open sidecar file %s for writing\n", path.c_str());
     return false;
   }
   // Paths and arguments need not be UTF-8; invalid bytes are written as U+FFFD rather than failing.
@@ -1719,13 +1814,7 @@ bool write_json_sidecar(const Sidecar& sc) {
   const bool write_ok = fwrite(text.data(), 1, text.size(), fp) == text.size();
   const bool close_ok = fclose(fp) == 0;
   if (!write_ok || !close_ok) {
-    log_error("Failed to flush/close sidecar %s\n", tmp_path.c_str());
-    unlink(tmp_path.c_str());
-    return false;
-  }
-  if (rename(tmp_path.c_str(), json_path.c_str()) != 0) {
-    log_error("Failed to rename sidecar from %s to %s\n", tmp_path.c_str(), json_path.c_str());
-    unlink(tmp_path.c_str());
+    log_error("Failed to flush/close sidecar %s\n", path.c_str());
     return false;
   }
   return true;
