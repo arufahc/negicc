@@ -977,7 +977,7 @@ static void read_print_profiles(const nlohmann::json& j, const std::string& raw_
 // left out: such a print then has no matrix and says so. Whether a whole block's densities give a finite print matrix
 // depends on the print material too, so that is checked where the matrix is computed (print_emulation.cc).
 // log_exposure only selects the samples that enter that matrix, so its order is not checked.
-static void read_film_model(const nlohmann::json& j, ProfileBundle& bundle) {
+static void read_film_model(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   if (j.contains("film_model") && j["film_model"].is_object()) {
     const nlohmann::json& fm = j["film_model"];
     auto numbers = [](const nlohmann::json& a, std::vector<double>& out) {
@@ -1008,9 +1008,20 @@ static void read_film_model(const nlohmann::json& j, ProfileBundle& bundle) {
     if (ok && j.contains("density_matrices") && j["density_matrices"].is_object() &&
         j["density_matrices"].contains("fit") && j["density_matrices"]["fit"].is_object()) {
       const nlohmann::json& fit = j["density_matrices"]["fit"];
-      if (fit.contains("film_data_measured_nm") && fit["film_data_measured_nm"].is_array() &&
-          fit["film_data_measured_nm"].size() == 2 && fit["film_data_measured_nm"][1].is_number()) {
-        film.measured_to_nm = fit["film_data_measured_nm"][1].get<double>();
+      // The wavelengths the film's data is measured between, which the print reads the film as opaque beyond. A range
+      // that is not two finite, rising wavelengths leaves the film's block out, as a block that is not whole.
+      if (fit.contains("film_data_measured_nm")) {
+        const nlohmann::json& r = fit["film_data_measured_nm"];
+        const bool whole = r.is_array() && r.size() == 2 && r[0].is_number() && r[1].is_number() &&
+                           std::isfinite(r[0].get<double>()) && std::isfinite(r[1].get<double>()) &&
+                           r[0].get<double>() < r[1].get<double>();
+        if (whole) {
+          film.measured_to_nm = r[1].get<double>();
+        } else {
+          ok = false;
+          log_warn("Profile bundle %s: density_matrices.fit.film_data_measured_nm is not two finite, rising "
+                   "wavelengths: film_model left out\n", raw_path.c_str());
+        }
       }
     }
     if (ok) bundle.film_model = std::move(film);
@@ -1333,7 +1344,7 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
   read_density_matrices(j, raw_path, bundle);
   read_grey_balance_curves(j, raw_path, bundle);
   read_print_profiles(j, raw_path, read_file, json_file, bundle);
-  read_film_model(j, bundle);
+  read_film_model(j, raw_path, bundle);
   read_input_space(j, raw_path, bundle);
   read_film_base(j, raw_path, bundle);
 
