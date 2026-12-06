@@ -1605,10 +1605,14 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     const DensityBracket* ref = bracket_of(bp.reference_bracket);
     const size_t off = a2b0_lut16(icc);
     if (!ref || !off) {
-      log_warn("The bundle's print ICC for %s %s: its table is computed here\n", print.c_str(),
-               !ref ? ("names a reference bracket the bundle has no density bracket for (" + bp.reference_bracket +
-                       ")").c_str()
-                    : "has no lut16 A2B0 table");
+      const std::string key = "print_profiles." + bp.id + ".reference_bracket";
+      const std::string why =
+          ref ? "has no lut16 A2B0 table"
+              : bp.reference_bracket.empty()
+                    ? "names no reference bracket (" + key + " is absent or not a string)"
+                    : "names a reference bracket the bundle has no density bracket for (" + key + " \"" +
+                          bp.reference_bracket + "\")";
+      log_warn("The bundle's print ICC for %s %s: its table is computed here\n", print.c_str(), why.c_str());
       break;
     }
     const EmbeddedFile* sf = find_embedded_file("3rd_party/spektrafilm/profiles/" + print + ".json");
