@@ -126,17 +126,21 @@ std::string follow_links(const std::string& path) {
 
 std::string OutputSet::stage(const std::string& final_path) {
   namespace fs = std::filesystem;
-  const std::string real = follow_links(final_path);
+  // What the path names, its links followed by the system, decides: the text of a link can name something that is no
+  // file (/dev/stdout on a pipe reads "pipe:[N]").
   std::error_code ec;
-  const fs::file_status st = fs::status(real, ec);
+  const fs::file_status st = fs::status(final_path, ec);
   if (fs::is_directory(st)) {
-    log_error("Cannot write %s: it is a folder; nothing was written\n", real.c_str());
+    log_error("Cannot write %s: it is a folder; nothing was written\n", final_path.c_str());
     return "";
   }
-  if (fs::exists(st) && !fs::is_regular_file(st)) {   // a device or a pipe: written directly, as before
-    staged_.push_back({real, ""});
-    return real;
+  if (fs::exists(st) && !fs::is_regular_file(st)) {
+    // A device, a pipe or a socket: written directly at the path given, so that /dev/stdout or /proc/self/fd/N opens
+    // the descriptor again.
+    staged_.push_back({final_path, ""});
+    return final_path;
   }
+  const std::string real = follow_links(final_path);
   const std::string tmp = real + "." + std::to_string((long long)getpid()) + ".tmp";
   // A file of this name is left from an earlier process that had this pid (no other process has it now).
   const int flags = O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC;

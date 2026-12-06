@@ -2642,9 +2642,10 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv);
 // A run's outputs, written under temporary names and renamed into place together, so that a run that fails leaves
 // every file that was there as it was. stage() gives the path a writer opens for a final path: <real>.<pid>.tmp,
 // created here (O_EXCL, mode 0666 under the umask) in the folder of <real>, the final path with its symbolic links
-// followed, so a rename never crosses filesystems and replacing a link's file writes through the link. A final path
-// that is a folder is refused; one that exists and is not a regular file (a device, a pipe) is written directly, as it
-// was. commit() checks that every final path is absent or a regular file, gives each temporary the mode of the file it
+// followed, so a rename never crosses filesystems and replacing a link's file writes through the link. What the final
+// path names, through its links, decides: a folder is refused; something that is not a regular file (a device, a pipe,
+// a socket, as /dev/stdout can be) is written directly at the path given; a regular file or no file is staged.
+// commit() checks that every final path is absent or a regular file, gives each temporary the mode of the file it
 // replaces, and renames them in the order staged (the sidecar last). discard() removes the temporaries; the destructor
 // discards what was not committed.
 class OutputSet {
