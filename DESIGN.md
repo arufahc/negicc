@@ -788,13 +788,21 @@ computed:
 - **the observer**: the CIE 1931 2° observer under the profile's `viewing_illuminant`: D50 on the six papers, K75P
   (the Kinoton 75P cinema projector) on the two print films; D55 and D65 are taken too. A profile that names none
   takes D50 for a paper and D55 for a print film (its `support`); one that names another light is refused;
-- **aim**: each layer's log exposure that prints an 18 % grey;
+- **aim**: each layer's log exposure that prints an 18 % grey neutral against the paper's white, the white the print
+  is shown relative to (5.7): `Y` 0.18 with the paper's chromaticity;
 - **`Q`**: the 3×3 from the film's dye amounts to the print's own density (its layers' sensitivity under the profile's
   `reference_illuminant`, TH-KG3 on all eight: a 3400 K blackbody through a Schott KG3 heat filter, as spektrafilm
   defines it; a profile that names none takes a 3200 K blackbody, and one that names another lamp is refused), least
   squares with no
   offset on the film model's neutral scale between log exposure −1.5 and 1.0, each point with 27 colour variations
-  (each dye amount times `exp(0.184 z)`, `z` = −1, 0, 1);
+  (each dye amount times `exp(0.184 z)`, `z` = −1, 0, 1). The film is taken as opaque beyond the longest wavelength
+  its data is measured at (`density_matrices.fit.film_data_measured_nm`: 700 nm on Portra 400, 695 nm on Portra 160,
+  680 nm on Ektar 100). Below the first measured wavelength (400 nm on Portra 400, 405 nm on Portra 160 and Ektar
+  100) the film's dyes and base keep their values at that wavelength. That part of the response is small: through
+  Portra 400's mid grey, 1.1–3.5 % of the blue layer's on every material and 5.5 % of the red layer's on Vision
+  2383. spektrafilm takes the film as opaque at both ends: a film profile's densities are NaN outside its data
+  (Portra 400's `base_density` at 380–395 and 705–780 nm), and `density_to_light` (`utils/conversions.py`) passes no
+  light where the density is NaN;
 - **the print matrix** `P = Q L M⁻¹` for each measure, so `P M = Q L` (for a measure without `φ`, `P = Q F⁻¹`).
 
 The print of a printing density `pd`, per layer `c` and wavelength `λ`:
@@ -923,8 +931,8 @@ scaled by the PCS white's over the paper base's, so the base becomes the display
 sees and in the output (`pipeline.cc`: `to_paper_white`). The PCS white is D50 as an ICC profile stores it,
 (63190, 65536, 54061) / 65536 (`kPcsWhite`), which the sRGB profile's colorants sum to, so the base is written at 65535
 in all three channels. The paper's tint is then not shown, as an eye adapted to the
-paper does not see it. A saturated light colour can still have an sRGB channel above 1, which is cut
-(`profile.print.search.above_white_pct`).
+paper does not see it, and mid grey, solved with the paper's chromaticity (5.3), shows neutral. A saturated light
+colour can still have an sRGB channel above 1, which is cut (`profile.print.search.above_white_pct`).
 
 The bundle's print ICC stays absolute; the scaling is made when it is loaded. With no output space the embedded
 profile carries the scaled table and the paper's XYZ in its `wtpt`, a media-relative profile in the ICC's sense.
@@ -1092,7 +1100,8 @@ the matrices fit the model less closely: RMS up to 0.012 (Status M), 0.018 (RP 1
 up to 0.15, 0.22 and 0.20, each largest in green.
 
 The datasheets give no base density below about 400 nm or above about 700 nm, and the nearest measured value is held
-there; RP 180 blue and APD red respond partly outside that range (`response_outside_film_data`).
+there; RP 180 blue and APD red respond partly outside that range (`response_outside_film_data`). The print material's
+own density, `Q`, takes the film as opaque above that range and holds it below (5.3).
 
 **The spectral data**, all on 380 to 780 nm at 1 nm:
 

@@ -815,6 +815,12 @@ class SearchFrame {
     c.resize(picture.size());
     for (size_t i = 0; i < picture.size(); ++i) c[i] = picture[i] - optimiser[i];
   }
+  // The corrections measured so far, per bracket (update_correction), and their restoration: each bracket in saved
+  // gets its saved correction back, and every other bracket keeps its own.
+  std::map<int, std::vector<float>> corrections() const { return correction_; }
+  void restore_corrections(const std::map<int, std::vector<float>>& saved) {
+    for (const auto& [target_idx, c] : saved) correction_[target_idx] = c;
+  }
 
   // The inner crop rendered to 8-bit sRGB through bracket target_idx at params: what DINOv3 sees. out is crop_.w x
   // crop_.h pixels, row-major, 3 bytes each; DINOv3 resamples it to its input size.
@@ -1102,8 +1108,14 @@ class SearchFrame {
       // picture's median moved by up to 19 L*.
       const bool rel_conv = bundle_.has_crosstalk && (!pullback_search || err <= prev_err) && rel <= TOL_REL_ERR;
       const bool past_min = !bundle_.has_crosstalk && it >= 2 && err >= prev_err && prev_err > best_err;
-      if (it > 0 && (dp <= TOL_PARAM || rel_conv || past_min)) {
+      // Step 0's search returned its start exactly: step 1 would measure the same x_hi, render the same preview,
+      // predict the same field and search to the same parameters again, then stop on dp = 0 with step 0 still the
+      // best (its residual is not lower). The loop stops here instead, when a step 1 would have run.
+      const bool start_held =
+          it == 0 && it + 1 < max_steps_ && next.e == curr.e && next.g == curr.g && next.b == curr.b;
+      if (start_held || (it > 0 && (dp <= TOL_PARAM || rel_conv || past_min))) {
         if (verbose_ && past_min) std::cout << "    T" << target_idx + 1 << ": residual passed minimum, keeping best\n";
+        if (verbose_ && start_held) std::cout << "    T" << target_idx + 1 << ": step 0 kept its start\n";
         status = FixedPointStatus::kConverged;
         break;
       }
@@ -1885,6 +1897,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   };
   if (!mean_field(mu1, sig1)) return false;
   fr.set_lightness_target(mu1, sig1);
+  // The bootstrap renders' corrections, which the highlight pullback's re-search starts from (Step 6).
+  const std::map<int, std::vector<float>> boot_corrections = fr.corrections();
 
   // --probe_intent: what the network predicts from chosen renders (ParamSearchOptions::probe_path), then stop.
   if (!opts.probe_path.empty()) {
@@ -2054,9 +2068,11 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   }
 
   // Step 5: the clip fallback (ClipFallbackOutcome): move to the next bracket when the chosen one white-clips.
-  // It reads the white-clip share and the median L*, which no ceiling enters (the ceiling counts only exc).
+  // It reads the white-clip share and the median L*, which no ceiling enters (the ceiling counts only exc). The pass
+  // counts exc at sRGB 242, which the highlight pullback (Step 6) reads at these same parameters.
   static const float kCeil[3] = {255.0f, 255.0f, 255.0f};
-  const ClipStats hc0 = fr.highlight_clip(chosen.target_idx, {params}, kCeil)[0];
+  const float ceil_242[3] = {242.0f, 242.0f, 242.0f};
+  const ClipStats hc0 = fr.highlight_clip(chosen.target_idx, {params}, ceil_242)[0];
   const float clip_0 = hc0.white_clip / 100.0f;
   out.clip_fallback_white_clip = clip_0;
   out.clip_fallback = ClipFallbackOutcome::kNotNeeded;
@@ -2125,12 +2141,15 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   // The pullback is skipped after the clip fallback took the next bracket, on a one-bracket bundle, and with a pinned
   // E: it only moves E or the bracket.
   if (out.clip_fallback != ClipFallbackOutcome::kTaken && bundle.targets.size() > 1 && !pin_e) {
-    const float ceil_242[3] = {242.0f, 242.0f, 242.0f};
     const float ceil_235[3] = {235.0f, 235.0f, 235.0f};
-    const ClipStats hc_242 = fr.highlight_clip(chosen.target_idx, {params}, ceil_242)[0];
-    const ClipStats hc_235 = fr.highlight_clip(chosen.target_idx, {params}, ceil_235)[0];
+    // Step 5's pass: the clip fallback did not take the next bracket, so the bracket and the parameters are its.
+    const ClipStats& hc_242 = hc0;
     const float exc_242 = max_excess(hc_242);
-    const float exc_235 = max_excess(hc_235);
+    // The share above 235 enters tier 2 alone, on bracket index 3 and above, when the share above 242 has not decided
+    // it; it is measured only then.
+    const bool tier2_reads_235 = hc_242.median_L >= 48.0f && !(exc_242 >= 0.075f) && chosen.target_idx >= 3;
+    const float exc_235 =
+        tier2_reads_235 ? max_excess(fr.highlight_clip(chosen.target_idx, {params}, ceil_235)[0]) : 0.0f;
     Enclosure enc_chosen{};
     const bool has_enc_chosen = bounds_of(chosen.target_idx, enc_chosen);
     const bool tier1_hi = (hc_242.median_L >= 58.0f) && (exc_242 >= 0.022f);
@@ -2147,18 +2166,14 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       // against the same bootstrap field as the main search: it differs from it by its penalties on E outside the
       // calibrated range, not by its window or its field, so the field is not predicted again. The screening starts,
       // as the first one did, from the bootstrap renders' corrections, which the tournament has since replaced: each
-      // metered bracket is rendered again at its bootstrap parameters to measure its correction (no inference). When no
-      // bracket metered there are no bootstrap renders to repeat, and each bracket starts from its latest measured
-      // correction: the tournament's last for the two finalists, which it rendered again (and the clip fallback's for
-      // the bracket it tried, when it ran), and for every other bracket the one measured before the first screening
-      // (the bootstrap's render for its own bracket, a render at its e_center for the others), which nothing has
-      // rendered since. That is the best information each bracket has. No test frame reaches this case.
-      if (!depths.empty()) {
-        for (const auto& r : renders) {
-          fr.render_preview(r.first, {r.second, boot_g, boot_b}, preview);
-          fr.update_correction(r.first, {r.second, boot_g, boot_b}, preview);
-        }
-      }
+      // metered bracket gets back the correction its bootstrap render measured (boot_corrections), the value a render
+      // at its bootstrap parameters would measure again. When no bracket metered there are no bootstrap renders, and
+      // each bracket starts from its latest measured correction: the tournament's last for the two finalists, which it
+      // rendered again (and the clip fallback's for the bracket it tried, when it ran), and for every other bracket the
+      // one measured before the first screening (the bootstrap's render for its own bracket, a render at its e_center
+      // for the others), which nothing has rendered since. That is the best information each bracket has. No test
+      // frame reaches this case.
+      if (!depths.empty()) fr.restore_corrections(boot_corrections);
       std::vector<FixedPointResult> res_adaptive;
       if (!tournament(screen_all(depths, mu1, sig1, true), true, res_adaptive)) return false;
       if (const FixedPointResult* win_res = winner(res_adaptive, tourney_score)) {
@@ -2191,10 +2206,12 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
 
   // The clip fallback and the pullback move E after the loop froze x_hi; measure it once more at the final parameters
   // (the same pre-shoulder pass on the inner crop) so the written image's shoulder matches its highlights. The
-  // guard stays that of the converged iteration.
+  // guard stays that of the converged iteration. The chosen step measured x_hi and q995 at its own (E, g, b) in that
+  // same pass, so when the final parameters are still those, its values are kept.
   {
-    float q995 = 0.0f;
-    params.shoulder = fr.measure_shoulder(chosen.target_idx, params, &q995);
+    float q995 = chosen.shoulder_q995;
+    const bool moved = params.e != chosen.params.e || params.g != chosen.params.g || params.b != chosen.params.b;
+    if (moved) params.shoulder = fr.measure_shoulder(chosen.target_idx, params, &q995);
     chosen.shoulder_q995 = q995;
     negicc::PipelineConfig pc{};
     negicc::set_shoulder(pc, params.shoulder);

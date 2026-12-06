@@ -690,19 +690,20 @@ void exposure_to_xyz(const PrintMaterial& m, const double log_e[3], double xyz[3
 }
 
 // Q: the 3x3 from a film's dye amounts to the density above the film base that response (rows R, G, B, 401 samples)
-// reads, least squares with no offset on the film model's fixed sample colours. Every density read is the logarithm of
-// a transmittance 10^-D weighted by the response, which must be a finite number above 0: a density for which a double
-// holds 10^-D as 0 or infinity (a dye density of -13822, say) has none. False with why in why.
+// reads, least squares with no offset on the film model's fixed sample colours. The film is opaque beyond its
+// measured data (film.measured_to_nm), as spektrafilm takes it: the response there reads no light. Every density read
+// is the logarithm of a transmittance 10^-D weighted by the response, which must be a finite number above 0: a density
+// for which a double holds 10^-D as 0 or infinity (a dye density of -13822, say) has none. False with why in why.
 bool film_to_print_density(const FilmModel& film, const std::vector<double> response[3], double q[9],
                            std::string& why) {
   const double kSpread = 0.15 * std::sqrt(1.5);   // each dye amount times exp(kSpread z), z = -1, 0, 1
+  int end = kCieSamples;                            // the samples the film passes light at
+  while (end > 0 && kCieFirstNm + (end - 1) > film.measured_to_nm) --end;
   double sum[3] = {0, 0, 0}, base_density[3];
   for (int c = 0; c < 3; ++c) {
     double t = 0.0;
-    for (int w = 0; w < kCieSamples; ++w) {
-      sum[c] += response[c][w];
-      t += std::pow(10.0, -film.base[w]) * response[c][w];
-    }
+    for (int w = 0; w < kCieSamples; ++w) sum[c] += response[c][w];
+    for (int w = 0; w < end; ++w) t += std::pow(10.0, -film.base[w]) * response[c][w];
     if (!(sum[c] > 0.0)) return why = "the print's layer " + std::to_string(c) + " has no response", false;
     base_density[c] = -std::log10(t / sum[c]);
     if (!std::isfinite(base_density[c])) {
@@ -718,13 +719,13 @@ bool film_to_print_density(const FilmModel& film, const std::vector<double> resp
       const int z[3] = {v / 9 - 1, v / 3 % 3 - 1, v % 3 - 1};
       double a[3], d[3];
       for (int c = 0; c < 3; ++c) a[c] = std::max(0.0, film.neutral[c][i] * std::exp(kSpread * z[c]));
-      for (int w = 0; w < kCieSamples; ++w) {
+      for (int w = 0; w < end; ++w) {
         transmittance[w] = std::pow(
             10.0, -(a[0] * film.dye[0][w] + a[1] * film.dye[1][w] + a[2] * film.dye[2][w] + film.base[w]));
       }
       for (int c = 0; c < 3; ++c) {
         double t = 0.0;
-        for (int w = 0; w < kCieSamples; ++w) t += transmittance[w] * response[c][w];
+        for (int w = 0; w < end; ++w) t += transmittance[w] * response[c][w];
         d[c] = -std::log10(t / sum[c]) - base_density[c];
         if (!std::isfinite(d[c])) {
           char at[32];
@@ -952,15 +953,19 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   }
   multiply3(cat_inverse, scaled, scaled);
   multiply3(xyz_to_srgb, scaled, m.to_srgb);
-  // aim: the exposure of each layer at which the print is an 18 % grey under its light. Newton's method on the three
-  // exposures, with the Jacobian by differences.
+  // aim: the exposure of each layer at which the print is an 18 % grey under its light, neutral against the paper's
+  // white (print_paper_xyz), the white the print is shown relative to: Y 0.18 with the paper's chromaticity. Newton's
+  // method on the three exposures, with the Jacobian by differences.
+  double paper[3], grey[3];
+  print_paper_xyz(m, paper);
+  for (int c = 0; c < 3; ++c) grey[c] = 0.18 * paper[c] / paper[1];
   double e[3] = {0.0, 0.0, 0.0};
   for (int iteration = 0; iteration < 50; ++iteration) {
     double xyz[3], f[3], jac[9], inverse[9];
     exposure_to_xyz(m, e, xyz);
     double worst = 0.0;
     for (int c = 0; c < 3; ++c) {
-      f[c] = xyz[c] - 0.18 * m.white[c];
+      f[c] = xyz[c] - grey[c];
       worst = std::max(worst, std::fabs(f[c]));
     }
     if (worst < 1e-13) break;
@@ -984,7 +989,7 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   double check[3];
   exposure_to_xyz(m, e, check);
   for (int c = 0; c < 3; ++c) {
-    if (!(std::fabs(check[c] - 0.18 * m.white[c]) < 1e-6)) {
+    if (!(std::fabs(check[c] - grey[c]) < 1e-6)) {
       err = "the print's curves do not reach an 18 % grey";
       return false;
     }
