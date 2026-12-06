@@ -921,19 +921,38 @@ static void read_grey_balance_curves(const nlohmann::json& j, const std::string&
 // The bundle's print ICCs, by print material: where each is, read when a print asks for it (BundlePrint).
 static void read_print_profiles(const nlohmann::json& j, const std::string& raw_path, const BundleFileReader& read_file,
                                 const std::string& json_file, ProfileBundle& bundle) {
+  // A value of the wrong type is read as if it were absent, and warned of once, naming the key and the value. An absent
+  // key is not warned of here: a print that needs it says so.
+  auto wrong_type = [&](const std::string& key, const nlohmann::json& v, const char* is_not, const char* so) {
+    log_warn("Profile bundle %s: %s %s is not %s: %s\n", raw_path.c_str(), key.c_str(), v.dump().c_str(), is_not, so);
+  };
+  if (j.contains("print_profiles") && !j["print_profiles"].is_object()) {
+    wrong_type("print_profiles", j["print_profiles"], "an object", "a print's table is computed here");
+  }
   if (j.contains("print_profiles") && j["print_profiles"].is_object()) {
-    auto text = [](const nlohmann::json& e, const char* key, const std::string& fallback) {
-      return e.contains(key) && e[key].is_string() ? e[key].get<std::string>() : fallback;
-    };
     for (auto it = j["print_profiles"].begin(); it != j["print_profiles"].end(); ++it) {
       const nlohmann::json& e = it.value();
-      if (!e.is_object()) continue;
+      const std::string at = "print_profiles." + it.key();
+      if (!e.is_object()) {
+        wrong_type(at, e, "an object", "its print's table is computed here");
+        continue;
+      }
+      auto text = [&](const char* key, const std::string& fallback, const char* so) {
+        if (!e.contains(key)) return fallback;
+        if (!e[key].is_string()) {
+          wrong_type(at + "." + key, e[key], "a string", so);
+          return fallback;
+        }
+        return e[key].get<std::string>();
+      };
+      const char* computed = "its print's table is computed here";
       BundlePrint p;
       p.id = it.key();
-      p.name = text(e, "name", p.id);
-      p.reference_bracket = text(e, "reference_bracket", "");
-      p.spektrafilm_sha256 = text(e, "spektrafilm_sha256", "");
-      p.icc_sha256 = text(e, "icc_profile_sha256", "");
+      p.name = text("name", p.id, "the id is used");
+      p.reference_bracket = text("reference_bracket", "", computed);
+      p.spektrafilm_sha256 = text("spektrafilm_sha256", "", computed);
+      p.icc_sha256 = text("icc_profile_sha256", "", computed);
+      for (const char* key : {"icc_profile", "icc_profile_base64"}) (void)text(key, "", computed);
       const std::string where = "profile bundle " + raw_path;
       // An ICC profile is at least its 128-byte header and 4-byte tag count (ICC.1:2022 7.2 and 7.3.2): 132 bytes.
       if (e.contains("icc_profile") && e["icc_profile"].is_string()) {
