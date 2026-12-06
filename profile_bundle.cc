@@ -703,12 +703,21 @@ static void refuse(const std::string& raw_path, const std::string& field, const 
 static void read_bundle_identity(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   bundle.path = raw_path;
   if (j.contains("export") && j["export"].is_object()) {
-    bundle.key = j["export"].value("bundle_key", "");
-    bundle.source_file = j["export"].value("source_file", "");
+    const nlohmann::json& e = j["export"];
+    for (const char* key : {"bundle_key", "source_file"}) {
+      if (e.contains(key) && !e[key].is_string()) {
+        refuse(raw_path, std::string("export.") + key, e[key], "is not a string");
+      }
+    }
+    bundle.key = e.value("bundle_key", "");
+    bundle.source_file = e.value("source_file", "");
   }
   if (bundle.key.empty()) {
     std::string stock;
     parse_profile_stem(raw_path, bundle.key, stock);
+  }
+  for (const char* key : {"camera_name", "camera_model"}) {
+    if (j.contains(key) && !j[key].is_string()) refuse(raw_path, key, j[key], "is not a string");
   }
   bundle.camera_name = j.value("camera_name", j.value("camera_model", "Unknown"));
   if (j.contains("camera_models")) {
@@ -808,6 +817,10 @@ static void read_density_matrices(const nlohmann::json& j, const std::string& ra
       }
       for (int c = 0; c < 3; ++c) out.light_density_factors[c] = factor[c];
       out.present = true;
+      if (node.contains("target_curves") && !node["target_curves"].is_string()) {
+        refuse(raw_path, std::string("density_matrices.") + key + ".target_curves", node["target_curves"],
+               "is not a string");
+      }
       out.target_curves = node.value("target_curves", std::string());
     }
     // What a print of a density file takes from the chart, per exposure bracket (print_emulation.cc): the mid grey as
@@ -974,39 +987,76 @@ static void read_print_profiles(const nlohmann::json& j, const std::string& raw_
 }
 
 // The film stock's spectra, for a print material given as a file (print_emulation.cc). A block that is not whole is
-// left out: such a print then has no matrix and says so. Whether a whole block's densities give a finite print matrix
-// depends on the print material too, so that is checked where the matrix is computed (print_emulation.cc).
-// log_exposure only selects the samples that enter that matrix, so its order is not checked.
-static void read_film_model(const nlohmann::json& j, ProfileBundle& bundle) {
-  if (j.contains("film_model") && j["film_model"].is_object()) {
-    const nlohmann::json& fm = j["film_model"];
-    auto numbers = [](const nlohmann::json& a, std::vector<double>& out) {
-      if (!a.is_array()) return false;
-      out.clear();
-      for (const auto& v : a) {
-        if (!v.is_number() || !std::isfinite(v.get<double>())) return false;
-        out.push_back(v.get<double>());
-      }
-      return true;
-    };
-    FilmModel film;
-    film.name = fm.value("name", std::string());
-    bool ok = fm.contains("dye_density") && fm["dye_density"].is_array() && fm["dye_density"].size() == 3 &&
-              fm.contains("neutral_dye_amounts") && fm["neutral_dye_amounts"].is_array() &&
-              fm["neutral_dye_amounts"].size() == 3 && fm.contains("base_density") &&
-              numbers(fm["base_density"], film.base) && film.base.size() == (size_t)kSpectralSamples &&
-              fm.contains("log_exposure") && numbers(fm["log_exposure"], film.log_exposure) &&
-              film.log_exposure.size() >= 2 && fm.contains("wavelength_nm") && fm["wavelength_nm"].is_object() &&
-              fm["wavelength_nm"].value("start", 0.0) == kSpectralFirstNm &&
-              fm["wavelength_nm"].value("step", 0.0) == kSpectralStepNm;
-    for (int c = 0; ok && c < 3; ++c) {
-      ok = numbers(fm["dye_density"][c], film.dye[c]) && film.dye[c].size() == film.base.size() &&
-           numbers(fm["neutral_dye_amounts"][c], film.neutral[c]) &&
-           film.neutral[c].size() == film.log_exposure.size();
+// left out with one warning naming the key that makes it so: a print then has no matrix, says so, and the warning
+// tells why. Whether a whole block's densities give a finite print matrix depends on the print material too, so that
+// is checked where the matrix is computed (print_emulation.cc). log_exposure only selects the samples that enter that
+// matrix, so its order is not checked.
+static void read_film_model(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
+  if (!j.contains("film_model")) return;
+  auto leave_out = [&](const char* key, const std::string& why) {
+    log_warn("Profile bundle %s: %s %s: film_model left out\n", raw_path.c_str(), key, why.c_str());
+  };
+  const nlohmann::json& fm = j["film_model"];
+  if (!fm.is_object()) return leave_out("film_model", "is not an object");
+  auto numbers = [](const nlohmann::json& a, std::vector<double>& out) {
+    if (!a.is_array()) return false;
+    out.clear();
+    for (const auto& v : a) {
+      if (!v.is_number() || !std::isfinite(v.get<double>())) return false;
+      out.push_back(v.get<double>());
     }
-    film.present = ok;
-    if (ok) bundle.film_model = std::move(film);
+    return true;
+  };
+  // Three lists of n finite numbers each, under key.
+  auto three = [&](const char* key, std::vector<double> (&out)[3], size_t n) {
+    if (!fm.contains(key) || !fm[key].is_array() || fm[key].size() != 3) return false;
+    for (int c = 0; c < 3; ++c)
+      if (!numbers(fm[key][c], out[c]) || out[c].size() != n) return false;
+    return true;
+  };
+  FilmModel film;
+  if (fm.contains("name") && !fm["name"].is_string()) return leave_out("film_model.name", "is not a string");
+  film.name = fm.value("name", std::string());
+  if (!fm.contains("base_density") || !numbers(fm["base_density"], film.base) ||
+      film.base.size() != (size_t)kSpectralSamples)
+    return leave_out("film_model.base_density", "is not " + std::to_string(kSpectralSamples) + " finite numbers");
+  if (!fm.contains("log_exposure") || !numbers(fm["log_exposure"], film.log_exposure) ||
+      film.log_exposure.size() < 2)
+    return leave_out("film_model.log_exposure", "is not two or more finite numbers");
+  auto grid = [&](const char* key, double want) {
+    const nlohmann::json& w = fm["wavelength_nm"];
+    return w.contains(key) && w[key].is_number() && w[key].get<double>() == want;
+  };
+  if (!fm.contains("wavelength_nm") || !fm["wavelength_nm"].is_object() || !grid("start", kSpectralFirstNm) ||
+      !grid("step", kSpectralStepNm)) {
+    char why[96];
+    snprintf(why, sizeof why, "is not {\"start\": %g, \"step\": %g}", kSpectralFirstNm, kSpectralStepNm);
+    return leave_out("film_model.wavelength_nm", why);
   }
+  if (!three("dye_density", film.dye, film.base.size()))
+    return leave_out("film_model.dye_density",
+                     "is not three lists of " + std::to_string(film.base.size()) + " finite numbers");
+  if (!three("neutral_dye_amounts", film.neutral, film.log_exposure.size()))
+    return leave_out("film_model.neutral_dye_amounts",
+                     "is not three lists of " + std::to_string(film.log_exposure.size()) +
+                         " finite numbers, one per log_exposure sample");
+  film.present = true;
+  if (j.contains("density_matrices") && j["density_matrices"].is_object() && j["density_matrices"].contains("fit") &&
+      j["density_matrices"]["fit"].is_object()) {
+    const nlohmann::json& fit = j["density_matrices"]["fit"];
+    // The wavelengths the film's data is measured between, which the print reads the film as opaque beyond. A range
+    // that is not two finite, rising wavelengths leaves the film's block out, as a block that is not whole.
+    if (fit.contains("film_data_measured_nm")) {
+      const nlohmann::json& r = fit["film_data_measured_nm"];
+      const bool whole = r.is_array() && r.size() == 2 && r[0].is_number() && r[1].is_number() &&
+                         std::isfinite(r[0].get<double>()) && std::isfinite(r[1].get<double>()) &&
+                         r[0].get<double>() < r[1].get<double>();
+      if (!whole)
+        return leave_out("density_matrices.fit.film_data_measured_nm", "is not two finite, rising wavelengths");
+      film.measured_to_nm = r[1].get<double>();
+    }
+  }
+  bundle.film_model = std::move(film);
 }
 
 // The colour path the bundle was measured in. Bundles from before the field are camera_raw_rgb.
@@ -1325,7 +1375,7 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
   read_density_matrices(j, raw_path, bundle);
   read_grey_balance_curves(j, raw_path, bundle);
   read_print_profiles(j, raw_path, read_file, json_file, bundle);
-  read_film_model(j, bundle);
+  read_film_model(j, raw_path, bundle);
   read_input_space(j, raw_path, bundle);
   read_film_base(j, raw_path, bundle);
 
