@@ -2282,8 +2282,6 @@ static void give_detector_base(const Scan& scan, float white, FrameDetectionPara
   if (!scan.has_detector_base || !(white > 0.0f)) return;
   p.film_base_given = true;
   for (int c = 0; c < 3; ++c) p.film_base[c] = (float)(scan.detector_base[c] / white);
-  log_info("Frame detector film base (given): %.5f %.5f %.5f of white %.1f\n", p.film_base[0], p.film_base[1],
-           p.film_base[2], white);
 }
 
 static bool find_frame_given(const Options& o, Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
