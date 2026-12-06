@@ -743,6 +743,11 @@ struct FrameDetectionParams {
   float crop_inset = 0.005f;     // FrameDetection::crop: inset per side, as a fraction of the crop's width or height
                                  // (at least 0, below 0.5)
   int crop_align = 1;            // FrameDetection::crop: x, y, x + w and y + h multiples of this (the CFA period)
+  // A film base known from elsewhere (a capture of unexposed film), in the detector's units: sample / white of the
+  // channel, black subtracted, no flat field. When given with a negative it replaces the detector's own estimate
+  // (classify_film_base), capped per channel at the scan's clip level where the scan shows a clipped plateau.
+  bool film_base_given = false;
+  float film_base[3] = {0.0f, 0.0f, 0.0f};
 };
 
 // A rectangle turned clockwise by angle_deg about its centre: its corners are
@@ -1973,6 +1978,9 @@ struct FilmBaseCapture {
                                            // pixels)
   double shutter_s = 0.0, iso = 0.0;       // the capture's exposure
   double exposure_scale = 1.0;             // scan exposure / capture exposure, which rgb carries
+  // The same region's base on the half-size view without the flat field (black subtracted, at the capture's
+  // exposure), for the frame detector; 0 when the base came from the capture's statistics (no region).
+  double unflat_decode_rgb[3] = {0.0, 0.0, 0.0};
 };
 
 namespace negicc {
