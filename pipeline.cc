@@ -1347,6 +1347,16 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
   if (dec.is_array() && dec.size() == 3 && dec[0].is_number() && dec[1].is_number() && dec[2].is_number()) {
     for (int c = 0; c < 3; ++c) scan.given_base.decode_rgb[c] = dec[c].get<double>();
   }
+  // The frame detector's base, as the capture gave it: the record's unflat_decode_rgb times its exposure_scale (RGB
+  // LED). A record without it, written before it was recorded, leaves the detector to estimate its own base.
+  const auto unflat = cap.is_object() && cap.contains("unflat_decode_rgb") ? cap["unflat_decode_rgb"]
+                                                                          : nlohmann::ordered_json();
+  if (!s.white_light && unflat.is_array() && unflat.size() == 3 && unflat[0].is_number() && unflat[1].is_number() &&
+      unflat[2].is_number() && unflat[0].get<double>() > 0.0 && unflat[1].get<double>() > 0.0 &&
+      unflat[2].get<double>() > 0.0 && cap_scale.is_number() && cap_scale.get<double>() > 0.0) {
+    scan.has_detector_base = true;
+    for (int c = 0; c < 3; ++c) scan.detector_base[c] = unflat[c].get<double>() * cap_scale.get<double>();
+  }
   scan.base_capture_json = cap.dump();
   log_info("Film base (a previous run's capture, from %s; --film_base scan reads the scan's own): R=%.1f G=%.1f "
            "B=%.1f\n", sidecar_path.c_str(), scan.given_base.rgb[0], scan.given_base.rgb[1], scan.given_base.rgb[2]);
@@ -2459,6 +2469,11 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     cj["shutter_s"] = cap.shutter_s;
     cj["iso"] = cap.iso;
     cj["exposure_scale"] = cap.exposure_scale;
+    // The capture's region without the flat field, at its exposure: times exposure_scale, the base given to the frame
+    // detector (RGB LED), which a later run taking this record back gives the detector again.
+    if (scan.has_detector_base) {
+      cj["unflat_decode_rgb"] = {cap.unflat_decode_rgb[0], cap.unflat_decode_rgb[1], cap.unflat_decode_rgb[2]};
+    }
     {
       uintmax_t size = 0;
       uint32_t crc = 0;
