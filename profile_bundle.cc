@@ -927,14 +927,14 @@ static void read_print_profiles(const nlohmann::json& j, const std::string& raw_
     log_warn("Profile bundle %s: %s %s is not %s: %s\n", raw_path.c_str(), key.c_str(), v.dump().c_str(), is_not, so);
   };
   if (j.contains("print_profiles") && !j["print_profiles"].is_object()) {
-    wrong_type("print_profiles", j["print_profiles"], "an object", "a print's table is computed here");
+    wrong_type("print_profiles", j["print_profiles"], "an object", "read as absent");
   }
   if (j.contains("print_profiles") && j["print_profiles"].is_object()) {
     for (auto it = j["print_profiles"].begin(); it != j["print_profiles"].end(); ++it) {
       const nlohmann::json& e = it.value();
       const std::string at = "print_profiles." + it.key();
       if (!e.is_object()) {
-        wrong_type(at, e, "an object", "its print's table is computed here");
+        wrong_type(at, e, "an object", "read as absent");
         continue;
       }
       auto text = [&](const char* key, const std::string& fallback, const char* so) {
@@ -945,10 +945,10 @@ static void read_print_profiles(const nlohmann::json& j, const std::string& raw_
         }
         return e[key].get<std::string>();
       };
-      const char* computed = "its print's table is computed here";
+      const char* computed = "read as absent";
       BundlePrint p;
       p.id = it.key();
-      p.name = text("name", p.id, "the id is used");
+      p.name = text("name", p.id, "read as absent; the id is used");
       p.reference_bracket = text("reference_bracket", "", computed);
       p.spektrafilm_sha256 = text("spektrafilm_sha256", "", computed);
       p.icc_sha256 = text("icc_profile_sha256", "", computed);
