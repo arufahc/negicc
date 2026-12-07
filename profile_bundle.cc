@@ -906,14 +906,21 @@ static void read_grey_balance_curves(const nlohmann::json& j, const std::string&
       }
       ok = ok && gb.apd[c].size() >= 2 && gb.apd[c].size() == gb.apd[0].size();
     }
-    // Every node's light density, start + step * i, a finite number (a start and a step each within double's range can
-    // still overflow at the last node).
-    ok = ok && std::isfinite(gb.start + gb.step * (double)(gb.apd[0].size() - 1));
+    // Every node's light density, start + step * i, a finite number above the one before: a start and a step each
+    // within double's range can still overflow at the last node, and a step below the start's precision puts the nodes
+    // on one light density (a grid of span 0, which a print's CLF divides by).
+    const size_t n = ok ? gb.apd[0].size() : 0;
+    for (size_t i = 1; ok && i < n; ++i) ok = gb.start + gb.step * (double)i > gb.start + gb.step * (double)(i - 1);
+    ok = ok && std::isfinite(gb.start + gb.step * (double)(n - 1) - gb.start);
     gb.present = ok;
     if (!ok) {
+      const std::string start = g.contains("light_density_start") ? g["light_density_start"].dump() : "absent";
+      const std::string step = g.contains("light_density_step") ? g["light_density_step"].dump() : "absent";
       gb = GreyBalanceCurves{};
-      log_warn("Profile bundle %s: density_matrices.grey_balance_curves is not whole (a start, a positive step and "
-               "three rising columns of one length): left out\n", raw_path.c_str());
+      log_warn("Profile bundle %s: density_matrices.grey_balance_curves is not whole (a start and a positive step that "
+               "put every node at its own finite light density, and three rising columns of one length; "
+               "light_density_start %s, light_density_step %s): left out\n", raw_path.c_str(), start.c_str(),
+               step.c_str());
     }
   }
 }

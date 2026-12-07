@@ -799,8 +799,8 @@ computed:
   is shown relative to (5.7): `Y` 0.18 with the paper's chromaticity;
 - **`Q`**: the 3×3 from the film's dye amounts to the print's own density (its layers' sensitivity under the profile's
   `reference_illuminant`, TH-KG3 on all eight: a 3400 K blackbody through a Schott KG3 heat filter, as spektrafilm
-  defines it; a profile that names none takes a 3200 K blackbody, and one that names another lamp is refused), least
-  squares with no
+  defines it; a profile that names none takes a 3200 K blackbody, and one that names another lamp, the empty name
+  included, is refused), least squares with no
   offset on the film model's neutral scale between log exposure −1.5 and 1.0, each point with 27 colour variations
   (each dye amount times `exp(0.184 z)`, `z` = −1, 0, 1). The film is taken as opaque beyond the longest wavelength
   its data is measured at (`density_matrices.fit.film_data_measured_nm`: 700 nm on Portra 400, 695 nm on Portra 160,
