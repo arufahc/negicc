@@ -620,9 +620,12 @@ static int prepare_print(const Options& o, Setup& s) {
         // viewer on the relative intent shows the picture; on the absolute intent it gets the paper back). negicc
         // reads only the A2B0.
         for (size_t i = 0; i < s.print_iccs.size(); ++i) {
-          if (!scale_print_icc_table(s.print_iccs[i], k)) {
-            log_error("--print %s: the print ICC of %s cannot be made relative to its paper's white\n", print.c_str(),
-                      bundle.targets[i].name.c_str());
+          // A print material file's table is not clipped: a node that would pass what the lut16 holds is refused.
+          if (!scale_print_icc_table(s.print_iccs[i], k, prints.table_file)) {
+            log_error("--print %s: the print ICC of %s cannot be made relative to its paper's white%s\n", print.c_str(),
+                      bundle.targets[i].name.c_str(),
+                      prints.table_file ? " (a node would pass what its lut16 holds, and a print material file's "
+                                          "table is not clipped)" : "");
             return 1;
           }
           set_icc_wtpt(s.print_iccs[i], s.print_paper_xyz);

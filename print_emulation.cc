@@ -618,7 +618,47 @@ double interp(const std::vector<double>& xs, const std::vector<double>& ys, doub
   return ys[hi - 1] + (ys[hi] - ys[hi - 1]) * (x - x0) / (x1 - x0);
 }
 
+// The colour of a print material file's table at coordinates t (each held to [0, 1]): tetrahedral interpolation
+// between the nodes, as the CLF's LUT3D interpolates (ST 2136-1), red the slowest index. At a node it is that node.
+void table_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]) {
+  const int n = m.table_n;
+  int i0[3];
+  double f[3];
+  for (int c = 0; c < 3; ++c) {
+    const double x = std::min(std::max(amount[c], 0.0), 1.0) * (n - 1);
+    i0[c] = std::min((int)x, n - 2);
+    f[c] = x - i0[c];
+  }
+  auto node = [&](int dr, int dg, int db) {
+    return &m.table[(((size_t)(i0[0] + dr) * n + (size_t)(i0[1] + dg)) * n + (size_t)(i0[2] + db)) * 3];
+  };
+  const double fr = f[0], fg = f[1], fb = f[2];
+  const double* c000 = node(0, 0, 0);
+  const double* c111 = node(1, 1, 1);
+  const double *p1, *p2;
+  double w0, w1, w2, w3;
+  if (fr > fg) {
+    if (fg > fb) {
+      p1 = node(1, 0, 0), p2 = node(1, 1, 0), w0 = 1 - fr, w1 = fr - fg, w2 = fg - fb, w3 = fb;
+    } else if (fr > fb) {
+      p1 = node(1, 0, 0), p2 = node(1, 0, 1), w0 = 1 - fr, w1 = fr - fb, w2 = fb - fg, w3 = fg;
+    } else {
+      p1 = node(0, 0, 1), p2 = node(1, 0, 1), w0 = 1 - fb, w1 = fb - fr, w2 = fr - fg, w3 = fg;
+    }
+  } else {
+    if (fb > fg) {
+      p1 = node(0, 0, 1), p2 = node(0, 1, 1), w0 = 1 - fb, w1 = fb - fg, w2 = fg - fr, w3 = fr;
+    } else if (fb > fr) {
+      p1 = node(0, 1, 0), p2 = node(0, 1, 1), w0 = 1 - fg, w1 = fg - fb, w2 = fb - fr, w3 = fr;
+    } else {
+      p1 = node(0, 1, 0), p2 = node(1, 1, 0), w0 = 1 - fg, w1 = fg - fr, w2 = fr - fb, w3 = fb;
+    }
+  }
+  for (int c = 0; c < 3; ++c) xyz[c] = w0 * c000[c] + w1 * p1[c] + w2 * p2[c] + w3 * c111[c];
+}
+
 void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]) {
+  if (m.table_n > 0) return table_to_xyz(m, amount, xyz);
   xyz[0] = xyz[1] = xyz[2] = 0.0;
   const size_t n = m.base.size();
   for (size_t w = 0; w < n; ++w) {
@@ -680,6 +720,29 @@ bool invert3(const double m[9], double out[9]) {
                        m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3]};
   for (int k = 0; k < 9; ++k) out[k] = r[k] / det;
   return true;
+}
+
+// XYZ under a viewing light of this white to linear sRGB, adapted to D65 with Bradford (kBradford), as the print ICC
+// adapts a print film's light to its D50 PCS. xyz_to_srgb: XYZ D65 -> linear sRGB as Bruce Lindbloom tabulates it
+// (brucelindbloom.com, computed with ASTM E308-01's D65 white 0.95047, 1, 1.08883).
+void viewing_to_srgb(const double white[3], double to_srgb[9]) {
+  const double* bradford = kBradford;
+  const double xyz_to_srgb[9] = {3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108,
+                                 0.0415560, 0.0556434,  -0.2040259, 1.0572252};
+  // D65 as the matrix has it (the XYZ it takes to sRGB 1, 1, 1), so the viewing light's white lands on sRGB white
+  // exactly.
+  double srgb_to_xyz[9], d65[3];
+  invert3(xyz_to_srgb, srgb_to_xyz);
+  for (int r = 0; r < 3; ++r) d65[r] = srgb_to_xyz[r * 3] + srgb_to_xyz[r * 3 + 1] + srgb_to_xyz[r * 3 + 2];
+  double cat_inverse[9], scaled[9];
+  invert3(bradford, cat_inverse);
+  for (int r = 0; r < 3; ++r) {
+    const double to = bradford[r * 3] * d65[0] + bradford[r * 3 + 1] * d65[1] + bradford[r * 3 + 2] * d65[2];
+    const double from = bradford[r * 3] * white[0] + bradford[r * 3 + 1] * white[1] + bradford[r * 3 + 2] * white[2];
+    for (int c = 0; c < 3; ++c) scaled[r * 3 + c] = bradford[r * 3 + c] * to / from;
+  }
+  multiply3(cat_inverse, scaled, scaled);
+  multiply3(xyz_to_srgb, scaled, to_srgb);
 }
 
 // XYZ of the print for a log exposure of each layer.
@@ -935,27 +998,7 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
       m.white[c] += m.observer[c][i];
     }
   }
-  // XYZ under the viewing light to linear sRGB, adapted to D65 with Bradford (kBradford), as the print ICC adapts a
-  // print film's light to its D50 PCS. xyz_to_srgb: XYZ D65 -> linear sRGB as Bruce Lindbloom tabulates it
-  // (brucelindbloom.com, computed with ASTM E308-01's D65 white 0.95047, 1, 1.08883).
-  const double* bradford = kBradford;
-  const double xyz_to_srgb[9] = {3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108,
-                                 0.0415560, 0.0556434,  -0.2040259, 1.0572252};
-  // D65 as the matrix has it (the XYZ it takes to sRGB 1, 1, 1), so the viewing light's white lands on sRGB white
-  // exactly.
-  double srgb_to_xyz[9], d65[3];
-  invert3(xyz_to_srgb, srgb_to_xyz);
-  for (int r = 0; r < 3; ++r) d65[r] = srgb_to_xyz[r * 3] + srgb_to_xyz[r * 3 + 1] + srgb_to_xyz[r * 3 + 2];
-  double cat_inverse[9], scaled[9];
-  invert3(bradford, cat_inverse);
-  for (int r = 0; r < 3; ++r) {
-    const double to = bradford[r * 3] * d65[0] + bradford[r * 3 + 1] * d65[1] + bradford[r * 3 + 2] * d65[2];
-    const double from =
-        bradford[r * 3] * m.white[0] + bradford[r * 3 + 1] * m.white[1] + bradford[r * 3 + 2] * m.white[2];
-    for (int c = 0; c < 3; ++c) scaled[r * 3 + c] = bradford[r * 3 + c] * to / from;
-  }
-  multiply3(cat_inverse, scaled, scaled);
-  multiply3(xyz_to_srgb, scaled, m.to_srgb);
+  viewing_to_srgb(m.white, m.to_srgb);
   // aim: the exposure of each layer at which the print is an 18 % grey under its light, neutral against the paper's
   // white (print_paper_xyz), the white the print is shown relative to: Y 0.18 with the paper's chromaticity. Newton's
   // method on the three exposures, with the Jacobian by differences.
@@ -1042,6 +1085,223 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   }
   out = std::move(m);
   return true;
+}
+
+namespace {
+
+// A negicc print material file (load_print_file), parsed, checked in the order of DESIGN.md 5.3's list; json is an
+// object holding negicc_print_material.
+bool load_print_material_file(const nlohmann::json& j, const std::string& id, const std::string& sha256,
+                              const ProfileBundle& bundle, PrintMaterial& out, std::string& err) {
+  const nlohmann::json& kind = j["negicc_print_material"];
+  if (!kind.is_number() || kind.get<double>() != 1.0) {
+    return err = "negicc_print_material is " + kind.dump() + ": this negicc reads version 1", false;
+  }
+  for (const auto& item : j.items()) {
+    const std::string& key = item.key();
+    if (key != "negicc_print_material" && key != "name" && key != "density" && key != "curves" && key != "table") {
+      return err = "a negicc print material file has no key \"" + key + "\" (its keys: negicc_print_material, name, "
+                   "density, curves, table)", false;
+    }
+  }
+  if (!j.contains("name") || !j["name"].is_string()) {
+    return err = "a negicc print material file's name is missing or not a string", false;
+  }
+  std::vector<double> density;
+  if (!j.contains("density") || !read_vector(j["density"], density) || density.size() < 2) {
+    return err = "a negicc print material file's density is missing or not an array of at least 2 finite numbers",
+           false;
+  }
+  for (size_t i = 1; i < density.size(); ++i) {
+    if (!(density[i] > density[i - 1])) {
+      return err = "a negicc print material file's density is not strictly ascending (row " + std::to_string(i) +
+                   ")", false;
+    }
+  }
+  const size_t rows = density.size();
+  const nlohmann::json* curves = j.contains("curves") ? &j["curves"] : nullptr;
+  if (!curves || !curves->is_array() || curves->size() != rows) {
+    return err = "a negicc print material file's curves is missing or does not have one row per density value (" +
+                 std::to_string(rows) + ")", false;
+  }
+  std::vector<double> curve[3];
+  for (size_t i = 0; i < rows; ++i) {
+    std::vector<double> row;
+    if (!read_vector((*curves)[i], row) || row.size() != 3 ||
+        !std::all_of(row.begin(), row.end(), [](double v) { return v >= 0.0 && v <= 1.0; })) {
+      return err = "row " + std::to_string(i) + " of a negicc print material file's curves is not 3 finite numbers "
+                   "between 0 and 1", false;
+    }
+    for (int c = 0; c < 3; ++c) curve[c].push_back(row[c]);
+  }
+  // Exact, with no tolerance: a file is written by a program.
+  for (int c = 0; c < 3; ++c) {
+    for (size_t i = 1; i < rows; ++i) {
+      if (curve[c][i] > curve[c][i - 1]) {
+        return err = "curve " + std::to_string(c) + " of a negicc print material file rises with density (row " +
+                     std::to_string(i) + "): a denser negative prints lighter", false;
+      }
+    }
+    if (!(curve[c].front() > curve[c].back())) {
+      return err = "curve " + std::to_string(c) + " of a negicc print material file does not fall with density (its "
+                   "first value is not above its last)", false;
+    }
+  }
+  PrintMaterial m;
+  m.id = id;
+  m.name = j["name"].get<std::string>();
+  m.viewing_illuminant = "D50";
+  m.log_exposure.resize(rows);
+  for (int c = 0; c < 3; ++c) m.curves[c].resize(rows);
+  for (size_t i = 0; i < rows; ++i) {
+    m.log_exposure[i] = m.grey_density - density[rows - 1 - i];
+    for (int c = 0; c < 3; ++c) m.curves[c][i] = curve[c][rows - 1 - i];
+  }
+  // The printing densities the print ICC samples, 0.70 + alpha on Paper_c's grid, read as paper_curve reads them
+  // (aim 0, eta 1): each curve falls there and holds its least value at its densest, so the ICC's lightest node and
+  // the CLF's white (print_paper_xyz) are one colour.
+  for (int c = 0; c < 3; ++c) {
+    const double least = *std::min_element(m.curves[c].begin(), m.curves[c].end());
+    const double lightest = interp(m.log_exposure, m.curves[c],
+                                   -(kPaperAlphaStart + kPaperAlphaStep * (kPaperAlphaPoints - 1)));
+    const double darkest = interp(m.log_exposure, m.curves[c], -kPaperAlphaStart);
+    if (lightest != least || !(darkest > least)) {
+      char range[96];
+      std::snprintf(range, sizeof range, "%.2f to %.2f", m.grey_density + kPaperAlphaStart,
+                    m.grey_density + kPaperAlphaStart + kPaperAlphaStep * (kPaperAlphaPoints - 1));
+      return err = "curve " + std::to_string(c) + " of a negicc print material file does not reach its least value "
+                   "within the printing densities the print ICC samples (" + range + ")", false;
+    }
+  }
+  const nlohmann::json* table = j.contains("table") ? &j["table"] : nullptr;
+  const size_t nodes = table && table->is_array() ? table->size() : 0;
+  int n = (int)std::lround(std::cbrt((double)nodes));
+  while (n > 0 && (size_t)n * n * n > nodes) --n;
+  while ((size_t)(n + 1) * (n + 1) * (n + 1) <= nodes) ++n;
+  if (!table || !table->is_array() || n < 2 || (size_t)n * n * n != nodes) {
+    return err = "a negicc print material file's table is missing or not N^3 rows for a whole N of at least 2 (" +
+                 std::to_string(nodes) + " rows)", false;
+  }
+  m.table_n = n;
+  m.table.resize(nodes * 3);
+  auto node_name = [n](size_t k) {
+    return "node (" + std::to_string(k / ((size_t)n * n)) + ", " + std::to_string(k / n % n) + ", " +
+           std::to_string(k % n) + ") of a negicc print material file's table (row " + std::to_string(k) + ")";
+  };
+  auto xyz_text = [](const double* v) {
+    char text[96];
+    std::snprintf(text, sizeof text, "%g %g %g", v[0], v[1], v[2]);
+    return std::string(text);
+  };
+  const double pcs_max = negicc::kPcsScale;   // the largest XYZ a lut16 holds (65535 / 32768)
+  for (size_t k = 0; k < nodes; ++k) {
+    std::vector<double> row;
+    if (!read_vector((*table)[k], row) || row.size() != 3) {
+      return err = node_name(k) + " is not 3 finite numbers", false;
+    }
+    std::copy(row.begin(), row.end(), m.table.begin() + (long)(3 * k));
+  }
+  for (size_t k = 0; k < nodes; ++k) {
+    const double* v = &m.table[3 * k];
+    if (!(v[0] >= 0.0 && v[1] >= 0.0 && v[2] >= 0.0 && v[0] <= pcs_max && v[1] <= pcs_max && v[2] <= pcs_max)) {
+      return err = node_name(k) + ", XYZ " + xyz_text(v) + ", has an X, Y or Z below 0 or above what the print "
+                   "ICC's lut16 holds (" + xyz_text(std::array<double, 3>{pcs_max, pcs_max, pcs_max}.data()) + ")",
+             false;
+    }
+  }
+  // The white: the colour where each curve holds its least value (print_paper_xyz).
+  double white[3];
+  print_paper_xyz(m, white);
+  if (!(white[0] > 0.0 && white[1] > 0.0 && white[2] > 0.0)) {
+    return err = "a negicc print material file's white (the table's colour at the curves' least values), XYZ " +
+                 xyz_text(white) + ", has an X, Y or Z that is not above 0: there is no white to show the print "
+                 "relative to", false;
+  }
+  for (size_t k = 0; k < nodes; ++k) {
+    if (m.table[3 * k + 1] > white[1]) {
+      return err = node_name(k) + ", XYZ " + xyz_text(&m.table[3 * k]) + ", is brighter than the white, XYZ " +
+                   xyz_text(white) + " (its Y is larger)", false;
+    }
+  }
+  // Made relative to the white (the print ICC's media-relative table, 5.7), no node may pass what the lut16 holds:
+  // scale_print_icc_table would otherwise hold it at 65535, a clip the file did not ask for.
+  for (size_t k = 0; k < nodes; ++k) {
+    double scaled[3];
+    for (int c = 0; c < 3; ++c) scaled[c] = m.table[3 * k + c] * (negicc::kPcsWhite[c] / white[c]);
+    if (!(scaled[0] <= pcs_max && scaled[1] <= pcs_max && scaled[2] <= pcs_max)) {
+      return err = node_name(k) + ", XYZ " + xyz_text(&m.table[3 * k]) + ", scaled to the display's white (by D50 "
+                   "over the white, " + xyz_text(white) + "), is " + xyz_text(scaled) + ", above what the print "
+                   "ICC's lut16 holds", false;
+    }
+  }
+  for (int c = 0; c < 3; ++c) m.white[c] = negicc::kPcsWhite[c];
+  viewing_to_srgb(m.white, m.to_srgb);
+  m.table_file_sha256 = sha256;
+  // The print matrix of each measure: P = diag(1 / psi) M^-1, so P M = diag(1 / psi) and the printing density is
+  // 0.70 + alpha (print_table: Q L (psi alpha)). Without a film_model a material has no matrix (as a spektrafilm
+  // profile's), which a print refuses.
+  if (bundle.film_model.present) {
+    const DensityMatrix& apd = bundle.density_matrix[kDensityApd];
+    double inv_apd[9], psi[3] = {0, 0, 0};
+    std::string why;
+    if (!apd.present) {
+      why = "the profile bundle has no APD matrix, which the print matrix of a print material file is computed from";
+    } else if (!invert3(apd.m, inv_apd)) {
+      why = "the profile bundle's APD matrix cannot be inverted (the print matrix of a print material file is "
+            "computed from its inverse)";
+    } else {
+      for (int r = 0; r < 3; ++r) psi[r] = inv_apd[r * 3] + inv_apd[r * 3 + 1] + inv_apd[r * 3 + 2];
+      if (!std::all_of(psi, psi + 3, [](double v) { return std::isfinite(v) && v > 0.0; })) {
+        why = "the profile bundle's APD matrix gives a psi = M^-1 (1, 1, 1) with a component that is not a finite "
+              "number above 0";
+      }
+    }
+    for (int k = 0; k < kDensityMeasures; ++k) {
+      if (!why.empty()) {
+        m.no_print_matrix[k] = why;
+        continue;
+      }
+      const DensityMatrix& dm = bundle.density_matrix[k];
+      double inv[9];
+      if (!dm.present) continue;
+      if (!invert3(dm.m, inv)) {
+        m.no_print_matrix[k] = "the profile bundle's " + std::string(density_measure_key((DensityMeasure)k)) +
+                               " matrix cannot be inverted (the print matrix of a print material file is computed "
+                               "from its inverse)";
+        continue;
+      }
+      PrintMaterial::ToPrint t;
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) t.m[r * 3 + c] = inv[r * 3 + c] / psi[r];
+      if (!std::all_of(t.m.begin(), t.m.end(), [](double v) { return std::isfinite(v); })) {
+        m.no_print_matrix[k] = "the print matrix on " + m.name + " for " + density_measure_key((DensityMeasure)k) +
+                               " from the profile bundle's density matrix is not finite";
+        continue;
+      }
+      t.film = bundle.film_model.name;
+      m.to_print[k].push_back(t);
+    }
+  }
+  out = std::move(m);
+  return true;
+}
+
+}  // namespace
+
+bool load_print_file(const std::string& json_text, const std::string& id, const ProfileBundle& bundle,
+                     PrintMaterial& out, std::string& err) {
+  const nlohmann::json j = nlohmann::json::parse(json_text, nullptr, false);
+  if (j.is_discarded()) {
+    return err = "not JSON (neither a spektrafilm print profile nor a negicc print material file)", false;
+  }
+  if (j.is_object() && j.contains("negicc_print_material")) {
+    return load_print_material_file(j, id, picosha2::hash256_hex_string(json_text), bundle, out, err);
+  }
+  if (!j.is_object() || (!j.contains("info") && !j.contains("data"))) {
+    return err = "neither a spektrafilm print profile (info and data) nor a negicc print material file "
+                 "(negicc_print_material)", false;
+  }
+  return load_spektrafilm_print(json_text, id, bundle, out, err);
 }
 
 bool is_print_file(const std::string& name) {
@@ -1491,7 +1751,7 @@ void print_paper_xyz(const PrintMaterial& m, double xyz[3]) {
   amounts_to_xyz(m, least, xyz);
 }
 
-bool scale_print_icc_table(std::vector<uint8_t>& icc, const double k[3]) {
+bool scale_print_icc_table(std::vector<uint8_t>& icc, const double k[3], bool refuse_overflow) {
   const size_t off = a2b0_lut16(icc);
   if (!off) return false;
   for (int c = 0; c < 3; ++c)
@@ -1501,6 +1761,12 @@ bool scale_print_icc_table(std::vector<uint8_t>& icc, const double k[3]) {
   const size_t at = off + 52 + 6 * n_in;
   const size_t count = grid * grid * grid * 3;
   if (at + 2 * count > icc.size()) return false;
+  if (refuse_overflow) {
+    for (size_t i = 0; i < count; ++i) {
+      const size_t p = at + 2 * i;
+      if (std::lround(((long)icc[p] << 8 | icc[p + 1]) * k[i % 3]) > 65535L) return false;
+    }
+  }
   for (size_t i = 0; i < count; ++i) {
     const size_t p = at + 2 * i;
     const long code = (long)icc[p] << 8 | icc[p + 1];
@@ -1554,14 +1820,14 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     return err = "the profile bundle has no APD matrix or film_model: rebuild it with the profile-building "
                  "tools", false;
   }
-  // The material: a built-in one by id, or a spektrafilm print profile by path.
+  // The material: a built-in one by id, or a print material file (either kind) by path.
   PrintMaterial material;
   bool found = false;
   std::string file_text;
   if (is_print_file(print)) {
     std::string stem;
     if (!read_print_file(print, file_text, stem, err)) return false;
-    if (!load_spektrafilm_print(file_text, stem, bundle, material, err)) return false;
+    if (!load_print_file(file_text, stem, bundle, material, err)) return false;
     found = true;
   } else {
     const EmbeddedFile* f = find_embedded_file("3rd_party/spektrafilm/profiles/" + print + ".json");
@@ -1602,11 +1868,15 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
   // The table: the bundle's print ICC's when it is the file the bundle records, computed from the spektrafilm profile
   // built in here, and its own curves are those computed here for its bracket (the same film, print material and math,
   // to one 16-bit step); else computed here, with a warning saying why.
-  const std::string description = bundle.key + " printed on " + material.name + " (spektrafilm)";
+  // A negicc print material file's table is the user's: the ICC says so, and claims nothing of spektrafilm.
+  const bool table_file = material.table_n > 0;
+  const std::string description =
+      bundle.key + " printed on " + material.name + (table_file ? " (file)" : " (spektrafilm)");
   std::vector<uint8_t> base;
   out = BracketPrints{};
   out.id = material.id;
   out.name = material.name;
+  out.table_file = table_file;
   if (is_print_file(print)) {
     out.file = print;
     out.file_sha256 = picosha2::hash256_hex_string(file_text);
@@ -1694,7 +1964,12 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     }
     base = write_print_icc(bracket_print_curves(bundle.grey_balance, paper, bracket_mid_apd(bundle, *mid), n0,
                                                 mid->tilt),
-                           table, description, kPrintIccCopyright, bundle_date(bundle));
+                           table, description,
+                           table_file ? "Table computed by negicc from a print material file the user supplied "
+                                        "(SHA-256 " + material.table_file_sha256 + "); the file's tables are the "
+                                        "user's, and negicc does not ship them."
+                                      : std::string(kPrintIccCopyright),
+                           bundle_date(bundle));
     // The print is made relative to its paper's white, which divides by it: as a bundle's print ICC, the table needs
     // one. A paper whose colour under the viewing light, adapted to D50, has an X, Y or Z at or below 0 has none.
     if (!lut16_has_paper_white(base, a2b0_lut16(base))) {
@@ -1849,6 +2124,7 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
   p.id = material.id;
   p.name = material.name;
   p.grey_density = material.grey_density;
+  p.table_file_sha256 = material.table_file_sha256;
   for (int k = 0; k < 9; ++k) p.to_print[k] = to_print->m[k];
   p.to_print_for = to_print->film;
   // The frame's bracket and exposure: the search's, else the middle bracket at its own exposure. A material with its
@@ -2109,11 +2385,19 @@ std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, c
          ". The density file holds none of this. Add a constant to the three offsets of the first Matrix to print "
          "lighter (+) or darker (-), 0.30 a stop.</Description>\n";
   }
-  s += "  <Description>The 1D and 3D tables are derived by neg_process from the print profile of this material in "
-       "spektrafilm (Andrea Volpato, https://github.com/andreavolpato/spektrafilm): its curve per layer resampled, "
-       "and its dye spectra computed into colours. CC BY-SA 4.0, "
-       "https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt. The matrices are computed "
-       "by neg_process and are not spektrafilm's data. A model, not compared with a real print.</Description>\n";
+  if (!print.table_file_sha256.empty()) {
+    // A negicc print material file: its tables are the user's.
+    s += "  <Description>The 1D and 3D tables are a print material file's that the user supplied (SHA-256 " +
+         print.table_file_sha256 + "): its curves resampled, and its table taken to linear sRGB relative to its "
+         "white. The tables are the user's, and negicc does not ship them. The matrices are computed by "
+         "neg_process.</Description>\n";
+  } else {
+    s += "  <Description>The 1D and 3D tables are derived by neg_process from the print profile of this material in "
+         "spektrafilm (Andrea Volpato, https://github.com/andreavolpato/spektrafilm): its curve per layer resampled, "
+         "and its dye spectra computed into colours. CC BY-SA 4.0, "
+         "https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt. The matrices are computed "
+         "by neg_process and are not spektrafilm's data. A model, not compared with a real print.</Description>\n";
+  }
   s += "  <InputDescriptor>density code values</InputDescriptor>\n  <OutputDescriptor>sRGB</OutputDescriptor>\n";
   if (print.print_searched) {
     const std::string curve = print_curve_nodes(rec, print, a, b);
@@ -2135,8 +2419,8 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
                              const std::vector<std::string>& print_ids) {
   DensityPrints out;
   if (print_ids.empty()) return out;
-  // The materials asked for: built-in ones by id (or all of them), and spektrafilm print profiles by path, whose
-  // matrices are computed here for the bundle's film.
+  // The materials asked for: built-in ones by id (or all of them), and print material files (either kind) by path,
+  // whose matrices are computed here for the bundle's film.
   const bool all = std::find(print_ids.begin(), print_ids.end(), "all") != print_ids.end();
   std::vector<PrintMaterial> materials;
   for (PrintMaterial& material : builtin_print_materials(rec.bundle)) {
@@ -2149,7 +2433,7 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
     std::string text, stem, err;
     PrintMaterial material;
     if (!read_print_file(id, text, stem, err) || !rec.bundle ||
-        !load_spektrafilm_print(text, stem, *rec.bundle, material, err)) {
+        !load_print_file(text, stem, *rec.bundle, material, err)) {
       out.error = "no print CLF for " + id + ": " + (err.empty() ? "no profile bundle" : err);
       return out;
     }

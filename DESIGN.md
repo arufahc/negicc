@@ -789,8 +789,8 @@ follows:
 ## 5.3 The print matrix and the print material
 
 A print material is a spektrafilm print profile, read as published: eight are built in
-(`3rd_party/spektrafilm/profiles/`), and `--print <file>` takes another (`load_spektrafilm_print`). From it are
-computed:
+(`3rd_party/spektrafilm/profiles/`), and `--print <file>` takes another (`load_spektrafilm_print`), or a negicc print
+material file (below). From a spektrafilm print profile are computed:
 
 - **the observer**: the CIE 1931 2° observer under the profile's `viewing_illuminant`: D50 on the six papers, K75P
   (the Kinoton 75P cinema projector) on the two print films; D55 and D65 are taken too. A profile that names none
@@ -820,6 +820,57 @@ logE_c = aim_c − (pd_c − 0.70)                        0.70: the printing den
 τ(λ)   = 10^−(Σ_c δ_c dye_c(λ) + base(λ))             the print's transmittance or reflectance
 XYZ    = Σ_λ τ(λ) light(λ) observer(λ) / Σ_λ light(λ) ȳ(λ)
 ```
+
+### A print material given as a file
+
+`--print <file>` also takes a negicc print material file: a JSON file that gives a material's response as a curve per
+channel and a 3D table, with nothing of a film, a light or a machine (`load_print_file`). negicc tells it from a
+spektrafilm print profile by its contents:
+
+```json
+{
+  "negicc_print_material": 1,
+  "name": "A rendering",
+  "density": [-1.0, -0.5, 0.0, 0.7, 1.5, 2.5, 3.0],
+  "curves": [[1, 1, 1], [0.93, 0.94, 0.95], [0.80, 0.82, 0.84], [0.52, 0.52, 0.52],
+             [0.20, 0.19, 0.21], [0, 0, 0], [0, 0, 0]],
+  "table": [[0.9642, 1.0, 0.8249], [0.80, 0.85, 0.05], [0.30, 0.45, 0.70], [0.25, 0.40, 0.02],
+            [0.45, 0.25, 0.70], [0.40, 0.20, 0.02], [0.01, 0.01, 0.30], [0.002, 0.002, 0.002]]
+}
+```
+
+- **`negicc_print_material`**: the kind and its version, 1.
+- **`name`**: the material's name in the log, the print ICC's description and the CLF. The id is the file's stem, as
+  for a spektrafilm file: `my_rendering.json` gives `<output>.my_rendering.clf`.
+- **`density`**: the printing density axis, strictly ascending; 0.70 prints as mid grey.
+- **`curves`**: one row per density, three values in `[0, 1]`: each channel's coordinate in the table, 0 the lightest
+  end. Each column never rises with density and falls overall; values are interpolated linearly and held at the ends.
+- **`table`**: `N³` rows of CIE XYZ relative to D50 (`N ≥ 2`), red the slowest index and blue the fastest; node
+  `(i, j, k)` is the colour at coordinates `(i, j, k) / (N − 1)`, as the print is seen.
+
+It enters the chain as a print material whose colours come from its table rather than from dye spectra:
+
+```
+logE_c = −(pd_c − 0.70)                               log_exposure = 0.70 − density, aim 0
+t_c    = curve_c(pd_c)                                the table's coordinate, held at the curve's ends
+XYZ    = the table at t, tetrahedral                  D50: no viewing light and no adaptation
+P      = diag(1 / ψ) M⁻¹ for each measure,  ψ = M_apd⁻¹ (1, 1, 1)
+```
+
+so `Q L = P M = diag(1 / ψ)` and `η = (1, 1, 1)`: the material reads the film's grey-balanced APD, `pd = 0.70 + α`,
+one stop of printing exposure 0.301 in every channel, and no matrix mixes the channels. A per-channel input scaling
+belongs in the curves when the file is written. Everything after that runs as for any material: `Paper_c`, the print
+ICC (45³ on `Paper_c`, 5.4), the print at a continuous `A` (5.5), the print's search (5.6), the knobs, the pre-flash
+(its flash `f` times the exposure that prints density 0.70) and the CLF (5.9), whose `LUT3D` is written at the file's
+`N`, so that it carries the file's nodes. The white is the table's colour where each curve holds its least value,
+shown at the display's white as a paper's (5.7); black is as the table gives it.
+
+The file is refused, by name and before anything is written, when it is not JSON or of neither kind, its version is
+not 1, it has a key not listed above, a key is missing or malformed, a curve rises with density, a curve does not fall
+within the printing densities the print ICC samples (−0.80 to 2.50) and hold its least value at 2.50, a node is below
+0 or above what the ICC's `lut16` holds (1.99997), the white has an X, Y or Z not above 0, a node has a larger `Y` than
+the white, or a node scaled to the display's white would pass what the `lut16` holds (a file's table is never
+clipped).
 
 ## 5.4 The print ICC
 
@@ -862,7 +913,7 @@ white-light sets the table's sampling error on the chart is at most 0.8 ΔE00 (m
 
 The profile-building tools write one print ICC per material into the bundle (`print_*.icc`, curves for the middle
 bracket). `neg_process` uses the bundle's table when its curves equal the ones computed here to one 16-bit code, and
-otherwise (a material given as a file) computes the table, in about 0.3 s.
+otherwise (a material given as a file, of either kind) computes the table, in about 0.3 s.
 
 ## 5.5 The print's exposure and its curves
 
