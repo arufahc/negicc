@@ -2286,7 +2286,9 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
 // refused (err, the reason) when a key is missing, unknown or malformed, a curve rises with density or does not fall
 // within the printing densities the print ICC samples, a node is negative, beyond what a lut16 holds, brighter than
 // the white or, scaled to the display's white, beyond what a lut16 holds, or the white has an X, Y or Z not above 0.
-// id is the file's stem. False with why in err.
+// id is the file's stem. A negicc print material file is parsed once in a process: a file of the same id and content
+// read again (at option time, for the print profiles, for the CLFs) takes the material read first, with the matrices
+// for this bundle. False with why in err.
 bool load_print_file(const std::string& json_text, const std::string& id, const ProfileBundle& bundle,
                      PrintMaterial& out, std::string& err);
 

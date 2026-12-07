@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -1089,10 +1090,11 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
 
 namespace {
 
-// A negicc print material file (load_print_file), parsed, checked in the order of DESIGN.md 5.3's list; json is an
-// object holding negicc_print_material.
-bool load_print_material_file(const nlohmann::json& j, const std::string& id, const std::string& sha256,
-                              const ProfileBundle& bundle, PrintMaterial& out, std::string& err) {
+// A negicc print material file (load_print_file), parsed and checked in the order of DESIGN.md 5.3's list, without
+// the print matrices (which need the bundle: print_material_file_matrices); json is an object holding
+// negicc_print_material.
+bool read_print_material_file(const nlohmann::json& j, const std::string& id, const std::string& sha256,
+                              PrintMaterial& out, std::string& err) {
   const nlohmann::json& kind = j["negicc_print_material"];
   if (!kind.is_number() || kind.get<double>() != 1.0) {
     return err = "negicc_print_material is " + kind.dump() + ": this negicc reads version 1", false;
@@ -1237,9 +1239,14 @@ bool load_print_material_file(const nlohmann::json& j, const std::string& id, co
   for (int c = 0; c < 3; ++c) m.white[c] = negicc::kPcsWhite[c];
   viewing_to_srgb(m.white, m.to_srgb);
   m.table_file_sha256 = sha256;
-  // The print matrix of each measure: P = diag(1 / psi) M^-1, so P M = diag(1 / psi) and the printing density is
-  // 0.70 + alpha (print_table: Q L (psi alpha)). Without a film_model a material has no matrix (as a spektrafilm
-  // profile's), which a print refuses.
+  out = std::move(m);
+  return true;
+}
+
+// A print material file's print matrix for each measure of the bundle: P = diag(1 / psi) M^-1, so P M = diag(1 / psi)
+// and the printing density is 0.70 + alpha (print_table: Q L (psi alpha)). Without a film_model a material has no
+// matrix (as a spektrafilm profile's), which a print refuses.
+void print_material_file_matrices(const ProfileBundle& bundle, PrintMaterial& m) {
   if (bundle.film_model.present) {
     const DensityMatrix& apd = bundle.density_matrix[kDensityApd];
     double inv_apd[9], psi[3] = {0, 0, 0};
@@ -1282,20 +1289,46 @@ bool load_print_material_file(const nlohmann::json& j, const std::string& id, co
       m.to_print[k].push_back(t);
     }
   }
-  out = std::move(m);
-  return true;
 }
+
+// The print material files read in this process, by id and content: a run reads a file at option time, for the print
+// profiles and for the density file's CLFs, and parses it once (its JSON is most of the load: 0.37 s for a 45^3
+// table as written by Python's json). Only what the file alone gives is kept; the matrices are the bundle's.
+struct ReadPrintMaterialFile {
+  std::string id, text;
+  PrintMaterial material;
+};
+std::mutex read_print_material_files_mutex;
+std::vector<ReadPrintMaterialFile> read_print_material_files;
 
 }  // namespace
 
 bool load_print_file(const std::string& json_text, const std::string& id, const ProfileBundle& bundle,
                      PrintMaterial& out, std::string& err) {
+  {
+    std::lock_guard<std::mutex> lock(read_print_material_files_mutex);
+    for (const ReadPrintMaterialFile& f : read_print_material_files) {
+      if (f.id == id && f.text == json_text) {
+        out = f.material;
+        print_material_file_matrices(bundle, out);
+        return true;
+      }
+    }
+  }
   const nlohmann::json j = nlohmann::json::parse(json_text, nullptr, false);
   if (j.is_discarded()) {
     return err = "not JSON (neither a spektrafilm print profile nor a negicc print material file)", false;
   }
   if (j.is_object() && j.contains("negicc_print_material")) {
-    return load_print_material_file(j, id, picosha2::hash256_hex_string(json_text), bundle, out, err);
+    PrintMaterial m;
+    if (!read_print_material_file(j, id, picosha2::hash256_hex_string(json_text), m, err)) return false;
+    {
+      std::lock_guard<std::mutex> lock(read_print_material_files_mutex);
+      read_print_material_files.push_back({id, json_text, m});
+    }
+    out = std::move(m);
+    print_material_file_matrices(bundle, out);
+    return true;
   }
   if (!j.is_object() || (!j.contains("info") && !j.contains("data"))) {
     return err = "neither a spektrafilm print profile (info and data) nor a negicc print material file "
@@ -1879,7 +1912,8 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
   out.table_file = table_file;
   if (is_print_file(print)) {
     out.file = print;
-    out.file_sha256 = picosha2::hash256_hex_string(file_text);
+    // A print material file's SHA-256 was taken when it was read.
+    out.file_sha256 = table_file ? material.table_file_sha256 : picosha2::hash256_hex_string(file_text);
   }
   for (const BundlePrint& bp : bundle.prints) {
     // The bundle's print ICC is made without a flash: with one (preflash) the table is computed here.
