@@ -2204,8 +2204,19 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   bundle.targets[ib].film_prof.rebind_pointers();
   restore_candidate(s, scan, a);
   scan.cand.has_rolloff = false;  // the result's, measured by the caller
-  if (ok) scan.shadow_candidate = std::make_shared<ShadowCandidate>(std::move(b));
-  else scan.shadow_choice.not_checked = "its stages after the search failed";
+  if (ok) {
+    scan.shadow_candidate = std::make_shared<ShadowCandidate>(std::move(b));
+    // The keep check counts the region the search read (solve), a box change smaller than the frame's border moving
+    // it only by its edge pixels.
+    const negicc::InnerCrop ic = negicc::compute_inner_crop(frame.width, frame.height, opts.crop_ratio);
+    scan.search_region.assign((size_t)ic.w * ic.h * 3, 0);
+#pragma omp parallel for schedule(static)
+    for (int y = 0; y < ic.h; ++y)
+      for (int x = 0; x < ic.w; ++x)
+        frame.sample(ic.x0 + x, ic.y0 + y, &scan.search_region[((size_t)y * ic.w + x) * 3]);
+  } else {
+    scan.shadow_choice.not_checked = "its stages after the search failed";
+  }
   scan.shadow_choice.stages_ms = (omp_get_wtime() - t0) * 1000.0;
   return true;
 }
@@ -3402,10 +3413,32 @@ static bool knob_free_tone_check(const Options& o, Setup& s, Scan& scan, const C
   return ok;
 }
 
-// solve, and with a shadow alternative (Scan::shadow_candidate) the choice between it and the search's result: the
-// alternative is taken only when its shares at white and at black on the tone stage's clip check sample, before and
-// after the stage, are each no higher than the result's and at least one is lower. Each candidate's sample is
-// converted once; the kept one's check goes to convert (Scan::tone_check), which does not make it again.
+// A candidate's shares at white and at black, before and after its tone stage, on the region the search read
+// (Scan::search_region): every pixel of the region converted as the clip check converts its sample (tone_clip_sample),
+// and counted with and without the candidate's curve t.curve as candidate_tone_check counts them (after = before when
+// the plan moves nothing).
+static void search_region_shares(const std::vector<uint16_t>& region, const Conversion& cc, const ToneCheck& t,
+                                 double shares[4]) {
+  const negicc::PipelineConfig pc = make_pipeline_config(cc.film_prof.data, cc.knee, cc.shoulder.x_hi, ENCODE_SRGB);
+  const size_t n = region.size() / 3;
+  std::vector<negicc::Rgb> sample(n);
+#pragma omp parallel for schedule(static)
+  for (long long i = 0; i < (long long)n; ++i)
+    sample[i] = negicc::convert_pixel_display(pc, cc.merged_matrix, &region[(size_t)i * 3]);
+  tone_clip_shares(pc, sample, nullptr, &shares[0], &shares[1]);
+  if (tone_moves_nothing(t.share, t.shadow_share)) {
+    shares[2] = shares[0];
+    shares[3] = shares[1];
+  } else {
+    tone_clip_shares(pc, sample, &t.curve, &shares[2], &shares[3]);
+  }
+}
+
+// solve, and with a shadow alternative (Scan::shadow_candidate) the choice between it and the search's result (the
+// keep check): the alternative is taken only when its shares at white and at black on the region the search read
+// (search_region_shares), before and after its tone stage, are each no higher than the result's and at least one is
+// lower. Each candidate's curve is its tone stage's clip check's (knob_free_tone_check), and the kept one's check
+// goes to convert (Scan::tone_check), which does not make it again.
 int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   scan.tone_check = ToneCheck{};
   const std::shared_ptr<ShadowCandidate> bp = scan.shadow_candidate;
@@ -3422,13 +3455,17 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
     if (!knob_free_tone_check(o, s, scan, c0, c, scan.tone_check, shares)) return 1;
     return 0;
   }
+  // The search's region serves this check alone.
+  const std::vector<uint16_t> region = std::move(scan.search_region);
+  scan.search_region.clear();
   if (!(tone_here && s.print_id.empty())) {
     ch.not_checked = "no tone stage on this conversion";
     return 0;
   }
   const double t0 = omp_get_wtime();
   ToneCheck ta, tb;
-  if (!knob_free_tone_check(o, s, scan, c0, c, ta, ch.result)) return 1;
+  double sample_shares[4];
+  if (!knob_free_tone_check(o, s, scan, c0, c, ta, sample_shares)) return 1;
   ShadowCandidate a;
   capture_candidate(s, scan, a);
   a.prof0 = bp->result_prof0;
@@ -3437,7 +3474,11 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   Conversion cb = c0;
   cb.film_prof.rebind_pointers();
   log_info("The shadow alternative (%s), converted to compare:\n", bp->auto_res.target_name.c_str());
-  const bool b_ok = solve_one(o, s, scan, cb) == 0 && knob_free_tone_check(o, s, scan, c0, cb, tb, ch.alternative);
+  const bool b_ok = solve_one(o, s, scan, cb) == 0 && knob_free_tone_check(o, s, scan, c0, cb, tb, sample_shares);
+  if (b_ok) {
+    search_region_shares(region, c, ta, ch.result);
+    search_region_shares(region, cb, tb, ch.alternative);
+  }
   bool no_higher = b_ok, lower = false;
   for (int i = 0; b_ok && i < 4; ++i) {
     no_higher = no_higher && ch.alternative[i] <= ch.result[i];
@@ -3459,7 +3500,7 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   }
   ch.check_ms = (omp_get_wtime() - t0) * 1000.0;
   log_info("Shadow alternative %s: %s; at white %.4f%% -> %.4f%% and at black %.4f%% -> %.4f%% (the result), "
-           "%.4f%% -> %.4f%% and %.4f%% -> %.4f%% (the alternative) on the clip check's sample; %.0f ms\n",
+           "%.4f%% -> %.4f%% and %.4f%% -> %.4f%% (the alternative) on the search's region; %.0f ms\n",
            bp->auto_res.target_name.c_str(), ch.kept_alternative ? "taken" : "not taken", 100.0 * ch.result[0],
            100.0 * ch.result[2], 100.0 * ch.result[1], 100.0 * ch.result[3], 100.0 * ch.alternative[0],
            100.0 * ch.alternative[2], 100.0 * ch.alternative[1], 100.0 * ch.alternative[3], ch.check_ms);

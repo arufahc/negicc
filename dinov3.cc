@@ -585,7 +585,9 @@ void DinoV3Engine::load_memory(const void* engine_data, size_t engine_size, cons
     runner_ = make_ort_runner(onnx_data, onnx_size, num_threads);
 }
 
-DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, int height, int stride) {
+DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, int height, int stride, int max_size) {
+    if (max_size == 0) max_size = max_size_;
+    require_network_sizes(max_size, patch_size_);
     if (!is_loaded()) {
         throw std::runtime_error("DinoV3Engine::infer called before model loaded.");
     }
@@ -597,7 +599,7 @@ DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, i
     auto t0 = std::chrono::high_resolution_clock::now();
 
     DinoV3InferenceResult res;
-    compute_aspect_preserved_shape(width, height, max_size_, patch_size_,
+    compute_aspect_preserved_shape(width, height, max_size, patch_size_,
                                   res.target_w, res.target_h, res.grid_w, res.grid_h);
     res.num_patches = res.grid_w * res.grid_h;
 
@@ -1381,6 +1383,13 @@ void intent_cells(const SolverConfig& cfg, const float* merged, const uint16_t* 
 void intent_loss(const SolverConfig& cfg, const float* merged, const uint16_t* grid_rgb16, int n_px,
                  const IntentGains* cand, int n_cand, const float* mu, const float* sigma, IntentLoss* out) {
   const negicc::PipelineConfig pc_matrix = make_pipeline_config(*cfg.prof, cfg.knee, cfg.shoulder);
+  // Each cell's weight (SolverConfig::cell_weights; 1 without them) and their sum, which the means divide by.
+  const float* w = cfg.cell_weights;
+  double w_sum = n_px;
+  if (w) {
+    w_sum = 0.0;
+    for (int i = 0; i < n_px; ++i) w_sum += w[i];
+  }
   #pragma omp parallel for schedule(dynamic)
   for (int c = 0; c < n_cand; ++c) {
     float m[9];
@@ -1396,20 +1405,21 @@ void intent_loss(const SolverConfig& cfg, const float* merged, const uint16_t* g
       // reads the pre-shoulder value and L*a*b* the displayed one (after the shoulder), the linear equivalents of the
       // encoded ones.
       const negicc::Rgb lin = negicc::convert_pixel_linear(pc, m, px);
-      clip += negicc::linear_channel_white_clipped(lin.r) + negicc::linear_channel_white_clipped(lin.g) +
-              negicc::linear_channel_white_clipped(lin.b);
+      const double wi = w ? (double)w[i] : 1.0;
+      clip += wi * (negicc::linear_channel_white_clipped(lin.r) + negicc::linear_channel_white_clipped(lin.g) +
+                    negicc::linear_channel_white_clipped(lin.b));
       const negicc::Lab lab = negicc::linear_srgb_to_lab(negicc::to_display(pc, lin));
       const float dL = (lab.L - mu[i * 3]) / sigma[i * 3];
       const float da = (lab.a - mu[i * 3 + 1]) / sigma[i * 3 + 1];
       const float db = (lab.b - mu[i * 3 + 2]) / sigma[i * 3 + 2];
-      sL += dL * dL;
-      sa += da * da;
-      sb += db * db;
+      sL += wi * (dL * dL);
+      sa += wi * (da * da);
+      sb += wi * (db * db);
     }
-    out[c].L = (float)(sL / n_px);
-    out[c].a = (float)(sa / n_px);
-    out[c].b = (float)(sb / n_px);
-    out[c].clip = (float)(clip / (3.0 * n_px) * 100.0);
+    out[c].L = (float)(sL / w_sum);
+    out[c].a = (float)(sa / w_sum);
+    out[c].b = (float)(sb / w_sum);
+    out[c].clip = (float)(clip / (3.0 * w_sum) * 100.0);
   }
 }
 
@@ -1815,25 +1825,27 @@ void trained_cells_lab(const uint8_t* preview_u8, int w, int h, int gw, int gh, 
 }
 
 float self_consistency_residual(const uint8_t* preview_u8, int w, int h, int gw, int gh, int patch,
-                                const float* mu, const float* sigma) {
+                                const float* mu, const float* sigma, const float* weights) {
   require_grid_sizes(gw, gh, patch, "self_consistency_residual");
   const int n = gw * gh;
   std::vector<float> lab((size_t)n * 3);
   trained_cells_lab(preview_u8, w, h, gw, gh, patch, lab.data());
-  return residual_from_cells(lab.data(), n, mu, sigma);
+  return residual_from_cells(lab.data(), n, mu, sigma, weights);
 }
 
-float residual_from_cells(const float* lab, int n, const float* mu, const float* sigma) {
+float residual_from_cells(const float* lab, int n, const float* mu, const float* sigma, const float* weights) {
   require_sizes(n >= 1 && fits_int((long long)n * 3), "residual_from_cells",
                 "n must be at least 1, and n * 3 within an int");
-  double sum_res = 0.0;
+  double sum_res = 0.0, w_sum = 0.0;
   for (int i = 0; i < n; ++i) {
     const float dL = (lab[i * 3 + 0] - mu[i * 3 + 0]) / sigma[i * 3 + 0];
     const float da = (lab[i * 3 + 1] - mu[i * 3 + 1]) / sigma[i * 3 + 1];
     const float db = (lab[i * 3 + 2] - mu[i * 3 + 2]) / sigma[i * 3 + 2];
-    sum_res += (dL * dL + da * da + db * db) / 3.0;
+    const double wi = weights ? (double)weights[i] : 1.0;
+    sum_res += wi * ((dL * dL + da * da + db * db) / 3.0);
+    w_sum += wi;
   }
-  return (float)(sum_res / n);
+  return (float)(sum_res / w_sum);
 }
 
 float shoulder_x_hi_from_hist(const uint64_t* hist, float* q995_out) {

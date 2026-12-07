@@ -320,9 +320,9 @@ frame-to-frame cast of a white-light conversion, which the curve fit (4.3) corre
 ## 3.5 The networks
 
 The search judges a render with a vision network: the frozen DINOv3 ViT-S/16 backbone (`models/dinov3-small`), whose
-input is the preview scaled so that its longer side is 512 pixels (enlarged when it is smaller), each side rounded to
-whole 16-pixel patches; one patch is one cell of the grid (32 × 21 cells for a 3:2 frame). Three heads read its
-tokens (the DINOv3 part of `negicc.h`).
+input is the preview resampled so that each cell of the search's grid is one 16-pixel patch (4.2, "The cells"). The
+heads were trained on pictures whose longer side is 512 pixels, 32 cells. Three heads read its tokens (the DINOv3 part
+of `negicc.h`).
 
 The **intent head**, one per film stock (`models/dinov3-small_<stock>`, a small MLP on the layer 9 and 12 tokens),
 predicts per cell the CIELAB `μ` a finished picture would have there and its spread `σ`. Its targets are, per cell,
@@ -418,13 +418,24 @@ path: the given `--roi`, or `--roi auto`'s; else, unless `--no_crop`, the RAW's 
 records, e.g. an aspect ratio set in it; for three captures, the first capture's), placed in the image after the
 sensor's margins (`np_input.cc`: `inset_crop`); else the whole image.
 
+**The cells.** The network is shown, and scored on, the squares of a lattice fixed on the half-size sensor, 90
+pixels apart, with lines at whole multiples of 90 from the sensor's origin (`multi_target_optimizer.cc`: `lay_cells`).
+Every square the inner crop touches and that lies within the frame is a cell, and its weight `w_i` is the share of its
+area inside the inner crop. The preview is rendered over the cells' union and resampled to 16 pixels a cell, so a 645
+frame laid about 2880 half-size pixels long on the sensor gets 32 cells on its longer side, as the heads were trained.
+A box change smaller than a cell leaves every cell's pixels as they were; one that crosses a lattice line adds or drops
+a row or column of cells at that edge, at a weight near 0. The lattice follows the frame's rotation and flips, so it is
+the same squares of the sensor in every orientation. A frame laid larger or smaller on the sensor gets more or fewer
+cells of the same size, not cells of another size. A frame too small to hold a cell across its inner crop on an axis
+takes the inner crop divided into 32 cells on its longer side, unweighted.
+
 **The score.** A render's preview goes to the intent head, which predicts `(μ_i, σ_i)` for each cell `i`. The
 render's own colour per cell is read as the head's targets were made (`dinov3.cc`:
 `trained_cells_lab`): the preview resampled in linear light by area average to the network's input size, CIELAB per
-pixel, averaged over the cell. The residual is the mean squared z-score:
+pixel, averaged over the cell. The residual is the weighted mean squared z-score:
 
 ```
-z2 = 1 / (3N) Σ_i Σ_{k∈L,a,b} ((lab_ik − μ_ik) / σ_ik)^2
+z2 = 1 / (3 Σ_i w_i) Σ_i w_i Σ_{k∈L,a,b} ((lab_ik − μ_ik) / σ_ik)^2
 ```
 
 Under a Gaussian model per cell this is the negative log-likelihood, so cells the network is unsure of count for
@@ -504,7 +515,7 @@ not the optimiser's reading of it, matches the field.
    one with the lowest black share is picked, the first in screening order on a tie. When that is not the result's
    bracket and the result's bracket, at its screened parameters, is not as low, the picked bracket runs the loop of
    step 4 (or keeps its tournament run) and has its roll-off measured: the alternative. Whether the conversion takes
-   it is decided after the full-size decode, by the tone stage's clip check (4.4). The result's bracket is compared
+   it is decided after the full-size decode, by the keep check (4.4), on the region the search read. The result's bracket is compared
    whether or not it is within the allowance (the allowance chooses where to move to; the result's bracket is where
    the picture is), and the result's own black share is recorded but takes no part in the choice. The step does not
    run with `--target` or `-E`, with one bracket, or where no alternative could be kept: an output other than sRGB,
@@ -518,6 +529,7 @@ The search's parameters, in the order the steps use them:
 | Parameter | Value | Purpose |
 |---|---|---|
 | Inner crop | 90 % | The statistics and previews leave out the frame's border. |
+| Cells | 90 half-size sensor pixels, fixed on the sensor; weighted by their area in the inner crop | A small change of the box leaves the network's cells as they were. 90 is the median of the inner crop's longer side / 32 over 55 RGB LED frames' automatic boxes (89.6). |
 | Scene range | 0.5 % to 99.5 % of green | A few specular highlights or dust specks do not set the scene's range. |
 | Wide brackets | in a set of five or more: grey scale span ≥ 0.75 of the widest, at least 3 | A bracket calibrating a much shorter range cannot hold a whole scene. |
 | Overflow tolerances | 1.5 stops of highlight, 1.2 of shadow | How far a scene may exceed a bracket's calibrated range: the usable range and admissibility. |
@@ -711,13 +723,14 @@ picture; the clipping at black fell on 62 frames and rose on 22.
 
 **The search's shadow alternative.** When the search found one (4.2, step 8), it goes through the stages after the
 search as the result does (the curve fit on white light, the tone plan, the roll-off), and both go through the clip
-check: each candidate's sample is converted once, its shares before the stage are counted, and its plan's curve is
-chosen on it, which counts the shares after the stage. The alternative replaces the result only if, at white and at
-black, before and after the stage, each of its shares is no higher than the result's and at least one is lower. The
-clip check of the candidate kept is the export's. The sidecar records the step and the choice as
+check, which chooses each one's curve. Then the keep check counts, for each candidate, the shares at white and at
+black of the region the search read (every pixel of the half-size inner crop), before and after its curve. The
+alternative replaces the result only if each of its four shares is no higher than the result's and at least one is
+lower. The clip check's sample is laid from the box's corner and moves with it; the search's region moves only by its
+edge pixels. The clip check of the candidate kept is the export's. The sidecar records the step and the choice as
 `auto.shadow_alternative`: each screened bracket's shares in the clip pass, the bracket picked (or why none, and
 whether the result's bracket was within the allowance), the alternative's parameters, both candidates' four shares on
-the sample (or why they were not compared), and which was kept. Each candidate carries its own knob solve
+the search's region (`result_region`, `alternative_region`, or why they were not compared), and which was kept. Each candidate carries its own knob solve
 (`--brightness`, `--tint`, `--warmth`) and the curves re-anchored at it. The Auto's inferences and times, and its log,
 include the alternative's work; the log names the alternative's blocks.
 

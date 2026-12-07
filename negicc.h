@@ -1180,8 +1180,10 @@ public:
 
     // Run inference on 8-bit sRGB preview image, its rows stride bytes apart (at least width * 3). Not thread-safe (a
     // TensorRT execution context runs one inference at a time): callers that share one engine between threads
-    // serialize their calls, as the companion application's binding does.
-    DinoV3InferenceResult infer(const uint8_t* srgb_data, int width, int height, int stride);
+    // serialize their calls, as the companion application's binding does. max_size: the network input's longer side
+    // (compute_aspect_preserved_shape), held to the limits load() states; 0 takes the engine's max_size(). The search
+    // gives the size of its cells' lattice (multi_target_optimizer.cc: FrameStats).
+    DinoV3InferenceResult infer(const uint8_t* srgb_data, int width, int height, int stride, int max_size = 0);
 
 private:
     std::unique_ptr<DinoV3Runner> runner_;
@@ -1236,6 +1238,9 @@ struct SolverConfig {
   // The values pinned parameters (pin_mask) take in optimize_target_for_intent when it is given no start; with a
   // start they stay at the start's.
   float pin_e = 1.0f, pin_g = 1.0f, pin_b = 1.0f;
+  // Each grid cell's weight in intent_loss's means, one per cell of the grid it scores (the search's cells: the share
+  // of each lattice cell inside the inner crop, multi_target_optimizer.cc FrameStats); null: every cell weighs 1.
+  const float* cell_weights = nullptr;
 };
 
 struct DinoIterationLog {
@@ -1316,13 +1321,15 @@ float optimize_target_for_intent(const SolverConfig& cfg, const float* merged, c
 // values, row-major, into lab_out.
 void trained_cells_lab(const uint8_t* preview_u8, int w, int h, int gw, int gh, int patch, float* lab_out);
 
-// Mean squared z-score of the preview's trained cells (trained_cells_lab) against the intent field predicted from it.
+// Mean squared z-score of the preview's trained cells (trained_cells_lab) against the intent field predicted from it;
+// with weights (one per cell), the weighted mean (the search's cells: SolverConfig::cell_weights).
 float self_consistency_residual(const uint8_t* preview_u8, int w, int h, int gw, int gh, int patch,
-                                const float* mu, const float* sigma);
+                                const float* mu, const float* sigma, const float* weights = nullptr);
 
 // The same residual from trained cells already computed (trained_cells_lab's gw*gh*3 values, n = gw*gh):
 // self_consistency_residual is trained_cells_lab followed by this.
-float residual_from_cells(const float* lab, int n, const float* mu, const float* sigma);
+float residual_from_cells(const float* lab, int n, const float* mu, const float* sigma,
+                          const float* weights = nullptr);
 
 // Solves optimal (E, g, b) parameters against active DINOv3 intent field
 bool solve_dinov3_intent(DinoV3Engine& eng, const SolverConfig& cfg, const float* user_merged,
@@ -3219,10 +3226,10 @@ struct ToneCheck {
   bool without_knobs = false;
 };
 
-// The choice between the search's result and its shadow alternative (solve). The shares are of the tone stage's clip
-// check sample: white before, black before, white after and black after the stage.
+// The choice between the search's result and its shadow alternative (solve). The shares are of the search's own region
+// (Scan::search_region): white before, black before, white after and black after the stage.
 struct ShadowChoice {
-  bool checked = false;            // both went through the clip check
+  bool checked = false;            // both went through the keep check
   bool kept_alternative = false;   // the alternative was taken
   double result[4] = {0, 0, 0, 0}, alternative[4] = {0, 0, 0, 0};
   double stages_ms = 0.0;          // the alternative's stages after the search
@@ -3318,6 +3325,9 @@ struct Scan {
   // stages (null: none, or already chosen in solve), the choice, and the kept candidate's clip check.
   ShadowAlternative shadow_search;
   std::shared_ptr<ShadowCandidate> shadow_candidate;
+  // With a shadow alternative, the region the search read, for the keep check (solve): every pixel of the inner crop
+  // of the half-size upright frame (sampled with the flat field), 3 values each. Freed by the check.
+  std::vector<uint16_t> search_region;
   ShadowChoice shadow_choice;
   ToneCheck tone_check;
 

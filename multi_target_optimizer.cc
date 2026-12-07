@@ -463,18 +463,84 @@ bool exposure_for_lightness(const GreyPoint& gp, const float p[3], float g, floa
 
 // ---- Frame statistics --------------------------------------------------------------------------------------
 
-// Statistics of a frame's inner crop: the green 0.5 % / 99.5 % points, the log-average RGB and the crop averaged
-// onto the DINOv3 patch grid (one pixel per patch). The grid is the inner crop's shape at DINOv3's input size: its
-// longer side scaled to the engine's max_size, each side rounded to whole patches of patch_size pixels, so
-// grid_w x grid_h patches (32 x 21 for a 3:2 landscape crop at 512 and 16).
-// The search uses this grid only for the optimiser's cells, corrected per bracket by the trained cells of its last
-// preview (update_correction); the station's copy has no such correction.
+// The pitch of the search's cells, in half-size sensor pixels (lay_cells): the median of the inner crop's longer side
+// / 32 (the cell side of 32 cells on the longer side) over the automatic boxes of 55 RGB LED frames (645, 6x6 and 6x7
+// on a 61-megapixel sensor), 89.6, rounded. A training target's cell is 1/32 of its picture's longer side, so a frame
+// whose inner crop is about 2880 half-size pixels long gets the trained count; a frame laid larger or smaller on the
+// sensor gets more or fewer cells of the same size.
+constexpr int kCellPitch = 90;
+
+// Statistics of a frame's inner crop: the green 0.5 % / 99.5 % points, the log-average RGB, and the cells the network
+// is scored on, each averaged into one pixel of the grid (lay_cells). The cells are the squares of a lattice fixed on
+// the half-size sensor, kCellPitch pixels apart, that the inner crop touches, so a change of the box smaller than a
+// cell leaves every cell's pixels as they were. Each cell's weight is the share of its area inside the inner crop:
+// a box change that crosses a lattice line adds or drops one row or column of cells at that edge, at a weight near 0.
+// The network's input is the cells at patch_size pixels each (net_size on the longer side). A frame too small to hold
+// a lattice cell across the inner crop on an axis takes the inner crop divided at the network's max_size instead (its
+// longer side scaled to max_size, each side rounded to whole patches), unweighted.
+// The search's optimiser scores this grid, corrected per bracket by the trained cells of its last preview
+// (update_correction); the station's copy has no such correction.
 struct FrameStats {
   float g_lo = 0.0f, g_hi = 0.0f;
   float log_avg_rgb[3] = {0, 0, 0};  // geometric mean in [0, 1]
+  InnerCrop cells;   // the cells' union in the frame: grid_w x grid_h cells
+  int net_size = 0;  // the network input's longer side (DinoV3Engine::infer's max_size)
+  std::vector<float> cell_weights;  // one per cell, row-major (SolverConfig::cell_weights); empty: each weighs 1
   int grid_w = 0, grid_h = 0;
   std::vector<uint16_t> grid;  // grid_w x grid_h pixels, row-major, 3 values (camera RGB) each
 };
+
+// The cells of a frame's inner crop crop (FrameStats): every square of a lattice of kCellPitch half-size sensor pixels,
+// with lines at whole multiples of the pitch from the sensor's origin, that the crop touches and that lies within the
+// frame, each weighted by the share of its area inside the crop. The lattice follows the view's map to the sensor
+// (RgbView::sensor_map), so it is the same sensor lattice whatever the frame's box, rotation and flips.
+static void lay_cells(const negicc::RgbView& frame, const InnerCrop& crop, int max_size, int patch_size,
+                      FrameStats& st) {
+  const int L = kCellPitch;
+  int m[6];
+  frame.sensor_map(m);
+  // The view coordinate, modulo L, of a lattice line along one view axis: the axis runs along the sensor's x
+  // (dxx or dxy nonzero) or y, d sensor pixels a view pixel, from the sensor coordinate c at view pixel 0.
+  auto mod = [L](long long v) { return (int)(((v % L) + L) % L); };
+  auto phase = [&](int c, int d) {
+    const int a = std::abs(d);
+    const long long q = c >= 0 ? c / a : -((-(long long)c + a - 1) / a);  // floor(c / a)
+    return mod(d > 0 ? -q : q);
+  };
+  const int px = m[2] != 0 ? phase(m[0], m[2]) : phase(m[1], m[3]);
+  const int py = m[4] != 0 ? phase(m[0], m[4]) : phase(m[1], m[5]);
+  auto up = [L](int v, int ph) { return v + ((ph - v) % L + L) % L; };
+  auto down = [L](int v, int ph) { return v - ((v - ph) % L + L) % L; };
+  int x0 = down(crop.x0, px), x1 = up(crop.x0 + crop.w, px);
+  int y0 = down(crop.y0, py), y1 = up(crop.y0 + crop.h, py);
+  if (x0 < 0) x0 += L;  // a cell past the frame's edge is left out
+  if (y0 < 0) y0 += L;
+  if (x1 > frame.width) x1 -= L;
+  if (y1 > frame.height) y1 -= L;
+  const int n = (x1 - x0) / L, mm = (y1 - y0) / L;
+  st.cell_weights.clear();
+  if (n < 1 || mm < 1) {
+    const negicc::AspectPreservedShape shape =
+        negicc::compute_aspect_preserved_shape(crop.w, crop.h, max_size, patch_size);
+    st.cells = crop;
+    st.net_size = max_size;
+    st.grid_w = shape.grid_w;
+    st.grid_h = shape.grid_h;
+    return;
+  }
+  st.cells = InnerCrop{x0, y0, x1 - x0, y1 - y0};
+  st.net_size = std::max(1, patch_size) * std::max(n, mm);
+  st.grid_w = n;
+  st.grid_h = mm;
+  st.cell_weights.assign((size_t)n * mm, 1.0f);
+  for (int j = 0; j < mm; ++j)
+    for (int i = 0; i < n; ++i) {
+      const int cx0 = x0 + i * L, cy0 = y0 + j * L;
+      const int ox = std::max(0, std::min(cx0 + L, crop.x0 + crop.w) - std::max(cx0, crop.x0));
+      const int oy = std::max(0, std::min(cy0 + L, crop.y0 + crop.h) - std::max(cy0, crop.y0));
+      st.cell_weights[(size_t)j * n + i] = (float)ox * (float)oy / (float)(L * L);
+    }
+}
 
 float u16_percentile_linear(const std::vector<uint64_t>& hist, uint64_t total, float q) {
   if (total == 0) return 0.0f;
@@ -499,11 +565,11 @@ float u16_percentile_linear(const std::vector<uint64_t>& hist, uint64_t total, f
 
 void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max_size, int patch_size, FrameStats& st) {
   const InnerCrop crop = compute_inner_crop(frame.width, frame.height, crop_ratio);
-  const negicc::AspectPreservedShape shape =
-      negicc::compute_aspect_preserved_shape(crop.w, crop.h, max_size, patch_size);
+  lay_cells(frame, crop, max_size, patch_size, st);
+  const InnerCrop cells = st.cells;
   const int p = std::max(1, patch_size);
-  const int gw = shape.grid_w, gh = shape.grid_h;
-  const int dino_w = shape.target_w, dino_h = shape.target_h;  // DINOv3's input size: the grid in pixels
+  const int gw = st.grid_w, gh = st.grid_h;
+  const int dino_w = gw * p, dino_h = gh * p;  // DINOv3's input size: the grid in pixels
 
   std::vector<float> log_lut(65536);
   for (int v = 0; v < 65536; ++v) log_lut[v] = std::log(std::max(v, 1));
@@ -555,19 +621,19 @@ void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max
     st.g_hi = std::max(st.g_lo + 1.0f, p_hi);
   }
 
-  // Inner crop resampled to the DINOv3 input size (area average, bilinear when enlarging), then each
+  // The cells resampled to the DINOv3 input size (area average, bilinear when enlarging), then each
   // patch averaged into the grid. dino is dino_w x dino_h pixels, row-major, 3 floats (camera RGB) each.
   std::vector<float> dino(dino_w * dino_h * 3, 0.0f);
-  const float sx = crop.w / float(dino_w);
-  const float sy = crop.h / float(dino_h);
+  const float sx = cells.w / float(dino_w);
+  const float sy = cells.h / float(dino_h);
   if (sx >= 1.0f && sy >= 1.0f) {
 #pragma omp parallel for schedule(static)
     for (int dy = 0; dy < dino_h; ++dy) {
       const float y0 = dy * sy, y1 = (dy + 1) * sy;
-      const int ys = std::floor(y0), ye = std::min<int>(crop.h, std::ceil(y1));
+      const int ys = std::floor(y0), ye = std::min<int>(cells.h, std::ceil(y1));
       for (int dx = 0; dx < dino_w; ++dx) {
         const float x0 = dx * sx, x1 = (dx + 1) * sx;
-        const int xs = std::floor(x0), xe = std::min<int>(crop.w, std::ceil(x1));
+        const int xs = std::floor(x0), xe = std::min<int>(cells.w, std::ceil(x1));
         float acc[3] = {0, 0, 0}, wsum = 0.0f;
         for (int yy = ys; yy < ye; ++yy) {
           const float wy = std::min(y1, yy + 1.0f) - std::max(y0, yy + 0.0f);
@@ -577,7 +643,7 @@ void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max
             if (wx <= 0.0f) continue;
             const float w = wx * wy;
             uint16_t px[3];
-            frame.sample(crop.x0 + xx, crop.y0 + yy, px);
+            frame.sample(cells.x0 + xx, cells.y0 + yy, px);
             acc[0] += px[0] * w;
             acc[1] += px[1] * w;
             acc[2] += px[2] * w;
@@ -591,8 +657,8 @@ void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max
   } else {
     // An axis that enlarges (scale < 1): per axis, an area average where it shrinks and a clamped bilinear pair where
     // it enlarges (negicc_core.h resample_taps).
-    const auto ty = negicc::resample_taps<float>(crop.h, dino_h, sy);
-    const auto tx = negicc::resample_taps<float>(crop.w, dino_w, sx);
+    const auto ty = negicc::resample_taps<float>(cells.h, dino_h, sy);
+    const auto tx = negicc::resample_taps<float>(cells.w, dino_w, sx);
 #pragma omp parallel for schedule(static)
     for (int dy = 0; dy < dino_h; ++dy) {
       for (int dx = 0; dx < dino_w; ++dx) {
@@ -600,7 +666,7 @@ void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max
         for (const auto& [yy, wy] : ty[(size_t)dy]) {
           for (const auto& [xx, wx] : tx[(size_t)dx]) {
             uint16_t px[3];
-            frame.sample(crop.x0 + xx, crop.y0 + yy, px);
+            frame.sample(cells.x0 + xx, cells.y0 + yy, px);
             const float w = wx * wy;
             acc[0] += px[0] * w;
             acc[1] += px[1] * w;
@@ -613,8 +679,6 @@ void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max
       }
     }
   }
-  st.grid_w = gw;
-  st.grid_h = gh;
   st.grid.assign(gw * gh * 3, 0);
   const float inv_patch = 1.0f / (p * p);
   for (int gy = 0; gy < gh; ++gy) {
@@ -767,11 +831,14 @@ class SearchFrame {
 
   const InnerCrop& inner_crop() const { return crop_; }
   const FrameStats& stats() const { return stats_; }
+  // The cells' weights in the intent loss and the residual (FrameStats::cell_weights); null: each weighs 1.
+  const float* cell_weights() const { return stats_.cell_weights.empty() ? nullptr : stats_.cell_weights.data(); }
   // For --probe_intent: the preview's trained cells (trained_cells_lab), what the residual reads and what the network
   // is trained to predict.
   std::vector<float> patch_lab(const std::vector<uint8_t>& preview) const {
     std::vector<float> lab((size_t)stats_.grid_w * stats_.grid_h * 3);
-    trained_cells_lab(preview.data(), crop_.w, crop_.h, stats_.grid_w, stats_.grid_h, engine_.patch_size(), lab.data());
+    trained_cells_lab(preview.data(), stats_.cells.w, stats_.cells.h, stats_.grid_w, stats_.grid_h,
+                      engine_.patch_size(), lab.data());
     return lab;
   }
   // What intent_loss scores at these parameters: the patch-averaged camera-RGB grid (stats_.grid) rendered as the
@@ -800,8 +867,8 @@ class SearchFrame {
   void update_correction(int target_idx, const ConversionParams& params, const std::vector<uint8_t>& preview) {
     const int n = stats_.grid_w * stats_.grid_h;
     std::vector<float> picture((size_t)n * 3), optimiser((size_t)n * 3);
-    trained_cells_lab(preview.data(), crop_.w, crop_.h, stats_.grid_w, stats_.grid_h, engine_.patch_size(),
-                      picture.data());
+    trained_cells_lab(preview.data(), stats_.cells.w, stats_.cells.h, stats_.grid_w, stats_.grid_h,
+                      engine_.patch_size(), picture.data());
     cells_ = picture;  // kept for residual() on this same preview
     cells_gen_ = preview_gen_;
     cells_data_ = preview.data();
@@ -822,8 +889,8 @@ class SearchFrame {
     for (const auto& [target_idx, c] : saved) correction_[target_idx] = c;
   }
 
-  // The inner crop rendered to 8-bit sRGB through bracket target_idx at params: what DINOv3 sees. out is crop_.w x
-  // crop_.h pixels, row-major, 3 bytes each; DINOv3 resamples it to its input size.
+  // The cells (FrameStats::cells) rendered to 8-bit sRGB through bracket target_idx at params: what DINOv3 sees. out
+  // is cells.w x cells.h pixels, row-major, 3 bytes each; DINOv3 resamples it to its input size (FrameStats::net_size).
   void render_preview(int target_idx, const ConversionParams& params, std::vector<uint8_t>& out) {
     ++preview_gen_;  // a new preview: the cells kept from the last one are not reused
     const Clock::time_point t0 = Clock::now();
@@ -836,12 +903,13 @@ class SearchFrame {
     float m[9];
     std::vector<float> trc[3];
     const negicc::PipelineConfig pc = candidate_config(sc, input_matrix_, {params.e, params.g, params.b}, m, trc);
-    out.resize((size_t)crop_.w * crop_.h * 3);
-    negicc::RgbView crop_view = frame_.crop_and_orient(crop_.x0, crop_.y0, crop_.w, crop_.h, 0, false, false);
+    const InnerCrop& cc = stats_.cells;
+    out.resize((size_t)cc.w * cc.h * 3);
+    negicc::RgbView crop_view = frame_.crop_and_orient(cc.x0, cc.y0, cc.w, cc.h, 0, false, false);
     negicc::RenderArgs ra{};
     ra.in_view = &crop_view;
-    ra.width = crop_.w;
-    ra.height = crop_.h;
+    ra.width = cc.w;
+    ra.height = cc.h;
     ra.matrix = m;
     ra.cfg = pc;
     ra.out_type = 1;
@@ -856,7 +924,7 @@ class SearchFrame {
     const Clock::time_point t0 = Clock::now();
     DinoV3InferenceResult r;
     try {
-      r = engine_.infer(preview.data(), crop_.w, crop_.h, crop_.w * 3);
+      r = engine_.infer(preview.data(), stats_.cells.w, stats_.cells.h, stats_.cells.w * 3, stats_.net_size);
     } catch (const std::exception& e) {
       std::cerr << "ERROR! DINOv3 inference failed: " << e.what() << std::endl;
       return false;
@@ -905,30 +973,31 @@ class SearchFrame {
     }
   }
 
-  // The inner crop rendered to 8-bit sRGB through the tables pd (a bracket's profile with changed input tables) at
-  // params, then resampled to DINOv3's input size as the engine resamples it (net_w x net_h pixels).
+  // The cells rendered to 8-bit sRGB through the tables pd (a bracket's profile with changed input tables) at params,
+  // then resampled to DINOv3's input size as the engine resamples it (net_w x net_h pixels).
   void render_net_preview(const ProfileData& pd, const ConversionParams& params, std::vector<uint8_t>& out,
                           int& net_w, int& net_h) {
     const Clock::time_point t0 = Clock::now();
     float m[9];
     negicc::candidate_matrix(input_matrix_, params.e, params.g, params.b, m);
-    std::vector<uint8_t> full((size_t)crop_.w * crop_.h * 3);
-    negicc::RgbView crop_view = frame_.crop_and_orient(crop_.x0, crop_.y0, crop_.w, crop_.h, 0, false, false);
+    const InnerCrop& cc = stats_.cells;
+    std::vector<uint8_t> full((size_t)cc.w * cc.h * 3);
+    negicc::RgbView crop_view = frame_.crop_and_orient(cc.x0, cc.y0, cc.w, cc.h, 0, false, false);
     negicc::RenderArgs ra{};
     ra.in_view = &crop_view;
-    ra.width = crop_.w;
-    ra.height = crop_.h;
+    ra.width = cc.w;
+    ra.height = cc.h;
     ra.matrix = m;
     ra.cfg = make_pipeline_config(pd, AUTO_KNEE, shoulder_of(params));
     ra.out_type = 1;
     ra.out = full.data();
     render(ra);
     const negicc::AspectPreservedShape sh =
-        negicc::compute_aspect_preserved_shape(crop_.w, crop_.h, engine_.max_size(), engine_.patch_size());
+        negicc::compute_aspect_preserved_shape(cc.w, cc.h, stats_.net_size, engine_.patch_size());
     net_w = sh.target_w;
     net_h = sh.target_h;
     out.resize((size_t)net_w * net_h * 3);
-    antialiased_bilinear_resize_rgb(full.data(), crop_.w, crop_.h, crop_.w * 3, out.data(), net_w, net_h);
+    antialiased_bilinear_resize_rgb(full.data(), cc.w, cc.h, cc.w * 3, out.data(), net_w, net_h);
     render_time_ += Clock::now() - t0;
   }
 
@@ -977,9 +1046,10 @@ class SearchFrame {
     const Clock::time_point t0 = Clock::now();
     const int n = stats_.grid_w * stats_.grid_h;
     const bool reuse = cells_gen_ == preview_gen_ && cells_data_ == preview.data() && cells_.size() == (size_t)n * 3;
-    const float err = reuse ? residual_from_cells(cells_.data(), n, mu.data(), sigma.data())
-                            : self_consistency_residual(preview.data(), crop_.w, crop_.h, stats_.grid_w,
-                                                        stats_.grid_h, engine_.patch_size(), mu.data(), sigma.data());
+    const float* w = cell_weights();
+    const float err = reuse ? residual_from_cells(cells_.data(), n, mu.data(), sigma.data(), w)
+                            : self_consistency_residual(preview.data(), stats_.cells.w, stats_.cells.h, stats_.grid_w,
+                                                        stats_.grid_h, engine_.patch_size(), mu.data(), sigma.data(), w);
     residual_time_ += Clock::now() - t0;
     return err;
   }
@@ -1000,6 +1070,7 @@ class SearchFrame {
     cfg.knee = AUTO_KNEE;
     cfg.shoulder = initial ? shoulder_of(*initial) : shoulder_fixed_;
     cfg.gain_curves = gain_curves_;
+    cfg.cell_weights = cell_weights();
     if (pullback_search) {
       Enclosure enc;
       const float g_scale = bundle_.has_crosstalk ? 1.0f : e_norm_;
@@ -1153,6 +1224,7 @@ class SearchFrame {
     SolverConfig cfg;
     cfg.prof = &bundle_.targets[target_idx].film_prof.data;
     cfg.knee = AUTO_KNEE;
+    cfg.cell_weights = cell_weights();
     const IntentGains cand{p.e, p.g, p.b};
     auto mean_loss = [&](float shoulder) {
       cfg.shoulder = shoulder;
@@ -1233,7 +1305,8 @@ class SearchFrame {
   ParamSearchResult& out_;
 
   negicc::RgbView frame_;  // the upright frame (search_conversion_params)
-  // The centred inner crop of the frame (compute_inner_crop): what DINOv3 sees, read in place from frame_.
+  // The centred inner crop of the frame (compute_inner_crop): the statistics and the clip passes read it in place from
+  // frame_; DINOv3 sees the cells that cover it (FrameStats::cells).
   InnerCrop crop_;
   FrameStats stats_;  // over the inner crop
   float frame_matrix_[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};  // M_frame (ParamSearchResult)

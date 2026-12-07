@@ -1090,6 +1090,17 @@ struct RgbView {
                sensor_dxy == o.sensor_dxy && sensor_dyx == o.sensor_dyx && sensor_dyy == o.sensor_dyy;
     }
 
+    // The affine map below, read-only, as {sensor_x0, sensor_y0, sensor_dxx, sensor_dxy, sensor_dyx, sensor_dyy}: the
+    // search lays its cells on a lattice fixed on the sensor through it (multi_target_optimizer.cc: lay_cells).
+    void sensor_map(int m[6]) const {
+        m[0] = sensor_x0;
+        m[1] = sensor_y0;
+        m[2] = sensor_dxx;
+        m[3] = sensor_dxy;
+        m[4] = sensor_dyx;
+        m[5] = sensor_dyy;
+    }
+
 private:
     // Affine mapping from view pixel (x, y) to unoriented half-size sensor pixel (fx, fy) for flat_divide:
     //   fx = sensor_x0 + x * sensor_dxx + y * sensor_dyx

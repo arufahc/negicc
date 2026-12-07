@@ -1274,8 +1274,8 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
 }
 
 // The search's shadow alternative (ParamSearchResult::shadow) and the choice (solve): each screened bracket's
-// shares in the clip pass, the bracket it chose and why there was none, and the two candidates' shares on the tone
-// stage's clip check sample.
+// shares in the clip pass, the bracket it chose and why there was none, and the two candidates' shares on the
+// search's region (the keep check).
 nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, const ShadowChoice& ch) {
   nlohmann::ordered_json j, rows = nlohmann::ordered_json::array();
   for (const ShadowBracketRow& r : sa.rows)
@@ -1298,8 +1298,8 @@ nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, cons
     };
     j["checked"] = ch.checked;
     if (ch.checked) {
-      j["result_sample"] = shares(ch.result);
-      j["alternative_sample"] = shares(ch.alternative);
+      j["result_region"] = shares(ch.result);
+      j["alternative_region"] = shares(ch.alternative);
     } else {
       j["not_checked"] = ch.not_checked ? nlohmann::ordered_json(ch.not_checked) : nlohmann::ordered_json(nullptr);
     }
