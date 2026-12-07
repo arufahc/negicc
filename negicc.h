@@ -181,7 +181,9 @@ void clamp_rect(int r[4], int bw, int bh);
 
 // detect_film_frame, but a failure (a lens-cap or blank frame, an image too small to analyse) is a low-confidence
 // result: ok false with a reason, conf 0, so --roi auto takes the full visible frame like any other low confidence.
-void detect_frame_or_fallback(const FilmImage& mosaic, const FrameDetectionParams& params, FrameDetection& det);
+// base: the film base given (detect_film_frame_given_base), or null.
+void detect_frame_or_fallback(const FilmImage& mosaic, const FrameDetectionParams& params, FrameDetection& det,
+                              const double* base = nullptr);
 
 // --------------------------------------------------------------------------------------------------------------------
 // RAW decoding
