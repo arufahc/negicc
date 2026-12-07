@@ -1491,6 +1491,8 @@ void print_paper_xyz(const PrintMaterial& m, double xyz[3]) {
 bool scale_print_icc_table(std::vector<uint8_t>& icc, const double k[3]) {
   const size_t off = a2b0_lut16(icc);
   if (!off) return false;
+  for (int c = 0; c < 3; ++c)
+    if (!std::isfinite(k[c]) || !(k[c] > 0.0)) return false;
   const size_t n_in = (size_t)icc[off + 48] << 8 | icc[off + 49];
   const size_t grid = icc[off + 10];
   const size_t at = off + 52 + 6 * n_in;
@@ -1680,6 +1682,18 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     base = write_print_icc(bracket_print_curves(bundle.grey_balance, paper, bracket_mid_apd(bundle, *mid), n0,
                                                 mid->tilt),
                            table, description, kPrintIccCopyright, bundle_date(bundle));
+    // The print is made relative to its paper's white, which divides by it: as a bundle's print ICC, the table needs
+    // one. A paper whose colour under the viewing light, adapted to D50, has an X, Y or Z at or below 0 has none.
+    if (!lut16_has_paper_white(base, a2b0_lut16(base))) {
+      size_t best = 0;
+      for (size_t i = 1; i < table.size() / 3; ++i)
+        if (table[3 * i + 1] > table[3 * best + 1]) best = i;
+      char xyz[96];
+      std::snprintf(xyz, sizeof xyz, "%g %g %g", table[3 * best], table[3 * best + 1], table[3 * best + 2]);
+      return err = "the print's table computed for the bundle has no paper white: its brightest node, XYZ D50 " +
+                   std::string(xyz) + ", has an X, Y or Z the ICC holds at 0 (the paper under " +
+                   material.viewing_illuminant + ")", false;
+    }
   }
   for (const BundleTarget& t : bundle.targets) {
     const DensityBracket* b = bracket_of(t.name);
