@@ -868,7 +868,9 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   m.name = info_string(info, "name", m.id);
   // The viewing light: info.viewing_illuminant when the profile names one (D50, D55, D65 or K75P, the lights with a
   // table above), else D50 for a paper and D55 for a print film (info.support). The printer lamp: info.
-  // reference_illuminant when named (TH-KG3), else a 3200 K blackbody. A light named with no table is refused.
+  // reference_illuminant when named (TH-KG3), else a 3200 K blackbody. A light named with no table is refused, an
+  // empty name too (a lamp is the blackbody only when the key is absent or not a string, as in the companion
+  // application's printer_lamp).
   m.viewing_illuminant = info_string(info, "viewing_illuminant", info["support"] == "paper" ? "D50" : "D55");
   const double* light = m.viewing_illuminant == "D50"   ? kCieD50
                         : m.viewing_illuminant == "D55" ? kCieD55
@@ -880,8 +882,9 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
           "\": neg_process takes D50, D55, D65 or K75P";
     return false;
   }
+  const bool lamp_named = info.contains("reference_illuminant") && info["reference_illuminant"].is_string();
   const std::string lamp_name = info_string(info, "reference_illuminant", "");
-  if (!lamp_name.empty() && lamp_name != "TH-KG3") {
+  if (lamp_named && lamp_name != "TH-KG3") {
     err = "the spektrafilm print profile's info.reference_illuminant is \"" + lamp_name +
           "\": neg_process takes TH-KG3";
     return false;
@@ -1520,11 +1523,17 @@ bool set_print_icc_curves(std::vector<uint8_t>& icc, const PrintCurves& curves) 
 
 void apply_print_preflash(PrintMaterial& m, double f) {
   if (!(f > 0.0)) return;
+  // The flashed log exposure log10(10^x + f 10^aim), in logs: max(x, lf) + log10(1 + 10^-|x - lf|), lf = aim + log10 f.
+  // Finite for every finite x and aim, where the powers of ten overflow past 10^308 (a profile whose log_exposure or
+  // aim passes 308).
   for (int c = 0; c < 3; ++c) {
-    const double flash = f * std::pow(10.0, m.aim[c]);
+    const double lf = m.aim[c] + std::log10(f);
     std::vector<double> flashed(m.log_exposure.size());
-    for (size_t i = 0; i < m.log_exposure.size(); ++i)
-      flashed[i] = interp(m.log_exposure, m.curves[c], std::log10(std::pow(10.0, m.log_exposure[i]) + flash));
+    for (size_t i = 0; i < m.log_exposure.size(); ++i) {
+      const double x = m.log_exposure[i];
+      const double flashed_x = std::max(x, lf) + std::log10(1.0 + std::pow(10.0, -std::fabs(x - lf)));
+      flashed[i] = interp(m.log_exposure, m.curves[c], flashed_x);
+    }
     m.curves[c] = std::move(flashed);
   }
 }
