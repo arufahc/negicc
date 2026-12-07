@@ -1523,15 +1523,19 @@ bool set_print_icc_curves(std::vector<uint8_t>& icc, const PrintCurves& curves) 
 
 void apply_print_preflash(PrintMaterial& m, double f) {
   if (!(f > 0.0)) return;
-  // The flashed log exposure log10(10^x + f 10^aim), in logs: max(x, lf) + log10(1 + 10^-|x - lf|), lf = aim + log10 f.
-  // Finite for every finite x and aim, where the powers of ten overflow past 10^308 (a profile whose log_exposure or
-  // aim passes 308).
+  // The flashed log exposure log10(10^x + f 10^aim), in linear exposure where its powers of ten are normal doubles
+  // (every built-in material). Where one is not (10^x or f 10^aim past 10^308, or below the smallest normal double),
+  // in logs instead: max(x, lf) + log10(1 + 10^-|x - lf|), lf = aim + log10 f, which is finite for every finite x and
+  // aim.
   for (int c = 0; c < 3; ++c) {
+    const double flash = f * std::pow(10.0, m.aim[c]);
     const double lf = m.aim[c] + std::log10(f);
     std::vector<double> flashed(m.log_exposure.size());
     for (size_t i = 0; i < m.log_exposure.size(); ++i) {
-      const double x = m.log_exposure[i];
-      const double flashed_x = std::max(x, lf) + std::log10(1.0 + std::pow(10.0, -std::fabs(x - lf)));
+      const double x = m.log_exposure[i], linear = std::pow(10.0, x);
+      const double flashed_x = std::isnormal(linear) && std::isnormal(flash) && std::isfinite(linear + flash)
+                                   ? std::log10(linear + flash)
+                                   : std::max(x, lf) + std::log10(1.0 + std::pow(10.0, -std::fabs(x - lf)));
       flashed[i] = interp(m.log_exposure, m.curves[c], flashed_x);
     }
     m.curves[c] = std::move(flashed);
