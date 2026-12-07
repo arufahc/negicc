@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -1120,6 +1121,14 @@ bool read_print_material_file(const nlohmann::json& j, const std::string& id, co
                    ")", false;
     }
   }
+  // The printing density that prints as mid grey (PrintMaterial::grey_density, 0.70): the axis must reach it.
+  const double mid_grey = PrintMaterial().grey_density;
+  if (!(density.front() <= mid_grey && density.back() >= mid_grey)) {
+    char range[96];
+    std::snprintf(range, sizeof range, "%g to %g", density.front(), density.back());
+    return err = "a negicc print material file's density axis (" + std::string(range) + ") does not reach mid grey "
+                 "(0.70)", false;
+  }
   const size_t rows = density.size();
   const nlohmann::json* curves = j.contains("curves") ? &j["curves"] : nullptr;
   if (!curves || !curves->is_array() || curves->size() != rows) {
@@ -1291,28 +1300,34 @@ void print_material_file_matrices(const ProfileBundle& bundle, PrintMaterial& m)
   }
 }
 
-// The print material files read in this process, by id and content: a run reads a file at option time, for the print
-// profiles and for the density file's CLFs, and parses it once (its JSON is most of the load: 0.37 s for a 45^3
-// table as written by Python's json). Only what the file alone gives is kept; the matrices are the bundle's.
-struct ReadPrintMaterialFile {
-  std::string id, text;
+// The print material file last read in this process, and only that one, so a long-running process holds at most one
+// file: its path, size and modification time as read, its text, and the material a negicc print material file gave
+// (by id) once loaded. A run reads a --print file at option time, for the print profiles and for a density file's
+// CLFs: a path whose size and time are unchanged is not opened again (read_print_file), and a text already loaded is
+// not parsed again (load_print_file). A run with two print material files reads and parses each as often as it is
+// used.
+struct LastPrintFile {
+  std::string path;
+  uintmax_t size = 0;
+  std::filesystem::file_time_type mtime{};
+  std::string text;
+  bool loaded = false;   // material holds the text's negicc print material file, read for id
+  std::string id;
   PrintMaterial material;
 };
-std::mutex read_print_material_files_mutex;
-std::vector<ReadPrintMaterialFile> read_print_material_files;
+std::mutex last_print_file_mutex;
+LastPrintFile last_print_file;
 
 }  // namespace
 
 bool load_print_file(const std::string& json_text, const std::string& id, const ProfileBundle& bundle,
                      PrintMaterial& out, std::string& err) {
   {
-    std::lock_guard<std::mutex> lock(read_print_material_files_mutex);
-    for (const ReadPrintMaterialFile& f : read_print_material_files) {
-      if (f.id == id && f.text == json_text) {
-        out = f.material;
-        print_material_file_matrices(bundle, out);
-        return true;
-      }
+    std::lock_guard<std::mutex> lock(last_print_file_mutex);
+    if (last_print_file.loaded && last_print_file.id == id && last_print_file.text == json_text) {
+      out = last_print_file.material;
+      print_material_file_matrices(bundle, out);
+      return true;
     }
   }
   const nlohmann::json j = nlohmann::json::parse(json_text, nullptr, false);
@@ -1323,8 +1338,11 @@ bool load_print_file(const std::string& json_text, const std::string& id, const 
     PrintMaterial m;
     if (!read_print_material_file(j, id, picosha2::hash256_hex_string(json_text), m, err)) return false;
     {
-      std::lock_guard<std::mutex> lock(read_print_material_files_mutex);
-      read_print_material_files.push_back({id, json_text, m});
+      std::lock_guard<std::mutex> lock(last_print_file_mutex);
+      if (last_print_file.text != json_text) last_print_file = LastPrintFile{{}, 0, {}, json_text, false, {}, {}};
+      last_print_file.loaded = true;
+      last_print_file.id = id;
+      last_print_file.material = m;
     }
     out = std::move(m);
     print_material_file_matrices(bundle, out);
@@ -1365,15 +1383,35 @@ std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle) 
 }
 
 bool read_print_file(const std::string& path, std::string& text, std::string& stem, std::string& err) {
+  const size_t slash = path.find_last_of("/\\");
+  stem = slash == std::string::npos ? path : path.substr(slash + 1);
+  if (stem.size() > 5 && stem.substr(stem.size() - 5) == ".json") stem.resize(stem.size() - 5);
+  // The file last read, unchanged since (its size and modification time): its text, not read again.
+  std::error_code ec_size, ec_time;
+  const uintmax_t size = std::filesystem::file_size(path, ec_size);
+  const std::filesystem::file_time_type mtime = std::filesystem::last_write_time(path, ec_time);
+  const bool stat_ok = !ec_size && !ec_time;
+  {
+    std::lock_guard<std::mutex> lock(last_print_file_mutex);
+    if (stat_ok && last_print_file.path == path && last_print_file.size == size && last_print_file.mtime == mtime) {
+      text = last_print_file.text;
+      return true;
+    }
+  }
   std::ifstream file(path, std::ios::binary);
   if (!file) return err = "cannot be read", false;
   std::stringstream buffer;
   buffer << file.rdbuf();
   if (file.bad()) return err = "cannot be read", false;
   text = buffer.str();
-  const size_t slash = path.find_last_of("/\\");
-  stem = slash == std::string::npos ? path : path.substr(slash + 1);
-  if (stem.size() > 5 && stem.substr(stem.size() - 5) == ".json") stem.resize(stem.size() - 5);
+  if (stat_ok && text.size() == size) {
+    std::lock_guard<std::mutex> lock(last_print_file_mutex);
+    if (last_print_file.text != text) last_print_file = LastPrintFile{};
+    last_print_file.path = path;
+    last_print_file.size = size;
+    last_print_file.mtime = mtime;
+    last_print_file.text = text;
+  }
   return true;
 }
 

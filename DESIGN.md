@@ -865,12 +865,12 @@ ICC (45³ on `Paper_c`, 5.4), the print at a continuous `A` (5.5), the print's s
 `N`, so that it carries the file's nodes. The white is the table's colour where each curve holds its least value,
 shown at the display's white as a paper's (5.7); black is as the table gives it.
 
-The file is refused, by name and before anything is written, when it is not JSON or of neither kind, its version is
-not 1, it has a key not listed above, a key is missing or malformed, a curve rises with density, a curve does not fall
-within the printing densities the print ICC samples (−0.80 to 2.50) and hold its least value at 2.50, a node is below
-0 or above what the ICC's `lut16` holds (1.99997), the white has an X, Y or Z not above 0, a node has a larger `Y` than
-the white, or a node scaled to the display's white would pass what the `lut16` holds (a file's table is never
-clipped).
+The file is refused, by name and before anything is written, when it is not JSON or of neither kind, its version is not
+1, it has a key not listed above, a key is missing or malformed, its density axis does not reach mid grey (0.70), a
+curve rises with density, a curve does not fall within the printing densities the print ICC samples (−0.80 to 2.50) and
+hold its least value at 2.50, a node is below 0 or above what the ICC's `lut16` holds (1.99997), the white has an X, Y
+or Z not above 0, a node has a larger `Y` than the white, or a node scaled to the display's white would pass what the
+`lut16` holds (a file's table is never clipped).
 
 ## 5.4 The print ICC
 
