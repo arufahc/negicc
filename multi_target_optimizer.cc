@@ -1010,7 +1010,7 @@ class SearchFrame {
     const Clock::time_point t0 = Clock::now();
     DinoV3InferenceResult r;
     try {
-      r = engine_.infer(preview.data(), w, h, w * 3);
+      r = engine_.infer(preview.data(), w, h, w * 3, stats_.net_size);
     } catch (const std::exception& e) {
       std::cerr << "ERROR! DINOv3 inference failed: " << e.what() << std::endl;
       return false;
