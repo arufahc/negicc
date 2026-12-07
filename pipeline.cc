@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1351,11 +1352,20 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
   // LED). A record without it, written before it was recorded, leaves the detector to estimate its own base.
   const auto unflat = cap.is_object() && cap.contains("unflat_decode_rgb") ? cap["unflat_decode_rgb"]
                                                                           : nlohmann::ordered_json();
+  // A product that is not finite (a record of numbers no capture gives) is left out the same way, with a message.
   if (!s.white_light && unflat.is_array() && unflat.size() == 3 && unflat[0].is_number() && unflat[1].is_number() &&
       unflat[2].is_number() && unflat[0].get<double>() > 0.0 && unflat[1].get<double>() > 0.0 &&
       unflat[2].get<double>() > 0.0 && cap_scale.is_number() && cap_scale.get<double>() > 0.0) {
-    scan.has_detector_base = true;
-    for (int c = 0; c < 3; ++c) scan.detector_base[c] = unflat[c].get<double>() * cap_scale.get<double>();
+    double base[3];
+    for (int c = 0; c < 3; ++c) base[c] = unflat[c].get<double>() * cap_scale.get<double>();
+    if (std::isfinite(base[0]) && std::isfinite(base[1]) && std::isfinite(base[2])) {
+      scan.has_detector_base = true;
+      for (int c = 0; c < 3; ++c) scan.detector_base[c] = base[c];
+    } else {
+      log_info("Not giving the frame detector the film base of %s: unflat_decode_rgb %g %g %g times exposure_scale "
+               "%g is not finite; the detector reads its own\n", sidecar_path.c_str(), unflat[0].get<double>(),
+               unflat[1].get<double>(), unflat[2].get<double>(), cap_scale.get<double>());
+    }
   }
   scan.base_capture_json = cap.dump();
   log_info("Film base (a previous run's capture, from %s; --film_base scan reads the scan's own): R=%.1f G=%.1f "
@@ -1372,6 +1382,7 @@ static void load_sidecar_film_base(const Options& o, Setup& s, Scan& scan) {
     load_sidecar_film_base_checked(o, s, scan, sidecar_path, j);
   } catch (const std::exception& e) {  // a field of the wrong type: the sidecar gives no base
     scan.has_given_base = false;
+    scan.has_detector_base = false;
     scan.base_capture_json.clear();
     log_info("Not taking the film base of %s: it cannot be read (%s); reading it from the scan\n",
              sidecar_path.c_str(), e.what());
@@ -2287,11 +2298,22 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
                        det_sensor_h, scan_shutter_s, scan_iso);
 }
 
-// The capture's base given to the frame detector, in its units (sample / white of the mosaic it reads).
+// The capture's base given to the frame detector, in its units (sample / white of the mosaic it reads). A base that is
+// not a positive normal float in those units (from a record of numbers no capture gives) is not given: the detector
+// rejects a base of 0 or infinity and would find no frame, so it reads its own base, as without a capture.
 static void give_detector_base(const Scan& scan, float white, FrameDetectionParams& p) {
   if (!scan.has_detector_base || !(white > 0.0f)) return;
+  double fb[3];
+  for (int c = 0; c < 3; ++c) fb[c] = scan.detector_base[c] / white;
+  for (int c = 0; c < 3; ++c) {
+    if (!(fb[c] >= FLT_MIN && fb[c] <= FLT_MAX)) {
+      log_warn("the film base given to the frame detector, %g %g %g of the white level, is out of the range it "
+               "reads; the detector reads its own\n", fb[0], fb[1], fb[2]);
+      return;
+    }
+  }
   p.film_base_given = true;
-  for (int c = 0; c < 3; ++c) p.film_base[c] = (float)(scan.detector_base[c] / white);
+  for (int c = 0; c < 3; ++c) p.film_base[c] = (float)fb[c];
 }
 
 static bool find_frame_given(const Options& o, Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
