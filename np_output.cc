@@ -1255,7 +1255,11 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
       for (const BundlePrint& p : bundle.prints)
         if (p.id == s.print_id) icc = p.icc_file.empty() ? "inline in the bundle" : p.icc_file;
     }
-    const std::string id = utf8_replaced(s.print_id), file = utf8_replaced(s.print_file);
+    // The table computed here comes from the material given as a file, else from the built-in spektrafilm profile
+    // bracket_print_profiles reads.
+    const std::string id = utf8_replaced(s.print_id);
+    const std::string file = s.print_file.empty() ? "[built-in] 3rd_party/spektrafilm/profiles/" + id + ".json"
+                                                  : utf8_replaced(s.print_file);
     print = {{"id", id},
              {"icc", s.print_from_bundle ? ordered_json(icc) : ordered_json(nullptr)},
              {"computed_from", s.print_from_bundle ? ordered_json(nullptr) : ordered_json(file)}};
