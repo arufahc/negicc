@@ -598,7 +598,9 @@ int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints,
   // Every material's nodes before any file is written, so a material with none writes nothing.
   std::vector<std::string> nodes;
   for (size_t k = 0; k < prints.frames.size(); ++k) {
-    nodes.push_back(print_clf_nodes(prints.materials[k]));
+    // A print material file's cube is written at its table's size, so the CLF carries its nodes.
+    const PrintMaterial& m = prints.materials[k];
+    nodes.push_back(print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube));
     if (nodes.back().empty()) {
       log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
                 prints.materials[k].id.c_str());

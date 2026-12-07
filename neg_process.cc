@@ -217,7 +217,7 @@ int parse_options(int ac, char* av[], Options& o) {
       return -1;
     }
     if (strcmp(av[i], "--print") == 0 && (i + 1 == ac || av[i + 1][0] == '-')) {
-      log_error("--print needs a print material (a built-in id, 'all' or a spektrafilm profile's path); --print alone "
+      log_error("--print needs a print material (a built-in id, 'all' or a print material file's path); --print alone "
                 "lists them\n");
       return 1;
     }
@@ -363,8 +363,9 @@ int parse_options(int ac, char* av[], Options& o) {
           "On white light without --print the curve fit runs (--fit_curves off turns it off); it changes no pixel and "
           "gives the file's suggested balance. With --print no fit runs.");
   parser.add_argument("--print")
-    .help("Print the frame on a print material: one built in, or the path of a spektrafilm print profile (a .json "
-          "file). With -P srgb (or another picture output) the output is the print: Auto searches "
+    .help("Print the frame on a print material: one built in, or the path of a print material file (a .json file: a "
+          "spektrafilm print profile, or a negicc print material file, DESIGN.md \"A print material given as a "
+          "file\"). With -P srgb (or another picture output) the output is the print: Auto searches "
           "the print itself (its mid grey A as a continuous printing exposure, E held, then g and b; DESIGN.md, \"The "
           "print's search\") and the conversion renders it there; a print is made by its own search, so --target, -E, "
           "--gain_g and --gain_b are refused with it, and re-running reproduces it. It needs the bundle's "
@@ -877,9 +878,9 @@ int parse_options(int ac, char* av[], Options& o) {
     }
     const std::vector<PrintMaterial> known = builtin_print_materials();
     for (const std::string& id : o.prints) {
-      // A spektrafilm print profile given as a file is loaded now, without a bundle (every check of the real load
-      // runs; only the matrices for the bundle's film wait for the conversion), so a wrong file stops the run before
-      // it starts.
+      // A print material given as a file (a spektrafilm print profile or a negicc print material file) is loaded
+      // now, without a bundle (every check of the real load runs; only the matrices for the bundle's film wait for the
+      // conversion), so a wrong file stops the run before it starts.
       std::error_code ec;
       const bool print_file = is_print_file(id) && std::filesystem::is_regular_file(id, ec);
       // A path that does not exist is not a file; one that cannot be examined (permission, a link loop, a name too
@@ -892,7 +893,7 @@ int parse_options(int ac, char* av[], Options& o) {
         std::string text, stem, why;
         PrintMaterial material;
         if (!read_print_file(id, text, stem, why) ||
-            !load_spektrafilm_print(text, stem, ProfileBundle(), material, why)) {
+            !load_print_file(text, stem, ProfileBundle(), material, why)) {
           log_error("--print %s: %s\n", id.c_str(), why.c_str());
           return 1;
         }
@@ -904,7 +905,7 @@ int parse_options(int ac, char* av[], Options& o) {
         names += " " + m.id;
       }
       if (!found) {
-        log_error("--print %s: no such print material (built in:%s; or the path of a spektrafilm print profile)\n",
+        log_error("--print %s: no such print material (built in:%s; or the path of a print material file)\n",
                   id.c_str(), names.c_str());
         return 1;
       }
