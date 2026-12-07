@@ -1558,10 +1558,19 @@ struct CompareRenderer : PassThroughRenderer {
   GpuRenderer gpu;
 };
 
+// The pitch of the search's cells for a frame of format f (film_format_cell_pitch; multi_target_optimizer.cc
+// lay_cells), in half-size sensor pixels: the format's nominal frame as imaged, its across-strip side spanning the
+// sensor's short side (sensor_half_short half-size pixels), its longer side's share inner_ratio (the inner crop)
+// divided into cells_long cells (the count the intent heads were trained on), rounded up. 0 for FILM_FORMAT_AUTO.
+int film_format_cell_pitch(FilmFormat f, int sensor_half_short, float inner_ratio, int cells_long);
+
 struct ParamSearchOptions {
   // The passes over the frame (PreviewRenderer); null: the CPU's, as neg_process runs.
   PreviewRenderer* renderer = nullptr;
   float crop_ratio = 0.90f;  // the frame's centred inner crop the statistics and the previews use
+  // The pitch of the search's cells in half-size sensor pixels (film_format_cell_pitch for the frame's given format);
+  // 0: no format, the pitch the cap gives alone (lay_cells). Never below the cap's.
+  int cell_pitch = 0;
   int max_steps = 8;         // the most steps of each bracket's fixed-point loop (neg_process's --dino_iters)
   // A film base measured on this capture (crosstalk-corrected RGB) instead of the bundle's; null for the bundle's. Set
   // one of the two (neg_process sets film_base_rgb_d): the curve fit's roll-off reads film_base_rgb_d only.
@@ -3328,6 +3337,7 @@ struct Scan {
   // With a shadow alternative, the region the search read, for the keep check (solve): every pixel of the inner crop
   // of the half-size upright frame (sampled with the flat field), 3 values each. Freed by the check.
   std::vector<uint16_t> search_region;
+  int cell_pitch = 0;  // the search's cell pitch (ParamSearchOptions::cell_pitch), from the given --film_format
   ShadowChoice shadow_choice;
   ToneCheck tone_check;
 

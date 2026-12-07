@@ -418,16 +418,20 @@ path: the given `--roi`, or `--roi auto`'s; else, unless `--no_crop`, the RAW's 
 records, e.g. an aspect ratio set in it; for three captures, the first capture's), placed in the image after the
 sensor's margins (`np_input.cc`: `inset_crop`); else the whole image.
 
-**The cells.** The network is shown, and scored on, the squares of a lattice fixed on the half-size sensor, 90
-pixels apart, with lines at whole multiples of 90 from the sensor's origin (`multi_target_optimizer.cc`: `lay_cells`).
-Every square the inner crop touches and that lies within the frame is a cell, and its weight `w_i` is the share of its
-area inside the inner crop. The preview is rendered over the cells' union and resampled to 16 pixels a cell, so a 645
-frame laid about 2880 half-size pixels long on the sensor gets 32 cells on its longer side, as the heads were trained.
-A box change smaller than a cell leaves every cell's pixels as they were; one that crosses a lattice line adds or drops
-a row or column of cells at that edge, at a weight near 0. The lattice follows the frame's rotation and flips, so it is
-the same squares of the sensor in every orientation. A frame laid larger or smaller on the sensor gets more or fewer
-cells of the same size, not cells of another size. A frame too small to hold a cell across its inner crop on an axis
-takes the inner crop divided into 32 cells on its longer side, unweighted.
+**The cells.** The network is shown, and scored on, the squares of a lattice fixed on the half-size sensor, with lines
+at whole multiples of its pitch from the sensor's origin (`multi_target_optimizer.cc`: `lay_cells`). Every square the
+inner crop touches and that lies within the frame is a cell, and its weight `w_i` is the share of its area inside the
+inner crop. The preview is rendered over the cells' union and resampled to 16 pixels a cell. The pitch comes from the
+film format given (`--film_format`; `film_format_cell_pitch`): the format's nominal frame (36 × 24 mm, 56 × 41.5,
+56 × 56, 69.5 × 56, 84 × 56) as imaged with its across-strip side spanning the sensor's short side, its longer side's
+inner 90 % divided into 32 cells, rounded up (90 half-size pixels for 645 and 6x6 on a 6376-pixel short side, 112 for
+6x7, 135 for 35 mm). It does not read the box, so a box change smaller than a cell leaves every cell's pixels as they
+were; one that crosses a lattice line adds or drops a row or column of cells at that edge, at a weight near 0. Without
+a format the pitch is the cap's alone. The cap: no side may have more cells than the network's input holds (512 / 16 =
+32, the count the heads were trained on), so the pitch is at least the inner crop's longer side over 31, rounded up. It
+only makes cells larger; it reads the crop's size, not its position, so a shift keeps the lattice and a resize can
+change the pitch where the cap sets it. The lattice follows the frame's rotation and flips. A frame too small to hold a
+cell across its inner crop on an axis takes the inner crop divided into 32 cells on its longer side, unweighted.
 
 **The score.** A render's preview goes to the intent head, which predicts `(μ_i, σ_i)` for each cell `i`. The
 render's own colour per cell is read as the head's targets were made (`dinov3.cc`:
@@ -529,7 +533,7 @@ The search's parameters, in the order the steps use them:
 | Parameter | Value | Purpose |
 |---|---|---|
 | Inner crop | 90 % | The statistics and previews leave out the frame's border. |
-| Cells | 90 half-size sensor pixels, fixed on the sensor; weighted by their area in the inner crop | A small change of the box leaves the network's cells as they were. 90 is the median of the inner crop's longer side / 32 over 55 RGB LED frames' automatic boxes (89.6). |
+| Cells | fixed on the sensor; pitch from the film format (32 cells on the nominal frame's inner 90 %); at most 32 a side; weighted by their area in the inner crop | A small change of the box leaves the network's cells as they were, at the size the heads were trained on. |
 | Scene range | 0.5 % to 99.5 % of green | A few specular highlights or dust specks do not set the scene's range. |
 | Wide brackets | in a set of five or more: grey scale span ≥ 0.75 of the widest, at least 3 | A bracket calibrating a much shorter range cannot hold a whole scene. |
 | Overflow tolerances | 1.5 stops of highlight, 1.2 of shadow | How far a scene may exceed a bracket's calibrated range: the usable range and admissibility. |

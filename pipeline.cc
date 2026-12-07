@@ -1434,6 +1434,7 @@ static int given_target_idx(const Setup& s) { return s.is_bundle ? s.manual_targ
 static void set_fit_frame(const Options& o, const Setup& s, const Scan& scan, ParamSearchOptions& p) {
   p.fallback_crop = o.roi_auto ? scan.frame_det.conf < kLowFrameConfidence : scan.has_roi && scan.frame_is_whole;
   p.film_base_is_rebate = scan.film_base.is_rebate() || (s.white_light && scan.has_given_base);
+  p.cell_pitch = scan.cell_pitch;
 }
 
 // The previous run's Auto result (bracket and its final E, g, b; with fitted curves, the re-metered E and the fit's
@@ -2229,6 +2230,11 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
                           const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
                           double scan_shutter_s, double scan_iso) {
   apply_print_floor(o, s, scan, frame, half, det, sensor_w, sensor_h, scan_shutter_s, scan_iso);
+  // The search's cell pitch from the given film format, as imaged on this sensor (half: the whole half-size image).
+  scan.cell_pitch = o.film_format_given ? film_format_cell_pitch(o.film_format, std::min(half.width, half.height),
+                                                                 ParamSearchOptions{}.crop_ratio,
+                                                                 s.engine.max_size() / s.engine.patch_size())
+                                        : 0;
   if (s.bundle_search && s.has_cached_sidecar && s.cached_sidecar.is_auto) {
     restore_cached_auto(s, scan);
   } else if (s.bundle_search) {
@@ -2236,6 +2242,7 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
     const double t_auto_0 = omp_get_wtime();
     ParamSearchOptions opts;
     opts.renderer = search_renderer(o, s);
+    opts.cell_pitch = scan.cell_pitch;
     if (o.dino_iters_given) opts.max_steps = o.dino_iters;
     opts.film_base_rgb_d = scan.film_base_rgb();
     opts.film_base_from_scan = opts.film_base_rgb_d != nullptr;

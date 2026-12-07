@@ -463,17 +463,11 @@ bool exposure_for_lightness(const GreyPoint& gp, const float p[3], float g, floa
 
 // ---- Frame statistics --------------------------------------------------------------------------------------
 
-// The pitch of the search's cells, in half-size sensor pixels (lay_cells): the median of the inner crop's longer side
-// / 32 (the cell side of 32 cells on the longer side) over the automatic boxes of 55 RGB LED frames (645, 6x6 and 6x7
-// on a 61-megapixel sensor), 89.6, rounded. A training target's cell is 1/32 of its picture's longer side, so a frame
-// whose inner crop is about 2880 half-size pixels long gets the trained count; a frame laid larger or smaller on the
-// sensor gets more or fewer cells of the same size.
-constexpr int kCellPitch = 90;
-
 // Statistics of a frame's inner crop: the green 0.5 % / 99.5 % points, the log-average RGB, and the cells the network
 // is scored on, each averaged into one pixel of the grid (lay_cells). The cells are the squares of a lattice fixed on
-// the half-size sensor, kCellPitch pixels apart, that the inner crop touches, so a change of the box smaller than a
-// cell leaves every cell's pixels as they were. Each cell's weight is the share of its area inside the inner crop:
+// the half-size sensor that the inner crop touches, their pitch from the frame's format (ParamSearchOptions::cell_pitch)
+// unless the cap on their count needs larger ones, so a change of the box smaller than a cell leaves every cell's
+// pixels as they were (where the cap sets the pitch, a change of the box's size can change it). Each cell's weight is the share of its area inside the inner crop:
 // a box change that crosses a lattice line adds or drops one row or column of cells at that edge, at a weight near 0.
 // The network's input is the cells at patch_size pixels each (net_size on the longer side). A frame too small to hold
 // a lattice cell across the inner crop on an axis takes the inner crop divided at the network's max_size instead (its
@@ -490,13 +484,19 @@ struct FrameStats {
   std::vector<uint16_t> grid;  // grid_w x grid_h pixels, row-major, 3 values (camera RGB) each
 };
 
-// The cells of a frame's inner crop crop (FrameStats): every square of a lattice of kCellPitch half-size sensor pixels,
-// with lines at whole multiples of the pitch from the sensor's origin, that the crop touches and that lies within the
-// frame, each weighted by the share of its area inside the crop. The lattice follows the view's map to the sensor
+// The cells of a frame's inner crop crop (FrameStats): every square of a lattice of L half-size sensor pixels, with
+// lines at whole multiples of L from the sensor's origin, that the crop touches and that lies within the frame, each
+// weighted by the share of its area inside the crop. The lattice follows the view's map to the sensor
 // (RgbView::sensor_map), so it is the same sensor lattice whatever the frame's box, rotation and flips.
+// L is cell_pitch, raised where needed so that no side has more cells than the network's input holds (max_size /
+// patch_size, the count the heads were trained on): a side of the crop no longer than that count less one times L
+// touches at most that count, so L is at least the crop's longer side over the count less one, rounded up. The cap
+// only makes cells larger; it reads the crop's size, not its position.
 static void lay_cells(const negicc::RgbView& frame, const InnerCrop& crop, int max_size, int patch_size,
-                      FrameStats& st) {
-  const int L = kCellPitch;
+                      int cell_pitch, FrameStats& st) {
+  const int max_cells = std::max(2, max_size / std::max(1, patch_size));
+  const int crop_long = std::max(crop.w, crop.h);
+  const int L = std::max({1, cell_pitch, (crop_long + max_cells - 2) / (max_cells - 1)});
   int m[6];
   frame.sensor_map(m);
   // The view coordinate, modulo L, of a lattice line along one view axis: the axis runs along the sensor's x
@@ -563,9 +563,10 @@ float u16_percentile_linear(const std::vector<uint64_t>& hist, uint64_t total, f
   return (1.0f - frac) * v_lo + frac * v_hi;
 }
 
-void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max_size, int patch_size, FrameStats& st) {
+void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max_size, int patch_size, int cell_pitch,
+                         FrameStats& st) {
   const InnerCrop crop = compute_inner_crop(frame.width, frame.height, crop_ratio);
-  lay_cells(frame, crop, max_size, patch_size, st);
+  lay_cells(frame, crop, max_size, patch_size, cell_pitch, st);
   const InnerCrop cells = st.cells;
   const int p = std::max(1, patch_size);
   const int gw = st.grid_w, gh = st.grid_h;
@@ -784,11 +785,11 @@ class SearchFrame {
   }
 
   // Takes the upright frame view, its inner crop and the statistics.
-  void set_frame(const negicc::RgbView& frame, float crop_ratio) {
+  void set_frame(const negicc::RgbView& frame, float crop_ratio, int cell_pitch) {
     frame_ = frame;
     if (renderer_) renderer_->bind_frame(frame_);
     crop_ = compute_inner_crop(frame.width, frame.height, crop_ratio);
-    compute_frame_stats(frame, crop_ratio, engine_.max_size(), engine_.patch_size(), stats_);
+    compute_frame_stats(frame, crop_ratio, engine_.max_size(), engine_.patch_size(), cell_pitch, stats_);
   }
   // The same with the crop and the statistics already taken of this frame at this engine's grid (several searches of
   // one frame: the print's materials, search_print_continuous).
@@ -1366,6 +1367,14 @@ void frame_matrix_finite(const float m[9]) {
 
 }  // namespace
 
+int film_format_cell_pitch(FilmFormat f, int sensor_half_short, float inner_ratio, int cells_long) {
+  float along = 0.0f, across = 0.0f;
+  if (!film_format_frame_mm(f, &along, &across) || sensor_half_short < 1 || cells_long < 1) return 0;
+  // The frame as imaged: its across-strip side over the sensor's short side, its longer side in proportion.
+  const double long_px = (double)sensor_half_short * std::max(along, across) / across;
+  return (int)std::ceil((double)inner_ratio * long_px / cells_long);
+}
+
 // ---- Public API ----------------------------------------------------------------------------------------------
 
 // The merged input matrix of a scan (M_frame, ParamSearchResult) and its exposure normalisation e_norm.
@@ -1723,7 +1732,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   auto name_of = [&](int target_idx) { return bundle.targets[target_idx].name; };
 
   fr.set_shoulder(1.0f, true);  // the roll-off, measured by the fixed-point loop
-  fr.set_frame(frame, opts.crop_ratio);
+  fr.set_frame(frame, opts.crop_ratio, opts.cell_pitch);
   const FrameStats& stats = fr.stats();
   // Kept for the tone plan of this same frame (plan_auto_tone_stage), which needs the same statistics.
   out.frame_stats = std::make_shared<FrameStats>(stats);
@@ -1843,8 +1852,10 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   if (verbose) {
     std::ostringstream os;
     os << "Auto: frame " << frame.width << "x" << frame.height << " (half size, upright), crop "
-       << fr.inner_crop().w << "x" << fr.inner_crop().h << ", grid " << stats.grid_w << "x" << stats.grid_h
-       << "\n";
+       << fr.inner_crop().w << "x" << fr.inner_crop().h << ", grid " << stats.grid_w << "x" << stats.grid_h;
+    if (!stats.cell_weights.empty())
+      os << " of " << stats.cells.w / stats.grid_w << " px cells (the format's pitch " << opts.cell_pitch << ")";
+    os << "\n";
     os << "Auto: scene green " << fixed(g_lo, 1) << ".." << fixed(g_hi, 1) << " (" << fixed(out.scene_ev, 2)
        << " EV), scan " << general(scan_shutter_s, 6) << " s ISO " << fixed(scan_iso, 0) << ", e_norm "
        << general(e_norm, 6) << "\n";
@@ -2540,7 +2551,7 @@ bool reanchor_input_curves(const ProfileBundle& bundle, const DinoV3Engine& engi
   if (!curves.active()) return true;
   // The frame as the fit saw it: the same statistics' grid and the search's matrix (white light: M_frame).
   FrameStats stats;
-  compute_frame_stats(frame, opts.crop_ratio, engine.max_size(), engine.patch_size(), stats);
+  compute_frame_stats(frame, opts.crop_ratio, engine.max_size(), engine.patch_size(), opts.cell_pitch, stats);
   const FrameScale fs = frame_scale(bundle, (float)scan_shutter_s, (float)scan_iso, opts);
   negicc::CurveFrame cf = curve_frame_of(stats, fs.frame_matrix, opts);
   if (cf.n <= 0) return true;
@@ -3857,7 +3868,7 @@ class WhiteLightFit {
     const Clock::time_point t_fit0 = Clock::now();
     fr_.set_renderer(opts_.renderer);
     fr_.set_shoulder(1.0f, true);
-    fr_.set_frame(frame_, opts_.crop_ratio);
+    fr_.set_frame(frame_, opts_.crop_ratio, opts_.cell_pitch);
     const FrameStats& stats = fr_.stats();
     const FrameScale scale = frame_scale(bundle_, (float)scan_shutter_s_, (float)scan_iso_, opts_);
     fr_.set_frame_matrix(scale.frame_matrix, scale.e_norm);
@@ -3999,7 +4010,7 @@ bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const neg
       fr.set_frame(frame, compute_inner_crop(frame.width, frame.height, opts.crop_ratio),
                    *std::static_pointer_cast<const FrameStats>(res.frame_stats));
     } else {
-      fr.set_frame(frame, opts.crop_ratio);
+      fr.set_frame(frame, opts.crop_ratio, opts.cell_pitch);
     }
   }
   const FrameScale scale = frame_scale(bundle, (float)scan_shutter_s, (float)scan_iso, opts);
@@ -4450,7 +4461,7 @@ bool search_print_continuous(const ProfileBundle& bundle, const std::vector<Prin
   pf.pb = bundle;
   pf.pb.targets.resize(1);
   pf.crop = compute_inner_crop(frame.width, frame.height, opts.crop_ratio);
-  compute_frame_stats(frame, opts.crop_ratio, engine.max_size(), engine.patch_size(), pf.stats);
+  compute_frame_stats(frame, opts.crop_ratio, engine.max_size(), engine.patch_size(), opts.cell_pitch, pf.stats);
   pf.scale = frame_scale(pf.pb, (float)scan_shutter_s, (float)scan_iso, opts);
   for (size_t i = 0; i < prints.size(); ++i) {
     // The first material's time includes what the others share.

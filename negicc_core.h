@@ -732,6 +732,9 @@ enum FilmPolarity { FILM_NEGATIVE = 0, FILM_POSITIVE = 1 };
 const char* film_format_name(FilmFormat f);
 // "35mm" (or "135"), "645", "6x6", "6x7", "6x9"; anything else is FILM_FORMAT_AUTO.
 FilmFormat film_format_from_name(const std::string& s);
+// A format's nominal frame in mm (ISO 1007, ISO 732; the detector's geometry): along the strip and across it. False
+// (both 0) for FILM_FORMAT_AUTO.
+bool film_format_frame_mm(FilmFormat f, float* along_mm, float* across_mm);
 
 struct FrameDetectionParams {
   FilmFormat format = FILM_FORMAT_AUTO;  // set by the user for the best accuracy; AUTO tries every format

@@ -3236,6 +3236,14 @@ FilmFormat film_format_from_name(const std::string& s) {
   return FILM_FORMAT_AUTO;
 }
 
+bool film_format_frame_mm(FilmFormat f, float* along_mm, float* across_mm) {
+  const bool known = f == FILM_35MM || f == FILM_645 || f == FILM_6X6 || f == FILM_6X7 || f == FILM_6X9;
+  const FormatGeom g = known ? format_geom(f) : FormatGeom{};
+  *along_mm = known ? g.along : 0.0f;
+  *across_mm = known ? g.across : 0.0f;
+  return known;
+}
+
 void FilmRect::corners(float xy[8]) const {
   const float th = angle_deg * kPi / 180.0f, c = std::cos(th), s = std::sin(th);
   const float ux[4] = {-0.5f, 0.5f, 0.5f, -0.5f}, uy[4] = {-0.5f, -0.5f, 0.5f, 0.5f};
