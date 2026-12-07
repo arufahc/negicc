@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1387,6 +1388,7 @@ static void load_sidecar_film_base(const Options& o, Setup& s, Scan& scan) {
     load_sidecar_film_base_checked(o, s, scan, sidecar_path, j);
   } catch (const std::exception& e) {  // a field of the wrong type: the sidecar gives no base
     scan.has_given_base = false;
+    scan.has_detector_base = false;
     scan.base_capture_json.clear();
     log_info("Not taking the film base of %s: it cannot be read (%s); reading it from the scan\n",
              sidecar_path.c_str(), e.what());
@@ -2305,11 +2307,30 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
                        det_sensor_h, scan_shutter_s, scan_iso);
 }
 
-// The capture's base given to the frame detector, in its units (sample / white of the mosaic it reads).
-static void give_detector_base(const Scan& scan, float white, FrameDetectionParams& p) {
-  if (!scan.has_detector_base || !(white > 0.0f)) return;
-  p.film_base_given = true;
-  for (int c = 0; c < 3; ++c) p.film_base[c] = (float)(scan.detector_base[c] / white);
+// The frame detection of --roi auto, given the capture's base in the detector's units (sample / white of the mosaic it
+// reads) when there is one. When the detection with that base finds no frame, which a base the scan does not show can
+// cause (a record of numbers no capture gives), it is said and the detector reads its own base, as without a capture;
+// only then does a scan take a second detection. A base outside float's range, whose conversion C++ leaves undefined,
+// takes the same path without the first.
+static void detect_frame_given_base(const Scan& scan, const FilmImage& mosaic, FrameDetectionParams& p,
+                                    FrameDetection& det) {
+  if (scan.has_detector_base && mosaic.white > 0.0f) {
+    double fb[3];
+    bool in_range = true;
+    for (int c = 0; c < 3; ++c) {
+      fb[c] = scan.detector_base[c] / mosaic.white;
+      in_range = in_range && std::fabs(fb[c]) <= FLT_MAX;
+    }
+    if (in_range) {
+      p.film_base_given = true;
+      for (int c = 0; c < 3; ++c) p.film_base[c] = (float)fb[c];
+      if (detect_film_frame(mosaic, p, det)) return;
+      p.film_base_given = false;
+    }
+    log_warn("the frame detector finds no frame with the film base given, %g %g %g of the white level; it reads its "
+             "own\n", fb[0], fb[1], fb[2]);
+  }
+  detect_frame_or_fallback(mosaic, p, det);
 }
 
 static bool find_frame_given(const Options& o, Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
@@ -2342,8 +2363,7 @@ static bool find_frame_auto(Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]
     return false;
   }
   det_params.crop_align = mosaic.step;
-  give_detector_base(scan, mosaic.white, det_params);
-  detect_frame_or_fallback(mosaic, det_params, scan.frame_det);
+  detect_frame_given_base(scan, mosaic, det_params, scan.frame_det);
   scan.base_det_format = det_params.format;   // read_base takes this detection for the base
   scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
   det_sensor_w = mosaic.width;
@@ -2628,8 +2648,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         return 1;
       }
       d.det_params.crop_align = mosaic.step;
-      give_detector_base(scan, mosaic.white, d.det_params);
-      detect_frame_or_fallback(mosaic, d.det_params, scan.frame_det);
+      detect_frame_given_base(scan, mosaic, d.det_params, scan.frame_det);
       scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
     }
 
