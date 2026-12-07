@@ -370,9 +370,10 @@ bool search_runs_on_gpu(const Options& o) { return device_allowed(o) && negicc::
 // display's white (its tint is not shown) and no node's Y passes D50's. Another node's X or Z can pass D50's, by a few
 // parts in a thousand on the shipped prints, and nothing clamps them; a saturated light colour can also have an sRGB
 // channel above 1, which the print, keeping no shoulder, cuts. The bundle's print ICC itself stays absolute. paper_xyz gets the
-// base.
-static void to_paper_white(ParsedFilmProfile& p, double* paper_xyz = nullptr) {
-  if (p.clut.size() < 3) return;           // no table to scale
+// base. False, with the table and paper_xyz left as they were, when the base has an X, Y or Z not above 0 (no paper
+// white to divide by; bracket_print_profiles refuses such a table).
+static bool to_paper_white(ParsedFilmProfile& p, double* paper_xyz = nullptr) {
+  if (p.clut.size() < 3) return true;      // no table to scale
   const double* d50 = negicc::kPcsWhite;   // the white the outputs write at full scale
   size_t best = 0;
   for (size_t i = 1; i < p.clut.size(); i += 3)
@@ -380,11 +381,15 @@ static void to_paper_white(ParsedFilmProfile& p, double* paper_xyz = nullptr) {
   double base[3], k[3];
   for (int c = 0; c < 3; ++c) {
     base[c] = (double)p.clut[best * 3 + c] * negicc::kPcsScale;   // in double
+    if (!(base[c] > 0.0)) return false;
+  }
+  for (int c = 0; c < 3; ++c) {
     k[c] = d50[c] / base[c];
     if (paper_xyz) paper_xyz[c] = base[c];
   }
   for (size_t i = 0; i < p.clut.size(); ++i) p.clut[i] *= (float)k[i % 3];
   p.rebind_pointers();
+  return true;
 }
 
 // --check_renderer's renderer (negicc.h PassThroughRenderer).
@@ -599,7 +604,13 @@ static int prepare_print(const Options& o, Setup& s) {
       for (ParsedFilmProfile& p : s.print_profs) p.rebind_pointers();
       // The paper's white is the display's white: the print is media-relative (to_paper_white); the profile an output
       // embeds carries the same scaled table.
-      for (ParsedFilmProfile& p : s.print_profs) to_paper_white(p, s.print_paper_xyz);
+      for (size_t i = 0; i < s.print_profs.size(); ++i) {
+        if (!to_paper_white(s.print_profs[i], s.print_paper_xyz)) {
+          log_error("--print %s: the print ICC of %s has no paper white (its brightest node has an X, Y or Z of 0)\n",
+                    print.c_str(), bundle.targets[i].name.c_str());
+          return 1;
+        }
+      }
       {
         double k[3];
         const double* d50 = negicc::kPcsWhite;
@@ -607,9 +618,13 @@ static int prepare_print(const Options& o, Setup& s) {
         // The table is now media-relative: the paper's XYZ goes into wtpt, as the ICC means a media-relative table (a
         // viewer on the relative intent shows the picture; on the absolute intent it gets the paper back). negicc
         // reads only the A2B0.
-        for (std::vector<uint8_t>& icc : s.print_iccs) {
-          scale_print_icc_table(icc, k);
-          set_icc_wtpt(icc, s.print_paper_xyz);
+        for (size_t i = 0; i < s.print_iccs.size(); ++i) {
+          if (!scale_print_icc_table(s.print_iccs[i], k)) {
+            log_error("--print %s: the print ICC of %s cannot be made relative to its paper's white\n", print.c_str(),
+                      bundle.targets[i].name.c_str());
+            return 1;
+          }
+          set_icc_wtpt(s.print_iccs[i], s.print_paper_xyz);
         }
       }
       s.print_cont = prints.continuum;
@@ -1795,7 +1810,10 @@ static bool density_print_searches(const Options& o, Setup& s, const negicc::Rgb
       return false;
     }
     prof.rebind_pointers();
-    to_paper_white(prof);
+    if (!to_paper_white(prof)) {
+      log_error("--print %s: its print ICC has no paper white (its brightest node has an X, Y or Z of 0)\n", id.c_str());
+      return false;
+    }
     const PrintContinuum& pc = prints.continuum;
     m->in.trc_at = [&pc](double a, const double gains[3], std::vector<float> trc[3]) { pc.trc_at(a, gains, trc); };
     m->in.a_lo = pc.a_lo();
