@@ -888,6 +888,10 @@ pd      = 0.70 + Q L (ψ ∘ alpha),   ψ = M⁻¹ (1, 1, 1)   M for APD; ψ ∘
 XYZ     = the print of pd (5.3), adapted from its viewing light to D50 (Bradford) for a print film
 ```
 
+A print film's adaptation aims at the PCS white as the profile encodes it in s15Fixed16 (`kPcsWhite`, X 63190/65536,
+Z 54061/65536), the white its header and `wtpt` carry, rather than at the rounded figures (0.9642, 1, 0.8249) that
+encoding stands for: the table meets the PCS at the white the profile states.
+
 **What goes in the curves and what in the table.** A 3D table samples a paper's S-curve badly, so the curve goes in
 the input curves and the table keeps only colour:
 
@@ -904,6 +908,44 @@ slope across the toe and shoulder where `Q L` mixes the channels under white lig
 `A`. The table therefore has no bracket and no `A` in it: one table serves every print of the material, and two prints
 differ only in their curves.
 
+**Neutral greys.** Away from mid grey each layer follows its own curve, and the paper's neutral dye triple changes with
+density, so a film grey (equal `alpha`) prints with a cast that changes along the ramp: on Portra 400 under RGB LED up
+to `a*` +8 in Ultra Endura's deepest shadows and −5 in Vision 2383's. The table removes it (`print_neutral`,
+`neutral_alpha`). For each material, one curve per channel `N_c` on `Paper_c`'s grid is solved through the whole chain
+above (`Q L` mixing, each layer's curve, the dyes, the viewing light, CIELAB against the paper's white, 5.7):
+
+```
+N_c(alpha_i)  = u_c  with  L*(print(u)) = L*(print(alpha_i, alpha_i, alpha_i)),  a*(print(u)) = b*(print(u)) = 0
+s             = Σ_c w_c alpha_c,   w_c = dL*/dalpha_c at mid grey, summed to 1        the colour's grey level
+chroma        = |(a*, b*)(print(alpha)) − (a*, b*)(print(s, s, s))|                  its distance from that grey
+k             = 1 at chroma ≤ 5,  0 at chroma ≥ 20,  linear between
+alpha_c'      = alpha_c + k (N_c(alpha_c) − alpha_c)                                 each table node, before 0.70 + Q L
+```
+
+- **The solve.** Newton's method on the three unknowns (Jacobian by differences of 1e-4 in `alpha`, steps of at most
+  0.2 in any channel, at most 50 steps, tolerance 1e-4 in `L*`, `a*` and `b*`), from `alpha` = 0 outward on each side,
+  each grid point from the last one's solution. `N_c(0)` = 0: mid grey, already neutral (5.3), does not move.
+- **The reach.** The first point on each side that the solve cannot meet inside the grid ends that side; past it the
+  correction of the last reachable point is held, and `N_c` is held non-decreasing. On Portra 400 under RGB LED the reach
+  runs from `alpha` −0.455 (Ultra Endura, 1.5 stops under mid grey) or −1.27 (Vision 2383) in the shadows to +0.64 to
+  +1.37 in the highlights. When the solve cannot meet mid grey itself, nothing is reachable: `N_c` is the identity and
+  the material prints uncorrected. A point the solve cannot reach is never left without a value. A material printed
+  uncorrected (this, or the two cases below) gives one warning, and the sidecar records whether its greys are held
+  (`profile.print.neutral_greys`, and `print.materials.<material>.neutral_greys` in a density file): `held`, or
+  `not held: ` and why.
+- **The share.** A per-channel curve alone also moves saturated colours, whose channels sit far apart on their curves:
+  each channel takes the correction of a grey at its own level, which is not a balance of that colour, and an outer
+  channel can be pushed into clipping. So the correction is scaled by the colour's chroma relative to the print of its
+  own grey level: whole on near-neutrals (C\*ab ≤ 5), none on saturated colours (from C\*ab 20). Lowering 5 corrects
+  fewer near-greys fully; raising 20 lets the correction reach more saturated colours, and with it the clipping. A
+  print whose mid grey has no lightness slope gives no grey level to measure chroma from, and prints uncorrected; so
+  does a bundle whose APD matrix cannot be inverted.
+- **What it costs.** The correction depends on the material and the film alone, not on `A` or the frame, so it lives in
+  the table and is stored with it. It acts on the table's nodes, so it is sampled on the 45-point grid like the rest of
+  the table.
+
+The print's search (5.6) runs on this table, the one the picture is made through.
+
 **The table's sampling error.** The print ICC is sampled from the chain above, so the two differ by the sampling alone;
 the comparison says nothing of how close the chain is to a real print (6, Limits). On the RGB-LED profile sets every
 chart patch of every bracket (288 patches in each of the seven brackets) is printed twice at its bracket's `A_mid` with
@@ -914,8 +956,10 @@ to 0.14 per print material over the three stocks; the 95th percentile is at most
 white-light sets the table's sampling error on the chart is at most 0.8 ΔE00 (median under 0.1).
 
 The profile-building tools write one print ICC per material into the bundle (`print_*.icc`, curves for the middle
-bracket). `neg_process` uses the bundle's table when its curves equal the ones computed here to one 16-bit code, and
-otherwise (a material given as a file, of either kind) computes the table, in about 0.3 s.
+bracket, the table with neutral greys). `neg_process` uses the bundle's table when its curves equal the ones computed
+here to one 16-bit code and its grey diagonal (the 45 nodes `i, i, i`) equals the one computed here with the
+correction, to one code; the solve this needs takes 20–40 ms. Otherwise (a material given as a file, of either kind,
+or a pre-flash) it computes the table with the correction, in about 2.2 s on one thread (0.7 s without it).
 
 ## 5.5 The print's exposure and its curves
 
@@ -938,9 +982,9 @@ white and lowers that white a little; the sidecar records it (`profile.print.pre
 
 A print is searched on its own profile, not on the chart profiles: its lightness once and continuously in `A`, its
 colour in `g` and `b` (`multi_target_optimizer.cc`: `search_print_continuous`). It runs on the material's print
-profile, made relative to the paper's white (5.7), with its curves written for each `A`, `g` and `b` it tries and
-the matrix at `E` alone, as the conversion renders the print (5.5): every preview, every optimiser cell and the shares
-at white below score the picture the conversion writes.
+profile, its table with neutral greys (5.4), made relative to the paper's white (5.7), with its curves written for each
+`A`, `g` and `b` it tries and the matrix at `E` alone, as the conversion renders the print (5.5): every preview, every
+optimiser cell and the shares at white below score the picture the conversion writes.
 
 1. **E is held** where the frame's film base reads `n0` (search units `E = e_norm`; the result's `E` is 1), so the
    print is the negative's own density above its base, as the brackets were measured, whatever the scan's exposure.
@@ -1072,14 +1116,21 @@ S_c           = (γ_green / γ_c) (1 + t_c(A)),   γ_c = Σ_j M_cj dn_j/dA      
 equal contrast in the three channels.
 
 With `--print` the density run searches each material's print (5.6), and its CLF carries the whole of the film's grey
-balance curve at that search's `A`, `E`, `g` and `b`, as the print ICC's curves do, in two nodes before the frame's
-matrix, which keeps its form with slopes 1 and the grey at 0:
+balance curve at that search's `A`, `E`, `g` and `b`, as the print ICC's curves do, and the neutral-greys correction,
+as the print ICC's table does (5.4), in four nodes before the frame's matrix, which keeps its form with slopes 1 and the
+grey at 0:
 
 ```
 d_c           = (M_m⁻¹ D)_c − log10 E − log10 gain_c      Matrix negicc.print.light_density, onto the curve's range
 α_c           = (G_c(d_c) − A)(1 + t_c(A))               LUT1D negicc.print.grey_balance_curve, 4096 points
-print density = g_d + P M_a (ψ ⊙ α),   ψ = M_a⁻¹ (1, 1, 1)  the frame's matrix
+r_c           = (α_c + 1.5) / 3.3                         Range negicc.print.alpha_range: Paper_c's grid onto [0, 1]
+α'            = α + k (N(α) − α)                          LUT3D negicc.print.neutral_greys, 45 points a side
+print density = g_d + P M_a (ψ ⊙ α'),  ψ = M_a⁻¹ (1, 1, 1)  the frame's matrix
 ```
+
+The Range holds `α` at the ends of `Paper_c`'s grid, −1.5 and 1.8, as the picture's `Paper_c` does; the LUT3D gives
+the corrected `α` itself, so the frame's matrix after it is unchanged. A CLF without the print's own search (a bundle
+without the grey balance curve) has no `α` and carries no correction; such a bundle makes no picture print either.
 
 `M_m` is the measure's density matrix (the file's), `M_a` the bundle's APD matrix and `P` the material's APD print
 matrix; `gain` is (1, `g`, `b`) and `g_d` the material's grey density (0.70). The curve's range is its table's, `start`
@@ -1091,6 +1142,13 @@ it through the soft knee (2.5), which the print ICC's curves undo only up to `un
 (density −0.19 in Status M and RP 180; −0.19, −0.21 and −0.20 in APD, through its channel factors). The print CLF is
 relative to the paper's white like the print ICC.
 
+**How close the CLF comes to the picture.** On two RGB-LED frames (tri_1004_0026, tri_1006_0014) printed on the eight
+built-in materials, 16 prints, the CLF evaluated on the density file differs from the picture print over the inner
+90 % by ΔE00 0.109 to 0.230 on average (median 0.180, largest on tri_1006_0014 on Vision 2393) and by 0.362 to 0.681 at
+the 95th percentile (median 0.464, largest on tri_1006_0014 on Ultra Endura). The CLF samples the neutral-greys
+correction on its own 45-point grid of `α`, while the picture samples it on the print table's nodes, so the two
+interpolate different quantities between nodes.
+
 | Parameter | Value | Purpose |
 |---|---|---|
 | Measures | Status M, RP 180, APD | `-P statusm`, `rp180`, `apd`. |
@@ -1100,6 +1158,7 @@ relative to the paper's white like the print ICC.
 | Printer lamp | TH-KG3 (a 3400 K blackbody through a Schott KG3 filter) | With the material's sensitivity it defines the density the material reads. |
 | Viewing light | D50 paper, K75P print film | The print's colour is computed under it. |
 | Curve table, colour table | 4096 points; 45 points a side | The CLF's LUT1D and LUT3D. |
+| Neutral-greys table | 45 points a side on `α` −1.5 to 1.8 | The CLF's LUT3D `negicc.print.neutral_greys` (5.4). |
 
 A CLF fits the one file it is named after: its first matrix holds that file's code scale, measure and channel
 factors. To print lighter or darker, add a constant to the three offsets of the frame's matrix; 0.30 is a stop. The
