@@ -929,13 +929,17 @@ alpha_c'      = alpha_c + k (N_c(alpha_c) − alpha_c)                          
   correction of the last reachable point is held, and `N_c` is held non-decreasing. On Portra 400 under RGB LED the reach
   runs from `alpha` −0.455 (Ultra Endura, 1.5 stops under mid grey) or −1.27 (Vision 2383) in the shadows to +0.64 to
   +1.37 in the highlights. When the solve cannot meet mid grey itself, nothing is reachable: `N_c` is the identity and
-  the material prints uncorrected. A point the solve cannot reach is never left without a value.
+  the material prints uncorrected. A point the solve cannot reach is never left without a value. A material printed
+  uncorrected (this, or the two cases below) gives one warning, and the sidecar records whether its greys are held
+  (`profile.print.neutral_greys`, and `print.materials.<material>.neutral_greys` in a density file): `held`, or
+  `not held: ` and why.
 - **The share.** A per-channel curve alone also moves saturated colours, whose channels sit far apart on their curves:
   each channel takes the correction of a grey at its own level, which is not a balance of that colour, and an outer
   channel can be pushed into clipping. So the correction is scaled by the colour's chroma relative to the print of its
   own grey level: whole on near-neutrals (C\*ab ≤ 5), none on saturated colours (from C\*ab 20). Lowering 5 corrects
   fewer near-greys fully; raising 20 lets the correction reach more saturated colours, and with it the clipping. A
-  print whose mid grey has no lightness slope gives no grey level to measure chroma from, and prints uncorrected.
+  print whose mid grey has no lightness slope gives no grey level to measure chroma from, and prints uncorrected; so
+  does a bundle whose APD matrix cannot be inverted.
 - **What it costs.** The correction depends on the material and the film alone, not on `A` or the frame, so it lives in
   the table and is stored with it. It acts on the table's nodes, so it is sampled on the 45-point grid like the rest of
   the table.
@@ -1137,6 +1141,13 @@ it through the soft knee (2.5), which the print ICC's curves undo only up to `un
 1.12 (0.13 below the base's light density at `E = g = b = 1`), while the density file keeps it down to its lowest code
 (density −0.19 in Status M and RP 180; −0.19, −0.21 and −0.20 in APD, through its channel factors). The print CLF is
 relative to the paper's white like the print ICC.
+
+**How close the CLF comes to the picture.** On two RGB-LED frames (tri_1004_0026, tri_1006_0014) printed on the eight
+built-in materials, 16 prints, the CLF evaluated on the density file differs from the picture print over the inner
+90 % by ΔE00 0.109 to 0.230 on average (median 0.180, largest on tri_1006_0014 on Vision 2393) and by 0.362 to 0.681 at
+the 95th percentile (median 0.464, largest on tri_1006_0014 on Ultra Endura). The CLF samples the neutral-greys
+correction on its own 45-point grid of `α`, while the picture samples it on the print table's nodes, so the two
+interpolate different quantities between nodes.
 
 | Parameter | Value | Purpose |
 |---|---|---|

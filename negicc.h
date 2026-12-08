@@ -2464,8 +2464,8 @@ PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& 
 //   corrected alpha_c = alpha_c + k (N_c(alpha_c) - alpha_c).
 // It depends on the material and the bundle's film alone (no A, no frame), so it is computed once per material. A
 // colour whose k is 0 prints as uncorrected; a grey (equal alpha) takes the whole correction.
-constexpr double kNeutralChromaFull = 5.0;    // C*ab: the near-neutral bound of the measurements on negicc #386
-constexpr double kNeutralChromaNone = 20.0;   // C*ab: the lower edge of their lowest saturated bin (C*ab 20-40)
+constexpr double kNeutralChromaFull = 5.0;    // C*ab: the bound below which a colour counts as near-neutral
+constexpr double kNeutralChromaNone = 20.0;   // C*ab: the bound from which a colour counts as saturated
 constexpr double kNeutralTolerance = 1e-4;    // the solve's tolerance in L*, a* and b*
 constexpr int kNeutralSteps = 50;             // the most Newton steps per grid point
 constexpr double kNeutralDifference = 1e-4;   // the Jacobian's finite-difference step, in alpha
@@ -2476,6 +2476,7 @@ struct PrintNeutral {
   double grey_weights[3] = {};                   // dL*/dalpha_c of the print's mid grey, summed to 1
   std::array<std::vector<double>, 3> x, y;       // N_c: alpha on Paper_c's grid, and the neutral alpha there
   double reach[2] = {0.0, 0.0};                  // the reachable alpha, shadows and highlights
+  std::string not_held;                          // why N_c is the identity (the greys not held neutral); else empty
 };
 // N_c and the grey weights for a material (p_apd its print matrix for APD, m_apd the bundle's APD matrix). N_c is the
 // identity (no correction) when m_apd cannot be inverted, the solve does not meet mid grey, or the print's mid grey has
@@ -2917,6 +2918,7 @@ struct Sidecar {
   std::string print_id, print_name;  // --print with a picture output: the print ICC that replaced the chart profiles
   std::string print_file, print_file_sha256;  // a material given as a file: its path as given and its SHA-256
   bool print_from_bundle = false;
+  std::string print_greys_not_held;  // why the print's greys are not held neutral (PrintNeutral::not_held); else empty
   // The print's mid grey A (NaN without a print), the chosen bracket's A_mid, and the search's A0 (the A at which
   // the frame's log-average cell prints at L* 50).
   double print_a = NAN, print_bracket_a_mid = NAN, print_a0 = NAN;
@@ -3041,6 +3043,7 @@ struct Setup {
   std::string print_id, print_name;
   std::string print_file, print_file_sha256;  // a material given as a file: the path as given and the file's SHA-256
   bool print_from_bundle = false;        // the print ICC's table is the bundle's (else computed by neg_process)
+  std::string print_greys_not_held;      // why the print's greys are not held neutral (PrintNeutral::not_held)
   std::vector<ParsedFilmProfile> print_profs;
   std::vector<std::vector<uint8_t>> print_iccs;
   PrintContinuum print_cont;          // the print at a continuous mid grey (the print part of negicc.h)

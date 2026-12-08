@@ -646,6 +646,7 @@ static int prepare_print(const Options& o, Setup& s) {
       s.print_file = prints.file;
       s.print_file_sha256 = prints.file_sha256;
       s.print_from_bundle = prints.from_bundle;
+      if (prints.neutral) s.print_greys_not_held = prints.neutral->not_held;
       log_info("Print: %s (%s), the print ICC %s: with a picture output the print's own search runs on the print "
                "profile (no chart profile) and the conversion renders the print\n",
                prints.name.c_str(), prints.id.c_str(),
@@ -3847,6 +3848,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.print_file_sha256 = s.print_file_sha256;
   if (s.is_bundle) sc.bundle_files = bundle_side_files(s.bundle);
   sc.print_from_bundle = s.print_from_bundle;
+  sc.print_greys_not_held = s.print_greys_not_held;
   sc.print_preflash = o.print_preflash;
   std::string print_bracket_name;   // a picture print's bracket as recorded: nearest its final A
   if (!s.print_profs.empty()) {

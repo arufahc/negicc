@@ -1702,8 +1702,11 @@ std::shared_ptr<const PrintNeutral> print_neutral(const PrintMaterial& m, const 
   }
   // Mid grey not met: N_c(0) is 0 itself, and the hold below carries that zero correction to every point, so N_c is the
   // identity and the material prints uncorrected.
-  if (!mid)
+  if (!mid) {
     for (int c = 0; c < 3; ++c) nt->y[c][i0] = nt->x[c][i0];
+    nt->not_held =
+        inverse ? "the solve does not reach the print's mid grey" : "the bundle's APD matrix cannot be inverted";
+  }
   nt->reach[0] = kPaperAlphaStart + kPaperAlphaStep * last[0];
   nt->reach[1] = kPaperAlphaStart + kPaperAlphaStep * last[1];
   for (int c = 0; c < 3; ++c) {
@@ -1731,6 +1734,7 @@ std::shared_ptr<const PrintNeutral> print_neutral(const PrintMaterial& m, const 
       // No grey level to measure a colour's chroma from: N_c is the identity, and the material prints uncorrected.
       for (int c = 0; c < 3; ++c) nt->y[c] = nt->x[c];
       nt->reach[0] = nt->reach[1] = 0.0;
+      if (nt->not_held.empty()) nt->not_held = "the print's mid grey has no lightness slope";
     }
   }
   return nt;
@@ -2105,6 +2109,10 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
   // The correction that holds the print's greys neutral (print_neutral), which the table carries.
   const double* m_apd = bundle.density_matrix[kDensityApd].m;
   const std::shared_ptr<const PrintNeutral> neutral = print_neutral(material, p, m_apd);
+  if (!neutral->not_held.empty()) {
+    log_warn("The greys of %s are not held neutral (%s): it prints without that correction\n", print.c_str(),
+             neutral->not_held.c_str());
+  }
   const double n0 = bundle.normalization_target / 65535.0;
   auto bracket_of = [&](const std::string& name) -> const DensityBracket* {
     for (const DensityBracket& b : bundle.density_brackets)
@@ -2804,6 +2812,9 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
                                                     "slopes times one plus the bracket's tilt"
                                                   : "the bracket's entry in the profile set"}};
       if (rec.print_preflash > 0.0) one["preflash"] = rec.print_preflash;   // --print_preflash, in the CLF's curve
+      // With its own print search the CLF carries the correction of the print's greys (print_neutral), or says why not.
+      if (p.neutral)
+        one["neutral_greys"] = p.neutral->not_held.empty() ? "held" : "not held: " + p.neutral->not_held;
       if (p.print_searched) {
         one["mid_grey_a"] = p.a;
         one["gains"] = {p.gain_g, p.gain_b};
