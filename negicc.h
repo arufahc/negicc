@@ -1562,7 +1562,8 @@ struct CompareRenderer : PassThroughRenderer {
   GpuRenderer gpu;
 };
 
-// The search's cells a side (multi_target_optimizer.cc lay_cells): the range of patches a side the board's TensorRT
+// The rule for the search's cells (multi_target_optimizer.cc lay_cells): 8 to 32 cells a side, or the fallback (the
+// inner crop divided at the network's max_size, unweighted). The range is the patches a side the board's TensorRT
 // engines are built for (the companion application's export_dinov3_backbone.py: --minShapes 8 x 16 px, --maxShapes
 // 512 x 512 px, at 16 px patches). 32 is also the count the intent heads were trained on: the network's 512 px input
 // over its 16 px patches.
