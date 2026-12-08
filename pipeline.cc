@@ -2242,7 +2242,7 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
     ParamSearchOptions opts;
     opts.renderer = search_renderer(o, s);
     opts.cell_pitch = scan.cell_pitch;
-    if (o.dino_iters_given) opts.max_steps = o.dino_iters;
+    if (o.dino_iters_given) opts.max_steps = opts.print_max_steps = o.dino_iters;
     opts.film_base_rgb_d = scan.film_base_rgb();
     opts.film_base_from_scan = opts.film_base_rgb_d != nullptr;
     set_search_pins(o, s, opts);

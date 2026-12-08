@@ -1573,7 +1573,11 @@ struct ParamSearchOptions {
   // The pitch of the search's cells in half-size sensor pixels (film_format_cell_pitch for the frame's given format);
   // 0: no format, the pitch the cap gives alone (lay_cells). Never below the cap's.
   int cell_pitch = 0;
-  int max_steps = 8;         // the most steps of each bracket's fixed-point loop (neg_process's --dino_iters)
+  int max_steps = 8;         // the most steps of each bracket's fixed-point loop in the scene's search
+  // The most steps of the print's fixed-point loop (search_print_continuous), apart from max_steps. It leaves room:
+  // on 184 measured prints every print's search ended by a rule within 15 steps. neg_process's --dino_iters, when
+  // given, sets both caps.
+  int print_max_steps = 32;
   // A film base measured on this capture (crosstalk-corrected RGB) instead of the bundle's; null for the bundle's. Set
   // one of the two (neg_process sets film_base_rgb_d): the curve fit's roll-off reads film_base_rgb_d only.
   const float* film_base_rgb = nullptr;
