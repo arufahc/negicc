@@ -469,9 +469,9 @@ bool exposure_for_lightness(const GreyPoint& gp, const float p[3], float g, floa
 // unless the cap on their count needs larger ones, so a change of the box smaller than a cell leaves every cell's
 // pixels as they were (where the cap sets the pitch, a change of the box's size can change it). Each cell's weight is the share of its area inside the inner crop:
 // a box change that crosses a lattice line adds or drops one row or column of cells at that edge, at a weight near 0.
-// The network's input is the cells at patch_size pixels each (net_size on the longer side). A frame too small to hold
-// a lattice cell across the inner crop on an axis takes the inner crop divided at the network's max_size instead (its
-// longer side scaled to max_size, each side rounded to whole patches), unweighted.
+// The network's input is the cells at patch_size pixels each (net_size on the longer side). A frame whose lattice gives
+// a side fewer than kSearchCellsMin cells takes the inner crop divided at the network's max_size instead (its longer
+// side scaled to max_size, each side rounded to whole patches), unweighted.
 // The search's optimiser scores this grid, corrected per bracket by the trained cells of its last preview
 // (update_correction); the station's copy has no such correction.
 struct FrameStats {
@@ -488,24 +488,28 @@ struct FrameStats {
 // lines at whole multiples of L from the sensor's origin, that the crop touches and that lies within the frame, each
 // weighted by the share of its area inside the crop. The lattice follows the view's map to the sensor
 // (RgbView::sensor_map), so it is the same sensor lattice whatever the frame's box, rotation and flips.
-// L is cell_pitch, raised where needed so that no side has more cells than the network's input holds (max_size /
-// patch_size, the count the heads were trained on): a side of the crop no longer than that count less one times L
-// touches at most that count, so L is at least the crop's longer side over the count less one, rounded up. The cap
-// only makes cells larger; it reads the crop's size, not its position.
+// L is cell_pitch, raised where needed so that no side has more than kSearchCellsMax cells: a side of the crop no
+// longer than kSearchCellsMax - 1 times L touches at most kSearchCellsMax cells, so L is at least the crop's longer
+// side over kSearchCellsMax - 1, rounded up. The cap only makes cells larger; it reads the crop's size, not its
+// position. A crop whose lattice gives a side fewer than kSearchCellsMin cells (or, which the cap rules out, more than
+// kSearchCellsMax) takes the inner crop divided at the network's max_size instead (its longer side scaled to
+// max_size, each side rounded to whole patches: max_size / patch_size on the longer side), unweighted.
 static void lay_cells(const negicc::RgbView& frame, const InnerCrop& crop, int max_size, int patch_size,
                       int cell_pitch, FrameStats& st) {
-  const int max_cells = std::max(2, max_size / std::max(1, patch_size));
   const int crop_long = std::max(crop.w, crop.h);
-  const int L = std::max({1, cell_pitch, (crop_long + max_cells - 2) / (max_cells - 1)});
+  const int L = std::max({1, cell_pitch, (crop_long + kSearchCellsMax - 2) / (kSearchCellsMax - 1)});
   int m[6];
   frame.sensor_map(m);
   // The view coordinate, modulo L, of a lattice line along one view axis: the axis runs along the sensor's x
-  // (dxx or dxy nonzero) or y, d sensor pixels a view pixel, from the sensor coordinate c at view pixel 0.
+  // (dxx or dxy nonzero) or y, d sensor pixels a view pixel, from the sensor coordinate c at view pixel 0, so view
+  // pixel x lies on half-size sensor pixel q + x (d > 0) or q - x (d < 0), q = floor(c / |d|). A cell starts on a
+  // lattice line at its lowest sensor pixel: at view x with q + x = kL (x = -q mod L), or, running the other way, at
+  // its highest, q - x = kL + L - 1 (x = q + 1 mod L).
   auto mod = [L](long long v) { return (int)(((v % L) + L) % L); };
   auto phase = [&](int c, int d) {
     const int a = std::abs(d);
     const long long q = c >= 0 ? c / a : -((-(long long)c + a - 1) / a);  // floor(c / a)
-    return mod(d > 0 ? -q : q);
+    return mod(d > 0 ? -q : q + 1);
   };
   const int px = m[2] != 0 ? phase(m[0], m[2]) : phase(m[1], m[3]);
   const int py = m[4] != 0 ? phase(m[0], m[4]) : phase(m[1], m[5]);
@@ -519,7 +523,7 @@ static void lay_cells(const negicc::RgbView& frame, const InnerCrop& crop, int m
   if (y1 > frame.height) y1 -= L;
   const int n = (x1 - x0) / L, mm = (y1 - y0) / L;
   st.cell_weights.clear();
-  if (n < 1 || mm < 1) {
+  if (n < kSearchCellsMin || mm < kSearchCellsMin || n > kSearchCellsMax || mm > kSearchCellsMax) {
     const negicc::AspectPreservedShape shape =
         negicc::compute_aspect_preserved_shape(crop.w, crop.h, max_size, patch_size);
     st.cells = crop;
@@ -538,7 +542,7 @@ static void lay_cells(const negicc::RgbView& frame, const InnerCrop& crop, int m
       const int cx0 = x0 + i * L, cy0 = y0 + j * L;
       const int ox = std::max(0, std::min(cx0 + L, crop.x0 + crop.w) - std::max(cx0, crop.x0));
       const int oy = std::max(0, std::min(cy0 + L, crop.y0 + crop.h) - std::max(cy0, crop.y0));
-      st.cell_weights[(size_t)j * n + i] = (float)ox * (float)oy / (float)(L * L);
+      st.cell_weights[(size_t)j * n + i] = (float)ox * (float)oy / ((float)L * (float)L);
     }
 }
 
@@ -1740,6 +1744,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   out.frame_stats_crop_ratio = opts.crop_ratio;
   out.frame_stats_max_size = engine.max_size();
   out.frame_stats_patch = engine.patch_size();
+  out.frame_stats_cell_pitch = opts.cell_pitch;
 
   const bool white_light = !bundle.has_crosstalk;
   // The input matrix in reference units (ParamSearchResult).
@@ -4002,10 +4007,10 @@ bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const neg
   fr.set_shoulder(1.0f, true);
   {
     // The frame statistics: the search's own (ParamSearchResult::frame_stats), when it computed them from this same
-    // view, crop ratio and network size; computed here otherwise.
+    // view, crop ratio, network size and cell pitch; computed here otherwise.
     const bool same = res.frame_stats && res.frame_stats_view.same_view(frame) &&
                       res.frame_stats_crop_ratio == opts.crop_ratio && res.frame_stats_max_size == engine.max_size() &&
-                      res.frame_stats_patch == engine.patch_size();
+                      res.frame_stats_patch == engine.patch_size() && res.frame_stats_cell_pitch == opts.cell_pitch;
     if (same) {
       fr.set_frame(frame, compute_inner_crop(frame.width, frame.height, opts.crop_ratio),
                    *std::static_pointer_cast<const FrameStats>(res.frame_stats));

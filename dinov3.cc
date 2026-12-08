@@ -1389,6 +1389,7 @@ void intent_loss(const SolverConfig& cfg, const float* merged, const uint16_t* g
   if (w) {
     w_sum = 0.0;
     for (int i = 0; i < n_px; ++i) w_sum += w[i];
+    require_sizes(w_sum > 0.0, "intent_loss", "the cells' weights must sum above 0");
   }
   #pragma omp parallel for schedule(dynamic)
   for (int c = 0; c < n_cand; ++c) {
@@ -1845,6 +1846,7 @@ float residual_from_cells(const float* lab, int n, const float* mu, const float*
     sum_res += wi * ((dL * dL + da * da + db * db) / 3.0);
     w_sum += wi;
   }
+  require_sizes(w_sum > 0.0, "residual_from_cells", "the cells' weights must sum above 0");
   return (float)(sum_res / w_sum);
 }
 

@@ -1241,7 +1241,8 @@ struct SolverConfig {
   // start they stay at the start's.
   float pin_e = 1.0f, pin_g = 1.0f, pin_b = 1.0f;
   // Each grid cell's weight in intent_loss's means, one per cell of the grid it scores (the search's cells: the share
-  // of each lattice cell inside the inner crop, multi_target_optimizer.cc FrameStats); null: every cell weighs 1.
+  // of each lattice cell inside the inner crop, multi_target_optimizer.cc FrameStats), summing above 0 (intent_loss
+  // throws std::invalid_argument otherwise); null: every cell weighs 1.
   const float* cell_weights = nullptr;
 };
 
@@ -1324,7 +1325,8 @@ float optimize_target_for_intent(const SolverConfig& cfg, const float* merged, c
 void trained_cells_lab(const uint8_t* preview_u8, int w, int h, int gw, int gh, int patch, float* lab_out);
 
 // Mean squared z-score of the preview's trained cells (trained_cells_lab) against the intent field predicted from it;
-// with weights (one per cell), the weighted mean (the search's cells: SolverConfig::cell_weights).
+// with weights (one per cell, summing above 0, else std::invalid_argument), the weighted mean (the search's cells:
+// SolverConfig::cell_weights).
 float self_consistency_residual(const uint8_t* preview_u8, int w, int h, int gw, int gh, int patch,
                                 const float* mu, const float* sigma, const float* weights = nullptr);
 
@@ -1560,10 +1562,16 @@ struct CompareRenderer : PassThroughRenderer {
   GpuRenderer gpu;
 };
 
+// The search's cells a side (multi_target_optimizer.cc lay_cells): the range of patches a side the board's TensorRT
+// engines are built for (the companion application's export_dinov3_backbone.py: --minShapes 8 x 16 px, --maxShapes
+// 512 x 512 px, at 16 px patches). 32 is also the count the intent heads were trained on: the network's 512 px input
+// over its 16 px patches.
+constexpr int kSearchCellsMin = 8, kSearchCellsMax = 32;
+
 // The pitch of the search's cells for a frame of format f (film_format_cell_pitch; multi_target_optimizer.cc
 // lay_cells), in half-size sensor pixels: the format's nominal frame as imaged, its across-strip side spanning the
 // sensor's short side (sensor_half_short half-size pixels), its longer side's share inner_ratio (the inner crop)
-// divided into cells_long cells (the count the intent heads were trained on), rounded up. 0 for FILM_FORMAT_AUTO.
+// divided into cells_long cells (kSearchCellsMax), rounded up. 0 for FILM_FORMAT_AUTO.
 int film_format_cell_pitch(FilmFormat f, int sensor_half_short, float inner_ratio, int cells_long);
 
 struct ParamSearchOptions {
@@ -1747,14 +1755,15 @@ struct ParamSearchResult {
   // Time spent rendering previews, in DINOv3, in the (E, g, b) searches, on residuals, and in the whole search.
   std::chrono::steady_clock::duration render_time{}, infer_time{}, search_time{}, residual_time{}, total_time{};
 
-  // The frame statistics the search computed, and what they were computed from: the frame view, the crop ratio, and
-  // the network's size and patch. plan_auto_tone_stage takes them when it is called with the same ones, and computes
+  // The frame statistics the search computed, and what they were computed from: the frame view, the crop ratio, the
+  // network's size and patch, and the cell pitch. plan_auto_tone_stage takes them when it is called with the same ones, and computes
   // its own otherwise. The view is only compared (its pointers and geometry), never read, so the frame's pixels must
   // not change between the search and the plan.
   std::shared_ptr<const void> frame_stats;  // a FrameStats, a type of multi_target_optimizer.cc
   negicc::RgbView frame_stats_view;
   float frame_stats_crop_ratio = 0.0f;
   int frame_stats_max_size = 0, frame_stats_patch = 0;
+  int frame_stats_cell_pitch = 0;  // ParamSearchOptions::cell_pitch
 
   // The shadow alternative this result's search found (ShadowAlternative): the conversion takes it in place of this
   // result only when the tone stage's clip check says so (pipeline.cc).
