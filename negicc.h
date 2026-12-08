@@ -2311,6 +2311,7 @@ std::string print_clf_nodes(const PrintMaterial& m, int curve_points = 4096, int
 //             (curve_slopes), else the bracket's own (read only for a bundle without the curve).
 //
 //     printing density = grey_density + slopes * (to_print * (D + balance - grey))
+struct PrintNeutral;   // the print's greys held neutral (below, with print_table)
 struct FramePrint {
   std::string id, name;               // the print material
   double to_print[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -2339,6 +2340,9 @@ struct FramePrint {
   // film's grey balance curve in two nodes before its first matrix, which takes it through this (frame_print_clf).
   double to_print_apd[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   std::string table_file_sha256;               // a negicc print material file's SHA-256 (PrintMaterial); else empty
+  // The material's correction of print greys (print_neutral): with its own print search the CLF carries it as a 3D
+  // table on alpha after the grey balance curve (print_curve_nodes). Null: none.
+  std::shared_ptr<const PrintNeutral> neutral;
 };
 // False, with why in err, when the bundle has nothing for the bracket or the material has no matrix for the measure.
 bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FramePrint& out, std::string& err);
@@ -2444,9 +2448,43 @@ PrintCurves paper_curve(const PrintMaterial& m, const double p_apd[9]);
 // print's gains as a density offset after the knee, dL_c = -log10(unknee(x) g_c / n0) (null: none).
 PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0,
                                  const double tilt[3], const double gains[3] = nullptr);
-// The table: kPrintIccCube^3 XYZ D50, red slowest; empty when a value is not a finite number.
+// The print's greys held neutral along the tone ramp (DESIGN.md 5.4): a correction of tilted alpha, the table's own
+// axes, toward the alpha that prints each grey neutral, its share falling with the colour's chroma.
+//   N_c       one curve per channel on Paper_c's alpha grid, solved through the whole print chain: for each grid
+//             point alpha_i, the alpha (u_r, u_g, u_b) whose print has the L* that equal alpha (alpha_i, alpha_i,
+//             alpha_i) prints uncorrected, and a* = b* = 0 against the paper's white. Newton's method from alpha = 0
+//             outward on each side, each step from the last one's solution; the first step that does not meet
+//             kNeutralTolerance inside the grid ends that side (the reach), and past it the last reachable step's
+//             correction is held. Held non-decreasing by a running maximum. N_c(0) = 0: mid grey does not move.
+//   k         the correction's share at a colour alpha: 1 where its chroma (its a*b* distance from the uncorrected
+//             print of the grey (s, s, s), s = sum grey_weights_c alpha_c) is at most kNeutralChromaFull, 0 from
+//             kNeutralChromaNone, linear between.
+//   corrected alpha_c = alpha_c + k (N_c(alpha_c) - alpha_c).
+// It depends on the material and the bundle's film alone (no A, no frame), so it is computed once per material. A
+// colour whose k is 0 prints as uncorrected; a grey (equal alpha) takes the whole correction.
+constexpr double kNeutralChromaFull = 5.0;    // C*ab: the near-neutral bound of the measurements on negicc #386
+constexpr double kNeutralChromaNone = 20.0;   // C*ab: the lower edge of their lowest saturated bin (C*ab 20-40)
+constexpr double kNeutralTolerance = 1e-4;    // the solve's tolerance in L*, a* and b*
+constexpr int kNeutralSteps = 50;             // the most Newton steps per grid point
+constexpr double kNeutralDifference = 1e-4;   // the Jacobian's finite-difference step, in alpha
+constexpr double kNeutralStepLimit = 0.2;     // the largest Newton step in any channel, in alpha
+struct PrintNeutral {
+  PrintMaterial m;                               // as loaded, after the pre-flash
+  double ql[9] = {}, w[3] = {}, white[3] = {};   // Q L, psi = M^-1 (1, 1, 1), the paper's white (print_paper_xyz)
+  double grey_weights[3] = {};                   // dL*/dalpha_c of the print's mid grey, summed to 1
+  std::array<std::vector<double>, 3> x, y;       // N_c: alpha on Paper_c's grid, and the neutral alpha there
+  double reach[2] = {0.0, 0.0};                  // the reachable alpha, shadows and highlights
+};
+// N_c and the grey weights for a material (p_apd its print matrix for APD, m_apd the bundle's APD matrix); null when
+// m_apd cannot be inverted or the print's mid grey has no lightness slope.
+std::shared_ptr<const PrintNeutral> print_neutral(const PrintMaterial& m, const double p_apd[9],
+                                                  const double m_apd[9]);
+// The corrected alpha of one colour (alpha: tilted alpha, the table's axes).
+void neutral_alpha(const PrintNeutral& nt, const double alpha[3], double out[3]);
+// The table: kPrintIccCube^3 XYZ D50, red slowest; empty when a value is not a finite number. neutral: each node's
+// alpha corrected by it (neutral_alpha) before it is printed (the print's table); null: the table without it.
 std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], const double m_apd[9],
-                                const PrintCurves& paper);
+                                const PrintCurves& paper, const PrintNeutral* neutral = nullptr);
 // An ICC v2.4 input profile with tags desc, cprt, wtpt and A2B0 (the curves, the table, identity output curves),
 // dated date (year, month, day, hour, minute, second), so the same inputs give the same bytes.
 std::vector<uint8_t> write_print_icc(const PrintCurves& curves, const std::vector<double>& table,
@@ -2496,7 +2534,8 @@ struct BracketPrints {
   std::string file, file_sha256;               // a material given as a file: its path as given and its SHA-256
   bool table_file = false;                     // the file is a negicc print material file (PrintMaterial::table_n)
   bool from_bundle = false;                    // the table is the bundle's print ICC's, else computed here
-  std::vector<std::vector<uint8_t>> icc;       // per bundle.targets, in its order
+  std::vector<std::vector<uint8_t>> icc;       // per bundle.targets, in its order (greys held neutral: print_neutral)
+  std::shared_ptr<const PrintNeutral> neutral;  // the material's correction of its greys (print_neutral)
 };
 
 // The largest --print_preflash: a tenth of the 18 % grey's exposure, beyond which the flash alone prints near the toe
