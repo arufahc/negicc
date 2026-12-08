@@ -1254,10 +1254,9 @@ static nlohmann::ordered_json film_base_read_with(const Options& o, const Setup&
 // that cannot be read is left alone.
 static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& scan, const std::string& sidecar_path,
                                            const nlohmann::ordered_json& j) {
-  if (!j.is_object() || !j.contains("schema") || !j["schema"].is_string() ||
-      j["schema"].get<std::string>() != "negicc.neg_process.sidecar/1") {
-    return;
-  }
+  if (!j.is_object() || !j.contains("schema") || !j["schema"].is_string()) return;
+  const std::string schema = j["schema"].get<std::string>();
+  if (schema != "negicc.neg_process.sidecar/2" && schema != "negicc.neg_process.sidecar/1") return;
   if (!j.contains("film_base") || !j["film_base"].is_object()) return;
   const auto& fb = j["film_base"];
   if (!fb.contains("source") || !fb["source"].is_string()) return;

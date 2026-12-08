@@ -2908,7 +2908,8 @@ struct Sidecar {
   std::string print_stopped_by;
 };
 
-// Writes <output_path>.json: what neg_process read and did (schema negicc.neg_process.sidecar/1).
+// Writes <output_path>.json: what neg_process read and did (schema negicc.neg_process.sidecar/2, which renamed
+// auto.shadow_alternative's result_sample and alternative_sample; /1 records are still read).
 // The build's version (git describe), as the sidecar's tool.version records it.
 const char* neg_process_version();
 

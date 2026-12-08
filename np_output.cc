@@ -1794,7 +1794,7 @@ static void put_timings(ordered_json& j, const Sidecar& sc) {
 
 bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   ordered_json j;
-  j["schema"] = "negicc.neg_process.sidecar/1";
+  j["schema"] = "negicc.neg_process.sidecar/2";
   j["tool"] = {{"name", "neg_process"}, {"version", NEGICC_GIT_VERSION}};
   ordered_json argv = ordered_json::array();
   for (int i = 0; i < sc.argc; ++i) argv.push_back(sc.argv[i]);
@@ -1936,7 +1936,11 @@ int recorded_curve_off_shape(const negicc::InputCurves& c, const ProfileData& pd
 // serve this conversion.
 // The same build, arguments apart from the knobs, and where the search's passes ran.
 static bool same_build(const nlohmann::ordered_json& j, const Options& o, std::string& why) {
-  if (j.value("schema", "") != "negicc.neg_process.sidecar/1") return why = "it has another schema", false;
+  // /2 renamed auto.shadow_alternative's result_sample and alternative_sample; a /1 record is read as well.
+  const std::string schema = j.value("schema", "");
+  if (schema != "negicc.neg_process.sidecar/2" && schema != "negicc.neg_process.sidecar/1") {
+    return why = "it has another schema", false;
+  }
   // The same build: another neg_process may convert the same arguments differently.
   if (!j.contains("tool") || !j["tool"].is_object() ||
       j["tool"].value("version", "") != std::string(neg_process_version())) {

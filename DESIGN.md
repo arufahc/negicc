@@ -734,7 +734,7 @@ lower. The clip check's sample is laid from the box's corner and moves with it; 
 edge pixels. The clip check of the candidate kept is the export's. The sidecar records the step and the choice as
 `auto.shadow_alternative`: each screened bracket's shares in the clip pass, the bracket picked (or why none, and
 whether the result's bracket was within the allowance), the alternative's parameters, both candidates' four shares on
-the search's region (`result_region`, `alternative_region`, or why they were not compared), and which was kept. Each candidate carries its own knob solve
+the search's region (`result_region`, `alternative_region`, or why they were not compared), and which was kept. The sidecar schema is `negicc.neg_process.sidecar/2`: /2 differs from /1 only in these two keys, formerly `result_sample` and `alternative_sample`, and neg_process reads records of either. Each candidate carries its own knob solve
 (`--brightness`, `--tint`, `--warmth`) and the curves re-anchored at it. The Auto's inferences and times, and its log,
 include the alternative's work; the log names the alternative's blocks.
 
