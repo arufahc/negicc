@@ -78,6 +78,7 @@
 #include "negicc_core.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <utility>
@@ -3306,6 +3307,24 @@ bool film_sample_patch(const FilmImage& im, const FilmRect& patch, float rgb[3],
   }
   for (int ch = 0; ch < 3; ++ch) rgb[ch] = percentile(v[ch], 0.5);
   return true;
+}
+
+bool detect_film_frame_given_base(const FilmImage& mosaic, FrameDetectionParams& params, const double* base,
+                                  FrameDetection& det) {
+  params.film_base_given = false;
+  if (base) {
+    bool in_range = true;
+    for (int c = 0; c < 3; ++c) in_range = in_range && std::fabs(base[c]) <= FLT_MAX;
+    if (in_range) {
+      params.film_base_given = true;
+      for (int c = 0; c < 3; ++c) params.film_base[c] = (float)base[c];
+      if (detect_film_frame(mosaic, params, det)) return true;
+      params.film_base_given = false;
+    }
+    log_warn("the frame detector finds no frame with the film base given, %g %g %g of the white level; it reads its "
+             "own\n", base[0], base[1], base[2]);
+  }
+  return detect_film_frame(mosaic, params, det);
 }
 
 bool detect_film_frame(const FilmImage& im, const FrameDetectionParams& params, FrameDetection& out) {

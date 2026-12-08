@@ -809,6 +809,13 @@ struct FrameDetection {
 // break their stated ranges (a white level that is not positive and finite, a black level that is not finite, a
 // channel's x0 or y0 outside [0, step), max_rotation_deg or crop_inset outside its range).
 bool detect_film_frame(const FilmImage& image, const FrameDetectionParams& params, FrameDetection& out);
+// detect_film_frame given a film base in the detector's units (sample / white of the mosaic it reads), or none (base
+// null). When the detection with that base finds no frame, which a base the scan does not show can cause (a record
+// of numbers no capture gives), it is said and the detector reads its own base, as without one; only then does a
+// scan take a second detection. A base outside float's range, whose conversion C++ leaves undefined, takes the same
+// path without the first. params.film_base_given and film_base are set to what the last detection took.
+bool detect_film_frame_given_base(const FilmImage& mosaic, FrameDetectionParams& params, const double* base,
+                                  FrameDetection& det);
 
 // Median per channel (sample units, black subtracted) of the samples whose photosite centre lies inside |patch|
 // (image pixels), and the standard deviation of their green log10 density. False when it holds fewer than 32
