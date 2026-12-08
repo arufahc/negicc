@@ -1593,8 +1593,172 @@ PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& 
   return out;
 }
 
-std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], const double m_apd[9],
-                                const PrintCurves& paper) {
+// ---- The print's greys held neutral (DESIGN.md 5.4) -----------------------------------------------------------------
+
+namespace {
+
+// CIELAB of xyz against the white wt.
+void neutral_lab(const double xyz[3], const double wt[3], double lab[3]) {
+  using negicc::kLabEpsilon, negicc::kLabKappa;
+  auto f = [](double t) { return t > kLabEpsilon ? std::cbrt(t) : (kLabKappa * t + 16.0) / 116.0; };
+  const double fx = f(xyz[0] / wt[0]), fy = f(xyz[1] / wt[1]), fz = f(xyz[2] / wt[2]);
+  lab[0] = 116.0 * fy - 16.0;
+  lab[1] = 500.0 * (fx - fy);
+  lab[2] = 200.0 * (fy - fz);
+}
+
+// The print of tilted alpha (the table's chain without Paper_c: Q L mixing, each layer's curve, the dyes, the viewing
+// light), as CIELAB against the paper's white.
+void neutral_lab_of_alpha(const PrintNeutral& nt, const double alpha[3], double lab[3]) {
+  double amount[3], xyz[3];
+  for (int c = 0; c < 3; ++c) {
+    double d = 0.0;
+    for (int j = 0; j < 3; ++j) d += nt.ql[c * 3 + j] * nt.w[j] * alpha[j];
+    amount[c] = interp(nt.m.log_exposure, nt.m.curves[c], nt.m.aim[c] - d);
+  }
+  amounts_to_xyz(nt.m, amount, xyz);
+  neutral_lab(xyz, nt.white, lab);
+}
+
+// Newton's method on u for lab(u) = (lt, 0, 0), each step at most kNeutralStepLimit in any channel; true when it meets
+// kNeutralTolerance within kNeutralSteps with u inside [lo, hi].
+bool neutral_solve(const PrintNeutral& nt, double u[3], double lt, double lo, double hi) {
+  for (int it = 0; it <= kNeutralSteps; ++it) {
+    double lab[3];
+    neutral_lab_of_alpha(nt, u, lab);
+    const double r[3] = {lab[0] - lt, lab[1], lab[2]};
+    const double worst = std::max(std::fabs(r[0]), std::max(std::fabs(r[1]), std::fabs(r[2])));
+    if (!std::isfinite(worst)) return false;
+    if (worst < kNeutralTolerance) {
+      for (int c = 0; c < 3; ++c)
+        if (u[c] < lo || u[c] > hi) return false;
+      return true;
+    }
+    if (it == kNeutralSteps) return false;
+    double jac[9], inv[9];
+    for (int k = 0; k < 3; ++k) {
+      double v[3] = {u[0], u[1], u[2]}, l2[3];
+      v[k] += kNeutralDifference;
+      neutral_lab_of_alpha(nt, v, l2);
+      for (int r2 = 0; r2 < 3; ++r2) jac[r2 * 3 + k] = (l2[r2] - lab[r2]) / kNeutralDifference;
+    }
+    if (!invert3(jac, inv)) return false;
+    double du[3], big = 0.0;
+    for (int k = 0; k < 3; ++k) {
+      du[k] = -(inv[k * 3] * r[0] + inv[k * 3 + 1] * r[1] + inv[k * 3 + 2] * r[2]);
+      big = std::max(big, std::fabs(du[k]));
+    }
+    const double s = big > kNeutralStepLimit ? kNeutralStepLimit / big : 1.0;
+    for (int k = 0; k < 3; ++k) u[k] += s * du[k];
+  }
+  return false;
+}
+
+// N_c at x: linear inside its grid, the end's correction held outside.
+double neutral_at(const std::vector<double>& xs, const std::vector<double>& ys, double x) {
+  if (x <= xs.front()) return x + (ys.front() - xs.front());
+  if (x >= xs.back()) return x + (ys.back() - xs.back());
+  return interp(xs, ys, x);
+}
+
+}  // namespace
+
+std::shared_ptr<const PrintNeutral> print_neutral(const PrintMaterial& m, const double p_apd[9],
+                                                  const double m_apd[9]) {
+  auto nt = std::make_shared<PrintNeutral>();
+  nt->m = m;
+  // Without M^-1 there is no print of alpha to solve on: nothing is reachable, and N_c is the identity.
+  double inv[9];
+  const bool inverse = invert3(m_apd, inv);
+  if (inverse)
+    for (int r = 0; r < 3; ++r) nt->w[r] = inv[r * 3] + inv[r * 3 + 1] + inv[r * 3 + 2];
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c)
+      nt->ql[r * 3 + c] = p_apd[r * 3] * m_apd[c] + p_apd[r * 3 + 1] * m_apd[3 + c] + p_apd[r * 3 + 2] * m_apd[6 + c];
+  print_paper_xyz(m, nt->white);
+  // N_c, outward from alpha = 0 on each side (0: the shadows, thinner film; 1: the highlights).
+  const int n = kPaperAlphaPoints, i0 = (int)std::lround(-kPaperAlphaStart / kPaperAlphaStep);
+  const double alo = kPaperAlphaStart, ahi = kPaperAlphaStart + kPaperAlphaStep * (n - 1);
+  for (int c = 0; c < 3; ++c) {
+    nt->x[c].resize(n);
+    nt->y[c].assign(n, NAN);
+    for (int i = 0; i < n; ++i) nt->x[c][i] = kPaperAlphaStart + kPaperAlphaStep * i;
+  }
+  int last[2] = {i0, i0};
+  bool mid = false;  // the solve met mid grey itself
+  for (int side = 0; inverse && side < 2; ++side) {
+    const int dir = side == 0 ? -1 : 1;
+    double prev[3] = {nt->x[0][i0], nt->x[1][i0], nt->x[2][i0]};
+    for (int i = i0; i >= 0 && i < n; i += dir) {
+      const double in[3] = {nt->x[0][i], nt->x[1][i], nt->x[2][i]};
+      double lab[3], u[3] = {prev[0], prev[1], prev[2]};
+      if (i == i0) std::copy(in, in + 3, u);
+      neutral_lab_of_alpha(*nt, in, lab);
+      if (!neutral_solve(*nt, u, lab[0], alo, ahi)) break;
+      for (int c = 0; c < 3; ++c) nt->y[c][i] = prev[c] = u[c];
+      last[side] = i;
+      mid = true;
+    }
+  }
+  // Mid grey not met: N_c(0) is 0 itself, and the hold below carries that zero correction to every point, so N_c is the
+  // identity and the material prints uncorrected.
+  if (!mid) {
+    for (int c = 0; c < 3; ++c) nt->y[c][i0] = nt->x[c][i0];
+    nt->not_held =
+        inverse ? "the solve does not reach the print's mid grey" : "the bundle's APD matrix cannot be inverted";
+  }
+  nt->reach[0] = kPaperAlphaStart + kPaperAlphaStep * last[0];
+  nt->reach[1] = kPaperAlphaStart + kPaperAlphaStep * last[1];
+  for (int c = 0; c < 3; ++c) {
+    for (int i = 0; i < n; ++i) {
+      const int e = i < last[0] ? last[0] : i > last[1] ? last[1] : -1;
+      if (e >= 0) nt->y[c][i] = nt->x[c][i] + (nt->y[c][e] - nt->x[c][e]);
+    }
+    for (int i = 1; i < n; ++i) nt->y[c][i] = std::max(nt->y[c][i], nt->y[c][i - 1]);
+  }
+  // The grey level's weights: dL*/dalpha_c at the print's mid grey, summed to 1.
+  {
+    const double zero[3] = {0, 0, 0};
+    double lab[3], d[3], sum = 0.0;
+    neutral_lab_of_alpha(*nt, zero, lab);
+    for (int c = 0; c < 3; ++c) {
+      double v[3] = {0, 0, 0}, l2[3];
+      v[c] = kNeutralDifference;
+      neutral_lab_of_alpha(*nt, v, l2);
+      d[c] = (l2[0] - lab[0]) / kNeutralDifference;
+      sum += d[c];
+    }
+    if (inverse && sum > 0.0 && std::isfinite(sum)) {
+      for (int c = 0; c < 3; ++c) nt->grey_weights[c] = d[c] / sum;
+    } else {
+      // No grey level to measure a colour's chroma from: N_c is the identity, and the material prints uncorrected.
+      for (int c = 0; c < 3; ++c) nt->y[c] = nt->x[c];
+      nt->reach[0] = nt->reach[1] = 0.0;
+      if (nt->not_held.empty()) nt->not_held = "the print's mid grey has no lightness slope";
+    }
+  }
+  return nt;
+}
+
+void neutral_alpha(const PrintNeutral& nt, const double al[3], double out[3]) {
+  const double s = nt.grey_weights[0] * al[0] + nt.grey_weights[1] * al[1] + nt.grey_weights[2] * al[2];
+  const double grey[3] = {s, s, s};
+  double l1[3], l2[3];
+  neutral_lab_of_alpha(nt, al, l1);
+  neutral_lab_of_alpha(nt, grey, l2);
+  const double chroma = std::hypot(l1[1] - l2[1], l1[2] - l2[2]);
+  // A chroma that is not a finite number takes no share.
+  const double k = std::isfinite(chroma) ? std::min(1.0, std::max(0.0, (kNeutralChromaNone - chroma) /
+                                                                          (kNeutralChromaNone - kNeutralChromaFull)))
+                                         : 0.0;
+  for (int c = 0; c < 3; ++c) out[c] = al[c] + k * (neutral_at(nt.x[c], nt.y[c], al[c]) - al[c]);
+}
+
+// The table's nodes: all of them in the table's order (red slowest), or only those listed in only (i, j, k), in that
+// order; empty when a value is not a finite number.
+static std::vector<double> print_table_nodes(const PrintMaterial& m, const double p_apd[9], const double m_apd[9],
+                                             const PrintCurves& paper, const PrintNeutral* neutral,
+                                             const std::vector<std::array<int, 3>>* only) {
   // Q L = P M and w = M^-1 (1, 1, 1).
   double ql[9], inv[9], w[3];
   for (int r = 0; r < 3; ++r)
@@ -1651,25 +1815,37 @@ std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], c
     for (int i = 0; i < kPrintIccCube; ++i)
       node_alpha[c].push_back(interp(rev, alpha_grid, (double)i / (kPrintIccCube - 1)));
   }
-  std::vector<double> out((size_t)kPrintIccCube * kPrintIccCube * kPrintIccCube * 3);
+  const size_t count = only ? only->size() : (size_t)kPrintIccCube * kPrintIccCube * kPrintIccCube;
+  std::vector<double> out(count * 3);
   size_t o = 0;
-  for (int i = 0; i < kPrintIccCube; ++i)
-    for (int j = 0; j < kPrintIccCube; ++j)
-      for (int k = 0; k < kPrintIccCube; ++k) {
-        const double wa[3] = {node_alpha[0][i] * w[0], node_alpha[1][j] * w[1], node_alpha[2][k] * w[2]};
-        double amount[3], xyz[3];
-        for (int c = 0; c < 3; ++c) {
-          const double pd = m.grey_density + ql[c * 3] * wa[0] + ql[c * 3 + 1] * wa[1] + ql[c * 3 + 2] * wa[2];
-          if (!std::isfinite(pd)) return {};
-          amount[c] = interp(m.log_exposure, m.curves[c], m.aim[c] - (pd - m.grey_density));
-        }
-        amounts_to_xyz(m, amount, xyz);
-        for (int c = 0; c < 3; ++c) {
-          out[o] = pcs[c * 3] * xyz[0] + pcs[c * 3 + 1] * xyz[1] + pcs[c * 3 + 2] * xyz[2];
-          if (!std::isfinite(out[o++])) return {};
-        }
-      }
+  for (size_t q = 0; q < count; ++q) {
+    const int i = only ? (*only)[q][0] : (int)(q / ((size_t)kPrintIccCube * kPrintIccCube));
+    const int j = only ? (*only)[q][1] : (int)(q / kPrintIccCube % kPrintIccCube);
+    const int k = only ? (*only)[q][2] : (int)(q % kPrintIccCube);
+    double al[3] = {node_alpha[0][i], node_alpha[1][j], node_alpha[2][k]};
+    if (neutral) {
+      const double in[3] = {al[0], al[1], al[2]};
+      neutral_alpha(*neutral, in, al);
+    }
+    const double wa[3] = {al[0] * w[0], al[1] * w[1], al[2] * w[2]};
+    double amount[3], xyz[3];
+    for (int c = 0; c < 3; ++c) {
+      const double pd = m.grey_density + ql[c * 3] * wa[0] + ql[c * 3 + 1] * wa[1] + ql[c * 3 + 2] * wa[2];
+      if (!std::isfinite(pd)) return {};
+      amount[c] = interp(m.log_exposure, m.curves[c], m.aim[c] - (pd - m.grey_density));
+    }
+    amounts_to_xyz(m, amount, xyz);
+    for (int c = 0; c < 3; ++c) {
+      out[o] = pcs[c * 3] * xyz[0] + pcs[c * 3 + 1] * xyz[1] + pcs[c * 3 + 2] * xyz[2];
+      if (!std::isfinite(out[o++])) return {};
+    }
+  }
   return out;
+}
+
+std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], const double m_apd[9],
+                                const PrintCurves& paper, const PrintNeutral* neutral) {
+  return print_table_nodes(m, p_apd, m_apd, paper, neutral, nullptr);
 }
 
 std::array<int, 6> bundle_date(const ProfileBundle& bundle) {
@@ -1930,6 +2106,13 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
                    "finite (its density at the film's brightest is not above 0)", false;
     }
   }
+  // The correction that holds the print's greys neutral (print_neutral), which the table carries.
+  const double* m_apd = bundle.density_matrix[kDensityApd].m;
+  const std::shared_ptr<const PrintNeutral> neutral = print_neutral(material, p, m_apd);
+  if (!neutral->not_held.empty()) {
+    log_warn("The greys of %s are not held neutral (%s): it prints without that correction\n", print.c_str(),
+             neutral->not_held.c_str());
+  }
   const double n0 = bundle.normalization_target / 65535.0;
   auto bracket_of = [&](const std::string& name) -> const DensityBracket* {
     for (const DensityBracket& b : bundle.density_brackets)
@@ -1937,12 +2120,17 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     return nullptr;
   };
   // The table: the bundle's print ICC's when it is the file the bundle records, computed from the spektrafilm profile
-  // built in here, and its own curves are those computed here for its bracket (the same film, print material and math,
-  // to one 16-bit step); else computed here, with a warning saying why.
+  // built in here, its own curves are those computed here for its bracket and its grey diagonal is the one computed
+  // here with the greys held neutral (the same film, print material and math, to one 16-bit step); else computed
+  // here, with a warning saying why.
   // A negicc print material file's table is the user's: the ICC says so, and claims nothing of spektrafilm.
   const bool table_file = material.table_n > 0;
   const std::string description =
       bundle.key + " printed on " + material.name + (table_file ? " (file)" : " (spektrafilm)");
+  const std::string copyright = table_file ? "Table computed by negicc from a print material file the user supplied "
+                                             "(SHA-256 " + material.table_file_sha256 + "); the file's tables are the "
+                                             "user's, and negicc does not ship them."
+                                           : std::string(kPrintIccCopyright);
   std::vector<uint8_t> base;
   out = BracketPrints{};
   out.id = material.id;
@@ -2006,7 +2194,34 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
         const long code = (long)icc[at] << 8 | icc[at + 1];
         worst = std::max(worst, std::labs(code - std::lround(std::min(std::max(mine[c][i], 0.0), 1.0) * 65535.0)));
       }
-    if (worst <= 1 && !lut16_has_paper_white(icc, off)) {
+    // The grey diagonal (nodes i, i, i): an ICC made without the correction differs there by far more than one step
+    // wherever the correction is held past the reach (DESIGN.md 5.4).
+    long worst_table = 0;
+    if (worst <= 1) {
+      std::vector<std::array<int, 3>> diagonal;
+      for (int i = 0; i < kPrintIccCube; ++i) diagonal.push_back({i, i, i});
+      const std::vector<double> want = print_table_nodes(material, p, m_apd, paper, neutral.get(), &diagonal);
+      const size_t clut = off + 52 + 6 * n;
+      if (want.empty() || (size_t)icc[off + 10] != (size_t)kPrintIccCube ||
+          clut + 6 * (size_t)kPrintIccCube * kPrintIccCube * kPrintIccCube > icc.size()) {
+        worst_table = 65535;
+      } else {
+        for (int i = 0; i < kPrintIccCube; ++i) {
+          const size_t node = ((size_t)i * kPrintIccCube + i) * kPrintIccCube + i;
+          for (int c = 0; c < 3; ++c) {
+            const size_t at = clut + 2 * (node * 3 + c);
+            const long code = (long)icc[at] << 8 | icc[at + 1];
+            const long mine_code =
+                std::lround(std::min(std::max(want[i * 3 + c] / negicc::kPcsScale, 0.0), 1.0) * 65535.0);
+            worst_table = std::max(worst_table, std::labs(code - mine_code));
+          }
+        }
+      }
+    }
+    if (worst <= 1 && worst_table > 1) {
+      log_warn("The bundle's print ICC for %s does not hold the print's greys neutral as computed now (its grey "
+               "diagonal differs by %ld): its table is computed here\n", print.c_str(), worst_table);
+    } else if (worst <= 1 && !lut16_has_paper_white(icc, off)) {
       log_warn("The bundle's print ICC for %s has no paper white (its brightest node has an X, Y or Z of 0): its table "
                "is computed here\n", print.c_str());
     } else if (worst <= 1) {
@@ -2029,19 +2244,14 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     const DensityBracket* mid =
         bracket_of(bundle.targets.empty() ? "" : bundle.targets[bundle.targets.size() / 2].name);
     if (!mid) return err = "the profile bundle has no density_matrices.brackets entry for its middle bracket", false;
-    const std::vector<double> table = print_table(material, p, bundle.density_matrix[kDensityApd].m, paper);
+    const std::vector<double> table = print_table(material, p, m_apd, paper, neutral.get());
     if (table.empty()) {
       return err = "the print's colours computed from the film's print matrix and the print material are not "
                    "finite", false;
     }
     base = write_print_icc(bracket_print_curves(bundle.grey_balance, paper, bracket_mid_apd(bundle, *mid), n0,
                                                 mid->tilt),
-                           table, description,
-                           table_file ? "Table computed by negicc from a print material file the user supplied "
-                                        "(SHA-256 " + material.table_file_sha256 + "); the file's tables are the "
-                                        "user's, and negicc does not ship them."
-                                      : std::string(kPrintIccCopyright),
-                           bundle_date(bundle));
+                           table, description, copyright, bundle_date(bundle));
     // The print is made relative to its paper's white, which divides by it: as a bundle's print ICC, the table needs
     // one. A paper whose colour under the viewing light, adapted to D50, has an X, Y or Z at or below 0 has none.
     if (!lut16_has_paper_white(base, a2b0_lut16(base))) {
@@ -2067,6 +2277,7 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     out.continuum.a_mid.push_back(bracket_mid_apd(bundle, *b));
     out.continuum.tilt.push_back({b->tilt[0], b->tilt[1], b->tilt[2]});
   }
+  out.neutral = neutral;
   out.continuum.g = bundle.grey_balance;
   out.continuum.paper = paper;
   out.continuum.n0 = n0;
@@ -2353,7 +2564,7 @@ static std::string print_curve_nodes(const DensityRecord& rec, const FramePrint&
     }
     b[i] = print.grey_density;
   }
-  char buf[160];
+  char buf[320];
   std::string s = "  <Matrix id=\"negicc.print.light_density\" name=\"light density\" inBitDepth=\"32f\" "
                   "outBitDepth=\"32f\">\n    <Array dim=\"3 4\">\n";
   for (int i = 0; i < 3; ++i) {
@@ -2370,6 +2581,34 @@ static std::string print_curve_nodes(const DensityRecord& rec, const FramePrint&
     s += buf;
   }
   s += "    </Array>\n  </LUT1D>\n";
+  // 2a. the correction of the print's greys (neutral_alpha), a 3D table on alpha: Range takes Paper_c's alpha grid
+  // onto [0, 1] (holding alpha at its ends, as the picture's Paper_c does), and the LUT3D gives the corrected alpha on
+  // kPrintIccCube points per axis, blue changing fastest.
+  if (print.neutral) {
+    const double alo = kPaperAlphaStart, ahi = kPaperAlphaStart + kPaperAlphaStep * (kPaperAlphaPoints - 1);
+    snprintf(buf, sizeof buf,
+             "  <Range id=\"negicc.print.alpha_range\" name=\"alpha range\" inBitDepth=\"32f\" "
+             "outBitDepth=\"32f\">\n    <minInValue>%.10g</minInValue>\n    <maxInValue>%.10g</maxInValue>\n"
+             "    <minOutValue>0</minOutValue>\n    <maxOutValue>1</maxOutValue>\n  </Range>\n", alo, ahi);
+    s += buf;
+    const int cube = kPrintIccCube;
+    snprintf(buf, sizeof buf,
+             "  <LUT3D id=\"negicc.print.neutral_greys\" name=\"neutral greys\" inBitDepth=\"32f\" "
+             "outBitDepth=\"32f\" interpolation=\"tetrahedral\">\n    <Array dim=\"%d %d %d 3\">\n", cube, cube, cube);
+    s += buf;
+    for (int r = 0; r < cube; ++r)
+      for (int gi = 0; gi < cube; ++gi)
+        for (int bi = 0; bi < cube; ++bi) {
+          const double al[3] = {alo + (ahi - alo) * r / (cube - 1), alo + (ahi - alo) * gi / (cube - 1),
+                                alo + (ahi - alo) * bi / (cube - 1)};
+          double out[3];
+          neutral_alpha(*print.neutral, al, out);
+          if (!std::isfinite(out[0]) || !std::isfinite(out[1]) || !std::isfinite(out[2])) return {};
+          snprintf(buf, sizeof buf, "      %.8g %.8g %.8g\n", out[0], out[1], out[2]);
+          s += buf;
+        }
+    s += "    </Array>\n  </LUT3D>\n";
+  }
   return s;
 }
 
@@ -2429,10 +2668,12 @@ std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, c
          xml(print.bracket) + "). The Matrix \"light density\" takes the file's code values to each light channel's "
          "density as the print reads it, with that exposure and those gains, scaled onto the film's grey balance "
          "curve's range; the LUT1D \"grey balance curve\" is that curve at A, times one plus the brackets' tilt at A "
-         "(grey_relative.b, linear in A between the brackets); the next Matrix takes it to the print's printing "
-         "density. A grey of the film prints as the picture prints it, all along the curve. The density file holds "
-         "none of this. Add a constant to the three offsets of the Matrix after the curve to print lighter (+) or "
-         "darker (-), 0.30 a stop.</Description>\n";
+         "(grey_relative.b, linear in A between the brackets); the Range \"alpha range\" and the LUT3D \"neutral "
+         "greys\" correct that alpha so that the print's greys are neutral along the whole tone ramp, by less as a "
+         "colour's chroma grows (none from C*ab 20), as the picture's table does; the next Matrix takes it to the "
+         "print's printing density. A grey of the film prints as the picture prints it, all along the curve. The "
+         "density file holds none of this. Add a constant to the three offsets of the Matrix after the curve to "
+         "print lighter (+) or darker (-), 0.30 a stop.</Description>\n";
   } else {
     s += "  <Description>This frame (" + xml(rec.bundle_key) + ", " + buf + ") printed on " + print_name +
          ", as sRGB. The first Matrix takes the file's code values to the print's printing density with the frame's "
@@ -2531,6 +2772,15 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
       out.error = "no print CLF for " + material.id + ": " + err;
       return out;
     }
+    // With its own print search the CLF carries the correction of the print's greys, as the picture's table does.
+    if (print.print_searched) {
+      const double* p = apd_print_matrix(*rec.bundle, material);
+      if (p) print.neutral = print_neutral(material, p, rec.bundle->density_matrix[kDensityApd].m);
+      if (!print.neutral) {
+        out.error = "no print CLF for " + material.id + ": it has no print matrix for APD";
+        return out;
+      }
+    }
     out.paths.push_back(output + "." + material.id + ".clf");
     out.materials.push_back(std::move(material));
     out.frames.push_back(print);
@@ -2562,6 +2812,9 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
                                                     "slopes times one plus the bracket's tilt"
                                                   : "the bracket's entry in the profile set"}};
       if (rec.print_preflash > 0.0) one["preflash"] = rec.print_preflash;   // --print_preflash, in the CLF's curve
+      // With its own print search the CLF carries the correction of the print's greys (print_neutral), or says why not.
+      if (p.neutral)
+        one["neutral_greys"] = p.neutral->not_held.empty() ? "held" : "not held: " + p.neutral->not_held;
       if (p.print_searched) {
         one["mid_grey_a"] = p.a;
         one["gains"] = {p.gain_g, p.gain_b};

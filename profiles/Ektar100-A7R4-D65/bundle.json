@@ -24368,7 +24368,7 @@
    "spektrafilm_sha256": "0db98e5b8e2ed5248696e62bc39b7f21459a8812d64049b1275d7be995af873b",
    "reference_bracket": "Target 4",
    "icc_profile": "print_fujifilm_crystal_archive_typeii.icc",
-   "icc_profile_sha256": "1e035c30b9b7ac446fe3725873f3844ae4b030cec899390534b92693f319358e"
+   "icc_profile_sha256": "8ba6d6621e2f83c389e700d9632d8b45bb8e29d34be8b4138b36a479f7788bee"
   },
   "kodak_2383": {
    "name": "Kodak Vision 2383",
@@ -24376,7 +24376,7 @@
    "spektrafilm_sha256": "eb7fdfa3b75a909bf5c400802f7401160c8017ed1ac3e8e0d1c8448d56fbe184",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_2383.icc",
-   "icc_profile_sha256": "f2cbe46bf80600156d767eb0a11f7f57de5dd3370d0a9a9c1c591dfd20206cae"
+   "icc_profile_sha256": "20de146486b943c7b632e51bb18861c855773c9092740b52b93da2e9303b8001"
   },
   "kodak_2393": {
    "name": "Kodak Vision Premier 2393",
@@ -24384,7 +24384,7 @@
    "spektrafilm_sha256": "b564aece5e9fe43a5c7878d661a8c260c9f73a647a55899596c78487c79678dc",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_2393.icc",
-   "icc_profile_sha256": "3c0a039d4c1d8b3a365fa7603a243c5515b3ca75a7f7ffeb6533f727be56ac7b"
+   "icc_profile_sha256": "2fb84b71b20fb299380a24cb5a5ac51856b3cdb849ef3079cdbf66a168b2369a"
   },
   "kodak_ektacolor_edge": {
    "name": "Kodak Ektacolor Edge",
@@ -24392,7 +24392,7 @@
    "spektrafilm_sha256": "5db23694d478c35cc0f96d42f94da79e552b2f8eb0853767449a24ac0f0f890e",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_ektacolor_edge.icc",
-   "icc_profile_sha256": "b98f6f9633f44ffe3772059e1e0cd7e92fb8afb5e9bacde26ff45ca8aa369ef7"
+   "icc_profile_sha256": "8d95ecf5fe8efaa677fd5259df9895404ebb245cce7e8e1c1e80608195d0efef"
   },
   "kodak_endura_premier": {
    "name": "Kodak Professional Endura Premier",
@@ -24400,7 +24400,7 @@
    "spektrafilm_sha256": "fd37807d61eb730cda54e85d36640e35a0f8da58666bfc6aa83db888b2e364c2",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_endura_premier.icc",
-   "icc_profile_sha256": "8ac47c5a901fd570c39de922fd0fde15f3a2d4cdfec105fc9caf3ff5e1111827"
+   "icc_profile_sha256": "658157461783cf347c4338dccd3d634623855ee9ecd99eda3daace8e77e84466"
   },
   "kodak_portra_endura": {
    "name": "Kodak Professional Portra Endura",
@@ -24408,7 +24408,7 @@
    "spektrafilm_sha256": "e3bb6069e02d088d8080d38ce28035816038f62786e2aff9176bf4aeeb4820a0",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_portra_endura.icc",
-   "icc_profile_sha256": "e253dcd207d11d55b5f560055837437fd3377abc382da63637b84a57cedc7983"
+   "icc_profile_sha256": "492291611edacf983ea6eee6f701cf7c54820db64619af9db6499f2f9fe4e93f"
   },
   "kodak_supra_endura": {
    "name": "Kodak Professional Supra Endura",
@@ -24416,7 +24416,7 @@
    "spektrafilm_sha256": "3a0928013effbb33e81acd01db426937faa3a12021a267c54b4d96e916286bd6",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_supra_endura.icc",
-   "icc_profile_sha256": "bfd86da19086a0df0cb09fe7384a959a2bf8cd7119546b3a07123f87d9f22036"
+   "icc_profile_sha256": "f8ac28aac4e87e68a69968dacd35b1872c6fa4c3f1c1377bb67a42375b4c21ee"
   },
   "kodak_ultra_endura": {
    "name": "Kodak Professional Ultra Endura",
@@ -24424,7 +24424,7 @@
    "spektrafilm_sha256": "319fa2514e9a6809fd09ce587c4f714effc035e7f9ebaeb3b55d9bc1b52c2a72",
    "reference_bracket": "Target 4",
    "icc_profile": "print_kodak_ultra_endura.icc",
-   "icc_profile_sha256": "1f5ab5834f82b05f3b967f5419f875212824115a0c3d5db724ebb064a7c1a05d"
+   "icc_profile_sha256": "65dc20cefb4beec4e0410521b7cea63807dab4bc475955f0e4cf55ede0c86e13"
   }
  },
  "export": {
