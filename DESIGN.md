@@ -999,7 +999,8 @@ optimiser cell and the shares at white below score the picture the conversion wr
    predicts `a*` and `b*` from the render (`L*` is the target) and measures the residual. It then solves `A`: from the
    current `A`, steps of 0.1 APD downhill to bracket the minimum, then golden section to 0.001, with `g` and `b`
    optimised at each `A` (`E` pinned). It stops when the residual changes by 1.5 % or less, or one step after the
-   parameters move by 0.02 or less (`A` counted in stops, `ΔA / log10 2`); at most 8 steps.
+   parameters move by 0.02 or less (`A` counted in stops, `ΔA / log10 2`); at most 32 steps
+   (`ParamSearchOptions::print_max_steps`, apart from the scene's 8).
 6. **The step kept.** Each step's render is also measured by one clip pass (`SearchFrame::highlight_clip`): the shares
    of the inner crop with a channel black-clipped (`black_any`) and with a channel white-clipped (`white_clip`). Their
    sum counts a black pixel and a white pixel alike; a pixel clipped at both ends is rare and counts twice. Of the
