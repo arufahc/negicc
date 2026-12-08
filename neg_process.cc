@@ -358,10 +358,14 @@ int parse_options(int ac, char* av[], Options& o) {
           "printing density, or Academy Printing Density), not a picture; -o's extension picks the file: .dpx (10 "
           "bits; rp180 gives a Cineon file, apd ADX10) or .tif/.tiff (16 bits; apd gives ADX16). apd is written "
           "with the channel factors of SMPTE ST 2065-3. Density takes a "
-          "bundle whose density matrices were built in, TriLED or white light, and none of the exposure, gain, "
-          "curve, tone or look options; the colour balance the search finds is recorded in the file, not applied. "
+          "bundle whose density matrices were built in, TriLED or white light. It refuses --target, -E, --gain_g, "
+          "--gain_b, recorded --fit_curves curves and a --tone_stage other than auto; --brightness, --tint and "
+          "--warmth are refused too, except with --print, where they change no density but move each material's "
+          "print search, and so its CLF (they need the bundle's grey_balance_curves). The colour balance the search "
+          "finds is recorded in the file, not applied. "
           "On white light without --print the curve fit runs (--fit_curves off turns it off); it changes no pixel and "
-          "gives the file's suggested balance. With --print no fit runs.");
+          "gives the file's suggested balance. With --print, and on a TriLED bundle, no fit runs, and a --fit_curves "
+          "other than auto is refused.");
   parser.add_argument("--print")
     .help("Print the frame on a print material: one built in, or the path of a print material file (a .json file: a "
           "spektrafilm print profile, or a negicc print material file, DESIGN.md \"A print material given as a "
@@ -481,8 +485,9 @@ int parse_options(int ac, char* av[], Options& o) {
     .scan<'g', float>()
     .default_value(std::vector<float>{0.0f});
   parser.add_argument("--dino_iters")
-    .help("Maximum iterations for DINOv3 parameter solving: the fixed-point steps of each bracket in the parameter "
-          "search (defaults to 8), else the solver's iterations (defaults to 4).")
+    .help("Maximum iterations for DINOv3 parameter solving. With a bundle: the most fixed-point steps of each "
+          "bracket in the scene's search (default 8) and of the print's own search with --print (default 16); a "
+          "given value sets both. With a single ICC profile: the single-bracket solver's iterations (default 4).")
     .scan<'i', int>()
     .default_value(4);
   parser.add_argument("--target", "--bundle_target")
