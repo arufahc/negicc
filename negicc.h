@@ -1757,9 +1757,9 @@ struct ParamSearchResult {
   std::chrono::steady_clock::duration render_time{}, infer_time{}, search_time{}, residual_time{}, total_time{};
 
   // The frame statistics the search computed, and what they were computed from: the frame view, the crop ratio, the
-  // network's size and patch, and the cell pitch. plan_auto_tone_stage takes them when it is called with the same ones, and computes
-  // its own otherwise. The view is only compared (its pointers and geometry), never read, so the frame's pixels must
-  // not change between the search and the plan.
+  // network's size and patch, and the cell pitch. plan_auto_tone_stage takes them when it is called with the same
+  // ones, and computes its own otherwise. The view is only compared (its pointers and geometry), never read, so the
+  // frame's pixels must not change between the search and the plan.
   std::shared_ptr<const void> frame_stats;  // a FrameStats, a type of multi_target_optimizer.cc
   negicc::RgbView frame_stats_view;
   float frame_stats_crop_ratio = 0.0f;
