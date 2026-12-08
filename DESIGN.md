@@ -158,7 +158,9 @@ in this order (`pipeline.cc`, `film_detector.cc`: `detect_film_base`):
    scan's white level. The detector caps it per channel at its clip level, 98 % of the channel's maximum where the
    scan shows a clipped plateau (none elsewhere): a level above the clip is not one the scan shows. The sidecar
    records that median as `capture.unflat_decode_rgb`, and `--film_base auto` gives it back to the detector with the
-   rest of the record; a record without it leaves the detector its own estimate.
+   rest of the record; a record without it leaves the detector its own estimate. When the detection with the given
+   base finds no frame, or the base is outside float's range, it is said and the detector reads its own base
+   (`detect_film_frame_given_base`, which the companion application's detection calls too).
 2. **The rebate**: the frame detector's patch of unexposed film beside the frame, the median of its inner part (15 %
    inset on each side), refused when the thinnest film in the scan outshines it by more than 0.5 stop, and on TriLED
    when the sensor clipped it (more than 0.1 % of its pixels at 98 % of the white level in a channel, read before the

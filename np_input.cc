@@ -237,9 +237,10 @@ void clamp_rect(int r[4], int bw, int bh) {
   r[1] = std::min(std::max(0, r[1]), bh - r[3]);
 }
 
-void detect_frame_or_fallback(const FilmImage& mosaic, const FrameDetectionParams& params,
-                                     FrameDetection& det) {
-  if (detect_film_frame(mosaic, params, det)) return;
+void detect_frame_or_fallback(const FilmImage& mosaic, const FrameDetectionParams& params, FrameDetection& det,
+                              const double* base) {
+  FrameDetectionParams p = params;
+  if (detect_film_frame_given_base(mosaic, p, base, det)) return;
   const std::string why = det.reason;
   det = FrameDetection();
   det.ok = false;

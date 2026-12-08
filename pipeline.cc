@@ -25,7 +25,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2311,29 +2310,13 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
 }
 
 // The frame detection of --roi auto, given the capture's base in the detector's units (sample / white of the mosaic it
-// reads) when there is one. When the detection with that base finds no frame, which a base the scan does not show can
-// cause (a record of numbers no capture gives), it is said and the detector reads its own base, as without a capture;
-// only then does a scan take a second detection. A base outside float's range, whose conversion C++ leaves undefined,
-// takes the same path without the first.
+// reads) when there is one (detect_film_frame_given_base).
 static void detect_frame_given_base(const Scan& scan, const FilmImage& mosaic, FrameDetectionParams& p,
                                     FrameDetection& det) {
-  if (scan.has_detector_base && mosaic.white > 0.0f) {
-    double fb[3];
-    bool in_range = true;
-    for (int c = 0; c < 3; ++c) {
-      fb[c] = scan.detector_base[c] / mosaic.white;
-      in_range = in_range && std::fabs(fb[c]) <= FLT_MAX;
-    }
-    if (in_range) {
-      p.film_base_given = true;
-      for (int c = 0; c < 3; ++c) p.film_base[c] = (float)fb[c];
-      if (detect_film_frame(mosaic, p, det)) return;
-      p.film_base_given = false;
-    }
-    log_warn("the frame detector finds no frame with the film base given, %g %g %g of the white level; it reads its "
-             "own\n", fb[0], fb[1], fb[2]);
-  }
-  detect_frame_or_fallback(mosaic, p, det);
+  const bool given = scan.has_detector_base && mosaic.white > 0.0f;
+  double fb[3] = {0.0, 0.0, 0.0};
+  for (int c = 0; c < 3 && given; ++c) fb[c] = scan.detector_base[c] / mosaic.white;
+  detect_frame_or_fallback(mosaic, p, det, given ? fb : nullptr);
 }
 
 static bool find_frame_given(const Options& o, Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
