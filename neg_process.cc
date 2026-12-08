@@ -481,8 +481,9 @@ int parse_options(int ac, char* av[], Options& o) {
     .scan<'g', float>()
     .default_value(std::vector<float>{0.0f});
   parser.add_argument("--dino_iters")
-    .help("Maximum iterations for DINOv3 parameter solving: the fixed-point steps of each bracket in the parameter "
-          "search (defaults to 8), else the solver's iterations (defaults to 4).")
+    .help("Maximum iterations for DINOv3 parameter solving. With a bundle: the most fixed-point steps of each "
+          "bracket in the scene's search (default 8) and of the print's own search with --print (default 16); a "
+          "given value sets both. With a single ICC profile: the single-bracket solver's iterations (default 4).")
     .scan<'i', int>()
     .default_value(4);
   parser.add_argument("--target", "--bundle_target")
