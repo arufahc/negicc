@@ -4166,7 +4166,7 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   double a = a0;
   float prev_err = INFINITY;
   bool stop_next = false;
-  for (int it = 0; it < std::max(1, opts.max_steps); ++it) {
+  for (int it = 0; it < std::max(1, opts.print_max_steps); ++it) {
     set_curves_at(a);
     fr.render_preview(0, curr, preview);
     fr.update_correction(0, curr, preview);
@@ -4192,7 +4192,7 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
     }
     prev_err = err;
     // The last step allowed: its result is scored above, and a further move would be neither rendered nor scored.
-    if (it + 1 >= std::max(1, opts.max_steps)) break;
+    if (it + 1 >= std::max(1, opts.print_max_steps)) break;
     // A by a scan of its range then golden section; at each A, g and b by the optimiser (E pinned). Every A tried is
     // aimed at the field minus the correction measured at this step's A above: update_correction keys it by the
     // print's one target, whose curves change with A, and it is not measured again at each A (that would take a

@@ -2225,7 +2225,7 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
     const double t_auto_0 = omp_get_wtime();
     ParamSearchOptions opts;
     opts.renderer = search_renderer(o, s);
-    if (o.dino_iters_given) opts.max_steps = o.dino_iters;
+    if (o.dino_iters_given) opts.max_steps = opts.print_max_steps = o.dino_iters;
     opts.film_base_rgb_d = scan.film_base_rgb();
     opts.film_base_from_scan = opts.film_base_rgb_d != nullptr;
     set_search_pins(o, s, opts);
