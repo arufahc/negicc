@@ -928,12 +928,14 @@ alpha_c'      = alpha_c + k (N_c(alpha_c) − alpha_c)                          
 - **The reach.** The first point on each side that the solve cannot meet inside the grid ends that side; past it the
   correction of the last reachable point is held, and `N_c` is held non-decreasing. On Portra 400 under RGB LED the reach
   runs from `alpha` −0.455 (Ultra Endura, 1.5 stops under mid grey) or −1.27 (Vision 2383) in the shadows to +0.64 to
-  +1.37 in the highlights.
+  +1.37 in the highlights. When the solve cannot meet mid grey itself, nothing is reachable: `N_c` is the identity and
+  the material prints uncorrected. A point the solve cannot reach is never left without a value.
 - **The share.** A per-channel curve alone also moves saturated colours, whose channels sit far apart on their curves:
-  a saturated blue sky lost its red channel at code 0. So the correction is scaled by the colour's chroma relative to
-  the print of its own grey level: whole on near-neutrals (C\*ab ≤ 5, the near-neutral bound of the measurements on
-  negicc #386), none from C\*ab 20 (the lower edge of their lowest saturated bin, 20–40). Lowering 5 corrects fewer
-  near-greys fully; raising 20 lets the correction reach more saturated colours, which is what clipped them.
+  each channel takes the correction of a grey at its own level, which is not a balance of that colour, and an outer
+  channel can be pushed into clipping. So the correction is scaled by the colour's chroma relative to the print of its
+  own grey level: whole on near-neutrals (C\*ab ≤ 5), none on saturated colours (from C\*ab 20). Lowering 5 corrects
+  fewer near-greys fully; raising 20 lets the correction reach more saturated colours, and with it the clipping. A
+  print whose mid grey has no lightness slope gives no grey level to measure chroma from, and prints uncorrected.
 - **What it costs.** The correction depends on the material and the film alone, not on `A` or the frame, so it lives in
   the table and is stored with it. It acts on the table's nodes, so it is sampled on the 45-point grid like the rest of
   the table.
@@ -976,9 +978,9 @@ white and lowers that white a little; the sidecar records it (`profile.print.pre
 
 A print is searched on its own profile, not on the chart profiles: its lightness once and continuously in `A`, its
 colour in `g` and `b` (`multi_target_optimizer.cc`: `search_print_continuous`). It runs on the material's print
-profile, its table with neutral greys (5.4), made relative to the paper's white (5.7), with its curves written for each `A`, `g` and `b` it tries and
-the matrix at `E` alone, as the conversion renders the print (5.5): every preview, every optimiser cell and the shares
-at white below score the picture the conversion writes.
+profile, its table with neutral greys (5.4), made relative to the paper's white (5.7), with its curves written for each
+`A`, `g` and `b` it tries and the matrix at `E` alone, as the conversion renders the print (5.5): every preview, every
+optimiser cell and the shares at white below score the picture the conversion writes.
 
 1. **E is held** where the frame's film base reads `n0` (search units `E = e_norm`; the result's `E` is 1), so the
    print is the negative's own density above its base, as the brackets were measured, whatever the scan's exposure.

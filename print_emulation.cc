@@ -1667,9 +1667,11 @@ std::shared_ptr<const PrintNeutral> print_neutral(const PrintMaterial& m, const 
                                                   const double m_apd[9]) {
   auto nt = std::make_shared<PrintNeutral>();
   nt->m = m;
+  // Without M^-1 there is no print of alpha to solve on: nothing is reachable, and N_c is the identity.
   double inv[9];
-  if (!invert3(m_apd, inv)) return nullptr;
-  for (int r = 0; r < 3; ++r) nt->w[r] = inv[r * 3] + inv[r * 3 + 1] + inv[r * 3 + 2];
+  const bool inverse = invert3(m_apd, inv);
+  if (inverse)
+    for (int r = 0; r < 3; ++r) nt->w[r] = inv[r * 3] + inv[r * 3 + 1] + inv[r * 3 + 2];
   for (int r = 0; r < 3; ++r)
     for (int c = 0; c < 3; ++c)
       nt->ql[r * 3 + c] = p_apd[r * 3] * m_apd[c] + p_apd[r * 3 + 1] * m_apd[3 + c] + p_apd[r * 3 + 2] * m_apd[6 + c];
@@ -1683,7 +1685,8 @@ std::shared_ptr<const PrintNeutral> print_neutral(const PrintMaterial& m, const 
     for (int i = 0; i < n; ++i) nt->x[c][i] = kPaperAlphaStart + kPaperAlphaStep * i;
   }
   int last[2] = {i0, i0};
-  for (int side = 0; side < 2; ++side) {
+  bool mid = false;  // the solve met mid grey itself
+  for (int side = 0; inverse && side < 2; ++side) {
     const int dir = side == 0 ? -1 : 1;
     double prev[3] = {nt->x[0][i0], nt->x[1][i0], nt->x[2][i0]};
     for (int i = i0; i >= 0 && i < n; i += dir) {
@@ -1694,8 +1697,13 @@ std::shared_ptr<const PrintNeutral> print_neutral(const PrintMaterial& m, const 
       if (!neutral_solve(*nt, u, lab[0], alo, ahi)) break;
       for (int c = 0; c < 3; ++c) nt->y[c][i] = prev[c] = u[c];
       last[side] = i;
+      mid = true;
     }
   }
+  // Mid grey not met: N_c(0) is 0 itself, and the hold below carries that zero correction to every point, so N_c is the
+  // identity and the material prints uncorrected.
+  if (!mid)
+    for (int c = 0; c < 3; ++c) nt->y[c][i0] = nt->x[c][i0];
   nt->reach[0] = kPaperAlphaStart + kPaperAlphaStep * last[0];
   nt->reach[1] = kPaperAlphaStart + kPaperAlphaStep * last[1];
   for (int c = 0; c < 3; ++c) {
@@ -1717,8 +1725,13 @@ std::shared_ptr<const PrintNeutral> print_neutral(const PrintMaterial& m, const 
       d[c] = (l2[0] - lab[0]) / kNeutralDifference;
       sum += d[c];
     }
-    if (!(sum > 0.0)) return nullptr;
-    for (int c = 0; c < 3; ++c) nt->grey_weights[c] = d[c] / sum;
+    if (inverse && sum > 0.0 && std::isfinite(sum)) {
+      for (int c = 0; c < 3; ++c) nt->grey_weights[c] = d[c] / sum;
+    } else {
+      // No grey level to measure a colour's chroma from: N_c is the identity, and the material prints uncorrected.
+      for (int c = 0; c < 3; ++c) nt->y[c] = nt->x[c];
+      nt->reach[0] = nt->reach[1] = 0.0;
+    }
   }
   return nt;
 }
@@ -1730,8 +1743,10 @@ void neutral_alpha(const PrintNeutral& nt, const double al[3], double out[3]) {
   neutral_lab_of_alpha(nt, al, l1);
   neutral_lab_of_alpha(nt, grey, l2);
   const double chroma = std::hypot(l1[1] - l2[1], l1[2] - l2[2]);
-  const double k =
-      std::min(1.0, std::max(0.0, (kNeutralChromaNone - chroma) / (kNeutralChromaNone - kNeutralChromaFull)));
+  // A chroma that is not a finite number takes no share.
+  const double k = std::isfinite(chroma) ? std::min(1.0, std::max(0.0, (kNeutralChromaNone - chroma) /
+                                                                          (kNeutralChromaNone - kNeutralChromaFull)))
+                                         : 0.0;
   for (int c = 0; c < 3; ++c) out[c] = al[c] + k * (neutral_at(nt.x[c], nt.y[c], al[c]) - al[c]);
 }
 
@@ -2090,10 +2105,6 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
   // The correction that holds the print's greys neutral (print_neutral), which the table carries.
   const double* m_apd = bundle.density_matrix[kDensityApd].m;
   const std::shared_ptr<const PrintNeutral> neutral = print_neutral(material, p, m_apd);
-  if (!neutral) {
-    return err = "the print's mid grey on " + material.name + " has no lightness slope, or the bundle's APD matrix "
-                 "cannot be inverted: its greys cannot be held neutral", false;
-  }
   const double n0 = bundle.normalization_target / 65535.0;
   auto bracket_of = [&](const std::string& name) -> const DensityBracket* {
     for (const DensityBracket& b : bundle.density_brackets)
@@ -2758,8 +2769,7 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
       const double* p = apd_print_matrix(*rec.bundle, material);
       if (p) print.neutral = print_neutral(material, p, rec.bundle->density_matrix[kDensityApd].m);
       if (!print.neutral) {
-        out.error = "no print CLF for " + material.id + ": its greys cannot be held neutral (no print matrix, an APD "
-                    "matrix that cannot be inverted, or a mid grey with no lightness slope)";
+        out.error = "no print CLF for " + material.id + ": it has no print matrix for APD";
         return out;
       }
     }

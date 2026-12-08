@@ -2456,9 +2456,11 @@ PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& 
 //             outward on each side, each step from the last one's solution; the first step that does not meet
 //             kNeutralTolerance inside the grid ends that side (the reach), and past it the last reachable step's
 //             correction is held. Held non-decreasing by a running maximum. N_c(0) = 0: mid grey does not move.
+//             When the solve does not meet mid grey itself, nothing is reachable and N_c is the identity: the
+//             material prints uncorrected.
 //   k         the correction's share at a colour alpha: 1 where its chroma (its a*b* distance from the uncorrected
 //             print of the grey (s, s, s), s = sum grey_weights_c alpha_c) is at most kNeutralChromaFull, 0 from
-//             kNeutralChromaNone, linear between.
+//             kNeutralChromaNone, linear between; 0 where that chroma is not a finite number.
 //   corrected alpha_c = alpha_c + k (N_c(alpha_c) - alpha_c).
 // It depends on the material and the bundle's film alone (no A, no frame), so it is computed once per material. A
 // colour whose k is 0 prints as uncorrected; a grey (equal alpha) takes the whole correction.
@@ -2475,8 +2477,9 @@ struct PrintNeutral {
   std::array<std::vector<double>, 3> x, y;       // N_c: alpha on Paper_c's grid, and the neutral alpha there
   double reach[2] = {0.0, 0.0};                  // the reachable alpha, shadows and highlights
 };
-// N_c and the grey weights for a material (p_apd its print matrix for APD, m_apd the bundle's APD matrix); null when
-// m_apd cannot be inverted or the print's mid grey has no lightness slope.
+// N_c and the grey weights for a material (p_apd its print matrix for APD, m_apd the bundle's APD matrix). N_c is the
+// identity (no correction) when m_apd cannot be inverted, the solve does not meet mid grey, or the print's mid grey has
+// no lightness slope.
 std::shared_ptr<const PrintNeutral> print_neutral(const PrintMaterial& m, const double p_apd[9],
                                                   const double m_apd[9]);
 // The corrected alpha of one colour (alpha: tilted alpha, the table's axes).
