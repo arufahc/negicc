@@ -659,16 +659,110 @@ void table_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3])
   for (int c = 0; c < 3; ++c) xyz[c] = w0 * c000[c] + w1 * p1[c] + w2 * p2[c] + w3 * c111[c];
 }
 
+// 2^(j / 128) for j = 0 .. 127, each correctly rounded (computed with 60-digit decimals), for exp10_neg.
+constexpr double kExp2Table[128] = {
+    0x1.0000000000000p+0, 0x1.0163da9fb3335p+0, 0x1.02c9a3e778061p+0, 0x1.04315e86e7f85p+0,
+    0x1.059b0d3158574p+0, 0x1.0706b29ddf6dep+0, 0x1.0874518759bc8p+0, 0x1.09e3ecac6f383p+0,
+    0x1.0b5586cf9890fp+0, 0x1.0cc922b7247f7p+0, 0x1.0e3ec32d3d1a2p+0, 0x1.0fb66affed31bp+0,
+    0x1.11301d0125b51p+0, 0x1.12abdc06c31ccp+0, 0x1.1429aaea92de0p+0, 0x1.15a98c8a58e51p+0,
+    0x1.172b83c7d517bp+0, 0x1.18af9388c8deap+0, 0x1.1a35beb6fcb75p+0, 0x1.1bbe084045cd4p+0,
+    0x1.1d4873168b9aap+0, 0x1.1ed5022fcd91dp+0, 0x1.2063b88628cd6p+0, 0x1.21f49917ddc96p+0,
+    0x1.2387a6e756238p+0, 0x1.251ce4fb2a63fp+0, 0x1.26b4565e27cddp+0, 0x1.284dfe1f56381p+0,
+    0x1.29e9df51fdee1p+0, 0x1.2b87fd0dad990p+0, 0x1.2d285a6e4030bp+0, 0x1.2ecafa93e2f56p+0,
+    0x1.306fe0a31b715p+0, 0x1.32170fc4cd831p+0, 0x1.33c08b26416ffp+0, 0x1.356c55f929ff1p+0,
+    0x1.371a7373aa9cbp+0, 0x1.38cae6d05d866p+0, 0x1.3a7db34e59ff7p+0, 0x1.3c32dc313a8e5p+0,
+    0x1.3dea64c123422p+0, 0x1.3fa4504ac801cp+0, 0x1.4160a21f72e2ap+0, 0x1.431f5d950a897p+0,
+    0x1.44e086061892dp+0, 0x1.46a41ed1d0057p+0, 0x1.486a2b5c13cd0p+0, 0x1.4a32af0d7d3dep+0,
+    0x1.4bfdad5362a27p+0, 0x1.4dcb299fddd0dp+0, 0x1.4f9b2769d2ca7p+0, 0x1.516daa2cf6642p+0,
+    0x1.5342b569d4f82p+0, 0x1.551a4ca5d920fp+0, 0x1.56f4736b527dap+0, 0x1.58d12d497c7fdp+0,
+    0x1.5ab07dd485429p+0, 0x1.5c9268a5946b7p+0, 0x1.5e76f15ad2148p+0, 0x1.605e1b976dc09p+0,
+    0x1.6247eb03a5585p+0, 0x1.6434634ccc320p+0, 0x1.6623882552225p+0, 0x1.68155d44ca973p+0,
+    0x1.6a09e667f3bcdp+0, 0x1.6c012750bdabfp+0, 0x1.6dfb23c651a2fp+0, 0x1.6ff7df9519484p+0,
+    0x1.71f75e8ec5f74p+0, 0x1.73f9a48a58174p+0, 0x1.75feb564267c9p+0, 0x1.780694fde5d3fp+0,
+    0x1.7a11473eb0187p+0, 0x1.7c1ed0130c132p+0, 0x1.7e2f336cf4e62p+0, 0x1.80427543e1a12p+0,
+    0x1.82589994cce13p+0, 0x1.8471a4623c7adp+0, 0x1.868d99b4492edp+0, 0x1.88ac7d98a6699p+0,
+    0x1.8ace5422aa0dbp+0, 0x1.8cf3216b5448cp+0, 0x1.8f1ae99157736p+0, 0x1.9145b0b91ffc6p+0,
+    0x1.93737b0cdc5e5p+0, 0x1.95a44cbc8520fp+0, 0x1.97d829fde4e50p+0, 0x1.9a0f170ca07bap+0,
+    0x1.9c49182a3f090p+0, 0x1.9e86319e32323p+0, 0x1.a0c667b5de565p+0, 0x1.a309bec4a2d33p+0,
+    0x1.a5503b23e255dp+0, 0x1.a799e1330b358p+0, 0x1.a9e6b5579fdbfp+0, 0x1.ac36bbfd3f37ap+0,
+    0x1.ae89f995ad3adp+0, 0x1.b0e07298db666p+0, 0x1.b33a2b84f15fbp+0, 0x1.b59728de5593ap+0,
+    0x1.b7f76f2fb5e47p+0, 0x1.ba5b030a1064ap+0, 0x1.bcc1e904bc1d2p+0, 0x1.bf2c25bd71e09p+0,
+    0x1.c199bdd85529cp+0, 0x1.c40ab5fffd07ap+0, 0x1.c67f12e57d14bp+0, 0x1.c8f6d9406e7b5p+0,
+    0x1.cb720dcef9069p+0, 0x1.cdf0b555dc3fap+0, 0x1.d072d4a07897cp+0, 0x1.d2f87080d89f2p+0,
+    0x1.d5818dcfba487p+0, 0x1.d80e316c98398p+0, 0x1.da9e603db3285p+0, 0x1.dd321f301b460p+0,
+    0x1.dfc97337b9b5fp+0, 0x1.e264614f5a129p+0, 0x1.e502ee78b3ff6p+0, 0x1.e7a51fbc74c83p+0,
+    0x1.ea4afa2a490dap+0, 0x1.ecf482d8e67f1p+0, 0x1.efa1bee615a27p+0, 0x1.f252b376bba97p+0,
+    0x1.f50765b6e4540p+0, 0x1.f7bfdad9cbe14p+0, 0x1.fa7c1819e90d8p+0, 0x1.fd3c22b8f71f1p+0};
+
+// The spectral density's bound for exp10_neg: |v| at most 300 keeps 2^n a normal double (10^-300 needs 2^-997).
+constexpr double kExp10Bound = 300.0;
+
+// t[i] = 10^-e[i], for e[i] in [-kExp10Bound, kExp10Bound], at most 2 units in the last place from the correctly
+// rounded value; a NaN stays a NaN. negicc's own arithmetic, not the C library's: 10^-v = 2^(n / 128) exp(r), with
+// n = round(-v 128 log2 10) and r = -v ln 10 - n ln 2 / 128, so |r| <= ln 2 / 256; exp(r) to degree 5 (c2 .. c5), and
+// 2^(n / 128) from kExp2Table and the exponent field. v ln 10 is carried to about one unit in the last place in pieces:
+// v split into two 26-bit halves (kSplit), ln 10 into a 26-bit head and its rest, ln 2 / 128 into a 36-bit head and its
+// rest, so every product of heads is exact. Only IEEE additions, multiplications and integer operations, with
+// contraction off (-ffp-contract=off), so every machine gives the same bits. Two passes: the first, without the table,
+// is one that compilers vectorise (SSE2, AVX, NEON); the second reads the table. n at most kSpectralSamples.
+// Precondition: |e[i]| at most about 307, and not infinite. Beyond that 2^n leaves the exponent field and the result is
+// wrong, not 0 or infinity; amounts_to_xyz, its only caller, holds every input to +-kExp10Bound (300) first.
+void exp10_neg(const double* e, double* t, int n) {
+  const double kScale = 128.0 * 3.3219280948873623479;  // 128 log2 10
+  const double kShift = 6755399441055744.0;              // 1.5 2^52: x + kShift rounds x to an integer in its low bits
+  const double kLn10Hi = 0x1.26bb1b8p+1, kLn10Lo = 0x1.daaa8ac16ea57p-26;
+  const double kLn2Hi = 0x1.62e42fefa0000p-1 / 128, kLn2Lo = 0x1.cf79abc9e3b3ap-40 / 128;
+  const double kSplit = 134217729.0;                     // 2^27 + 1 (Dekker's split)
+  const double c2 = 1.0 / 2, c3 = 1.0 / 6, c4 = 1.0 / 24, c5 = 1.0 / 120;
+  uint64_t shift_bits;
+  std::memcpy(&shift_bits, &kShift, 8);
+  uint64_t steps[kSpectralSamples];
+  double poly[kSpectralSamples];
+  for (int i = 0; i < n; ++i) {
+    const double v = e[i];
+    const double kd0 = -v * kScale + kShift;
+    uint64_t ki;
+    std::memcpy(&ki, &kd0, 8);
+    const double kd = kd0 - kShift;
+    const double c = kSplit * v, vh = c - (c - v), vl = v - vh;
+    const double r = (-vh * kLn10Hi - kd * kLn2Hi) + (-vl * kLn10Hi - vh * kLn10Lo - vl * kLn10Lo - kd * kLn2Lo);
+    double p = c5;
+    p = p * r + c4;
+    p = p * r + c3;
+    p = p * r + c2;
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    steps[i] = ki - shift_bits;   // n, two's complement
+    poly[i] = p;
+  }
+  for (int i = 0; i < n; ++i) {
+    const uint64_t j = steps[i] & 127u;
+    uint64_t bits;
+    std::memcpy(&bits, &kExp2Table[j], 8);
+    bits += (steps[i] - j) << 45;   // 2^(j / 128) times 2^((n - j) / 128)
+    double scale;
+    std::memcpy(&scale, &bits, 8);
+    t[i] = scale * poly[i];
+  }
+}
+
 void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]) {
   if (m.table_n > 0) return table_to_xyz(m, amount, xyz);
   xyz[0] = xyz[1] = xyz[2] = 0.0;
-  const size_t n = m.base.size();
+  // The material's spectra always hold kSpectralSamples values: resample_column gives every one of them that many,
+  // the observer is sized so, and a profile whose columns do not match its wavelengths is refused before
+  // (load_spektrafilm_print: "a field of the spektrafilm print profile is missing or malformed").
+  const size_t n = kSpectralSamples;
+  double d[kSpectralSamples], t[kSpectralSamples];
   for (size_t w = 0; w < n; ++w) {
-    const double t =
-        std::pow(10.0, -(amount[0] * m.dye[0][w] + amount[1] * m.dye[1][w] + amount[2] * m.dye[2][w] + m.base[w]));
-    xyz[0] += t * m.observer[0][w];
-    xyz[1] += t * m.observer[1][w];
-    xyz[2] += t * m.observer[2][w];
+    const double v = amount[0] * m.dye[0][w] + amount[1] * m.dye[1][w] + amount[2] * m.dye[2][w] + m.base[w];
+    d[w] = std::min(std::max(v, -kExp10Bound), kExp10Bound);
+  }
+  exp10_neg(d, t, (int)n);
+  for (size_t w = 0; w < n; ++w) {
+    xyz[0] += t[w] * m.observer[0][w];
+    xyz[1] += t[w] * m.observer[1][w];
+    xyz[2] += t[w] * m.observer[2][w];
   }
 }
 
@@ -1597,10 +1691,31 @@ PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& 
 
 namespace {
 
+// The cube root of t > 0 in negicc's own arithmetic, not the C library's (whose last bits differ between machines): an
+// estimate from t's bits (its exponent divided by 3), then six Newton steps; within 3 units in the last place of the C
+// library's cbrt on the CIELAB range it is used on (t above kLabEpsilon).
+// Precondition: t a positive normal finite number. For 0, a denormal, a negative or an infinity the estimate is wrong
+// and so is the result; neutral_lab, its only caller, takes the cube root only above kLabEpsilon (216 / 24389).
+double print_cbrt(double t) {
+  uint64_t bits;
+  std::memcpy(&bits, &t, 8);
+  bits = bits / 3 + 0x2A9F7893782DA1CEull;
+  double y;
+  std::memcpy(&y, &bits, 8);
+  for (int i = 0; i < 6; ++i) y = y - (y * y * y - t) / (3.0 * y * y);
+  return y;
+}
+
+// sqrt(a^2 + b^2) in IEEE arithmetic, the same on every machine (the C library's hypot is not).
+// Precondition: |a| and |b| below about 1.3e154 (above, a^2 overflows to infinity) and, for full precision, above about
+// 1e-154 (below, a^2 underflows); neutral_alpha, its only caller, gives it differences of CIELAB a* and b*, a few
+// hundred at most.
+double print_hypot(double a, double b) { return std::sqrt(a * a + b * b); }
+
 // CIELAB of xyz against the white wt.
 void neutral_lab(const double xyz[3], const double wt[3], double lab[3]) {
   using negicc::kLabEpsilon, negicc::kLabKappa;
-  auto f = [](double t) { return t > kLabEpsilon ? std::cbrt(t) : (kLabKappa * t + 16.0) / 116.0; };
+  auto f = [](double t) { return t > kLabEpsilon ? print_cbrt(t) : (kLabKappa * t + 16.0) / 116.0; };
   const double fx = f(xyz[0] / wt[0]), fy = f(xyz[1] / wt[1]), fz = f(xyz[2] / wt[2]);
   lab[0] = 116.0 * fy - 16.0;
   lab[1] = 500.0 * (fx - fy);
@@ -1746,7 +1861,7 @@ void neutral_alpha(const PrintNeutral& nt, const double al[3], double out[3]) {
   double l1[3], l2[3];
   neutral_lab_of_alpha(nt, al, l1);
   neutral_lab_of_alpha(nt, grey, l2);
-  const double chroma = std::hypot(l1[1] - l2[1], l1[2] - l2[2]);
+  const double chroma = print_hypot(l1[1] - l2[1], l1[2] - l2[2]);
   // A chroma that is not a finite number takes no share.
   const double k = std::isfinite(chroma) ? std::min(1.0, std::max(0.0, (kNeutralChromaNone - chroma) /
                                                                           (kNeutralChromaNone - kNeutralChromaFull)))
@@ -1754,11 +1869,8 @@ void neutral_alpha(const PrintNeutral& nt, const double al[3], double out[3]) {
   for (int c = 0; c < 3; ++c) out[c] = al[c] + k * (neutral_at(nt.x[c], nt.y[c], al[c]) - al[c]);
 }
 
-// The table's nodes: all of them in the table's order (red slowest), or only those listed in only (i, j, k), in that
-// order; empty when a value is not a finite number.
-static std::vector<double> print_table_nodes(const PrintMaterial& m, const double p_apd[9], const double m_apd[9],
-                                             const PrintCurves& paper, const PrintNeutral* neutral,
-                                             const std::vector<std::array<int, 3>>* only) {
+std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], const double m_apd[9],
+                                const PrintCurves& paper, const PrintNeutral* neutral) {
   // Q L = P M and w = M^-1 (1, 1, 1).
   double ql[9], inv[9], w[3];
   for (int r = 0; r < 3; ++r)
@@ -1815,42 +1927,46 @@ static std::vector<double> print_table_nodes(const PrintMaterial& m, const doubl
     for (int i = 0; i < kPrintIccCube; ++i)
       node_alpha[c].push_back(interp(rev, alpha_grid, (double)i / (kPrintIccCube - 1)));
   }
-  const size_t count = only ? only->size() : (size_t)kPrintIccCube * kPrintIccCube * kPrintIccCube;
-  std::vector<double> out(count * 3);
-  size_t o = 0;
-  for (size_t q = 0; q < count; ++q) {
-    const int i = only ? (*only)[q][0] : (int)(q / ((size_t)kPrintIccCube * kPrintIccCube));
-    const int j = only ? (*only)[q][1] : (int)(q / kPrintIccCube % kPrintIccCube);
-    const int k = only ? (*only)[q][2] : (int)(q % kPrintIccCube);
-    double al[3] = {node_alpha[0][i], node_alpha[1][j], node_alpha[2][k]};
-    if (neutral) {
-      const double in[3] = {al[0], al[1], al[2]};
-      neutral_alpha(*neutral, in, al);
-    }
-    const double wa[3] = {al[0] * w[0], al[1] * w[1], al[2] * w[2]};
-    double amount[3], xyz[3];
-    for (int c = 0; c < 3; ++c) {
-      const double pd = m.grey_density + ql[c * 3] * wa[0] + ql[c * 3 + 1] * wa[1] + ql[c * 3 + 2] * wa[2];
-      if (!std::isfinite(pd)) return {};
-      amount[c] = interp(m.log_exposure, m.curves[c], m.aim[c] - (pd - m.grey_density));
-    }
-    amounts_to_xyz(m, amount, xyz);
-    for (int c = 0; c < 3; ++c) {
-      out[o] = pcs[c * 3] * xyz[0] + pcs[c * 3 + 1] * xyz[1] + pcs[c * 3 + 2] * xyz[2];
-      if (!std::isfinite(out[o++])) return {};
+  const int n = kPrintIccCube;
+  std::vector<double> out((size_t)n * n * n * 3);
+  bool bad = false;
+  // The cube's rows (i, j), shared among the program's threads (OMP_NUM_THREADS; no count of its own). Each node is
+  // computed alone and written to its own place, so the table is identical at any thread count (checked at 1, 4, 16
+  // and 32, and with ThreadSanitizer at 4 and 16). Measured on a 192-thread machine (96 cores), the table with the
+  // greys held neutral: 0.62 s on 1 thread, 0.16 s on 4, 0.088 s on 8, 0.045 s on 16, 0.025 s on 32, 0.012 s on 96
+  // and 0.021 s on 192; on a Jetson Orin Nano (6 cores): 1.67 s on 1 thread, 0.43 s on 4, 0.29 s on 6.
+  #pragma omp parallel for schedule(static) reduction(|| : bad)
+  for (int row = 0; row < n * n; ++row) {
+    const int i = row / n, j = row % n;
+    for (int k = 0; k < n && !bad; ++k) {
+      double al[3] = {node_alpha[0][i], node_alpha[1][j], node_alpha[2][k]};
+      if (neutral) {
+        const double in[3] = {al[0], al[1], al[2]};
+        neutral_alpha(*neutral, in, al);
+      }
+      const double wa[3] = {al[0] * w[0], al[1] * w[1], al[2] * w[2]};
+      double amount[3], xyz[3];
+      for (int c = 0; c < 3 && !bad; ++c) {
+        const double pd = m.grey_density + ql[c * 3] * wa[0] + ql[c * 3 + 1] * wa[1] + ql[c * 3 + 2] * wa[2];
+        bad = !std::isfinite(pd);
+        amount[c] = interp(m.log_exposure, m.curves[c], m.aim[c] - (pd - m.grey_density));
+      }
+      if (bad) break;
+      amounts_to_xyz(m, amount, xyz);
+      double* o = &out[((size_t)row * n + k) * 3];
+      for (int c = 0; c < 3; ++c) {
+        o[c] = pcs[c * 3] * xyz[0] + pcs[c * 3 + 1] * xyz[1] + pcs[c * 3 + 2] * xyz[2];
+        bad = bad || !std::isfinite(o[c]);
+      }
     }
   }
+  if (bad) return {};
   return out;
-}
-
-std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], const double m_apd[9],
-                                const PrintCurves& paper, const PrintNeutral* neutral) {
-  return print_table_nodes(m, p_apd, m_apd, paper, neutral, nullptr);
 }
 
 std::array<int, 6> bundle_date(const ProfileBundle& bundle) {
   // The bundle's source file name (export.source_file) ends in _YYYYMMDD_HHMMSS (profile_<Key>_<date>_<time>.json),
-  // the date the bundle's own print ICCs carry; 2026-01-01 00:00:00 when it does not.
+  // the date its print ICCs carry; 2026-01-01 00:00:00 when it does not.
   std::string stem = bundle.source_file;
   const size_t slash = stem.find_last_of("/\\");
   if (slash != std::string::npos) stem = stem.substr(slash + 1);
@@ -1904,30 +2020,6 @@ static std::vector<uint8_t> icc_assemble(std::vector<uint8_t> icc,
   const uint32_t size = (uint32_t)icc.size();
   for (int k = 0; k < 4; ++k) icc[k] = (uint8_t)(size >> (24 - 8 * k));
   return icc;
-}
-
-// Replaces the profile's desc tag by one holding description; false when it has none or its tag table is not whole.
-static bool set_icc_description(std::vector<uint8_t>& icc, const std::string& description) {
-  if (icc.size() < 132) return false;
-  const uint32_t n = get_u32(icc, 128);
-  if (132 + 12 * (size_t)n > icc.size()) return false;
-  std::vector<std::pair<std::string, std::vector<uint8_t>>> tags;
-  bool found = false;
-  for (uint32_t i = 0; i < n; ++i) {
-    const std::string sig((const char*)icc.data() + 132 + 12 * i, 4);
-    const size_t off = get_u32(icc, 136 + 12 * i), size = get_u32(icc, 140 + 12 * i);
-    // Inside the file and after the tag table, without overflowing.
-    if (off < 132 + 12 * (size_t)n || off > icc.size() || size > icc.size() - off) return false;
-    if (sig == "desc") {
-      tags.push_back({sig, icc_desc_tag(description)});
-      found = true;
-    } else {
-      tags.push_back({sig, std::vector<uint8_t>(icc.begin() + off, icc.begin() + off + size)});
-    }
-  }
-  if (!found) return false;
-  icc = icc_assemble(std::vector<uint8_t>(icc.begin(), icc.begin() + 128), tags);
-  return true;
 }
 
 // The layout is ICC.1:2001-04's (version 2.4.0, 02400000h, 6.1.3): the 128-byte header (6.1), the tag table, and the
@@ -2121,10 +2213,7 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
       if (b.name == name) return &b;
     return nullptr;
   };
-  // The table: the bundle's print ICC's when it is the file the bundle records, computed from the spektrafilm profile
-  // built in here, its own curves are those computed here for its bracket and its grey diagonal is the one computed
-  // here with the greys held neutral (the same film, print material and math, to one 16-bit step); else computed
-  // here, with a warning saying why.
+  // The table, computed here from the material: the spektrafilm profile built in, or the file given.
   // A negicc print material file's table is the user's: the ICC says so, and claims nothing of spektrafilm.
   const bool table_file = material.table_n > 0;
   const std::string description =
@@ -2133,7 +2222,6 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
                                              "(SHA-256 " + material.table_file_sha256 + "); the file's tables are the "
                                              "user's, and negicc does not ship them."
                                            : std::string(kPrintIccCopyright);
-  std::vector<uint8_t> base;
   out = BracketPrints{};
   out.id = material.id;
   out.name = material.name;
@@ -2143,129 +2231,28 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
     // A print material file's SHA-256 was taken when it was read.
     out.file_sha256 = table_file ? material.table_file_sha256 : picosha2::hash256_hex_string(file_text);
   }
-  for (const BundlePrint& bp : bundle.prints) {
-    // The bundle's print ICC is made without a flash: with one (preflash) the table is computed here.
-    if (is_print_file(print) || bp.id != print || preflash > 0.0) continue;
-    // Read now, when the print asks for it (BundlePrint).
-    std::vector<uint8_t> icc;
-    if (!bp.read_icc || !bp.read_icc(icc, err)) return false;
-    const DensityBracket* ref = bracket_of(bp.reference_bracket);
-    const size_t off = a2b0_lut16(icc);
-    if (!ref || !off) {
-      const std::string key = "print_profiles." + bp.id + ".reference_bracket";
-      const std::string why =
-          ref ? "has no lut16 A2B0 table"
-              : bp.reference_bracket.empty()
-                    ? "names no reference bracket (" + key + " is absent or not a string)"
-                    : "names a reference bracket the bundle has no density bracket for (" + key + " \"" +
-                          bp.reference_bracket + "\")";
-      log_warn("The bundle's print ICC for %s %s: its table is computed here\n", print.c_str(), why.c_str());
-      break;
-    }
-    const EmbeddedFile* sf = find_embedded_file("3rd_party/spektrafilm/profiles/" + print + ".json");
-    const std::string icc_sha = picosha2::hash256_hex_string(std::string(icc.begin(), icc.end()));
-    const std::string sf_sha = sf ? picosha2::hash256_hex_string(std::string((const char*)sf->data, sf->size)) : "";
-    if (bp.icc_in_file ? bp.icc_sha256 != icc_sha : !bp.icc_sha256.empty() && bp.icc_sha256 != icc_sha) {
-      log_warn("The bundle's print ICC for %s is not the file the bundle records (its SHA-256 %s): its table is "
-               "computed here\n", print.c_str(), bp.icc_sha256.empty() ? "is not recorded" : "differs");
-      break;
-    }
-    if (bp.spektrafilm_sha256.empty() || bp.spektrafilm_sha256 != sf_sha) {
-      log_warn("The bundle's print ICC for %s was computed from %s spektrafilm profile than the one built in: its "
-               "table is computed here\n", print.c_str(), bp.spektrafilm_sha256.empty() ? "an unrecorded" : "another");
-      break;
-    }
-    const PrintCurves mine =
-        bracket_print_curves(bundle.grey_balance, paper, bracket_mid_apd(bundle, *ref), n0, ref->tilt);
-    const size_t n = (size_t)icc[off + 48] << 8 | icc[off + 49];
-    // The three input curves must lie inside the file: a truncated ICC is not read past its end.
-    if (off + 52 + 6 * n > icc.size()) {
-      log_warn("The bundle's print ICC for %s is cut short (%zu bytes): its table is computed here\n", print.c_str(),
-               icc.size());
-      break;
-    }
-    if (n != mine[0].size()) {
-      log_warn("The bundle's print ICC for %s has %zu input curve entries, %zu computed now: its table is computed "
-               "here\n", print.c_str(), n, mine[0].size());
-      break;
-    }
-    long worst = 0;
-    for (int c = 0; c < 3 && worst <= 1; ++c)
-      for (size_t i = 0; i < n; ++i) {
-        const size_t at = off + 52 + 2 * (c * n + i);
-        const long code = (long)icc[at] << 8 | icc[at + 1];
-        worst = std::max(worst, std::labs(code - std::lround(std::min(std::max(mine[c][i], 0.0), 1.0) * 65535.0)));
-      }
-    // The grey diagonal (nodes i, i, i): an ICC made without the correction differs there by far more than one step
-    // wherever the correction is held past the reach (DESIGN.md 5.4).
-    long worst_table = 0;
-    if (worst <= 1) {
-      std::vector<std::array<int, 3>> diagonal;
-      for (int i = 0; i < kPrintIccCube; ++i) diagonal.push_back({i, i, i});
-      const std::vector<double> want = print_table_nodes(material, p, m_apd, paper, neutral.get(), &diagonal);
-      const size_t clut = off + 52 + 6 * n;
-      if (want.empty() || (size_t)icc[off + 10] != (size_t)kPrintIccCube ||
-          clut + 6 * (size_t)kPrintIccCube * kPrintIccCube * kPrintIccCube > icc.size()) {
-        worst_table = 65535;
-      } else {
-        for (int i = 0; i < kPrintIccCube; ++i) {
-          const size_t node = ((size_t)i * kPrintIccCube + i) * kPrintIccCube + i;
-          for (int c = 0; c < 3; ++c) {
-            const size_t at = clut + 2 * (node * 3 + c);
-            const long code = (long)icc[at] << 8 | icc[at + 1];
-            const long mine_code =
-                std::lround(std::min(std::max(want[i * 3 + c] / negicc::kPcsScale, 0.0), 1.0) * 65535.0);
-            worst_table = std::max(worst_table, std::labs(code - mine_code));
-          }
-        }
-      }
-    }
-    if (worst <= 1 && worst_table > 1) {
-      log_warn("The bundle's print ICC for %s does not hold the print's greys neutral as computed now (its grey "
-               "diagonal differs by %ld): its table is computed here\n", print.c_str(), worst_table);
-    } else if (worst <= 1 && !lut16_has_paper_white(icc, off)) {
-      log_warn("The bundle's print ICC for %s has no paper white (its brightest node has an X, Y or Z of 0): its table "
-               "is computed here\n", print.c_str());
-    } else if (worst <= 1) {
-      // Described as the table computed here is: the material, with no bracket (each bracket's curves and then the
-      // print's A replace the file's).
-      if (!set_icc_description(icc, description)) {
-        log_warn("The bundle's print ICC for %s has no description tag to replace: its table is computed here\n",
-                 print.c_str());
-        break;
-      }
-      base = std::move(icc);
-      out.from_bundle = true;
-    } else {
-      log_warn("The bundle's print ICC for %s does not match its film and print material as computed now (curves "
-               "differ by %ld): its table is computed here\n", print.c_str(), worst);
-    }
-    break;
+  const DensityBracket* mid =
+      bracket_of(bundle.targets.empty() ? "" : bundle.targets[bundle.targets.size() / 2].name);
+  if (!mid) return err = "the profile bundle has no density_matrices.brackets entry for its middle bracket", false;
+  const std::vector<double> table = print_table(material, p, m_apd, paper, neutral.get());
+  if (table.empty()) {
+    return err = "the print's colours computed from the film's print matrix and the print material are not "
+                 "finite", false;
   }
-  if (base.empty()) {
-    const DensityBracket* mid =
-        bracket_of(bundle.targets.empty() ? "" : bundle.targets[bundle.targets.size() / 2].name);
-    if (!mid) return err = "the profile bundle has no density_matrices.brackets entry for its middle bracket", false;
-    const std::vector<double> table = print_table(material, p, m_apd, paper, neutral.get());
-    if (table.empty()) {
-      return err = "the print's colours computed from the film's print matrix and the print material are not "
-                   "finite", false;
-    }
-    base = write_print_icc(bracket_print_curves(bundle.grey_balance, paper, bracket_mid_apd(bundle, *mid), n0,
-                                                mid->tilt),
-                           table, description, copyright, bundle_date(bundle));
-    // The print is made relative to its paper's white, which divides by it: as a bundle's print ICC, the table needs
-    // one. A paper whose colour under the viewing light, adapted to D50, has an X, Y or Z at or below 0 has none.
-    if (!lut16_has_paper_white(base, a2b0_lut16(base))) {
-      size_t best = 0;
-      for (size_t i = 1; i < table.size() / 3; ++i)
-        if (table[3 * i + 1] > table[3 * best + 1]) best = i;
-      char xyz[96];
-      std::snprintf(xyz, sizeof xyz, "%g %g %g", table[3 * best], table[3 * best + 1], table[3 * best + 2]);
-      return err = "the print's table computed for the bundle has no paper white: its brightest node, XYZ D50 " +
-                   std::string(xyz) + ", has an X, Y or Z the ICC holds at 0 (the paper under " +
-                   material.viewing_illuminant + ")", false;
-    }
+  const std::vector<uint8_t> base =
+      write_print_icc(bracket_print_curves(bundle.grey_balance, paper, bracket_mid_apd(bundle, *mid), n0, mid->tilt),
+                      table, description, copyright, bundle_date(bundle));
+  // The print is made relative to its paper's white, which divides by it: as the print's ICC, the table needs
+  // one. A paper whose colour under the viewing light, adapted to D50, has an X, Y or Z at or below 0 has none.
+  if (!lut16_has_paper_white(base, a2b0_lut16(base))) {
+    size_t best = 0;
+    for (size_t i = 1; i < table.size() / 3; ++i)
+      if (table[3 * i + 1] > table[3 * best + 1]) best = i;
+    char xyz[96];
+    std::snprintf(xyz, sizeof xyz, "%g %g %g", table[3 * best], table[3 * best + 1], table[3 * best + 2]);
+    return err = "the print's table computed for the bundle has no paper white: its brightest node, XYZ D50 " +
+                 std::string(xyz) + ", has an X, Y or Z the ICC holds at 0 (the paper under " +
+                 material.viewing_illuminant + ")", false;
   }
   for (const BundleTarget& t : bundle.targets) {
     const DensityBracket* b = bracket_of(t.name);
@@ -2459,7 +2446,7 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
   // The exposure E multiplies the light's channels before the bracket's profile reads them: the film that the
   // profile reads as its mid grey is denser by log10(E) in every light channel, through the measure's matrix.
   // A bundle with the film's grey balance curve: the mid grey and the slopes are the curve's, as in its
-  // print ICCs.
+  // print ICC.
   const double* m = rec.matrix->m;
   const double shift = std::log10(p.exposure);
   double light[3] = {bracket->grey_light[0], bracket->grey_light[1], bracket->grey_light[2]};
@@ -2598,17 +2585,26 @@ static std::string print_curve_nodes(const DensityRecord& rec, const FramePrint&
              "  <LUT3D id=\"negicc.print.neutral_greys\" name=\"neutral greys\" inBitDepth=\"32f\" "
              "outBitDepth=\"32f\" interpolation=\"tetrahedral\">\n    <Array dim=\"%d %d %d 3\">\n", cube, cube, cube);
     s += buf;
+    // The nodes, their rows (r, g) shared among the program's threads (OMP_NUM_THREADS; no count of its own), each node
+    // computed alone and stored in its place, then written in order: the text is identical at any thread count
+    // (checked at 1 to 192, and with ThreadSanitizer at 4 and 16). Measured on a 192-thread machine (96 cores), the
+    // nodes and their text: 0.47 s on 1 thread, 0.16 s on 4, 0.11 s on 8, 0.082 s on 16, 0.077 s on 32, 0.066 s on 96
+    // and 0.070 s on 192, of which writing the text, on one thread, is about 0.06 s; on a Jetson Orin Nano (6 cores),
+    // the nodes alone: 1.11 s on 1 thread, 0.30 s on 4, 0.20 s on 6.
+    std::vector<double> nodes((size_t)cube * cube * cube * 3);
+    #pragma omp parallel for collapse(2) schedule(static)
     for (int r = 0; r < cube; ++r)
       for (int gi = 0; gi < cube; ++gi)
         for (int bi = 0; bi < cube; ++bi) {
           const double al[3] = {alo + (ahi - alo) * r / (cube - 1), alo + (ahi - alo) * gi / (cube - 1),
                                 alo + (ahi - alo) * bi / (cube - 1)};
-          double out[3];
-          neutral_alpha(*print.neutral, al, out);
-          if (!std::isfinite(out[0]) || !std::isfinite(out[1]) || !std::isfinite(out[2])) return {};
-          snprintf(buf, sizeof buf, "      %.8g %.8g %.8g\n", out[0], out[1], out[2]);
-          s += buf;
+          neutral_alpha(*print.neutral, al, &nodes[(((size_t)r * cube + gi) * cube + bi) * 3]);
         }
+    for (size_t q = 0; q < nodes.size(); q += 3) {
+      if (!std::isfinite(nodes[q]) || !std::isfinite(nodes[q + 1]) || !std::isfinite(nodes[q + 2])) return {};
+      snprintf(buf, sizeof buf, "      %.8g %.8g %.8g\n", nodes[q], nodes[q + 1], nodes[q + 2]);
+      s += buf;
+    }
     s += "    </Array>\n  </LUT3D>\n";
   }
   return s;

@@ -101,9 +101,9 @@ measurements:
 
 - **Scene measured colour** (`Target_1.icc` … `Target_7.icc`): seven exposure brackets that match the negative to the
   measured colours of an IT8 chart in the scene.
-- **Print material emulation** (`print_<material>.icc`, used with `--print <material>`): eight print profiles that
-  model the negative printed onto darkroom papers and motion-picture print films
-  ([spektrafilm](https://github.com/andreavolpato/spektrafilm)).
+- **Print material emulation** (`--print <material>`): eight print materials that model the negative printed onto
+  darkroom papers and motion-picture print films ([spektrafilm](https://github.com/andreavolpato/spektrafilm)), each
+  printed through a print ICC computed for the profile set when a print asks for it.
 
 ### Scene colour matching
 
@@ -136,7 +136,7 @@ Kodak Portra Endura) and two print films (Kodak Vision 2383 and 2393); `--print`
 There are two ways to run it, and both give the same print, apart from the two differences given below:
 
 1. **Print material ICC (`--print <material> -P srgb`)** — writes the print directly as a 16-bit sRGB TIFF through
-   the material's print ICC profile (`print_<material>.icc`):
+   the material's print ICC profile, computed for the profile set:
 
    ```sh
    bin_out/neg_process --film_stock portra400 --light_source tri --print kodak_portra_endura -P srgb \
@@ -466,13 +466,12 @@ photographs, credited above. The print profiles in `3rd_party/spektrafilm/` are
 [spektrafilm](https://github.com/andreavolpato/spektrafilm)'s, unmodified, under CC BY-SA 4.0
 (`3rd_party/spektrafilm/README.md`); a CLF that `neg_process` writes with one carries that notice for its two tables,
 and the pictures made through one are free. The `film_model` block of every profile set's `bundle.json` holds
-spektrafilm's film spectra, under the same licence, and so do the eight print ICCs of each profile set
-(`print_<material>.icc`), whose tables derive from spektrafilm's print profiles; each says so in its own copyright tag.
-The licence covers those blocks and files only, not the rest of a bundle or its chart profiles (`Target_<n>.icc`), nor
-the pictures made with a print ICC. The Kinoton 75P projector's spectrum
+spektrafilm's film spectra, under the same licence; a print ICC that `neg_process` computes from a spektrafilm print
+profile says so in its own copyright tag. The licence covers those blocks and files only, not the rest of a bundle or
+its chart profiles (`Target_<n>.icc`), nor the pictures made with a print ICC. The Kinoton 75P projector's spectrum
 (`3rd_party/colour/kinoton_75p.h`) is colour-science's, under the BSD-3-Clause licence (Copyright 2013 Colour
 Developers; its notice, conditions and disclaimer are in the header and go with any copy of the source or of a binary
 built from it), and the Schott KG3 filter's transmission (`3rd_party/spektrafilm/kg3.h`) is spektrafilm's, under its
-GPL-3.0. The SHA-256 in `3rd_party/picosha2/` is PicoSHA2's, unmodified, under the MIT
-licence (Copyright (c) 2017 okdshin, `3rd_party/picosha2/LICENSE`). The ICC profiles the pictures embed
-(`3rd_party/elle_icc_profiles/`) are Elle Stone's, under CC BY-SA 3.0 (`3rd_party/elle_icc_profiles/LICENSE`).
+GPL-3.0. The SHA-256 in `3rd_party/picosha2/` is PicoSHA2's, unmodified, under the MIT licence (Copyright (c) 2017
+okdshin, `3rd_party/picosha2/LICENSE`). The ICC profiles the pictures embed (`3rd_party/elle_icc_profiles/`) are Elle
+Stone's, under CC BY-SA 3.0 (`3rd_party/elle_icc_profiles/LICENSE`).

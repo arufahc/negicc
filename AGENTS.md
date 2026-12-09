@@ -108,3 +108,13 @@ Rules for any OpenMP parallel region added to this repository:
   on a 9000 x 6000 region of a 60 MP RAW: 1.27 s on 1 thread, 0.41 s on 4, 0.22 s on 8, 0.13 s on 16 and 0.11 s on
   24, so it takes the program's thread count with no cap; identical output at 1, 4 and 16 threads, and no race in a
   ThreadSanitizer build at those counts.
+- **Measured so far:** the print table's rows (`print_table`, `print_emulation.cc`), the 45^3 table with the greys held
+  neutral: 0.62 s on 1 thread, 0.16 s on 4, 0.088 s on 8, 0.045 s on 16, 0.025 s on 32, 0.012 s on 96 and 0.021 s on
+  192 (a Jetson Orin Nano: 1.67 s on 1, 0.43 s on 4, 0.29 s on 6), so it takes the program's thread count with no cap;
+  identical tables at 1, 4, 16 and 32 threads, and no race in a ThreadSanitizer build (clang with Archer, which gives
+  ThreadSanitizer OpenMP's synchronisation) at 4 and 16.
+- **Measured so far:** the nodes of a print CLF's neutral-greys LUT3D (`print_curve_nodes`, `print_emulation.cc`), with
+  their text: 0.47 s on 1 thread, 0.16 s on 4, 0.11 s on 8, 0.082 s on 16, 0.077 s on 32, 0.066 s on 96 and 0.070 s on
+  192, of which writing the text, on one thread, is about 0.06 s (a Jetson Orin Nano, the nodes alone: 1.11 s on 1,
+  0.30 s on 4, 0.20 s on 6), so it takes the program's thread count with no cap; identical text at 1 to 192 threads,
+  and no race in the same ThreadSanitizer build at 4 and 16.

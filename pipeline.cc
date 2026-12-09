@@ -368,9 +368,9 @@ bool search_runs_on_gpu(const Options& o) { return device_allowed(o) && negicc::
 // The node of largest Y in the print's table (PCS XYZ D50 as a lut16 holds it, its code scaled by kPcsScale) is the
 // paper's base; each of X, Y and Z of every node is scaled by D50's over the base's, so the base is exactly the
 // display's white (its tint is not shown) and no node's Y passes D50's. Another node's X or Z can pass D50's, by a few
-// parts in a thousand on the shipped prints, and nothing clamps them; a saturated light colour can also have an sRGB
-// channel above 1, which the print, keeping no shoulder, cuts. The bundle's print ICC itself stays absolute. paper_xyz gets the
-// base. False, with the table and paper_xyz left as they were, when the base has an X, Y or Z not above 0 (no paper
+// parts in a thousand on the built-in prints, and nothing clamps them; a saturated light colour can also have an sRGB
+// channel above 1, which the print, keeping no shoulder, cuts. The print ICC itself stays absolute. paper_xyz gets
+// the base. False, with the table and paper_xyz left as they were, when the base has an X, Y or Z not above 0 (no paper
 // white to divide by; bracket_print_profiles refuses such a table).
 static bool to_paper_white(ParsedFilmProfile& p, double* paper_xyz = nullptr) {
   if (p.clut.size() < 3) return true;      // no table to scale
@@ -558,8 +558,8 @@ static int prepare_density(const Options& o, Setup& s) {
 static int prepare_print(const Options& o, Setup& s) {
   ProfileBundle& bundle = s.bundle;
   // --print. With a picture output the print's own search (A, g, b) runs on the print profile, with no chart profile,
-  // and the conversion renders that profile at the search's A: the bundle's print ICC (the print part of negicc.h
-  // bracket_print_profiles), built here and made relative to the paper's white. A density output writes a CLF per
+  // and the conversion renders that profile at the search's A: the print ICC computed for the bundle (the print part
+  // of negicc.h, bracket_print_profiles) and made relative to the paper's white. A density output writes a CLF per
   // material, each material's print searched for its CLF (density_print_searches). A white-light bundle takes the same
   // print on its decode, with no curve fit: the fit composes into
   // the chart profiles, which a print does not use.
@@ -645,13 +645,11 @@ static int prepare_print(const Options& o, Setup& s) {
       s.print_name = prints.name;
       s.print_file = prints.file;
       s.print_file_sha256 = prints.file_sha256;
-      s.print_from_bundle = prints.from_bundle;
       if (prints.neutral) s.print_greys_not_held = prints.neutral->not_held;
       s.print_greys_own = prints.table_file;
-      log_info("Print: %s (%s), the print ICC %s: with a picture output the print's own search runs on the print "
-               "profile (no chart profile) and the conversion renders the print\n",
-               prints.name.c_str(), prints.id.c_str(),
-               prints.from_bundle ? "of the bundle with each bracket's curves" : "computed for the bundle");
+      log_info("Print: %s (%s), the print ICC computed for the bundle: with a picture output the print's own search "
+               "runs on the print profile (no chart profile) and the conversion renders the print\n",
+               prints.name.c_str(), prints.id.c_str());
     }
   }
   return 0;
@@ -3847,7 +3845,6 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.print_file = s.print_file;
   sc.print_file_sha256 = s.print_file_sha256;
   if (s.is_bundle) sc.bundle_files = bundle_side_files(s.bundle);
-  sc.print_from_bundle = s.print_from_bundle;
   sc.print_greys_not_held = s.print_greys_not_held;
   sc.print_greys_own = s.print_greys_own;
   sc.print_preflash = o.print_preflash;

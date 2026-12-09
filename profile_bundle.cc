@@ -642,8 +642,7 @@ int read_profile(const std::string& prof_name, unsigned **prof_out, unsigned *si
 // ---------------------------------------------------------------------------------------------------------------------
 
 static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw_path,
-                                 const BundleFileReader& read_file, ProfileBundle& bundle,
-                                 const std::string& json_file = "");
+                                 const BundleFileReader& read_file, ProfileBundle& bundle);
 
 // nlohmann's errors do not name the file, so they are rethrown with it.
 static nlohmann::json parse_bundle_json(const char* begin, const char* end, const std::string& name) {
@@ -685,13 +684,11 @@ void load_profile_bundle(const std::string& raw_path, ProfileBundle& bundle) {
 
   // ICC profiles of a split bundle (profiles/<Key>/bundle.json) sit next to it.
   const fs::path dir = opened.parent_path();
-  // Copied into the bundle's print ICC readers (BundlePrint::read_icc), which outlive this call.
   const BundleFileReader read_file = [dir](const std::string& name, std::vector<uint8_t>& out) {
     return read_file_bytes(dir / name, out);
   };
   const char* begin = reinterpret_cast<const char*>(json_bytes.data());
-  parse_profile_bundle(parse_bundle_json(begin, begin + json_bytes.size(), raw_path), raw_path, read_file, bundle,
-                       opened.string());
+  parse_profile_bundle(parse_bundle_json(begin, begin + json_bytes.size(), raw_path), raw_path, read_file, bundle);
 }
 
 // A field given with a type the loader cannot use refuses the bundle, naming it; a field left out takes its default.
@@ -921,93 +918,6 @@ static void read_grey_balance_curves(const nlohmann::json& j, const std::string&
                "put every node at its own finite light density, and three rising columns of one length; "
                "light_density_start %s, light_density_step %s): left out\n", raw_path.c_str(), start.c_str(),
                step.c_str());
-    }
-  }
-}
-
-// The bundle's print ICCs, by print material: where each is, read when a print asks for it (BundlePrint).
-static void read_print_profiles(const nlohmann::json& j, const std::string& raw_path, const BundleFileReader& read_file,
-                                const std::string& json_file, ProfileBundle& bundle) {
-  // A value of the wrong type is read as if it were absent, and warned of once, naming the key and the value. An absent
-  // key is not warned of here: a print that needs it says so.
-  auto wrong_type = [&](const std::string& key, const nlohmann::json& v, const char* is_not, const char* so) {
-    log_warn("Profile bundle %s: %s %s is not %s: %s\n", raw_path.c_str(), key.c_str(), v.dump().c_str(), is_not, so);
-  };
-  if (j.contains("print_profiles") && !j["print_profiles"].is_object()) {
-    wrong_type("print_profiles", j["print_profiles"], "an object", "read as absent");
-  }
-  if (j.contains("print_profiles") && j["print_profiles"].is_object()) {
-    for (auto it = j["print_profiles"].begin(); it != j["print_profiles"].end(); ++it) {
-      const nlohmann::json& e = it.value();
-      const std::string at = "print_profiles." + it.key();
-      if (!e.is_object()) {
-        wrong_type(at, e, "an object", "read as absent");
-        continue;
-      }
-      auto text = [&](const char* key, const std::string& fallback, const char* so) {
-        if (!e.contains(key)) return fallback;
-        if (!e[key].is_string()) {
-          wrong_type(at + "." + key, e[key], "a string", so);
-          return fallback;
-        }
-        return e[key].get<std::string>();
-      };
-      const char* computed = "read as absent";
-      BundlePrint p;
-      p.id = it.key();
-      p.name = text("name", p.id, "read as absent; the id is used");
-      p.reference_bracket = text("reference_bracket", "", computed);
-      p.spektrafilm_sha256 = text("spektrafilm_sha256", "", computed);
-      p.icc_sha256 = text("icc_profile_sha256", "", computed);
-      for (const char* key : {"icc_profile", "icc_profile_base64"}) (void)text(key, "", computed);
-      const std::string where = "profile bundle " + raw_path;
-      // An ICC profile is at least its 128-byte header and 4-byte tag count (ICC.1:2022 7.2 and 7.3.2): 132 bytes.
-      if (e.contains("icc_profile") && e["icc_profile"].is_string()) {
-        // An exported bundle: a file beside bundle.json, read through the bundle's own reader.
-        const std::string file = e["icc_profile"].get<std::string>();
-        p.icc_in_file = true;
-        p.icc_file = file;
-        p.read_icc = [read_file, file, where](std::vector<uint8_t>& icc, std::string& err) {
-          if (read_file && read_file(file, icc) && icc.size() >= 132) return true;
-          return err = where + ": cannot read print ICC " + file, false;
-        };
-      } else if (e.contains("icc_profile_base64") && e["icc_profile_base64"].is_string()) {
-        // A station bundle: the base64 in its JSON. Read from the file again when asked (the JSON is not kept); a
-        // bundle read from memory has no file, so its ICC is decoded now and held.
-        const std::string id = p.id;
-        auto decode = [id, where](const nlohmann::json& entry, std::vector<uint8_t>& icc, std::string& err) {
-          if (entry.is_object() && entry.contains("icc_profile_base64") && entry["icc_profile_base64"].is_string() &&
-              base64_decode(entry["icc_profile_base64"].get<std::string>(), icc) && icc.size() >= 132) {
-            return true;
-          }
-          return err = where + ": the print ICC of " + id + " cannot be decoded", false;
-        };
-        if (!json_file.empty()) {
-          p.read_icc = [json_file, id, where, decode](std::vector<uint8_t>& icc, std::string& err) {
-            std::vector<uint8_t> bytes;
-            if (!read_file_bytes(json_file, bytes)) return err = where + ": cannot be read again", false;
-            const nlohmann::json again = nlohmann::json::parse(bytes.begin(), bytes.end(), nullptr, false);
-            if (again.is_discarded() || !again.contains("print_profiles") || !again["print_profiles"].is_object() ||
-                !again["print_profiles"].contains(id)) {
-              return err = where + ": the print ICC of " + id + " is no longer in it", false;
-            }
-            return decode(again["print_profiles"][id], icc, err);
-          };
-        } else {
-          // One that does not decode refuses its print when asked, as a missing file does, not the whole bundle.
-          std::vector<uint8_t> bytes;
-          std::string err;
-          const bool ok = decode(e, bytes, err);
-          auto held = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
-          p.read_icc = [held, ok, err](std::vector<uint8_t>& icc, std::string& why) {
-            if (!ok) return why = err, false;
-            return icc = *held, true;
-          };
-        }
-      } else {
-        continue;
-      }
-      bundle.prints.push_back(std::move(p));
     }
   }
 }
@@ -1391,16 +1301,12 @@ static void set_display_names(ProfileBundle& bundle) {
   }
 }
 
-// json_file: the file the bundle was read from (empty for one read from memory), which a station bundle's print ICCs
-// are read from again when a print asks for one.
 static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw_path,
-                                 const BundleFileReader& read_file, ProfileBundle& bundle,
-                                 const std::string& json_file) {
+                                 const BundleFileReader& read_file, ProfileBundle& bundle) {
   read_bundle_identity(j, raw_path, bundle);
   read_normalization_target(j, raw_path, bundle);
   read_density_matrices(j, raw_path, bundle);
   read_grey_balance_curves(j, raw_path, bundle);
-  read_print_profiles(j, raw_path, read_file, json_file, bundle);
   read_film_model(j, raw_path, bundle);
   read_input_space(j, raw_path, bundle);
   read_film_base(j, raw_path, bundle);

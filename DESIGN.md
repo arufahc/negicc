@@ -21,8 +21,8 @@ bands, one red, one green and one blue LED; the camera's raw channels are used d
 (`--light_source d65`) is broad-band; the scan is decoded through the camera's colour matrix to linear Rec.2020.
 
 Each film stock has a **profile set** (a bundle: `profiles/<Stock>-<Camera>-<Light>/`) per light. It holds seven
-chart ICC profiles, one per exposure bracket of a chart (section 3), eight print ICC profiles, one per print material
-(5.4), the measurements they were built from, and the matrices and curves the print emulation needs.
+chart ICC profiles, one per exposure bracket of a chart (section 3), the measurements they were built from, and the
+matrices and curves the print emulation computes its print ICCs from (5.4).
 
 The stages, and which run for each output:
 
@@ -959,12 +959,14 @@ where every layer holds its least dye. ΔE00 on CIELAB of the two PCS XYZ, with 
 to 0.14 per print material over the three stocks; the 95th percentile is at most 0.24 and the largest 0.5. On the
 white-light sets the table's sampling error on the chart is at most 0.8 ΔE00 (median under 0.1).
 
-The profile-building tools write one print ICC per material into the bundle (`print_*.icc`, curves for the middle
-bracket, the table with neutral greys). `neg_process` uses the bundle's table when its curves equal the ones computed
-here to one 16-bit code and its grey diagonal (the 45 nodes `i, i, i`) equals the one computed here with the
-correction, to one code; the solve this needs takes 20–40 ms. Otherwise (a spektrafilm print profile given as a file,
-or a pre-flash) it computes the table with the correction, in about 2.2 s on one thread (0.7 s without it); a negicc
-print material file's table is computed without it.
+Nothing of the print ICC is stored: `neg_process` computes it when a print asks for it, from the material (a built-in
+spektrafilm profile or one given as a file, with the correction; a negicc print material file without it) and the
+bundle's film. The chain's `10^−d` (`exp10_neg`), the CIELAB cube root (`print_cbrt`) and the chroma's `hypot`
+(`print_hypot`) are negicc's own arithmetic, not the C library's, whose last bits differ between machines: with
+contraction off every machine computes the same table, the same CLF and the same paper white. `exp10_neg` is within 2
+units in the last place of the correctly rounded value on the densities it is given, held to ±300. The solve takes
+5–30 ms; the table with the correction about 0.6 s on one thread and 0.05 s on 16. The table's rows run on the
+program's threads, as do the nodes of the CLF's neutral-greys LUT3D (5.9).
 
 ## 5.5 The print's exposure and its curves
 
@@ -979,9 +981,9 @@ alone.
 **Pre-flash** (`--print_preflash f`, 0 to 0.10, default 0): a uniform exposure on the print material before the
 picture, `f` times each layer's exposure that prints the 18 % grey, `logE_c' = log10(10^logE_c + f · 10^aim_c)`. The
 material's curves are read so on their own grid when it is loaded, so its colour, its paper curve and table, its paper
-white and the CLF's curve all take it, and the bundle's print ICC (made without one) is not used. `aim` stays where it
-was, so the print's search measures `A` with the flash in. The flash lifts the print's lightest tones off the paper's
-white and lowers that white a little; the sidecar records it (`profile.print.preflash`).
+white and the CLF's curve all take it. `aim` stays where it was, so the print's search measures `A` with the flash in.
+The flash lifts the print's lightest tones off the paper's white and lowers that white a little; the sidecar records it
+(`profile.print.preflash`).
 
 ## 5.6 The print's search
 
@@ -1049,12 +1051,12 @@ in all three channels. The paper's tint is then not shown, as an eye adapted to 
 paper does not see it, and mid grey, solved with the paper's chromaticity (5.3), shows neutral. A saturated light
 colour can still have an sRGB channel above 1, which is cut (`profile.print.search.above_white_pct`).
 
-The bundle's print ICC stays absolute; the scaling is made when it is loaded. With no output space the embedded
-profile carries the scaled table and the paper's XYZ in its `wtpt`, a media-relative profile in the ICC's sense.
-With an output space (`-P srgb`) the file embeds that space's profile, and the paper's XYZ is recorded in the sidecar
-(`profile.print.white`, `paper_white_xyz`).
+The print ICC stays absolute as computed; the scaling is made when the print is prepared. With no output space the
+embedded profile carries the scaled table and the paper's XYZ in its `wtpt`, a media-relative profile in the ICC's
+sense. With an output space (`-P srgb`) the file embeds that space's profile, and the paper's XYZ is recorded in the
+sidecar (`profile.print.white`, `paper_white_xyz`).
 
-The papers' whites (the Portra 400 TriLED set's print ICCs):
+The papers' whites (the print ICCs computed for the Portra 400 TriLED set):
 
 | Material | Light | `Y` of the base | `L*` | `a*` | `b*` |
 |---|---|---|---|---|---|
@@ -1183,7 +1185,7 @@ print's own search (5.6) runs on the white-light decode, and each material's CLF
 - **`L` for white light.** No spectrum of the light or the camera is measured. Linear Rec.2020 is taken as what it is
   defined to be, the CIE 1931 observer under D65 through the Rec.2020 matrix; `L` is fitted on the same 3000 film
   samples seen that way. `F` is the narrow-band set's. The grey balance curve, the brackets' `A_mid` and tilts and the
-  print ICCs are built from the white-light reading of the chart, as for TriLED.
+  print ICCs are computed from the white-light reading of the chart, as for TriLED.
 - **No curve fit on a print.** The fit (4.3) composes into the chart profiles, which a print does not use; any
   `--fit_curves` but `auto` with `--print` is refused. A density file without `--print` still runs the fit, which
   changes no pixel and gives the file's suggested balance; with `--print` its suggested balance is the scene search's
@@ -1283,7 +1285,7 @@ The camera has no spectral data here; the crosstalk correction stands in for its
 | `F` | the film's dyes and the measure's response | `bundle.json` `film_to_measure` | the stock changes |
 | `G_c`, `A_mid`, `t_c` | the chart's grey steps | `bundle.json` `density_matrices` | the film is profiled again |
 | `Q`, `P` | the print material, the lamp, the film model | computed when loaded | a print material is added |
-| Print ICC table | the above and the print material | `print_*.icc`, or computed | either changes |
+| Print ICC table | the above and the print material | computed when a print asks for it | either changes |
 | Bracket or `A`, `E`, `g`, `b` | the frame | the sidecar, the CLF's first matrix | every frame |
 | Intent, neutral and tone heads | trained networks | `models/` | they are retrained |
 

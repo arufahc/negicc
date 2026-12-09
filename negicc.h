@@ -574,19 +574,6 @@ struct GreyBalanceCurves {
   std::vector<double> apd[3];
 };
 
-// One of a bundle's print ICCs (print_profiles): the film printed on a print material, for --print <id>. The ICC's
-// own input curves are for reference_bracket; neg_process writes each bracket's from it (print_emulation.cc). The ICC
-// itself is read only when a print asks for it (read_icc): a bundle holds eight, 4.6 MB, which a conversion without
-// --print does not keep, and a missing one refuses only the print that needs it. The two SHA-256 (hex; empty when not
-// recorded) are of the spektrafilm profile the ICC was computed from and of the ICC itself; an exported bundle (its ICC
-// a file beside bundle.json) records the ICC's, a station bundle (the ICC inline) does not.
-struct BundlePrint {
-  std::string id, name, reference_bracket, spektrafilm_sha256, icc_sha256;
-  bool icc_in_file = false;
-  std::string icc_file;   // the file beside bundle.json, when icc_in_file
-  std::function<bool(std::vector<uint8_t>& icc, std::string& err)> read_icc;
-};
-
 struct ProfileBundle {
   std::string path;
   std::string key;          // bundle key ("Portra400-A7R4-TriLED"): the export record's, else parsed from path
@@ -617,7 +604,6 @@ struct ProfileBundle {
   DensityMatrix density_matrix[kDensityMeasures];
   std::vector<DensityBracket> density_brackets;   // empty when the bundle has none
   GreyBalanceCurves grey_balance;                 // not present in a bundle from before it
-  std::vector<BundlePrint> prints;                // the bundle's print ICCs, by print material id
   FilmModel film_model;                           // not present in a bundle from before the field
   std::string light_source_json;      // the "light_source" object, compact; empty when the bundle has none
   std::string density_fit_json;       // "density_matrices" without the matrices (the dye spectra and the fit's record)
@@ -2310,7 +2296,7 @@ std::string print_clf_nodes(const PrintMaterial& m, int curve_points = 4096, int
 //   grey      the frame's mid grey as the measure's density: the bracket's mid grey, denser by log10(E) in every
 //             light channel for the exposure E the search found. With the balance (the gains g and b, level
 //             included) it prints as the print's mid grey. A bundle with the film's grey balance curve, under
-//             either light, takes the curve's grey at the bracket's mid grey APD (curve_grey), as its print ICCs do.
+//             either light, takes the curve's grey at the bracket's mid grey APD (curve_grey), as its print ICC does.
 //   slopes    they give the film's grey scale equal contrast in the three channels: from the grey balance curve
 //             (curve_slopes), else the bracket's own (read only for a bundle without the curve).
 //
@@ -2392,9 +2378,9 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
 // With --print and a picture output on a profile bundle, the print's own search runs on the print profile
 // (search_print_continuous) and the conversion renders that profile at the search's A: the film printed on the print
 // material, shaped as the chart profiles are (ICC v2, RGB -> PCS XYZ D50, A2B0 lut16: 4096-entry input curves, a 45^3
-// table, identity output curves), so the conversion and the output run it as they run them. The bundle carries one
-// print ICC per print material (print_profiles, built by the profiling tool when it saved the bundle);
-// its table serves every bracket, and each bracket's three input curves are computed here:
+// table, identity output curves), so the conversion and the output run it as they run them. The print ICC is computed
+// here from the material and the bundle's film (bracket_print_profiles); its table serves every bracket, and each
+// bracket's three input curves are:
 //
 //     in_c(x) = Paper_c((G_c(-log10(unknee(x) / n0)) - A_mid) (1 + t_c))
 //
@@ -2409,11 +2395,9 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
 //
 // and the table, at node a: alpha_c = Paper_c^-1(a_c), printing density 0.70 + Q L (psi alpha) with
 // psi = M^-1 (1, 1, 1) and Q L = P M, the material's dyes (a print material file's table), XYZ under its viewing light
-// adapted to D50 (Bradford; none for a paper or a print material file). A print material without a bundle ICC (a
-// --print file), or whose bundle ICC no longer matches what is computed here, gets its table computed here
-// (print_table).
+// adapted to D50 (Bradford; none for a paper or a print material file) (print_table).
 // The print ICC's copyright tag, as spektrafilm's licence asks of a derivative (its author, its source, the licence,
-// and that and by whom it was modified). The profile-building tools write the same text into the bundle's print ICCs.
+// and that and by whom it was modified).
 // The print CLF's description (frame_print_clf in print_emulation.cc) gives the same attribution in its own words,
 // with the licence at spektrafilm's main branch rather than at this pinned commit.
 constexpr const char* kPrintIccCopyright =
@@ -2500,8 +2484,8 @@ std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], c
 std::vector<uint8_t> write_print_icc(const PrintCurves& curves, const std::vector<double>& table,
                                      const std::string& description, const std::string& copyright,
                                      const std::array<int, 6>& date);
-// The date a bundle's print ICCs carry: its source file's timestamp (profile_<Key>_<YYYYMMDD>_<HHMMSS>), else
-// 2026-01-01 00:00:00.
+// The date a print ICC computed for a bundle carries: its source file's timestamp (profile_<Key>_<YYYYMMDD>_<HHMMSS>),
+// else 2026-01-01 00:00:00.
 std::array<int, 6> bundle_date(const ProfileBundle& bundle);
 // Multiplies the X, Y and Z of an ICC's A2B0 table (a lut16's) by k[0], k[1] and k[2] in place, each code rounded and
 // held at 65535: the print relative to its paper's white in the profile an output embeds. False when it has none.
@@ -2543,7 +2527,6 @@ struct BracketPrints {
   std::string id, name;
   std::string file, file_sha256;               // a material given as a file: its path as given and its SHA-256
   bool table_file = false;                     // the file is a negicc print material file (PrintMaterial::table_n)
-  bool from_bundle = false;                    // the table is the bundle's print ICC's, else computed here
   std::vector<std::vector<uint8_t>> icc;       // per bundle.targets, in its order (greys held neutral: print_neutral)
   std::shared_ptr<const PrintNeutral> neutral;  // the material's correction of its greys (print_neutral); null for a
                                                 // negicc print material file, whose greys are its own
@@ -2560,8 +2543,8 @@ constexpr double kMaxPrintPreflash = 0.10;
 // (none) leaves the material as it is.
 void apply_print_preflash(PrintMaterial& m, double f);
 
-// The print profiles of every bracket on one material. preflash: --print_preflash's fraction (apply_print_preflash), 0
-// for none; with a flash the bundle's own print ICC, made without one, is not used.
+// The print profiles of every bracket on one material, computed from the material and the bundle's film. preflash:
+// --print_preflash's fraction (apply_print_preflash), 0 for none.
 bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& print, BracketPrints& out,
                             std::string& err, double preflash = 0.0);
 
@@ -2924,7 +2907,6 @@ struct Sidecar {
   std::vector<std::string> density_prints;
   std::string print_id, print_name;  // --print with a picture output: the print ICC that replaced the chart profiles
   std::string print_file, print_file_sha256;  // a material given as a file: its path as given and its SHA-256
-  bool print_from_bundle = false;
   std::string print_greys_not_held;  // why the print's greys are not held neutral (PrintNeutral::not_held); else empty
   bool print_greys_own = false;      // a negicc print material file: its greys are its own, not corrected
   // The print's mid grey A (NaN without a print), the chosen bracket's A_mid, and the search's A0 (the A at which
@@ -2966,7 +2948,7 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path);
 
 // Whether a path a previous run's sidecar records names this run's path (pipeline.cc).
 bool paths_match(const std::string& recorded, const std::string& path);
-// The ICC files beside a bundle given as a file (a split bundle's brackets and prints), as paths; none for a built-in
+// The ICC files beside a bundle given as a file (a split bundle's brackets), as paths; none for a built-in
 // bundle or one that holds its profiles inline (np_output.cc).
 std::vector<std::string> bundle_side_files(const ProfileBundle& b);
 
@@ -3050,7 +3032,6 @@ struct Setup {
   // reused run's). Empty without.
   std::string print_id, print_name;
   std::string print_file, print_file_sha256;  // a material given as a file: the path as given and the file's SHA-256
-  bool print_from_bundle = false;        // the print ICC's table is the bundle's (else computed by neg_process)
   std::string print_greys_not_held;      // why the print's greys are not held neutral (PrintNeutral::not_held)
   bool print_greys_own = false;          // a negicc print material file: its greys are its own, not corrected
   std::vector<ParsedFilmProfile> print_profs;
