@@ -217,7 +217,7 @@ int parse_options(int ac, char* av[], Options& o) {
       return -1;
     }
     if (strcmp(av[i], "--print") == 0 && (i + 1 == ac || av[i + 1][0] == '-')) {
-      log_error("--print needs a print material (a built-in id, 'all' or a print material file's path); --print alone "
+      log_error("--print needs a print material (a built-in id or a print material file's path); --print alone "
                 "lists them\n");
       return 1;
     }
@@ -375,8 +375,8 @@ int parse_options(int ac, char* av[], Options& o) {
           "--gain_g and --gain_b are refused with it, and re-running reproduces it. It needs the bundle's "
           "grey_balance_curves. With a density "
           "output (-P statusm, rp180 or apd) the density file is written, and beside it goes a CLF per "
-          "material that renders it as that print, as sRGB (<output>.<material>.clf); give it once per print material, "
-          "or 'all' for those built in. Each material's print is searched as for a picture output, and its CLF "
+          "material that renders it as that print, as sRGB (<output>.<material>.clf); give it once per print material. "
+          "Each material's print is searched as for a picture output, and its CLF "
           "carries that print's A, g and b. On a white-light bundle the print takes no curve fit. Without a name, "
           "--print lists the print materials built in. Without --print the brackets' chart profiles render the scene.")
     .append();
@@ -876,9 +876,9 @@ int parse_options(int ac, char* av[], Options& o) {
   if (parser.is_used("--print")) {
     o.prints = parser.get<std::vector<std::string>>("--print");
     // A picture output is one print: one material.
-    if (!o.density && (o.prints.size() != 1 || o.prints.front() == "all")) {
+    if (!o.density && o.prints.size() != 1) {
       log_error("--print with a picture output renders one print: give one print material (a density output takes "
-                "several, or 'all', one CLF each)\n");
+                "several, one CLF each)\n");
       return 1;
     }
     const std::vector<PrintMaterial> known = builtin_print_materials();
@@ -903,7 +903,7 @@ int parse_options(int ac, char* av[], Options& o) {
           return 1;
         }
       }
-      bool found = id == "all" || print_file;
+      bool found = print_file;
       std::string names;
       for (const PrintMaterial& m : known) {
         found = found || m.id == id;

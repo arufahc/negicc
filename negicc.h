@@ -2380,8 +2380,8 @@ struct DensityPrints {
   std::string metadata_json;          // the "print" block of the file's metadata; empty with no print
   std::string error;                  // a material asked for that has no CLF, and why: the run fails
 };
-// The prints of one density file: for each print material asked for (--print: ids of builtin_print_materials, "all",
-// or the path of a print material file; none gives no print), how the frame prints on it and the CLF to write,
+// The prints of one density file: for each print material asked for (--print: ids of builtin_print_materials or the
+// path of a print material file; none gives no print), how the frame prints on it and the CLF to write,
 // named after the whole output as the sidecar is (<output>.<material>.clf: a CLF fits one file, its code scale,
 // measure and channel factors).
 DensityPrints density_prints(const DensityRecord& rec, const std::string& output,
@@ -2707,7 +2707,7 @@ struct Options {
   bool density = false;
   DensityMeasure density_measure = kDensityStatusM;
   bool output_dpx = false;
-  // --print: the print materials (ids of the built-in ones, "all", or the path of a spektrafilm print profile): with a
+  // --print: the print materials (ids of the built-in ones, or the path of a spektrafilm print profile): with a
   // picture output the first is the print the conversion renders; with a density output a CLF is written beside the
   // file for each.
   std::vector<std::string> prints;
@@ -2919,7 +2919,7 @@ struct Sidecar {
   std::string used_json;                 // what the conversion used (conversion_used in pipeline.cc)
   bool density_fit_off = false;      // a white-light density run without --print, with --fit_curves off: its replay
                                      // keeps it
-  // A density run's --print materials as given (built-in ids, 'all', or files): its replay gives them again, so the
+  // A density run's --print materials as given (built-in ids or files): its replay gives them again, so the
   // base's floor (raised only with --print) and the CLFs are made again. Empty: no --print.
   std::vector<std::string> density_prints;
   std::string print_id, print_name;  // --print with a picture output: the print ICC that replaced the chart profiles

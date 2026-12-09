@@ -1768,12 +1768,11 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
 static bool density_print_searches(const Options& o, Setup& s, const negicc::RgbView& frame, double scan_shutter_s,
                                    double scan_iso, const ParamSearchOptions& opts) {
   ProfileBundle& bundle = s.bundle;
-  // In density_prints' order, which writes the CLFs: the built-in materials asked for (or all), then the files in
-  // command-line order; a material id met twice keeps its first search, as its first CLF.
-  const bool all = std::find(o.prints.begin(), o.prints.end(), "all") != o.prints.end();
+  // In density_prints' order, which writes the CLFs: the built-in materials asked for, then the files in command-line
+  // order; a material id met twice keeps its first search, as its first CLF.
   std::vector<std::string> ids;
   for (const PrintMaterial& m : builtin_print_materials(&bundle))
-    if (all || std::find(o.prints.begin(), o.prints.end(), m.id) != o.prints.end()) ids.push_back(m.id);
+    if (std::find(o.prints.begin(), o.prints.end(), m.id) != o.prints.end()) ids.push_back(m.id);
   for (const std::string& id : o.prints)
     if (is_print_file(id)) ids.push_back(id);
   // A bundle without the film's grey balance curve has no print search: its CLFs take the scene search's bracket
