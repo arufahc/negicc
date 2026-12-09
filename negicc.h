@@ -2345,7 +2345,8 @@ struct FramePrint {
   double to_print_apd[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   std::string table_file_sha256;               // a negicc print material file's SHA-256 (PrintMaterial); else empty
   // The material's correction of print greys (print_neutral): with its own print search the CLF carries it as a 3D
-  // table on alpha after the grey balance curve (print_curve_nodes). Null: none.
+  // table on alpha after the grey balance curve (print_curve_nodes). Null: none (a negicc print material file, whose
+  // greys are its own).
   std::shared_ptr<const PrintNeutral> neutral;
 };
 // False, with why in err, when the bundle has nothing for the bracket or the material has no matrix for the measure.
@@ -2467,7 +2468,8 @@ PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& 
 //             kNeutralChromaNone, linear between; 0 where that chroma is not a finite number.
 //   corrected alpha_c = alpha_c + k (N_c(alpha_c) - alpha_c).
 // It depends on the material and the bundle's film alone (no A, no frame), so it is computed once per material. A
-// colour whose k is 0 prints as uncorrected; a grey (equal alpha) takes the whole correction.
+// colour whose k is 0 prints as uncorrected; a grey (equal alpha) takes the whole correction. A negicc print material
+// file is not corrected: its table is a look whose greys are its own (bracket_print_profiles).
 constexpr double kNeutralChromaFull = 5.0;    // C*ab: the bound below which a colour counts as near-neutral
 constexpr double kNeutralChromaNone = 20.0;   // C*ab: the bound from which a colour counts as saturated
 constexpr double kNeutralTolerance = 1e-4;    // the solve's tolerance in L*, a* and b*
@@ -2543,7 +2545,8 @@ struct BracketPrints {
   bool table_file = false;                     // the file is a negicc print material file (PrintMaterial::table_n)
   bool from_bundle = false;                    // the table is the bundle's print ICC's, else computed here
   std::vector<std::vector<uint8_t>> icc;       // per bundle.targets, in its order (greys held neutral: print_neutral)
-  std::shared_ptr<const PrintNeutral> neutral;  // the material's correction of its greys (print_neutral)
+  std::shared_ptr<const PrintNeutral> neutral;  // the material's correction of its greys (print_neutral); null for a
+                                                // negicc print material file, whose greys are its own
 };
 
 // The largest --print_preflash: a tenth of the 18 % grey's exposure, beyond which the flash alone prints near the toe
@@ -2923,6 +2926,7 @@ struct Sidecar {
   std::string print_file, print_file_sha256;  // a material given as a file: its path as given and its SHA-256
   bool print_from_bundle = false;
   std::string print_greys_not_held;  // why the print's greys are not held neutral (PrintNeutral::not_held); else empty
+  bool print_greys_own = false;      // a negicc print material file: its greys are its own, not corrected
   // The print's mid grey A (NaN without a print), the chosen bracket's A_mid, and the search's A0 (the A at which
   // the frame's log-average cell prints at L* 50).
   double print_a = NAN, print_bracket_a_mid = NAN, print_a0 = NAN;
@@ -3048,6 +3052,7 @@ struct Setup {
   std::string print_file, print_file_sha256;  // a material given as a file: the path as given and the file's SHA-256
   bool print_from_bundle = false;        // the print ICC's table is the bundle's (else computed by neg_process)
   std::string print_greys_not_held;      // why the print's greys are not held neutral (PrintNeutral::not_held)
+  bool print_greys_own = false;          // a negicc print material file: its greys are its own, not corrected
   std::vector<ParsedFilmProfile> print_profs;
   std::vector<std::vector<uint8_t>> print_iccs;
   PrintContinuum print_cont;          // the print at a continuous mid grey (the print part of negicc.h)

@@ -861,11 +861,13 @@ P      = diag(1 / ψ) M⁻¹ for each measure,  ψ = M_apd⁻¹ (1, 1, 1)
 
 so `Q L = P M = diag(1 / ψ)` and `η = (1, 1, 1)`: the material reads the film's grey-balanced APD, `pd = 0.70 + α`,
 one stop of printing exposure 0.301 in every channel, and no matrix mixes the channels. A per-channel input scaling
-belongs in the curves when the file is written. Everything after that runs as for any material: `Paper_c`, the print
-ICC (45³ on `Paper_c`, 5.4), the print at a continuous `A` (5.5), the print's search (5.6), the knobs, the pre-flash
-(its flash `f` times the exposure that prints density 0.70) and the CLF (5.9), whose `LUT3D` is written at the file's
-`N`, so that it carries the file's nodes. The white is the table's colour where each curve holds its least value,
-shown at the display's white as a paper's (5.7); black is as the table gives it.
+belongs in the curves when the file is written. Everything after that runs as for any material: `Paper_c`, the print ICC
+(45³ on `Paper_c`, 5.4), the print at a continuous `A` (5.5), the print's search (5.6), the knobs, the pre-flash (its
+flash `f` times the exposure that prints density 0.70) and the CLF (5.9), whose `LUT3D` is written at the file's `N`, so
+that it carries the file's nodes. The one exception is the neutral-greys correction (5.4): the file's table is a look
+whose greys are its own, so its print ICC takes the table's colours as they are and its CLF has no correction nodes; the
+sidecar's `neutral_greys` says `the material's own`. The white is the table's colour where each curve holds its least
+value, shown at the display's white as a paper's (5.7); black is as the table gives it.
 
 The file is refused, by name and before anything is written, when it is not JSON or of neither kind, its version is not
 1, it has a key not listed above, a key is missing or malformed, its density axis does not reach mid grey (0.70), a
@@ -911,8 +913,10 @@ differ only in their curves.
 **Neutral greys.** Away from mid grey each layer follows its own curve, and the paper's neutral dye triple changes with
 density, so a film grey (equal `alpha`) prints with a cast that changes along the ramp: on Portra 400 under RGB LED up
 to `a*` +8 in Ultra Endura's deepest shadows and −5 in Vision 2383's. The table removes it (`print_neutral`,
-`neutral_alpha`). For each material, one curve per channel `N_c` on `Paper_c`'s grid is solved through the whole chain
-above (`Q L` mixing, each layer's curve, the dyes, the viewing light, CIELAB against the paper's white, 5.7):
+`neutral_alpha`), for the built-in materials and a spektrafilm print profile given by path; a negicc print material
+file's table is a look whose greys are its own, and is used as the file gives it. For each material, one curve per
+channel `N_c` on `Paper_c`'s grid is solved through the whole chain above (`Q L` mixing, each layer's curve, the dyes,
+the viewing light, CIELAB against the paper's white, 5.7):
 
 ```
 N_c(alpha_i)  = u_c  with  L*(print(u)) = L*(print(alpha_i, alpha_i, alpha_i)),  a*(print(u)) = b*(print(u)) = 0
@@ -932,7 +936,7 @@ alpha_c'      = alpha_c + k (N_c(alpha_c) − alpha_c)                          
   the material prints uncorrected. A point the solve cannot reach is never left without a value. A material printed
   uncorrected (this, or the two cases below) gives one warning, and the sidecar records whether its greys are held
   (`profile.print.neutral_greys`, and `print.materials.<material>.neutral_greys` in a density file): `held`, or
-  `not held: ` and why.
+  `not held: ` and why, or `the material's own` for a negicc print material file, with no warning.
 - **The share.** A per-channel curve alone also moves saturated colours, whose channels sit far apart on their curves:
   each channel takes the correction of a grey at its own level, which is not a balance of that colour, and an outer
   channel can be pushed into clipping. So the correction is scaled by the colour's chroma relative to the print of its
@@ -958,8 +962,9 @@ white-light sets the table's sampling error on the chart is at most 0.8 ΔE00 (m
 The profile-building tools write one print ICC per material into the bundle (`print_*.icc`, curves for the middle
 bracket, the table with neutral greys). `neg_process` uses the bundle's table when its curves equal the ones computed
 here to one 16-bit code and its grey diagonal (the 45 nodes `i, i, i`) equals the one computed here with the
-correction, to one code; the solve this needs takes 20–40 ms. Otherwise (a material given as a file, of either kind,
-or a pre-flash) it computes the table with the correction, in about 2.2 s on one thread (0.7 s without it).
+correction, to one code; the solve this needs takes 20–40 ms. Otherwise (a spektrafilm print profile given as a file,
+or a pre-flash) it computes the table with the correction, in about 2.2 s on one thread (0.7 s without it); a negicc
+print material file's table is computed without it.
 
 ## 5.5 The print's exposure and its curves
 
@@ -1129,9 +1134,11 @@ r_c           = (α_c + 1.5) / 3.3                         Range negicc.print.al
 print density = g_d + P M_a (ψ ⊙ α'),  ψ = M_a⁻¹ (1, 1, 1)  the frame's matrix
 ```
 
-The Range holds `α` at the ends of `Paper_c`'s grid, −1.5 and 1.8, as the picture's `Paper_c` does; the LUT3D gives
-the corrected `α` itself, so the frame's matrix after it is unchanged. A CLF without the print's own search (a bundle
-without the grey balance curve) has no `α` and carries no correction; such a bundle makes no picture print either.
+The Range holds `α` at the ends of `Paper_c`'s grid, −1.5 and 1.8, as the picture's `Paper_c` does; the LUT3D gives the
+corrected `α` itself, so the frame's matrix after it is unchanged. A negicc print material file's CLF has neither (its
+greys are its own, 5.4): the frame's matrix follows the grey balance curve. A CLF without the print's own search (a
+bundle without the grey balance curve) has no `α` and carries no correction; such a bundle makes no picture print
+either.
 
 `M_m` is the measure's density matrix (the file's), `M_a` the bundle's APD matrix and `P` the material's APD print
 matrix; `gain` is (1, `g`, `b`) and `g_d` the material's grey density (0.70). The curve's range is its table's, `start`
