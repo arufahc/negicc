@@ -1051,7 +1051,7 @@ ordered_json option_files_json(int argc, char** argv, const std::vector<std::str
   return out;
 }
 
-// The ICC files beside a bundle given as a file (a split bundle's brackets and prints), as paths; none for a built-in
+// The ICC files beside a bundle given as a file (a split bundle's brackets), as paths; none for a built-in
 // bundle or one that holds its profiles inline.
 std::vector<std::string> bundle_side_files(const ProfileBundle& b) {
   std::vector<std::string> out;
@@ -1059,8 +1059,6 @@ std::vector<std::string> bundle_side_files(const ProfileBundle& b) {
   const std::filesystem::path dir = std::filesystem::path(b.path).parent_path();
   for (const BundleTarget& t : b.targets)
     if (!t.icc_file.empty()) out.push_back((dir / t.icc_file).string());
-  for (const BundlePrint& p : b.prints)
-    if (p.icc_in_file && !p.icc_file.empty()) out.push_back((dir / p.icc_file).string());
   return out;
 }
 
@@ -1252,21 +1250,14 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
     }
   }
   if (!s.print_id.empty() && !s.density) {
-    std::string icc;
-    if (s.print_from_bundle) {
-      for (const BundlePrint& p : bundle.prints)
-        if (p.id == s.print_id) icc = p.icc_file.empty() ? "inline in the bundle" : p.icc_file;
-    }
-    // The table computed here comes from the material given as a file, else from the built-in spektrafilm profile
+    // The print ICC is computed here from the material given as a file, else from the built-in spektrafilm profile
     // bracket_print_profiles reads.
     const std::string id = utf8_replaced(s.print_id);
     const std::string file = s.print_file.empty() ? "[built-in] 3rd_party/spektrafilm/profiles/" + id + ".json"
                                                   : utf8_replaced(s.print_file);
-    print = {{"id", id},
-             {"icc", s.print_from_bundle ? ordered_json(icc) : ordered_json(nullptr)},
-             {"computed_from", s.print_from_bundle ? ordered_json(nullptr) : ordered_json(file)}};
-    log_info("  Print ICC: %s (%s), %s\n", id.c_str(), utf8_replaced(s.print_name).c_str(),
-             s.print_from_bundle ? ("the bundle's " + icc).c_str() : ("computed by neg_process from " + file).c_str());
+    print = {{"id", id}, {"computed_from", file}};
+    log_info("  Print ICC: %s (%s), computed by neg_process from %s\n", id.c_str(), utf8_replaced(s.print_name).c_str(),
+             file.c_str());
   }
   u["bracket"] = bracket;
   u["print"] = print;
@@ -1438,7 +1429,6 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
     // chart's.
     if (!sc.print_id.empty()) {
       j["profile"]["print"] = {{"id", sc.print_id}, {"name", sc.print_name},
-                               {"table", sc.print_from_bundle ? "the bundle's print ICC" : "computed by neg_process"},
                                {"curves", "computed at the print's mid grey A (a) from the bundle's "
                                           "grey_balance_curves, with the gains g and b after the knee"}};
       // A material given as a file: which file, and its content, so the replay can be checked against it.
