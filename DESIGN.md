@@ -961,9 +961,12 @@ white-light sets the table's sampling error on the chart is at most 0.8 ΔE00 (m
 
 Nothing of the print ICC is stored: `neg_process` computes it when a print asks for it, from the material (a built-in
 spektrafilm profile or one given as a file, with the correction; a negicc print material file without it) and the
-bundle's film. The solve takes 20–40 ms; the table with the correction about 2.1 s on one thread and 0.14 s on 16
-(0.7 s on one thread without it). The table's rows run on the program's threads, as do the nodes of the CLF's
-neutral-greys LUT3D (5.9).
+bundle's film. The chain's `10^−d` (`exp10_neg`), the CIELAB cube root (`print_cbrt`) and the chroma's `hypot`
+(`print_hypot`) are negicc's own arithmetic, not the C library's, whose last bits differ between machines: with
+contraction off every machine computes the same table, the same CLF and the same paper white. `exp10_neg` is within 2
+units in the last place of the correctly rounded value on the densities it is given, held to ±300. The solve takes
+5–30 ms; the table with the correction about 0.6 s on one thread and 0.05 s on 16. The table's rows run on the
+program's threads, as do the nodes of the CLF's neutral-greys LUT3D (5.9).
 
 ## 5.5 The print's exposure and its curves
 

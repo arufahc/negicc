@@ -659,16 +659,106 @@ void table_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3])
   for (int c = 0; c < 3; ++c) xyz[c] = w0 * c000[c] + w1 * p1[c] + w2 * p2[c] + w3 * c111[c];
 }
 
+// 2^(j / 128) for j = 0 .. 127, each correctly rounded (computed with 60-digit decimals), for exp10_neg.
+constexpr double kExp2Table[128] = {
+    0x1.0000000000000p+0, 0x1.0163da9fb3335p+0, 0x1.02c9a3e778061p+0, 0x1.04315e86e7f85p+0,
+    0x1.059b0d3158574p+0, 0x1.0706b29ddf6dep+0, 0x1.0874518759bc8p+0, 0x1.09e3ecac6f383p+0,
+    0x1.0b5586cf9890fp+0, 0x1.0cc922b7247f7p+0, 0x1.0e3ec32d3d1a2p+0, 0x1.0fb66affed31bp+0,
+    0x1.11301d0125b51p+0, 0x1.12abdc06c31ccp+0, 0x1.1429aaea92de0p+0, 0x1.15a98c8a58e51p+0,
+    0x1.172b83c7d517bp+0, 0x1.18af9388c8deap+0, 0x1.1a35beb6fcb75p+0, 0x1.1bbe084045cd4p+0,
+    0x1.1d4873168b9aap+0, 0x1.1ed5022fcd91dp+0, 0x1.2063b88628cd6p+0, 0x1.21f49917ddc96p+0,
+    0x1.2387a6e756238p+0, 0x1.251ce4fb2a63fp+0, 0x1.26b4565e27cddp+0, 0x1.284dfe1f56381p+0,
+    0x1.29e9df51fdee1p+0, 0x1.2b87fd0dad990p+0, 0x1.2d285a6e4030bp+0, 0x1.2ecafa93e2f56p+0,
+    0x1.306fe0a31b715p+0, 0x1.32170fc4cd831p+0, 0x1.33c08b26416ffp+0, 0x1.356c55f929ff1p+0,
+    0x1.371a7373aa9cbp+0, 0x1.38cae6d05d866p+0, 0x1.3a7db34e59ff7p+0, 0x1.3c32dc313a8e5p+0,
+    0x1.3dea64c123422p+0, 0x1.3fa4504ac801cp+0, 0x1.4160a21f72e2ap+0, 0x1.431f5d950a897p+0,
+    0x1.44e086061892dp+0, 0x1.46a41ed1d0057p+0, 0x1.486a2b5c13cd0p+0, 0x1.4a32af0d7d3dep+0,
+    0x1.4bfdad5362a27p+0, 0x1.4dcb299fddd0dp+0, 0x1.4f9b2769d2ca7p+0, 0x1.516daa2cf6642p+0,
+    0x1.5342b569d4f82p+0, 0x1.551a4ca5d920fp+0, 0x1.56f4736b527dap+0, 0x1.58d12d497c7fdp+0,
+    0x1.5ab07dd485429p+0, 0x1.5c9268a5946b7p+0, 0x1.5e76f15ad2148p+0, 0x1.605e1b976dc09p+0,
+    0x1.6247eb03a5585p+0, 0x1.6434634ccc320p+0, 0x1.6623882552225p+0, 0x1.68155d44ca973p+0,
+    0x1.6a09e667f3bcdp+0, 0x1.6c012750bdabfp+0, 0x1.6dfb23c651a2fp+0, 0x1.6ff7df9519484p+0,
+    0x1.71f75e8ec5f74p+0, 0x1.73f9a48a58174p+0, 0x1.75feb564267c9p+0, 0x1.780694fde5d3fp+0,
+    0x1.7a11473eb0187p+0, 0x1.7c1ed0130c132p+0, 0x1.7e2f336cf4e62p+0, 0x1.80427543e1a12p+0,
+    0x1.82589994cce13p+0, 0x1.8471a4623c7adp+0, 0x1.868d99b4492edp+0, 0x1.88ac7d98a6699p+0,
+    0x1.8ace5422aa0dbp+0, 0x1.8cf3216b5448cp+0, 0x1.8f1ae99157736p+0, 0x1.9145b0b91ffc6p+0,
+    0x1.93737b0cdc5e5p+0, 0x1.95a44cbc8520fp+0, 0x1.97d829fde4e50p+0, 0x1.9a0f170ca07bap+0,
+    0x1.9c49182a3f090p+0, 0x1.9e86319e32323p+0, 0x1.a0c667b5de565p+0, 0x1.a309bec4a2d33p+0,
+    0x1.a5503b23e255dp+0, 0x1.a799e1330b358p+0, 0x1.a9e6b5579fdbfp+0, 0x1.ac36bbfd3f37ap+0,
+    0x1.ae89f995ad3adp+0, 0x1.b0e07298db666p+0, 0x1.b33a2b84f15fbp+0, 0x1.b59728de5593ap+0,
+    0x1.b7f76f2fb5e47p+0, 0x1.ba5b030a1064ap+0, 0x1.bcc1e904bc1d2p+0, 0x1.bf2c25bd71e09p+0,
+    0x1.c199bdd85529cp+0, 0x1.c40ab5fffd07ap+0, 0x1.c67f12e57d14bp+0, 0x1.c8f6d9406e7b5p+0,
+    0x1.cb720dcef9069p+0, 0x1.cdf0b555dc3fap+0, 0x1.d072d4a07897cp+0, 0x1.d2f87080d89f2p+0,
+    0x1.d5818dcfba487p+0, 0x1.d80e316c98398p+0, 0x1.da9e603db3285p+0, 0x1.dd321f301b460p+0,
+    0x1.dfc97337b9b5fp+0, 0x1.e264614f5a129p+0, 0x1.e502ee78b3ff6p+0, 0x1.e7a51fbc74c83p+0,
+    0x1.ea4afa2a490dap+0, 0x1.ecf482d8e67f1p+0, 0x1.efa1bee615a27p+0, 0x1.f252b376bba97p+0,
+    0x1.f50765b6e4540p+0, 0x1.f7bfdad9cbe14p+0, 0x1.fa7c1819e90d8p+0, 0x1.fd3c22b8f71f1p+0};
+
+// The spectral density's bound for exp10_neg: |v| at most 300 keeps 2^n a normal double (10^-300 needs 2^-997).
+constexpr double kExp10Bound = 300.0;
+
+// t[i] = 10^-e[i], for e[i] in [-kExp10Bound, kExp10Bound], at most 2 units in the last place from the correctly
+// rounded value; a NaN stays a NaN. negicc's own arithmetic, not the C library's: 10^-v = 2^(n / 128) exp(r), with
+// n = round(-v 128 log2 10) and r = -v ln 10 - n ln 2 / 128, so |r| <= ln 2 / 256; exp(r) to degree 5 (c2 .. c5), and
+// 2^(n / 128) from kExp2Table and the exponent field. v ln 10 is carried to about one unit in the last place in pieces:
+// v split into two 26-bit halves (kSplit), ln 10 into a 26-bit head and its rest, ln 2 / 128 into a 36-bit head and its
+// rest, so every product of heads is exact. Only IEEE additions, multiplications and integer operations, with
+// contraction off (-ffp-contract=off), so every machine gives the same bits. Two passes: the first, without the table,
+// is one that compilers vectorise (SSE2, AVX, NEON); the second reads the table. n at most kSpectralSamples.
+void exp10_neg(const double* e, double* t, int n) {
+  const double kScale = 128.0 * 3.3219280948873623479;  // 128 log2 10
+  const double kShift = 6755399441055744.0;              // 1.5 2^52: x + kShift rounds x to an integer in its low bits
+  const double kLn10Hi = 0x1.26bb1b8p+1, kLn10Lo = 0x1.daaa8ac16ea57p-26;
+  const double kLn2Hi = 0x1.62e42fefa0000p-1 / 128, kLn2Lo = 0x1.cf79abc9e3b3ap-40 / 128;
+  const double kSplit = 134217729.0;                     // 2^27 + 1 (Dekker's split)
+  const double c2 = 1.0 / 2, c3 = 1.0 / 6, c4 = 1.0 / 24, c5 = 1.0 / 120;
+  uint64_t shift_bits;
+  std::memcpy(&shift_bits, &kShift, 8);
+  uint64_t steps[kSpectralSamples];
+  double poly[kSpectralSamples];
+  for (int i = 0; i < n; ++i) {
+    const double v = e[i];
+    const double kd0 = -v * kScale + kShift;
+    uint64_t ki;
+    std::memcpy(&ki, &kd0, 8);
+    const double kd = kd0 - kShift;
+    const double c = kSplit * v, vh = c - (c - v), vl = v - vh;
+    const double r = (-vh * kLn10Hi - kd * kLn2Hi) + (-vl * kLn10Hi - vh * kLn10Lo - vl * kLn10Lo - kd * kLn2Lo);
+    double p = c5;
+    p = p * r + c4;
+    p = p * r + c3;
+    p = p * r + c2;
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    steps[i] = ki - shift_bits;   // n, two's complement
+    poly[i] = p;
+  }
+  for (int i = 0; i < n; ++i) {
+    const uint64_t j = steps[i] & 127u;
+    uint64_t bits;
+    std::memcpy(&bits, &kExp2Table[j], 8);
+    bits += (steps[i] - j) << 45;   // 2^(j / 128) times 2^((n - j) / 128)
+    double scale;
+    std::memcpy(&scale, &bits, 8);
+    t[i] = scale * poly[i];
+  }
+}
+
 void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]) {
   if (m.table_n > 0) return table_to_xyz(m, amount, xyz);
   xyz[0] = xyz[1] = xyz[2] = 0.0;
-  const size_t n = m.base.size();
+  // The material's spectra are on the kSpectralSamples grid (resample_column).
+  const size_t n = std::min(m.base.size(), (size_t)kSpectralSamples);
+  double d[kSpectralSamples], t[kSpectralSamples];
   for (size_t w = 0; w < n; ++w) {
-    const double t =
-        std::pow(10.0, -(amount[0] * m.dye[0][w] + amount[1] * m.dye[1][w] + amount[2] * m.dye[2][w] + m.base[w]));
-    xyz[0] += t * m.observer[0][w];
-    xyz[1] += t * m.observer[1][w];
-    xyz[2] += t * m.observer[2][w];
+    const double v = amount[0] * m.dye[0][w] + amount[1] * m.dye[1][w] + amount[2] * m.dye[2][w] + m.base[w];
+    d[w] = std::min(std::max(v, -kExp10Bound), kExp10Bound);
+  }
+  exp10_neg(d, t, (int)n);
+  for (size_t w = 0; w < n; ++w) {
+    xyz[0] += t[w] * m.observer[0][w];
+    xyz[1] += t[w] * m.observer[1][w];
+    xyz[2] += t[w] * m.observer[2][w];
   }
 }
 
@@ -1597,10 +1687,27 @@ PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& 
 
 namespace {
 
+// The cube root of t > 0 in negicc's own arithmetic, not the C library's (whose last bits differ between machines): an
+// estimate from t's bits (its exponent divided by 3), then six Newton steps; within 3 units in the last place of the C
+// library's cbrt on the CIELAB range it is used on (t above kLabEpsilon).
+double print_cbrt(double t) {
+  uint64_t bits;
+  std::memcpy(&bits, &t, 8);
+  bits = bits / 3 + 0x2A9F7893782DA1CEull;
+  double y;
+  std::memcpy(&y, &bits, 8);
+  for (int i = 0; i < 6; ++i) y = y - (y * y * y - t) / (3.0 * y * y);
+  return y;
+}
+
+// sqrt(a^2 + b^2) in IEEE arithmetic, the same on every machine (the C library's hypot is not): for the CIELAB
+// differences it takes, a few hundred at most, nothing overflows.
+double print_hypot(double a, double b) { return std::sqrt(a * a + b * b); }
+
 // CIELAB of xyz against the white wt.
 void neutral_lab(const double xyz[3], const double wt[3], double lab[3]) {
   using negicc::kLabEpsilon, negicc::kLabKappa;
-  auto f = [](double t) { return t > kLabEpsilon ? std::cbrt(t) : (kLabKappa * t + 16.0) / 116.0; };
+  auto f = [](double t) { return t > kLabEpsilon ? print_cbrt(t) : (kLabKappa * t + 16.0) / 116.0; };
   const double fx = f(xyz[0] / wt[0]), fy = f(xyz[1] / wt[1]), fz = f(xyz[2] / wt[2]);
   lab[0] = 116.0 * fy - 16.0;
   lab[1] = 500.0 * (fx - fy);
@@ -1746,7 +1853,7 @@ void neutral_alpha(const PrintNeutral& nt, const double al[3], double out[3]) {
   double l1[3], l2[3];
   neutral_lab_of_alpha(nt, al, l1);
   neutral_lab_of_alpha(nt, grey, l2);
-  const double chroma = std::hypot(l1[1] - l2[1], l1[2] - l2[2]);
+  const double chroma = print_hypot(l1[1] - l2[1], l1[2] - l2[2]);
   // A chroma that is not a finite number takes no share.
   const double k = std::isfinite(chroma) ? std::min(1.0, std::max(0.0, (kNeutralChromaNone - chroma) /
                                                                           (kNeutralChromaNone - kNeutralChromaFull)))
@@ -1818,8 +1925,8 @@ std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], c
   // The cube's rows (i, j), shared among the program's threads (OMP_NUM_THREADS; no count of its own). Each node is
   // computed alone and written to its own place, so the table is identical at any thread count (checked at 1, 4, 16
   // and 32, and with ThreadSanitizer at 4 and 16). Measured on a 192-thread machine (96 cores), the table with the
-  // greys held neutral: 2.23 s on 1 thread, 0.56 s on 4, 0.28 s on 8, 0.14 s on 16, 0.071 s on 32, 0.038 s on 96 and
-  // 0.037 s on 192; on a Jetson Orin Nano (6 cores): 3.87 s on 1 thread, 0.98 s on 4, 0.66 s on 6.
+  // greys held neutral: 0.62 s on 1 thread, 0.16 s on 4, 0.088 s on 8, 0.045 s on 16, 0.025 s on 32, 0.012 s on 96
+  // and 0.021 s on 192; on a Jetson Orin Nano (6 cores): 1.67 s on 1 thread, 0.43 s on 4, 0.29 s on 6.
   #pragma omp parallel for schedule(static) reduction(|| : bad)
   for (int row = 0; row < n * n; ++row) {
     const int i = row / n, j = row % n;
@@ -2473,9 +2580,9 @@ static std::string print_curve_nodes(const DensityRecord& rec, const FramePrint&
     // The nodes, their rows (r, g) shared among the program's threads (OMP_NUM_THREADS; no count of its own), each node
     // computed alone and stored in its place, then written in order: the text is identical at any thread count
     // (checked at 1 to 192, and with ThreadSanitizer at 4 and 16). Measured on a 192-thread machine (96 cores), the
-    // nodes and their text: 1.54 s on 1 thread, 0.42 s on 4, 0.24 s on 8, 0.15 s on 16, 0.10 s on 32, 0.081 s on 96
-    // and 0.081 s on 192, of which writing the text, on one thread, is about 0.075 s; on a Jetson Orin Nano (6 cores),
-    // the nodes alone: 2.58 s on 1 thread, 0.69 s on 4, 0.46 s on 6.
+    // nodes and their text: 0.47 s on 1 thread, 0.16 s on 4, 0.11 s on 8, 0.082 s on 16, 0.077 s on 32, 0.066 s on 96
+    // and 0.070 s on 192, of which writing the text, on one thread, is about 0.06 s; on a Jetson Orin Nano (6 cores),
+    // the nodes alone: 1.11 s on 1 thread, 0.30 s on 4, 0.20 s on 6.
     std::vector<double> nodes((size_t)cube * cube * cube * 3);
     #pragma omp parallel for collapse(2) schedule(static)
     for (int r = 0; r < cube; ++r)
