@@ -14,7 +14,7 @@ outputs:
 - **a print as a picture** (`--print <material> -P srgb`): the negative as it would look printed on a paper or a
   print film;
 - **a density file** (`-P statusm`, `rp180` or `apd`): the negative's density above its film base in a standard
-  measure, with, for each `--print <material>`, a CLF beside it that renders the file as that print.
+  measure, with `--print <material>` a CLF beside it that renders the file as that print.
 
 The scan is made under one of two lights. The **RGB LED light** (`--light_source tri`, "TriLED") has three narrow
 bands, one red, one green and one blue LED; the camera's raw channels are used directly. The **white light**
@@ -32,7 +32,7 @@ The stages, and which run for each output:
 | Auto search on the chart profiles | 4.2 | yes | yes | no | yes, recorded only |
 | White-light curve fit | 4.3 | no | yes | no | white light without `--print`: yes, for the suggested balance only |
 | Tone stage | 4.4 | yes (`srgb`) | yes (`srgb`) | no | no |
-| The print's search on the print profile | 5.6 | no | no | yes | with `--print`: once per material |
+| The print's search on the print profile | 5.6 | no | no | yes | with `--print`: once |
 | Conversion | 4.1, 5.4 | chart profile | chart profile | print profile | density, then CLF |
 
 Every pixel is converted once, by one chain of per-pixel stages (the colour pipeline part of `negicc_core.h`). The
@@ -823,58 +823,28 @@ logE_c = aim_c − (pd_c − 0.70)                        0.70: the printing den
 XYZ    = Σ_λ τ(λ) light(λ) observer(λ) / Σ_λ light(λ) ȳ(λ)
 ```
 
-### A print material given as a file
+### The print's material and its settings
 
-`--print <file>` also takes a negicc print material file: a JSON file that gives a material's response as a curve per
-channel and a 3D table, with nothing of a film, a light or a machine (`load_print_file`). negicc tells it from a
-spektrafilm print profile by its contents:
+`--print` takes one value: a material, then its settings, `--print <material>,<key>=<value>,...`
+(`split_print_value`). The material is a built-in id or the path of a spektrafilm print profile. A value that names an
+existing file is that file, with no settings; otherwise the material is the text before the first comma, so a path that
+holds a comma takes no settings. One print per output: a picture is one print, and a density file has one CLF
+(`<output>.clf`, 5.9); a second `--print` is refused.
 
-```json
-{
-  "negicc_print_material": 1,
-  "name": "A rendering",
-  "density": [-1.0, -0.5, 0.0, 0.7, 1.5, 2.5, 3.0],
-  "curves": [[1, 1, 1], [0.93, 0.94, 0.95], [0.80, 0.82, 0.84], [0.52, 0.52, 0.52],
-             [0.20, 0.19, 0.21], [0, 0, 0], [0, 0, 0]],
-  "table": [[0.9642, 1.0, 0.8249], [0.80, 0.85, 0.05], [0.30, 0.45, 0.70], [0.25, 0.40, 0.02],
-            [0.45, 0.25, 0.70], [0.40, 0.20, 0.02], [0.01, 0.01, 0.30], [0.002, 0.002, 0.002]]
-}
-```
+Each kind of print material registers its keys in one place, its `PrintKind`: for each key its name, whether it is a
+whole number, its range, its default, a line of help, and what it does to the material (`PrintKey`). One parser serves
+every kind (`apply_print_settings`): a key the material's kind does not take, a value out of its range or not whole
+where it must be, and a key given twice are refused before the run starts, each message naming the material and the
+key; `split_print_value` refuses a part that is not `key=value` or a value that is not a number. `--help`, the listing
+(`--print` alone, each material with its keys), the sidecar's `settings` and the cli_equivalent's `--print` value are
+made from the registrations, and nothing else names a key. The sidecar's `settings` hold every key of the kind with its
+value, defaults included; the cli_equivalent writes only the keys that are not their default, in the kind's order. A
+new kind is its own source file and one entry in `print_kinds()`, an explicit list: negicc is also linked as a static
+library, which would drop a self-registering static that nothing references.
 
-- **`negicc_print_material`**: the kind and its version, 1.
-- **`name`**: the material's name in the log, the print ICC's description and the CLF. The id is the file's stem, as
-  for a spektrafilm file: `my_rendering.json` gives `<output>.my_rendering.clf`.
-- **`density`**: the printing density axis, strictly ascending; 0.70 prints as mid grey.
-- **`curves`**: one row per density, three values in `[0, 1]`: each channel's coordinate in the table, 0 the lightest
-  end. Each column never rises with density and falls overall; values are interpolated linearly and held at the ends.
-- **`table`**: `N³` rows of CIE XYZ relative to D50 (`N ≥ 2`), red the slowest index and blue the fastest; node
-  `(i, j, k)` is the colour at coordinates `(i, j, k) / (N − 1)`, as the print is seen.
-
-It enters the chain as a print material whose colours come from its table rather than from dye spectra:
-
-```
-logE_c = −(pd_c − 0.70)                               log_exposure = 0.70 − density, aim 0
-t_c    = curve_c(pd_c)                                the table's coordinate, held at the curve's ends
-XYZ    = the table at t, tetrahedral                  D50: no viewing light and no adaptation
-P      = diag(1 / ψ) M⁻¹ for each measure,  ψ = M_apd⁻¹ (1, 1, 1)
-```
-
-so `Q L = P M = diag(1 / ψ)` and `η = (1, 1, 1)`: the material reads the film's grey-balanced APD, `pd = 0.70 + α`,
-one stop of printing exposure 0.301 in every channel, and no matrix mixes the channels. A per-channel input scaling
-belongs in the curves when the file is written. Everything after that runs as for any material: `Paper_c`, the print ICC
-(45³ on `Paper_c`, 5.4), the print at a continuous `A` (5.5), the print's search (5.6), the knobs, the pre-flash (its
-flash `f` times the exposure that prints density 0.70) and the CLF (5.9), whose `LUT3D` is written at the file's `N`, so
-that it carries the file's nodes. The one exception is the neutral-greys correction (5.4): the file's table is a look
-whose greys are its own, so its print ICC takes the table's colours as they are and its CLF has no correction nodes; the
-sidecar's `neutral_greys` says `the material's own`. The white is the table's colour where each curve holds its least
-value, shown at the display's white as a paper's (5.7); black is as the table gives it.
-
-The file is refused, by name and before anything is written, when it is not JSON or of neither kind, its version is not
-1, it has a key not listed above, a key is missing or malformed, its density axis does not reach mid grey (0.70), a
-curve rises with density, a curve does not fall within the printing densities the print ICC samples (−0.80 to 2.50) and
-hold its least value at 2.50, a node is below 0 or above what the ICC's `lut16` holds (1.99997), the white has an X, Y
-or Z not above 0, a node has a larger `Y` than the white, or a node scaled to the display's white would pass what the
-`lut16` holds (a file's table is never clipped).
+| kind | key | type | range | default | applied by |
+|---|---|---|---|---|---|
+| spektrafilm print material (built in, or a profile given by its path) | `pre_flash` | number | 0 to 0.10 | 0 | `apply_print_preflash` (5.5) |
 
 ## 5.4 The print ICC
 
@@ -913,8 +883,8 @@ differ only in their curves.
 **Neutral greys.** Away from mid grey each layer follows its own curve, and the paper's neutral dye triple changes with
 density, so a film grey (equal `alpha`) prints with a cast that changes along the ramp: on Portra 400 under RGB LED up
 to `a*` +8 in Ultra Endura's deepest shadows and −5 in Vision 2383's. The table removes it (`print_neutral`,
-`neutral_alpha`), for the built-in materials and a spektrafilm print profile given by path; a negicc print material
-file's table is a look whose greys are its own, and is used as the file gives it. For each material, one curve per
+`neutral_alpha`), for the built-in materials and a spektrafilm print profile given by path. For each material, one
+curve per
 channel `N_c` on `Paper_c`'s grid is solved through the whole chain above (`Q L` mixing, each layer's curve, the dyes,
 the viewing light, CIELAB against the paper's white, 5.7):
 
@@ -935,8 +905,7 @@ alpha_c'      = alpha_c + k (N_c(alpha_c) − alpha_c)                          
   +1.37 in the highlights. When the solve cannot meet mid grey itself, nothing is reachable: `N_c` is the identity and
   the material prints uncorrected. A point the solve cannot reach is never left without a value. A material printed
   uncorrected (this, or the two cases below) gives one warning, and the sidecar records whether its greys are held
-  (`profile.print.neutral_greys`, and `print.materials.<material>.neutral_greys` in a density file): `held`, or
-  `not held: ` and why, or `the material's own` for a negicc print material file, with no warning.
+  (`profile.print.neutral_greys`, and `print.neutral_greys` in a density file): `held`, or `not held: ` and why.
 - **The share.** A per-channel curve alone also moves saturated colours, whose channels sit far apart on their curves:
   each channel takes the correction of a grey at its own level, which is not a balance of that colour, and an outer
   channel can be pushed into clipping. So the correction is scaled by the colour's chroma relative to the print of its
@@ -960,8 +929,7 @@ to 0.14 per print material over the three stocks; the 95th percentile is at most
 white-light sets the table's sampling error on the chart is at most 0.8 ΔE00 (median under 0.1).
 
 Nothing of the print ICC is stored: `neg_process` computes it when a print asks for it, from the material (a built-in
-spektrafilm profile or one given as a file, with the correction; a negicc print material file without it) and the
-bundle's film. The chain's `10^−d` (`exp10_neg`), the CIELAB cube root (`print_cbrt`) and the chroma's `hypot`
+spektrafilm profile or one given by its path, with the correction) and the bundle's film. The chain's `10^−d` (`exp10_neg`), the CIELAB cube root (`print_cbrt`) and the chroma's `hypot`
 (`print_hypot`) are negicc's own arithmetic, not the C library's, whose last bits differ between machines: with
 contraction off every machine computes the same table, the same CLF and the same paper white. `exp10_neg` is within 2
 units in the last place of the correctly rounded value on the densities it is given, held to ±300. The solve takes
@@ -978,12 +946,13 @@ tilt (`print_tilt_at`). For a new `A` only the three input curves are computed a
 after the knee, so film at the base's density never passes the knee whatever the gains; the input matrix carries `E`
 alone.
 
-**Pre-flash** (`--print_preflash f`, 0 to 0.10, default 0): a uniform exposure on the print material before the
-picture, `f` times each layer's exposure that prints the 18 % grey, `logE_c' = log10(10^logE_c + f · 10^aim_c)`. The
+**Pre-flash** (`--print <material>,pre_flash=f`, 0 to 0.10, default 0): a uniform exposure on the print material
+before the picture, `f` times each layer's exposure that prints the 18 % grey, `logE_c' = log10(10^logE_c + f ·
+10^aim_c)`. The
 material's curves are read so on their own grid when it is loaded, so its colour, its paper curve and table, its paper
 white and the CLF's curve all take it. `aim` stays where it was, so the print's search measures `A` with the flash in.
 The flash lifts the print's lightest tones off the paper's white and lowers that white a little; the sidecar records it
-(`profile.print.preflash`).
+(`profile.print.settings.pre_flash`, and `print.settings.pre_flash` in a density file).
 
 ## 5.6 The print's search
 
@@ -1025,10 +994,10 @@ deterministic on the same build, machine and backend. `--brightness` moves the p
 `--warmth` its `g` and `b`, with `E` held (`solve_print_knobs`): solved on the print profile so that the film the
 print at the search's values renders as neutral L* 50 renders at the knobs' target, by Newton on (`A`, `ln g`,
 `ln b`); an unreachable target is scaled back as for a picture. The sidecar's `knobs.base.a` records the search's
-`A`, which a run reusing the sidecar starts from. A density output with `--print` moves each material's print search
-the same way before its CLF is built. The bracket a print records is the one nearest its final `A`, the knobs' `A`
+`A`, which a run reusing the sidecar starts from. A density output with `--print` moves its print's search the same
+way before its CLF is built. The bracket a print records is the one nearest its final `A`, the knobs' `A`
 when they are given: the log's "nearest", `profile.bundle_target` and `profile.print.bracket_a_mid`, and a density
-material's `bracket`. A picture print renders through the search's bracket's print ICC at that `A` either way. A
+file's `print.bracket`. A picture print renders through the search's bracket's print ICC at that `A` either way. A
 picture output with `--print` needs a bundle with grey balance curves, under either light (5.10).
 
 The sidecar's `profile.print` records `a`, the nearest bracket's `A_mid` (`bracket_a_mid`), the tilt at `a` (`tilt`)
@@ -1037,7 +1006,7 @@ the crop above the knee in percent (`above_knee_pct`), the film base's factor (`
 channel the shares of the crop past the knee and past the cut at `E` (`past_knee_pct`, `past_cut_pct`) and above and
 at white (`above_white_pct`, `at_white_pct`), whether `A0` lies at an end of its range (`a0_at_range_end`) and the
 last step's move (`last_move`). The shares describe the print at the search's result: the knobs move `a`, `g` and `b`
-and leave them as the search measured them. A density output's `search`, one per material, records the same but
+and leave them as the search measured them. A density output's `print.search` records the same but
 `base_factor` and `a0_at_range_end`: the base's factor is the conversion's, in the sidecar's `film_base.print_floor`.
 
 ## 5.7 The print's white
@@ -1105,7 +1074,7 @@ code = offset + scale × κ_c D_c        10 bits (.dpx): 95 + 500 κ D        16
 transmittance below 0.0001 is held there (density 4.0) and counted. The file carries the matrix, the light's
 spectrum, the film base and the encoding as JSON, in a TIFF's `ImageDescription` or a DPX's user data.
 
-**The CLF** (`<output>.<material>.clf`) renders the file as the print. Its first node is a matrix for the frame (with
+**The CLF** (`<output>.clf`) renders the file as the print. Its first node is a matrix for the frame (with
 the print's own search, two nodes before it: below); the other nodes are the print material's (`print_clf_nodes`):
 density → log exposure, the curve per layer (4096-point LUT1D), dye amounts → linear sRGB (45-point LUT3D: XYZ under the
 viewing light adapted to D65 with Bradford, as the print ICC adapts a print film's viewing light to the PCS's D50), the
@@ -1123,7 +1092,7 @@ S_c           = (γ_green / γ_c) (1 + t_c(A)),   γ_c = Σ_j M_cj dn_j/dA      
 `1 + t_c`, the slope of `(G_c − A)(1 + t_c)`, as in the print ICC's curves. Multiplied by `S`, the film's grey scale has
 equal contrast in the three channels.
 
-With `--print` the density run searches each material's print (5.6), and its CLF carries the whole of the film's grey
+With `--print` the density run searches the print (5.6), and its CLF carries the whole of the film's grey
 balance curve at that search's `A`, `E`, `g` and `b`, as the print ICC's curves do, and the neutral-greys correction,
 as the print ICC's table does (5.4), in four nodes before the frame's matrix, which keeps its form with slopes 1 and the
 grey at 0:
@@ -1137,8 +1106,7 @@ print density = g_d + P M_a (ψ ⊙ α'),  ψ = M_a⁻¹ (1, 1, 1)  the frame's 
 ```
 
 The Range holds `α` at the ends of `Paper_c`'s grid, −1.5 and 1.8, as the picture's `Paper_c` does; the LUT3D gives the
-corrected `α` itself, so the frame's matrix after it is unchanged. A negicc print material file's CLF has neither (its
-greys are its own, 5.4): the frame's matrix follows the grey balance curve. A CLF without the print's own search (a
+corrected `α` itself, so the frame's matrix after it is unchanged. A CLF without the print's own search (a
 bundle without the grey balance curve) has no `α` and carries no correction; such a bundle makes no picture print
 either.
 
@@ -1146,7 +1114,7 @@ either.
 matrix; `gain` is (1, `g`, `b`) and `g_d` the material's grey density (0.70). The curve's range is its table's, `start`
 to `start + step (n − 1)`; outside it the LUT1D holds its end values, as the picture's curves do. A grey of the film
 prints as the picture prints it all along the curve. The file's metadata records the search's `balance`
-(`print.materials.<material>.balance`). The CLF and the picture differ on film thinner than its base: the picture takes
+(`print.balance`). The CLF and the picture differ on film thinner than its base: the picture takes
 it through the soft knee (2.5), which the print ICC's curves undo only up to `unknee(x)` = 0.95 + 0.05 atanh(0.998) ≈
 1.12 (0.13 below the base's light density at `E = g = b = 1`), while the density file keeps it down to its lowest code
 (density −0.19 in Status M and RP 180; −0.19, −0.21 and −0.20 in APD, through its channel factors). The print CLF is
@@ -1176,8 +1144,8 @@ CLF's tables derive from spektrafilm's print profiles and carry their licence no
 
 ## 5.10 White-light scans
 
-A white-light scan takes the print as a picture and the density file with its CLFs as a TriLED scan does: the
-print's own search (5.6) runs on the white-light decode, and each material's CLF takes that print's `A`, `E` and gains
+A white-light scan takes the print as a picture and the density file with its CLF as a TriLED scan does: the
+print's own search (5.6) runs on the white-light decode, and the CLF takes that print's `A`, `E` and gains
 (5.9). What differs:
 
 - **No crosstalk correction**: `D_white = −log10(max(s ⊙ v / 65535 / n0, 0.0001))` per Rec.2020 channel. The search

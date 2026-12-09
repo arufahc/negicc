@@ -211,13 +211,17 @@ int parse_options(int ac, char* av[], Options& o) {
     // arguments and no material (at the end of the command line or before another flag), it is refused here so that
     // the next flag is not taken as the material's name.
     if (strcmp(av[i], "--print") == 0 && ac == 2) {
-      for (const PrintMaterial& m : builtin_print_materials()) {
-        log_info("--print %s  (%s)\n", m.id.c_str(), m.name.c_str());
+      for (const PrintKind* kind : print_kinds()) {
+        std::string keys;
+        for (const PrintKey& key : kind->keys) keys += (keys.empty() ? "" : ", ") + std::string(key.name);
+        for (const PrintMaterial& m : kind->built_in(nullptr)) {
+          log_info("--print %s  (%s; keys: %s)\n", m.id.c_str(), m.name.c_str(), keys.c_str());
+        }
       }
       return -1;
     }
     if (strcmp(av[i], "--print") == 0 && (i + 1 == ac || av[i + 1][0] == '-')) {
-      log_error("--print needs a print material (a built-in id or a print material file's path); --print alone "
+      log_error("--print needs a print material (a built-in id or a spektrafilm print profile's path); --print alone "
                 "lists them\n");
       return 1;
     }
@@ -360,33 +364,27 @@ int parse_options(int ac, char* av[], Options& o) {
           "with the channel factors of SMPTE ST 2065-3. Density takes a "
           "bundle whose density matrices were built in, TriLED or white light. It refuses --target, -E, --gain_g, "
           "--gain_b, recorded --fit_curves curves and a --tone_stage other than auto; --brightness, --tint and "
-          "--warmth are refused too, except with --print, where they change no density but move each material's "
-          "print search, and so its CLF (they need the bundle's grey_balance_curves). The colour balance the search "
+          "--warmth are refused too, except with --print, where they change no density but move the print's "
+          "search, and so its CLF (they need the bundle's grey_balance_curves). The colour balance the search "
           "finds is recorded in the file, not applied. "
           "On white light without --print the curve fit runs (--fit_curves off turns it off); it changes no pixel and "
           "gives the file's suggested balance. With --print, and on a TriLED bundle, no fit runs, and a --fit_curves "
           "other than auto is refused.");
   parser.add_argument("--print")
-    .help("Print the frame on a print material: one built in, or the path of a print material file (a .json file: a "
-          "spektrafilm print profile, or a negicc print material file, DESIGN.md \"A print material given as a "
-          "file\"). With -P srgb (or another picture output) the output is the print: Auto searches "
+    .help("Print the frame on a print material: one built in, or the path of a spektrafilm print profile (a .json "
+          "file), with its settings: --print <material>,<key>=<value>,... With -P srgb (or another picture output) "
+          "the output is the print: Auto searches "
           "the print itself (its mid grey A as a continuous printing exposure, E held, then g and b; DESIGN.md, \"The "
           "print's search\") and the conversion renders it there; a print is made by its own search, so --target, -E, "
           "--gain_g and --gain_b are refused with it, and re-running reproduces it. It needs the bundle's "
           "grey_balance_curves. With a density "
-          "output (-P statusm, rp180 or apd) the density file is written, and beside it goes a CLF per "
-          "material that renders it as that print, as sRGB (<output>.<material>.clf); give it once per print material. "
-          "Each material's print is searched as for a picture output, and its CLF "
-          "carries that print's A, g and b. On a white-light bundle the print takes no curve fit. Without a name, "
-          "--print lists the print materials built in. Without --print the brackets' chart profiles render the scene.")
+          "output (-P statusm, rp180 or apd) the density file is written, and beside it a CLF that renders it as "
+          "that print, as sRGB (<output>.clf): one print per density file. "
+          "The print is searched as for a picture output, and the CLF "
+          "carries that print's A, g and b. On a white-light bundle the print takes no curve fit. Give --print once. "
+          "Without a name, --print lists the print materials built in and their keys. Without --print the brackets' "
+          "chart profiles render the scene. " + print_settings_help())
     .append();
-  parser.add_argument("--print_preflash")
-    .help("With --print, pre-flash the print material: a uniform exposure before the picture, as a fraction of the "
-          "exposure that prints the material's 18 % grey (0 to 0.1; default 0, none). It softens the highlights and "
-          "lowers the paper's white a little; the print's search measures its A with the flash in. On a density output "
-          "every material's CLF takes it.")
-    .scan<'g', double>()
-    .default_value(0.0);
   parser.add_argument("--roi")
     .help("ROI crop in sensor coordinates: x y w h [rot_cw [hflip [vflip]]], or 'auto [h|v]'. 'auto' reads the film "
           "base around a negative's frame; a positive (slide) scan has none, so it usually falls back to the full "
@@ -874,62 +872,26 @@ int parse_options(int ac, char* av[], Options& o) {
     }
   }
   if (parser.is_used("--print")) {
-    o.prints = parser.get<std::vector<std::string>>("--print");
-    // A picture output is one print: one material.
-    if (!o.density && o.prints.size() != 1) {
-      log_error("--print with a picture output renders one print: give one print material (a density output takes "
-                "several, one CLF each)\n");
+    const std::vector<std::string> values = parser.get<std::vector<std::string>>("--print");
+    // One print per output: a picture is one print, and a density file has one CLF.
+    if (values.size() != 1) {
+      log_error("--print is given %zu times: give it once (one print per output; a density file has one CLF, "
+                "<output>.clf)\n", values.size());
       return 1;
     }
-    const std::vector<PrintMaterial> known = builtin_print_materials();
-    for (const std::string& id : o.prints) {
-      // A print material given as a file (a spektrafilm print profile or a negicc print material file) is loaded
-      // now, without a bundle (every check of the real load runs; only the matrices for the bundle's film wait for the
-      // conversion), so a wrong file stops the run before it starts.
-      std::error_code ec;
-      const bool print_file = is_print_file(id) && std::filesystem::is_regular_file(id, ec);
-      // A path that does not exist is not a file; one that cannot be examined (permission, a link loop, a name too
-      // long) is an error.
-      if (ec && ec != std::errc::no_such_file_or_directory && ec != std::errc::not_a_directory) {
-        log_error("--print %s: %s\n", id.c_str(), ec.message().c_str());
-        return 1;
-      }
-      if (print_file) {
-        std::string text, stem, why;
-        PrintMaterial material;
-        if (!read_print_file(id, text, stem, why) ||
-            !load_print_file(text, stem, ProfileBundle(), material, why)) {
-          log_error("--print %s: %s\n", id.c_str(), why.c_str());
-          return 1;
-        }
-      }
-      bool found = print_file;
-      std::string names;
-      for (const PrintMaterial& m : known) {
-        found = found || m.id == id;
-        names += " " + m.id;
-      }
-      if (!found) {
-        log_error("--print %s: no such print material (built in:%s; or the path of a print material file)\n",
-                  id.c_str(), names.c_str());
-        return 1;
-      }
+    const std::string& value = values.front();
+    // The material is loaded now, without a bundle, with its settings (every check of the real load runs; only the
+    // matrices for the bundle's film wait for the conversion), so a wrong value stops the run before it starts.
+    std::string why;
+    PrintMaterial material;
+    if (!split_print_value(value, o.print, why) || !load_print_material(o.print, ProfileBundle(), material, why)) {
+      log_error("--print %s: %s\n", value.c_str(), why.c_str());
+      return 1;
     }
-  }
-  // --print_preflash: a fraction from 0 to kMaxPrintPreflash, for a print.
-  o.print_preflash = parser.get<double>("--print_preflash");
-  if (!(o.print_preflash >= 0.0 && o.print_preflash <= kMaxPrintPreflash)) {
-    log_error("--print_preflash must be from 0 to %g (a fraction of the exposure that prints the 18 %% grey)\n",
-              kMaxPrintPreflash);
-    return 1;
-  }
-  if (parser.is_used("--print_preflash") && o.prints.empty()) {
-    log_error("--print_preflash needs --print (it pre-flashes the print material)\n");
-    return 1;
   }
   // A print is made by its own search: no given bracket, exposure or gains with --print, on a picture or a density
   // output, so that no print differs silently from its Auto; re-running the same command reproduces it.
-  if (!o.prints.empty() && (o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given)) {
+  if (!o.print.material.empty() && (o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given)) {
     log_error("--target, -E, --gain_g and --gain_b do not apply with --print: a print is made by its own search, and "
               "re-running reproduces it\n");
     return 1;
@@ -961,10 +923,10 @@ int parse_options(int ac, char* av[], Options& o) {
         {"-E", o.exposure_given},
         {"--gain_g", o.gain_g_given},
         {"--gain_b", o.gain_b_given},
-        // The knobs move a print's CLF (each material's own print search): they apply with --print.
-        {"--brightness", parser.is_used("--brightness") && o.prints.empty()},
-        {"--tint", parser.is_used("--tint") && o.prints.empty()},
-        {"--warmth", parser.is_used("--warmth") && o.prints.empty()},
+        // The knobs move the print's CLF (its own print search): they apply with --print.
+        {"--brightness", parser.is_used("--brightness") && o.print.material.empty()},
+        {"--tint", parser.is_used("--tint") && o.print.material.empty()},
+        {"--warmth", parser.is_used("--warmth") && o.print.material.empty()},
         {"--fit_curves", fit_set},
         {"--tone_stage", tone_set},
     };
@@ -981,7 +943,7 @@ int parse_options(int ac, char* av[], Options& o) {
   // of 1). The parameter search still runs, as for a picture: its exposure and gains are not applied, they are recorded
   // in the file as a suggested balance (DensityRecord::has_balance in the print part of negicc.h). On a white-light
   // bundle without --print the curve fit runs too (--fit_curves stays auto): its curves are not applied, and its E, g
-  // and b are the suggested balance. With --print each material's own print search gives its CLF, with no fit. A
+  // and b are the suggested balance. With --print the print's own search gives its CLF, with no fit. A
   // narrow-band bundle has no curve fit.
   o.tone_stage = Options::kToneStageOff;
   return 0;
@@ -1011,8 +973,8 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv) {
       {"", "--list_profiles", 0, false},  {"", "--dino_backend", 1, false},     {"", "--dino_iters", 1, false},
       {"", "--target", 1, false},         {"", "--bundle_target", 1, false},    {"", "--fit_curves", 1, false},
       {"", "--flat", 1, false},           {"", "--tone_stage", 1, false},       {"", "--film_base", 1, false},
-      {"", "--print", 1, false},           {"", "--check_renderer", 0, true},    {"", "--print_preflash", 1, false},
-      {"", "--probe_intent", 1, true},    {"", "--probe_params", 1, true},      {"", "--probe_stops", -16, true},
+      {"", "--print", 1, false},          {"", "--check_renderer", 0, true},    {"", "--probe_intent", 1, true},
+      {"", "--probe_params", 1, true},    {"", "--probe_stops", -16, true},
   };
   auto is_number = [](const std::string& t) {
     char* e = nullptr;

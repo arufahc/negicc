@@ -593,37 +593,31 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
   return finish_write(path, ok);
 }
 
-int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints,
-                     const std::vector<std::string>& write_paths) {
-  // Every material's nodes before any file is written, so a material with none writes nothing.
-  std::vector<std::string> nodes;
-  for (size_t k = 0; k < prints.frames.size(); ++k) {
-    // A print material file's cube is written at its table's size, so the CLF carries its nodes.
-    const PrintMaterial& m = prints.materials[k];
-    nodes.push_back(print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube));
-    if (nodes.back().empty()) {
-      log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
-                prints.materials[k].id.c_str());
-      return 1;
-    }
+int write_print_clf(const DensityRecord& rec, const DensityPrints& prints, const std::string& write_path) {
+  if (prints.path.empty()) return 0;
+  // A table material's cube is written at its table's size, so the CLF carries its nodes.
+  const PrintMaterial& m = prints.material;
+  const std::string nodes = print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube);
+  if (nodes.empty()) {
+    log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
+              m.id.c_str());
+    return 1;
   }
-  for (size_t k = 0; k < prints.frames.size(); ++k) {
-    const FramePrint& print = prints.frames[k];
-    const std::string clf = frame_print_clf(rec, print, nodes[k]);
-    if (clf.empty()) {
-      log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n", print.id.c_str());
-      return 1;
-    }
-    FILE* f = fopen(write_paths[k].c_str(), "wb");
-    const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
-    if ((f && fclose(f) != 0) || !ok) {
-      log_error("Cannot write '%s'\n", prints.paths[k].c_str());
-      return 1;
-    }
-    log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
-             prints.paths[k].c_str(), print.name.c_str(), print.bracket.c_str(), print.exposure, print.slopes[0],
-             print.slopes[1], print.slopes[2]);
+  const FramePrint& print = prints.frame;
+  const std::string clf = frame_print_clf(rec, print, nodes);
+  if (clf.empty()) {
+    log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n", print.id.c_str());
+    return 1;
   }
+  FILE* f = fopen(write_path.c_str(), "wb");
+  const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
+  if ((f && fclose(f) != 0) || !ok) {
+    log_error("Cannot write '%s'\n", prints.path.c_str());
+    return 1;
+  }
+  log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
+           prints.path.c_str(), print.name.c_str(), print.bracket.c_str(), print.exposure, print.slopes[0],
+           print.slopes[1], print.slopes[2]);
   return 0;
 }
 
@@ -1228,15 +1222,10 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
   } else if (s.density) {
     log_info("  Bracket ICC: none (a density output, -P %s, through the bundle's density matrix)\n",
              utf8_replaced(o.colorspace).c_str());
-    if (!o.prints.empty()) {
-      std::string list;
-      ordered_json clfs = ordered_json::array();
-      for (const std::string& p : o.prints) {
-        list += (list.empty() ? "" : ", ") + utf8_replaced(p);
-        clfs.push_back(utf8_replaced(p));
-      }
-      print = {{"clfs", clfs}};
-      log_info("  Prints: a CLF for each of %s\n", list.c_str());
+    if (!o.print.material.empty()) {
+      const std::string material = utf8_replaced(o.print.material);
+      print = {{"clf", material}};
+      log_info("  Print: a CLF for %s\n", material.c_str());
     }
   } else if (has_target) {
     const BundleTarget& t = bundle.targets[c.bundle_target_idx];
@@ -1431,7 +1420,8 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
       j["profile"]["print"] = {{"id", sc.print_id}, {"name", sc.print_name},
                                {"curves", "computed at the print's mid grey A (a) from the bundle's "
                                           "grey_balance_curves, with the gains g and b after the knee"}};
-      // A material given as a file: which file, and its content, so the replay can be checked against it.
+      // A spektrafilm print profile given by its path: which file, and its content, so the replay can be checked
+      // against it.
       if (!sc.print_file.empty()) {
         j["profile"]["print"]["file"] = sc.print_file;
         j["profile"]["print"]["file_sha256"] = sc.print_file_sha256;
@@ -1443,9 +1433,10 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
                                                   num(sc.print_paper_xyz[1], "%.6g"),
                                                   num(sc.print_paper_xyz[2], "%.6g")};
       j["profile"]["print"]["a"] = num(sc.print_a, "%.17g");
-      if (sc.print_preflash > 0.0) j["profile"]["print"]["preflash"] = num(sc.print_preflash, "%.9g");
-      // The correction that holds the print's greys neutral (print_neutral): in effect, or why not; none on a negicc
-      // print material file, whose greys are its own.
+      // Its settings: every key of its kind, defaults included (print_settings_record).
+      j["profile"]["print"]["settings"] = ordered_json::parse(sc.print_settings, nullptr, false);
+      // The correction that holds the print's greys neutral (print_neutral): in effect, or why not; none on a table
+      // material, whose greys are its own.
       j["profile"]["print"]["neutral_greys"] =
           sc.print_greys_own ? std::string("the material's own")
           : sc.print_greys_not_held.empty() ? std::string("held") : "not held: " + sc.print_greys_not_held;
@@ -1562,14 +1553,12 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
       if (sc.warmth != 0.0f) cli.insert(cli.end(), {"--warmth", num_str(sc.warmth, "%.9g")});
     }
   }
-  // A print: the replay renders it too, from the same file when the material was given as one (its id may be a
-  // built-in material's, or none).
-  if (!sc.print_id.empty()) cli.insert(cli.end(), {"--print", sc.print_file.empty() ? sc.print_id : sc.print_file});
-  if (!sc.print_id.empty() && sc.print_preflash > 0.0)
-    cli.insert(cli.end(), {"--print_preflash", num_str(sc.print_preflash, "%.9g")});
+  // A print: the replay renders it too, the material as given (a built-in id or a path) with its settings that are
+  // not their defaults (print_settings_value).
+  if (!sc.print_id.empty()) cli.insert(cli.end(), {"--print", sc.print_value});
   // A density output takes no exposure, gains or bracket: its replay is the frame, --fit_curves off when a white-light
-  // run without --print turned the fit off (for its suggested balance), and the --print materials and any knobs on
-  // their CLFs as given: with --print the base not a capture is raised to the picture's thinnest film
+  // run without --print turned the fit off (for its suggested balance), and the --print value and any knobs on its CLF
+  // as given: with --print the base not a capture is raised to the picture's thinnest film
   // (raise_base_to_print_floor) and the densities are written against it, so the replay needs --print to write the
   // same file and its CLFs.
   if (!sc.density_json.empty()) {
@@ -1585,9 +1574,8 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
     if (!sc.dino_arg.empty()) cli.insert(cli.end(), {"--dino", sc.dino_arg});
     if (sc.dino_iters_given) cli.insert(cli.end(), {"--dino_iters", std::to_string(sc.dino_iters)});
     if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
-    for (const std::string& m : sc.density_prints) cli.insert(cli.end(), {"--print", m});   // once per material
-    if (!sc.density_prints.empty()) {
-      if (sc.print_preflash > 0.0) cli.insert(cli.end(), {"--print_preflash", num_str(sc.print_preflash, "%.9g")});
+    if (!sc.print_value.empty()) {
+      cli.insert(cli.end(), {"--print", sc.print_value});
       if (sc.brightness != 0.0f) cli.insert(cli.end(), {"--brightness", num_str(sc.brightness, "%.9g")});
       if (sc.tint != 0.0f) cli.insert(cli.end(), {"--tint", num_str(sc.tint, "%.9g")});
       if (sc.warmth != 0.0f) cli.insert(cli.end(), {"--warmth", num_str(sc.warmth, "%.9g")});
@@ -2293,9 +2281,9 @@ bool try_load_cached_sidecar(const Options& o, Setup& s) {
   const std::string had_dino_path = s.dino_path;
   std::string why = "it does not match this conversion";
   bool ok = false;
-  if (s.density && !o.prints.empty()) {
-    // The knobs move each material's print search (density_print_searches), which runs again for them.
-    why = "a density output's knobs move its print searches, which run again";
+  if (s.density && !o.print.material.empty()) {
+    // The knobs move the print's search (search_density_print), which runs again for them.
+    why = "a density output's knobs move its print search, which runs again";
   } else if (!j.is_object()) {
     why = "it is not JSON";
   } else {

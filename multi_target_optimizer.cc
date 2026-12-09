@@ -726,8 +726,8 @@ class SearchFrame {
     crop_ = compute_inner_crop(frame.width, frame.height, crop_ratio);
     compute_frame_stats(frame, crop_ratio, engine_.max_size(), engine_.patch_size(), stats_);
   }
-  // The same with the crop and the statistics already taken of this frame at this engine's grid (several searches of
-  // one frame: the print's materials, search_print_continuous).
+  // The same with the crop and the statistics already taken of this frame at this engine's grid (the print's search,
+  // search_print_continuous).
   void set_frame(const negicc::RgbView& frame, const InnerCrop& crop, const FrameStats& stats) {
     frame_ = frame;
     if (renderer_) renderer_->bind_frame(frame_);
@@ -3985,15 +3985,14 @@ float raise_base_to_print_floor(const ProfileBundle& bundle, const negicc::RgbVi
   return k;
 }
 
-// What the print searches of one frame share across its materials (search_print_continuous), taken once.
+// The frame as the print's search reads it (search_print_continuous), taken once.
 struct PrintFrame {
   ProfileBundle pb;   // the bundle with one target, which carries the material's print at the current A
   InnerCrop crop;
   FrameStats stats;   // over the inner crop, at the engine's grid (SearchFrame::set_frame)
   FrameScale scale;
-  // The frame's shares at E, measured with the first material: E is held, and the gains are in the print's curves,
-  // after the knee, so the knee sees the matrix at E alone whatever the material and its g and b.
-  bool shares_measured = false;
+  // The frame's shares at E: E is held, and the gains are in the print's curves, after the knee, so the knee sees the
+  // matrix at E alone whatever the material's g and b.
   float above_knee = 0.0f, past_knee[3] = {0.0f, 0.0f, 0.0f}, past_cut[3] = {0.0f, 0.0f, 0.0f};
 };
 
@@ -4004,7 +4003,7 @@ int nearest_bracket(const std::vector<double>& a_mid, double a) {
   return nearest;
 }
 
-// One material's search on the shared frame pf, its time counted from t0.
+// The print's search on the frame pf, its time counted from t0.
 static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, const ParsedFilmProfile& print_base,
                                   const ContinuousPrint& in, DinoV3Engine& engine, const negicc::RgbView& frame,
                                   const ParamSearchOptions& opts, Clock::time_point t0, ParamSearchResult& out,
@@ -4058,7 +4057,7 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   // The frame's shares at E (the matrix at E alone, every 4th pixel each way): of the inner crop above the knee in any
   // channel (at the bootstrap), and per channel past the knee and past the cut (at the result, whose g and b are in the
   // curves, after the knee).
-  if (!pf.shares_measured) {
+  {
     const float cut = AUTO_KNEE + (1.0f - AUTO_KNEE) * std::atanh((0.9999f - AUTO_KNEE) / (1.0f - AUTO_KNEE));
     const InnerCrop& c = fr.inner_crop();
     long above = 0, knee_n[3] = {0, 0, 0}, cut_n[3] = {0, 0, 0}, total = 0;
@@ -4081,7 +4080,6 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
       pf.past_knee[r] = total ? (float)knee_n[r] / total : 0.0f;
       pf.past_cut[r] = total ? (float)cut_n[r] / total : 0.0f;
     }
-    pf.shares_measured = true;
   }
   cr.above_knee = pf.above_knee;
   for (int r = 0; r < 3; ++r) {
@@ -4361,17 +4359,16 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   return true;
 }
 
-bool search_print_continuous(const ProfileBundle& bundle, const std::vector<PrintMaterialSearch>& prints,
+bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSearch& print,
                              DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
                              double scan_iso, const ParamSearchOptions& opts) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
   const Clock::time_point t0 = Clock::now();
-  for (const PrintMaterialSearch& p : prints) {
-    if (bundle.targets.empty() || !p.print_base || !p.in || !p.out || !p.res || !p.print_base->data.has_profile ||
-        !p.in->trc_at || !std::isfinite(p.in->a_lo) || !std::isfinite(p.in->a_hi) || !(p.in->a_hi > p.in->a_lo)) {
-      std::cerr << "ERROR! The continuous print search needs a bundle's print (its grey balance curve)" << std::endl;
-      return false;
-    }
+  const PrintMaterialSearch& p = print;
+  if (bundle.targets.empty() || !p.print_base || !p.in || !p.out || !p.res || !p.print_base->data.has_profile ||
+      !p.in->trc_at || !std::isfinite(p.in->a_lo) || !std::isfinite(p.in->a_hi) || !(p.in->a_hi > p.in->a_lo)) {
+    std::cerr << "ERROR! The continuous print search needs a bundle's print (its grey balance curve)" << std::endl;
+    return false;
   }
   PrintFrame pf;
   pf.pb = bundle;
@@ -4379,12 +4376,5 @@ bool search_print_continuous(const ProfileBundle& bundle, const std::vector<Prin
   pf.crop = compute_inner_crop(frame.width, frame.height, opts.crop_ratio);
   compute_frame_stats(frame, opts.crop_ratio, engine.max_size(), engine.patch_size(), pf.stats);
   pf.scale = frame_scale(pf.pb, (float)scan_shutter_s, (float)scan_iso, opts);
-  for (size_t i = 0; i < prints.size(); ++i) {
-    // The first material's time includes what the others share.
-    if (!search_print_material(pf, bundle, *prints[i].print_base, *prints[i].in, engine, frame, opts,
-                               i == 0 ? t0 : Clock::now(), *prints[i].out, *prints[i].res)) {
-      return false;
-    }
-  }
-  return true;
+  return search_print_material(pf, bundle, *p.print_base, *p.in, engine, frame, opts, t0, *p.out, *p.res);
 }
