@@ -395,7 +395,8 @@ bin_out/tone_stage.o: tone_stage.cc negicc.h negicc_core.h $(BUILD_STAMP)
 BACKBONE_ONNX = $(wildcard models/dinov3-small/backbone.onnx)
 ENGINE_FILES = $(if $(filter 1,$(USE_CUDA)),$(BACKBONE_ONNX:.onnx=.engine) \
                  $(patsubst %.onnx,%.engine,$(wildcard models/dinov3-small_*/adapter.onnx)))
-EMBED_FILES = $(sort $(wildcard profiles/*/bundle.json profiles/*/*.icc 3rd_party/spektrafilm/profiles/*.json \
+EMBED_FILES = $(sort $(wildcard profiles/*/bundle.json profiles/*/*.icc profiles/sp3000_looks/*.bin \
+                                3rd_party/spektrafilm/profiles/*.json \
                                 models/dinov3-small_*/adapter.onnx models/neutral_head/neutral_head.bin \
                                 models/tone_head/tone_head.bin)) \
               $(BACKBONE_ONNX) $(ENGINE_FILES)
@@ -463,13 +464,13 @@ bin_out/embedded_data.o: embedded_data.cc negicc.h negicc_core.h Makefile $(BUIL
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) \
 	    -c embedded_data.cc -o $@
 
-# neg_process's own sources: neg_process.cc (the command line and main), print_emulation.cc, np_output.cc and
-# pipeline.cc, and np_input.cc, its inputs and the film base capture (which the companion application compiles too). Not
-# in the library the companion application links. Compiled alike, and with the library's
+# neg_process's own sources: neg_process.cc (the command line and main), print_emulation.cc, sp3000_emulation.cc,
+# np_output.cc and pipeline.cc, and np_input.cc, its inputs and the film base capture (which the companion application
+# compiles too). Not in the library the companion application links. Compiled alike, and with the library's
 # -fsigned-char, so moving code between them, or between them and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -I3rd_party $(LIBRAW_INC) \
               $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
-NP_SRCS = np_input.cc print_emulation.cc np_output.cc pipeline.cc
+NP_SRCS = np_input.cc print_emulation.cc sp3000_emulation.cc np_output.cc pipeline.cc
 NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(NP_SRCS))
 NP_HDRS = negicc.h negicc_core.h 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
 
@@ -479,6 +480,11 @@ bin_out/neg_process.o: neg_process.cc $(NP_HDRS) $(BUILD_STAMP)
 
 bin_out/print_emulation.o: print_emulation.cc $(NP_HDRS) 3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h \
                            $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+# The built-in looks that mimic the SP-3000 look: their data and their kind of print material.
+bin_out/sp3000_emulation.o: sp3000_emulation.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 

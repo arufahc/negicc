@@ -637,6 +637,7 @@ static int prepare_print(const Options& o, Setup& s) {
         s.print_in.a_lo = pc->a_lo();
         s.print_in.a_hi = pc->a_hi();
         s.print_in.a_mid = pc->a_mid;
+        s.print_in.gains_held = prints.gains_held;
       }
       s.print_id = prints.id;
       s.print_name = prints.name;
@@ -1627,7 +1628,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     };
     PrintKnobResult pk;
     if (!solve_print_knobs(print_at, s.print_a, base_g, base_b, s.print_cont.a_lo(), s.print_cont.a_hi(),
-                           o.brightness, o.tint, o.warmth, pk)) {
+                           o.brightness, o.tint, o.warmth, pk, s.print_in.gains_held)) {
       log_error("Failed to solve the knobs on the print\n");
       return false;
     }
@@ -1800,6 +1801,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   in.a_lo = pc.a_lo();
   in.a_hi = pc.a_hi();
   in.a_mid = pc.a_mid;
+  in.gains_held = prints.gains_held;
   ParamSearchResult res;
   ContinuousPrintResult cr;
   if (!search_print_continuous(bundle, {&prof, &in, &res, &cr}, s.engine, frame, scan_shutter_s, scan_iso, opts))
@@ -1816,6 +1818,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   ps.above_knee = cr.above_knee;
   for (int c = 0; c < 3; ++c) ps.past_knee[c] = cr.past_knee[c], ps.past_cut[c] = cr.past_cut[c];
   ps.stopped_by = cr.stopped_by;
+  ps.gains_held = cr.gains_held;
   ps.a0 = cr.a0;
   ps.target_l = cr.target_mean_l;
   for (int c = 0; c < 3; ++c) {
@@ -1832,7 +1835,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
     };
     PrintKnobResult pk;
     if (!solve_print_knobs(print_at, cr.a, res.params.g, res.params.b, pc.a_lo(), pc.a_hi(), o.brightness, o.tint,
-                           o.warmth, pk)) {
+                           o.warmth, pk, in.gains_held)) {
       log_error("Failed to solve the knobs on the print %s\n", prints.id.c_str());
       return false;
     }
@@ -3844,6 +3847,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
       sc.print_a0_at_end = s.print_res.a0_at_range_end;
       for (int c = 0; c < 3; ++c) sc.print_last_move[c] = s.print_res.last_move[c];
       sc.print_stopped_by = s.print_res.stopped_by;
+      sc.print_gains_held = s.print_res.gains_held;
     }
   }
   sc.balance_gains = s.white_light ? scan.balance_gains : nullptr;

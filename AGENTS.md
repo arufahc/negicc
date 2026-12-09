@@ -113,6 +113,10 @@ Rules for any OpenMP parallel region added to this repository:
   192 (a Jetson Orin Nano: 1.67 s on 1, 0.43 s on 4, 0.29 s on 6), so it takes the program's thread count with no cap;
   identical tables at 1, 4, 16 and 32 threads, and no race in a ThreadSanitizer build (clang with Archer, which gives
   ThreadSanitizer OpenMP's synchronisation) at 4 and 16.
+- **Measured so far:** an SP-3000 look's table at its settings (`build_look`, `sp3000_emulation.cc`), 45^3 nodes:
+  25.9 ms on 1 thread, 13.1 ms on 2, 6.6 ms on 4, 3.4 ms on 8, 1.8 ms on 16, 1.5 ms on 32 and 0.8 ms on 64, so it takes
+  the program's thread count with no cap; identical tables at 1 to 64 threads, and no race in it in the same
+  ThreadSanitizer build at 4 and 16.
 - **Measured so far:** the nodes of a print CLF's neutral-greys LUT3D (`print_curve_nodes`, `print_emulation.cc`), with
   their text: 0.47 s on 1 thread, 0.16 s on 4, 0.11 s on 8, 0.082 s on 16, 0.077 s on 32, 0.066 s on 96 and 0.070 s on
   192, of which writing the text, on one thread, is about 0.06 s (a Jetson Orin Nano, the nodes alone: 1.11 s on 1,

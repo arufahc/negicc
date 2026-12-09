@@ -595,8 +595,8 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
 
 int write_print_clf(const DensityRecord& rec, const DensityPrints& prints, const std::string& write_path) {
   if (prints.path.empty()) return 0;
-  // A table material's cube is written at its table's size, so the CLF carries its nodes. No table material exists
-  // yet: the built-in looks use it next, and the part that adds them uses it or removes it.
+  // A table material's cube (the SP-3000 looks, sp3000_emulation.cc) is written at its table's size, so the CLF carries
+  // its nodes.
   const PrintMaterial& m = prints.material;
   const std::string nodes = print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube);
   if (nodes.empty()) {
@@ -1465,6 +1465,7 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
             {"at_white_pct", three(sc.print_at_white, 100.0)},
             {"a0_at_range_end", sc.print_a0_at_end},
             {"last_move", three(sc.print_last_move, 1.0)}};
+        if (sc.print_gains_held) j["profile"]["print"]["search"]["gains"] = kPrintGainsHeld;
       } else if (!sc.cached_print_search_json_str.empty()) {
         // A run that reused <output>.json (the knobs) starts from that run's A (knobs.base.a): its search's record
         // carries over.

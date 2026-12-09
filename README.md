@@ -103,7 +103,8 @@ measurements:
   measured colours of an IT8 chart in the scene.
 - **Print material emulation** (`--print <material>`): eight print materials that model the negative printed onto
   darkroom papers and motion-picture print films ([spektrafilm](https://github.com/andreavolpato/spektrafilm)), each
-  printed through a print ICC computed for the profile set when a print asks for it.
+  printed through a print ICC computed for the profile set when a print asks for it, and two looks that mimic the
+  SP-3000 look, with their saturation and vividness.
 
 ### Scene colour matching
 
@@ -132,6 +133,11 @@ TRC curves followed by a 45³ colour table) and are described under [Print emula
 Print emulation models shining a printer lamp through the negative onto darkroom paper or motion-picture print film.
 Eight materials from [spektrafilm](https://github.com/andreavolpato/spektrafilm) are built in — six papers (such as
 Kodak Portra Endura) and two print films (Kodak Vision 2383 and 2393); `--print` alone lists them.
+
+Two looks that mimic the SP-3000 look are built in as well, `sp3000_nega_standard` and `sp3000_nega_soft`. They take
+`saturation` (−9 to 9; −9 leaves no colour) and `vividness` (−50 to 50) in the `--print` value, for example
+`--print sp3000_nega_standard,saturation=4,vividness=20`. A look keeps its own greys, and the print's search finds the
+exposure and colour balance again for each setting ([DESIGN.md](DESIGN.md), "The looks that mimic the SP-3000 look").
 
 There are two ways to run it, and both give the same print, apart from the two differences given below:
 
@@ -432,7 +438,7 @@ copyright is claimed on them here. If one of them is yours and you want it remov
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
 | `-P`, `--colorspace srgb\|prophoto\|srgb-g10\|<icc>` | Output encoding; an ICC profile must be an RGB one. The highlight roll-off and the tone stage need `srgb` or `prophoto`; the curve fit needs `srgb`, `prophoto` or `srgb-g10`. `prophoto` is the `srgb` picture, every decision made on the sRGB render, written in ProPhoto without the sRGB gamut's clamp at 0 ([The wide-gamut output](#the-wide-gamut-output)). |
 | `-P statusm\|rp180\|apd` | Density above the film base in place of a picture: Status M, SMPTE RP 180 printing density, or Academy Printing Density. |
-| `--print <material>[,<key>=<value>...]` | Print on a material: a built-in print material or the path of a spektrafilm print profile, with its settings after it (the built-in materials and a profile by path take `pre_flash`, 0 to 0.1: `--print kodak_2383,pre_flash=0.05`; [DESIGN.md](DESIGN.md), "The print's material and its settings"). A value that names an existing file is that file, with no settings. With a picture output (`-P srgb` or `prophoto`) the output is the print, made by the print's own search. With a density output: also write a CLF beside the file (`<output>.clf`, e.g. `scan.tif.clf`) that renders it as a print on that material, sRGB; one print per density file. Give it once. `--print` alone lists the materials and their keys. |
+| `--print <material>[,<key>=<value>...]` | Print on a material: a built-in print material or the path of a spektrafilm print profile, with its settings after it (the built-in materials and a profile by path take `pre_flash`, 0 to 0.1: `--print kodak_2383,pre_flash=0.05`; the two SP-3000 looks also take `saturation`, −9 to 9, and `vividness`, −50 to 50: `--print sp3000_nega_standard,saturation=4,vividness=20`; [DESIGN.md](DESIGN.md), "The print's material and its settings"). A value that names an existing file is that file, with no settings. With a picture output (`-P srgb` or `prophoto`) the output is the print, made by the print's own search. With a density output: also write a CLF beside the file (`<output>.clf`, e.g. `scan.tif.clf`) that renders it as a print on that material, sRGB; one print per density file. Give it once. `--print` alone lists the materials and their keys. |
 | `-o`, `--output` | The TIFF. `<output>.json` is written next to it unless `--no-metadata` is given. A density goes to a `.dpx` (10 bits) or a `.tif` / `.tiff` (16 bits). Every output (the picture or density file, its CLF, the sidecar) is written to `<file>.<pid>.tmp` beside it and renamed into place once all are written, so a run that fails leaves what was there as it was; an interrupted run may leave `*.<pid>.tmp` files, and a rename that fails after an earlier one, or a kill between renames, can leave a new picture beside an older sidecar. The output's folder (for a link, the folder of the file it names) must be writable. A replaced file keeps its permissions but is a new file: a hard link to the old one keeps the old contents. Replacing an output needs free space for a second copy until the rename, which matters on a memory folder such as `/dev/shm`. A device or a pipe is written directly. |
 | `--film_base auto\|scan\|<file>[:x,y,w,h]` | The film base. `scan`: read from the scan. A file: read from a capture of unexposed film, over a region in sensor pixels when given. `auto` (default): the base an earlier run to this output read from a capture, when there is one that still applies; otherwise from the scan. |
 | `--target N`, `--bundle_target N` | The exposure bracket, by index (from 0) or name. The search runs on that bracket only. |
