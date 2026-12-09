@@ -1773,10 +1773,11 @@ struct PrintKnobResult {
 };
 // The knobs on a print, solved on the print's own profile (multi_target_optimizer.cc).
 // print_at(a, g, b, prof) builds the print profile at mid grey a with gains g, b in its curves; A stays within
-// [a_lo, a_hi], the range the print's curves are defined on (PrintContinuum::a_lo, a_hi).
+// [a_lo, a_hi], the range the print's curves are defined on (PrintContinuum::a_lo, a_hi). gains_held: g and b change
+// no colour on this print (ContinuousPrint::gains_held): brightness moves A alone, and tint or warmth leave it limited.
 bool solve_print_knobs(const std::function<void(double a, double g, double b, ParsedFilmProfile& prof)>& print_at,
                        double a0, float g0, float b0, double a_lo, double a_hi, float brightness_stops, float tint_a,
-                       float warmth_b, PrintKnobResult& out);
+                       float warmth_b, PrintKnobResult& out, bool gains_held = false);
 // The Lab through prof at gains egb of the grey that base renders as neutral L* 50 through grey_prof. False when base
 // or egb is not positive and finite, or when no grey is found.
 bool knob_grey_lab(const ProfileData& grey_prof, const ProfileData& prof, const float base[3], const float egb[3],
@@ -1831,6 +1832,7 @@ struct ContinuousPrint {
   double a_lo = 0.0, a_hi = 0.0;     // the range A is searched in
   std::vector<double> a_mid;         // per bundle.targets
   double boot_h = kStopDensity / 2;  // half a stop of printing exposure (the bootstrap's spread)
+  bool gains_held = false;           // g and b held at 1, only A searched (PrintMaterial::gains_held)
 };
 struct ContinuousPrintResult {
   double a = 0.0, a0 = 0.0;
@@ -1851,6 +1853,7 @@ struct ContinuousPrintResult {
   float last_move[3] = {0, 0, 0};    // the last step's move: |dA| in stops, |dg|, |db|
   const char* stopped_by = "steps";   // "parameters" (the move within TOL_PARAM), "residual" (its change within
                                       // TOL_REL_ERR), "steps"
+  bool gains_held = false;            // g and b were held at 1 (ContinuousPrint::gains_held)
 };
 // One print material's search: print_base is a print profile of the bundle (its table and output curves; its input
 // curves are rewritten at each A, with g and b in them for every render and optimiser pass, the matrix at E alone, as
@@ -2150,6 +2153,7 @@ struct DensityRecord {
     double above_knee = 0.0;            // the crop's share above the knee at the bootstrap
     double past_knee[3] = {0, 0, 0}, past_cut[3] = {0, 0, 0};   // at E (the matrix at E alone), per channel (shares)
     std::string stopped_by;             // parameters, residual or steps
+    bool gains_held = false;            // g and b held at 1 (ContinuousPrintResult::gains_held)
     double a0 = 0.0, target_l = 0.0;    // the A its bootstrap started from; the mean L* of the lightness target it held
     double above_white[3] = {0, 0, 0}, at_white[3] = {0, 0, 0};   // at the result, per channel (shares)
     // --brightness, --tint, --warmth on this print (solve_print_knobs): a, g and b above are the moved ones; these the
@@ -2221,6 +2225,7 @@ struct PrintKind {
 // The kinds, in the order --print lists their materials. The spektrafilm print materials (built in, or a spektrafilm
 // print profile given by its path) take pre_flash.
 const PrintKind& paper_print_kind();
+const PrintKind& sp3000_print_kind();   // sp3000_emulation.cc: the looks that mimic the SP-3000 look
 const std::vector<const PrintKind*>& print_kinds();
 
 // One --print value, as given.
@@ -2284,6 +2289,9 @@ struct PrintMaterial {
   // are its own (print_neutral does not correct them). table_n is 0 for a spektrafilm print material.
   int table_n = 0;
   std::vector<double> table;
+  // Set by its kind's build: the gains g and b change no colour on this material at its settings, only lightness,
+  // which A sets; the print's search holds them at 1 (ContinuousPrint::gains_held).
+  bool gains_held = false;
 };
 
 // A print material from its spektrafilm print profile (a JSON with info and data), for the film of one bundle.
@@ -2321,6 +2329,9 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
 // (print_table: Q L (psi alpha)). Without a film_model the material has no matrix, which a print refuses; a matrix that
 // cannot be computed leaves no_print_matrix saying why.
 void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m);
+// XYZ under a viewing light of this white to linear sRGB, adapted to D65 with Bradford, as the print ICC adapts a print
+// film's light to its D50 PCS (PrintMaterial::to_srgb).
+void viewing_to_srgb(const double white[3], double to_srgb[9]);
 
 // The material as CLF nodes, to follow a Matrix that gives its printing density: Matrix (density -> log exposure) /
 // Range / LUT1D (the curve of each layer) / Matrix / LUT3D (dye amounts -> linear sRGB, cube points a side) /
@@ -2359,6 +2370,7 @@ struct FramePrint {
   double last_move[3] = {0, 0, 0}, above_knee = 0.0;
   double past_knee[3] = {0, 0, 0}, past_cut[3] = {0, 0, 0};   // at E (the matrix at E alone), per channel (shares)
   std::string stopped_by;
+  bool gains_held = false;            // the search held g and b at 1 (PrintMaterial::gains_held)
   double a0 = 0.0, target_l = 0.0, above_white[3] = {0, 0, 0}, at_white[3] = {0, 0, 0};   // (PrintSearch)
   bool knobs = false, knobs_limited = false;   // the knobs moved a, gain_g and gain_b from these (PrintSearch)
   double knob_base_a = NAN, knob_base_g = 1.0, knob_base_b = 1.0, knob_grey_lab[3] = {0, 0, 0};
@@ -2564,10 +2576,15 @@ struct BracketPrints {
   std::string file, file_sha256;               // a spektrafilm print profile given by its path: the path and its SHA-256
   std::string value, settings;                 // print_settings_value and print_settings_record
   bool own_greys = false;                      // a table material (PrintMaterial::table_n): its greys are its own
+  bool gains_held = false;                     // PrintMaterial::gains_held
   std::vector<std::vector<uint8_t>> icc;       // per bundle.targets, in its order (greys held neutral: print_neutral)
   std::shared_ptr<const PrintNeutral> neutral;  // the material's correction of its greys (print_neutral); null for a
                                                 // table material, whose greys are its own
 };
+
+// What the print's search record says when it held g and b at 1 (PrintMaterial::gains_held).
+constexpr const char* kPrintGainsHeld =
+    "held at 1: the material's settings leave g and b without effect on colour, so only A was searched";
 
 // The largest pre_flash (--print <material>,pre_flash=f): a tenth of the 18 % grey's exposure, beyond which the flash alone prints near the toe
 // of the steeper papers' curves.
@@ -2959,6 +2976,7 @@ struct Sidecar {
   bool print_a0_at_end = false;
   float print_last_move[3] = {0, 0, 0};
   std::string print_stopped_by;
+  bool print_gains_held = false;      // the search held g and b at 1 (PrintMaterial::gains_held)
 };
 
 // Writes <output_path>.json: what neg_process read and did (schema negicc.neg_process.sidecar/1).

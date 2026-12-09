@@ -1464,6 +1464,7 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
             {"at_white_pct", three(sc.print_at_white, 100.0)},
             {"a0_at_range_end", sc.print_a0_at_end},
             {"last_move", three(sc.print_last_move, 1.0)}};
+        if (sc.print_gains_held) j["profile"]["print"]["search"]["gains"] = kPrintGainsHeld;
       } else if (!sc.cached_print_search_json_str.empty()) {
         // A run that reused <output>.json (the knobs) starts from that run's A (knobs.base.a): its search's record
         // carries over.

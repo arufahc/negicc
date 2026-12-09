@@ -791,8 +791,8 @@ follows:
 ## 5.3 The print matrix and the print material
 
 A print material is a spektrafilm print profile, read as published: eight are built in
-(`3rd_party/spektrafilm/profiles/`), and `--print <file>` takes another (`load_spektrafilm_print`), or a negicc print
-material file (below). From a spektrafilm print profile are computed:
+(`3rd_party/spektrafilm/profiles/`), and `--print <file>` takes another (`load_spektrafilm_print`). Two looks that
+mimic the SP-3000 look are built in as tables (below). From a spektrafilm print profile are computed:
 
 - **the observer**: the CIE 1931 2° observer under the profile's `viewing_illuminant`: D50 on the six papers, K75P
   (the Kinoton 75P cinema projector) on the two print films; D55 and D65 are taken too. A profile that names none
@@ -845,6 +845,49 @@ library, which would drop a self-registering static that nothing references.
 | kind | key | type | range | default | applied by |
 |---|---|---|---|---|---|
 | spektrafilm print material (built in, or a profile given by its path) | `pre_flash` | number | 0 to 0.10 | 0 | `apply_print_preflash` (5.5) |
+| SP-3000 look (`sp3000_emulation.cc`) | `saturation` | whole | −9 to 9 | 0 | the look's build (below) |
+| | `vividness` | whole | −50 to 50 | 0 | the look's build (below) |
+| | `pre_flash` | number | 0 to 0.10 | 0 | `apply_print_preflash` (5.5) |
+
+### The looks that mimic the SP-3000 look
+
+`sp3000_nega_standard` and `sp3000_nega_soft` ("SP-3000 Nega Standard look", "SP-3000 Nega Soft look") are table
+materials (`sp3000_emulation.cc`): per layer a curve from printing density to a table coordinate (256 rows, uniform in
+density), then a 45³ table from the three coordinates to XYZ D50, looked up tetrahedrally as the CLF's LUT3D is. The
+curve is read at `logE_c = −(pd_c − 0.70)` (aim 0). The table is media-relative to its lightest node (5.7), and its
+greys are its own: `print_neutral` does not correct them, and the sidecar's `neutral_greys` says `the material's own`.
+Its print matrix is `P = diag(1 / ψ) M⁻¹`, `ψ = M_APD⁻¹ (1, 1, 1)`, so that `P M ψ = (1, 1, 1)` and no matrix mixes
+the channels (`table_print_matrices`). The data is generated outside this repository, resampled onto negicc's grids,
+and stored as 2-byte numbers in one file per look, `profiles/sp3000_looks/<id>.bin` (its README says how to read it),
+which the build embeds with the profile files.
+
+A look has four parts in order: a tone `T` per channel (in the curves), the `saturation` 3×3 `S` on `T`, a colour
+table from `T` to an output code, and an output stage from the code to sRGB. Its pieces are stored on their own grids:
+the tone at each of the 45 table coordinates (`T_n`), the colour table, the start `V0` and target `V1` of the vividness
+blend (each 45³, uniform in `T` over 0 to 991) and the output stage (45³, uniform over codes 0 to 1020, one for both
+looks). At zero saturation and vividness the table is the stored table as it is, and nothing is computed. Otherwise
+the curves are unchanged and each node of the table is rebuilt from the change the settings make there:
+
+```
+S_k  = 1 + 0.04 k on the diagonal, −0.02 k off it; 1/3 everywhere at k = −9    each row sums to 1: a grey stays grey
+C_v  = clip(V0 + w (V1 − V0), 0, 1020),  w = 0.05 v (v ≥ 0), 0.025 v (v < 0)    the colour table itself at v = 0
+adj  = XYZ(output(clip(C_v(clip(S_k T_n, 0, 1023)), 0, 1023)))                  tetrahedral lookups in the pieces
+base = XYZ(output(clip(colour(T_n), 0, 1023)))                                  the same at zero settings
+node = max(plain + adj − base, 0)
+```
+
+with the output's sRGB codes held to 0 to 255 and taken to XYZ D50 through the colorants of the profile neg_process
+embeds in its sRGB outputs. The difference keeps zero settings exact and cancels most of the pieces' own sampling
+error. Against the look computed at full resolution for the same setting, on 200,000 film-like colours, the table is
+0.045 ΔE₀₀ off on average at zero settings and 0.05 to 0.09 at the settings, and its worst colour is under 1.2 ΔE₀₀
+except at saturation −9 (up to 2.1, near black) and vividness −50 (up to 4.6, dark near-neutrals; at most 0.2 % of the
+colours over 1). Building
+the table takes 26 ms on one thread and 2 ms on 16. `pre_flash` acts on the curves (5.5).
+
+The gains `g` and `b` act on the layers before `S`. When every row of `S` is the same, `S` gives one tone in all three
+channels whatever the layers' balance, so `g` and `b` change no colour, only lightness, which `A` sets: the print's
+search then holds them at 1 and searches `A` alone (5.6). Of all the settings only saturation −9 does this: the rule's
+rows are equal only at `k = −50/3`, outside its range, and vividness acts after `S`.
 
 ## 5.4 The print ICC
 
@@ -983,6 +1026,13 @@ optimiser cell and the shares at white below score the picture the conversion wr
    visited steps whose sum is within `kToneClipAllowance` (0.5 percentage points) of the least visited, the search
    keeps the one with the lowest residual, the first visited on a tie. The pass reads the print's curves at the step's `A` with `g` and `b` in the matrix, as the scene's clip
    passes do, not in the curves after the knee. The choice does not change the search's path.
+
+The search runs on the table the conversion prints through, so a material's settings change its result: a setting
+that changes the table (`saturation`, `vividness`, `pre_flash`) has the print's exposure `A` and balance `g`, `b`
+searched again on the adjusted print. On a material whose gains change no colour at its settings (an SP-3000 look at
+saturation −9, 5.3) `g` and `b` are held at 1 and only `A` is searched; the record's `search.gains` says so. There
+`--brightness` moves `A` alone, from the input along the neutral direction that prints at L\* 50, and `--tint` and
+`--warmth`, which have no colour to move, leave the knobs `limited`.
 
 There is no tournament, clip fallback or highlight pullback: there is no bracket to change, and the print's white is
 the paper's, not a chart's. The conversion then renders the print at the search's `A`, `g` and `b`, with no

@@ -1479,9 +1479,14 @@ bool solve_grey_knobs(const ProfileData& prof, float base_e, float base_g, float
 // (A, ln g, ln b) with central differences (kPrintKnobDA in A, GreyPoint's FD_STEP in ln g and ln b); unreachable
 // targets are scaled back as solve_grey_knobs scales them. A stays in [a_lo, a_hi]: the print's curves hold flat past
 // the ends of the grey balance curve, where the grey would not move with A.
+//
+// With gains_held (ContinuousPrint::gains_held) g and b change no colour, and there is no input the print renders as a
+// neutral grey to solve from: the grey is the input along the neutral direction GreyPoint starts from that the print at
+// a0 renders at L* 50 (bisection in its level), and brightness moves A alone (Newton on L*, the same steps), g and b
+// held. tint and warmth cannot move the print's colour there: given, they leave the result limited.
 bool solve_print_knobs(const std::function<void(double a, double g, double b, ParsedFilmProfile& prof)>& print_at,
                        double a0, float g0, float b0, double a_lo, double a_hi, float brightness_stops, float tint_a,
-                       float warmth_b, PrintKnobResult& out) {
+                       float warmth_b, PrintKnobResult& out, bool gains_held) {
   constexpr double kPrintKnobDA = 1e-3;      // APD: the step of d Lab / d A
   constexpr double kPrintKnobMaxDA = 0.1;    // APD: the largest Newton step in A (the paper's curve is
                                              // steep, and a full step overshoots there)
@@ -1499,7 +1504,27 @@ bool solve_print_knobs(const std::function<void(double a, double g, double b, Pa
   ParsedFilmProfile prof;
   print_at(a0, g0, b0, prof);
   float log_t0[3];
-  if (!GreyPoint(prof.data, true).reference_grey(log_t0)) return false;
+  if (gains_held) {
+    // The level k of k (1.4, 1.0, 0.88) whose render is L* 50, as GreyPoint's start, by bisection over GreyPoint's
+    // levels (2^-10 to 2^3): on a print L* falls as k rises (more light through the negative prints darker).
+    const float dir[3] = {1.4f, 1.0f, 0.88f};
+    const GreyPoint gp(prof.data);
+    auto lstar_at = [&](double log_k) {
+      const float t[3] = {(float)std::exp(log_k) * dir[0], (float)std::exp(log_k) * dir[1],
+                          (float)std::exp(log_k) * dir[2]};
+      return gp.lstar(t);
+    };
+    double lo = std::log(std::pow(2.0, -10.0)), hi = std::log(8.0);
+    const bool falls = lstar_at(lo) > lstar_at(hi);
+    if (!((lstar_at(lo) - 50.0f) * (lstar_at(hi) - 50.0f) < 0.0f)) return false;
+    for (int it = 0; it < 40; ++it) {
+      const double mid = 0.5 * (lo + hi);
+      if ((lstar_at(mid) > 50.0f) == falls) lo = mid; else hi = mid;
+    }
+    for (int c = 0; c < 3; ++c) log_t0[c] = (float)(0.5 * (lo + hi)) + std::log(dir[c]);
+  } else if (!GreyPoint(prof.data, true).reference_grey(log_t0)) {
+    return false;
+  }
   const float one[3] = {1.0f, 1.0f, 1.0f};
   auto render = [&](double a, double lg, double lb, float lab[3]) {
     ParsedFilmProfile p;
@@ -1508,6 +1533,27 @@ bool solve_print_knobs(const std::function<void(double a, double g, double b, Pa
   };
   if (brightness_stops == 0.0f && tint_a == 0.0f && warmth_b == 0.0f) {   // as solve_grey_knobs: nothing to move
     render(a0, std::log((double)g0), std::log((double)b0), out.grey_lab);
+    return true;
+  }
+  if (gains_held) {
+    const double lg = std::log((double)g0), lb = std::log((double)b0);
+    const float target = lstar_after_stops(50.0f, brightness_stops);
+    double a = a0;
+    float lab[3];
+    render(a, lg, lb, lab);
+    for (int it = 0; it < kPrintKnobIter && std::fabs(target - lab[0]) > TOLERANCE; ++it) {
+      const double ap = std::min(a + kPrintKnobDA, a_hi), am = std::max(a - kPrintKnobDA, a_lo);
+      float lp[3], lm[3];
+      render(ap, lg, lb, lp);
+      render(am, lg, lb, lm);
+      const double slope = (lp[0] - lm[0]) / (ap - am);
+      if (!(std::fabs(slope) > 1e-12)) break;
+      a = std::clamp(a + std::clamp((target - lab[0]) / slope, -kPrintKnobMaxDA, kPrintKnobMaxDA), a_lo, a_hi);
+      render(a, lg, lb, lab);
+    }
+    out.a = a;
+    for (int c = 0; c < 3; ++c) out.grey_lab[c] = lab[c];
+    out.limited = std::fabs(target - lab[0]) > REACHABLE || tint_a != 0.0f || warmth_b != 0.0f;
     return true;
   }
   auto solve_to = [&](const float target[3], double x_out[3]) -> float {
@@ -4145,8 +4191,10 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
               << (cr.a0_at_range_end ? " (A0 at an end of the range: bootstrap renders there share an A)" : "") << "\n";
   }
   // The fixed point over (A, g, b), from g and b screened at A0 against the bootstrap field minus the correction of
-  // the render at A0 (the optimiser's wide grids, as the scene search screens its brackets).
-  fr.set_pins(PIN_E, E, 1.0f, 1.0f);
+  // the render at A0 (the optimiser's wide grids, as the scene search screens its brackets). On a material whose gains
+  // change no colour (ContinuousPrint::gains_held) g and b are held at 1 and only A is searched.
+  cr.gains_held = in.gains_held;
+  fr.set_pins(in.gains_held ? PIN_E | PIN_G | PIN_B : PIN_E, E, 1.0f, 1.0f);
   float e_bounds[3] = {E, E, E};
   ConversionParams curr{E, 1.0f, 1.0f, 1.0f};
   {

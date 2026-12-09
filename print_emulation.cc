@@ -818,9 +818,10 @@ bool invert3(const double m[9], double out[9]) {
   return true;
 }
 
-// XYZ under a viewing light of this white to linear sRGB, adapted to D65 with Bradford (kBradford), as the print ICC
-// adapts a print film's light to its D50 PCS. xyz_to_srgb: XYZ D65 -> linear sRGB as Bruce Lindbloom tabulates it
-// (brucelindbloom.com, computed with ASTM E308-01's D65 white 0.95047, 1, 1.08883).
+}  // namespace
+
+// xyz_to_srgb: XYZ D65 -> linear sRGB as Bruce Lindbloom tabulates it (brucelindbloom.com, computed with ASTM E308-01's
+// D65 white 0.95047, 1, 1.08883).
 void viewing_to_srgb(const double white[3], double to_srgb[9]) {
   const double* bradford = kBradford;
   const double xyz_to_srgb[9] = {3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108,
@@ -840,6 +841,8 @@ void viewing_to_srgb(const double white[3], double to_srgb[9]) {
   multiply3(cat_inverse, scaled, scaled);
   multiply3(xyz_to_srgb, scaled, to_srgb);
 }
+
+namespace {
 
 // XYZ of the print for a log exposure of each layer.
 void exposure_to_xyz(const PrintMaterial& m, const double log_e[3], double xyz[3]) {
@@ -1320,7 +1323,7 @@ const PrintKind& paper_print_kind() {
 }
 
 const std::vector<const PrintKind*>& print_kinds() {
-  static const std::vector<const PrintKind*> kinds{&paper_print_kind()};
+  static const std::vector<const PrintKind*> kinds{&paper_print_kind(), &sp3000_print_kind()};
   return kinds;
 }
 
@@ -2179,6 +2182,7 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const PrintChoice& prin
   out.id = material.id;
   out.name = material.name;
   out.own_greys = material.table_n > 0;
+  out.gains_held = material.gains_held;
   out.value = print_settings_value(print, material);
   out.settings = print_settings_record(material);
   if (is_print_file(print.material)) {
@@ -2377,6 +2381,7 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
     p.above_knee = own->above_knee;
     for (int c = 0; c < 3; ++c) p.past_knee[c] = own->past_knee[c], p.past_cut[c] = own->past_cut[c];
     p.stopped_by = own->stopped_by;
+    p.gains_held = own->gains_held;
     p.a0 = own->a0;
     p.target_l = own->target_l;
     for (int c = 0; c < 3; ++c) {
@@ -2768,6 +2773,7 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
                      {"above_white_pct",
                       {100.0 * p.above_white[0], 100.0 * p.above_white[1], 100.0 * p.above_white[2]}},
                      {"at_white_pct", {100.0 * p.at_white[0], 100.0 * p.at_white[1], 100.0 * p.at_white[2]}}};
+      if (p.gains_held) j["search"]["gains"] = kPrintGainsHeld;
       if (p.knobs) {
         j["knobs"] = {{"what", "--brightness, --tint and --warmth on this print: mid_grey_a and gains are the "
                                "moved ones (A, g and b solved on the print's profile, E held), from the search's"},
