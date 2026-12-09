@@ -45,12 +45,6 @@ constexpr double kVividnessDown = 0.025;       // and below 0
 // The clamps of the look's stages: the tone after S, the blended output code, the output code read by the output
 // stage, and the sRGB code.
 constexpr double kToneClamp = 1023.0, kCodeClamp = 1020.0, kOutputCodeClamp = 1023.0, kSrgbClamp = 255.0;
-// The D50-adapted colorants (rXYZ, gXYZ, bXYZ as columns) of the profile neg_process embeds in its sRGB outputs
-// (negicc_core.h, pcs_to_linear_srgb_unclamped is their inverse), as s15Fixed16 numbers: the look's sRGB codes to XYZ
-// D50, so that a code comes out of a picture output as the code it was.
-constexpr double kSrgbToXyzD50[9] = {28576.0 / 65536, 25239.0 / 65536, 9375.0 / 65536,
-                                     14581.0 / 65536, 46983.0 / 65536, 3972.0 / 65536,
-                                     912.0 / 65536,   6361.0 / 65536,  46788.0 / 65536};
 
 void saturation_matrix(int k, double s[9]) {
   for (int r = 0; r < 3; ++r)
@@ -222,8 +216,7 @@ void look_xyz(const Look& d, const double s[9], const double t[3], const Node& c
   piece_lookup(kSp3000PieceN, kSp3000CodeHi, code, output, srgb);
   double lin[3];
   for (int c = 0; c < 3; ++c) lin[c] = negicc::srgb_decode(std::min(std::max(srgb[c], 0.0), kSrgbClamp) / 255.0);
-  for (int r = 0; r < 3; ++r)
-    xyz[r] = kSrgbToXyzD50[r * 3] * lin[0] + kSrgbToXyzD50[r * 3 + 1] * lin[1] + kSrgbToXyzD50[r * 3 + 2] * lin[2];
+  negicc::linear_srgb_to_pcs(lin, xyz);
 }
 
 // The look's table at its settings (sp3000_print_kind's build). At saturation 0 and vividness 0 the table is the plain
