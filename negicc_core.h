@@ -281,18 +281,31 @@ NEGICC_HD Rgb apply_profile(const ProfileData& p, Rgb v) {
 // the profile the sRGB outputs embed sum to exactly this, so it is the white the outputs write at full scale (a print's
 // paper is scaled to it). The decimal (0.9642, 1, 0.8249) differs from it in the sixth decimal.
 constexpr double kPcsWhite[3] = {63190.0 / 65536.0, 1.0, 54061.0 / 65536.0};
-// PCS -> linear sRGB: the inverse of the colorants (rXYZ, gXYZ, bXYZ, D50-adapted) of the profile neg_process embeds in
-// its sRGB outputs, Elle Stone's sRGB V2 (3rd_party/elle_icc_profiles; the sRGB-TRC and the gamma 1.0 profiles carry
-// the same colorants). So the codes written mean, through the embedded profile, the PCS they were computed from, and
-// kPcsWhite maps to (1, 1, 1): a colour-managed reader gets the PCS back within quantisation from srgb-g10, and from
-// srgb within that and the difference between the profile's 4096-entry TRC table and the analytic sRGB curve the codes
-// are encoded with. It replaces Bradford D50 -> D65 followed by the textbook XYZ -> sRGB matrix, which differ from it
-// in the fourth decimal. The print CLF keeps the standard sRGB (print_emulation.cc print_clf_nodes), as it carries no
-// profile. Unclamped; inline so device code can use it.
+// PCS <-> linear sRGB, a pair. The numbers are the colorants (rXYZ, gXYZ, bXYZ, D50-adapted) of the profile
+// neg_process embeds in its sRGB outputs, Elle Stone's sRGB V2 (3rd_party/elle_icc_profiles; the sRGB-TRC and the
+// gamma 1.0 profiles carry the same colorants), as the profile stores them, s15Fixed16Numbers (ICC.1:2022 4.6): rXYZ
+// (28576, 14581, 912), gXYZ (25239, 46983, 6361) and bXYZ (9375, 3972, 46788), each / 65536. linear_srgb_to_pcs is
+// that matrix, the colorants its columns, exact in double; it takes (1, 1, 1) to kPcsWhite exactly.
+// pcs_to_linear_srgb_unclamped is its inverse, computed exactly from the same numbers and rounded to nine significant
+// digits, in single precision. So the codes written mean, through the embedded profile, the PCS they were computed
+// from, and kPcsWhite maps to (1, 1, 1): a colour-managed reader gets the PCS back within quantisation from srgb-g10,
+// and from srgb within that and the difference between the profile's 4096-entry TRC table and the analytic sRGB curve
+// the codes are encoded with. The inverse replaces Bradford D50 -> D65 followed by the textbook XYZ -> sRGB matrix,
+// which differ from it in the fourth decimal. The print CLF keeps the standard sRGB (print_emulation.cc
+// print_clf_nodes), as it carries no profile.
+// pcs_to_linear_srgb_unclamped: unclamped; inline so device code can use it.
 NEGICC_HD Rgb pcs_to_linear_srgb_unclamped(Rgb v) {
     return { v.r * 3.13427485f + v.g * -1.61727573f + v.b * -0.490724277f,
              v.r * -0.978795611f + v.g * 1.91616171f + v.b * 0.0334533327f,
              v.r * 0.0719770074f + v.g * -0.228984979f + v.b * 1.40571822f };
+}
+
+// linear_srgb_to_pcs: in double, as the built-in looks compute their tables (sp3000_emulation.cc): their sRGB codes,
+// decoded, to XYZ D50, so that a code comes out of a picture output as the code it was.
+NEGICC_HD void linear_srgb_to_pcs(const double lin[3], double xyz[3]) {
+    xyz[0] = 28576.0 / 65536 * lin[0] + 25239.0 / 65536 * lin[1] + 9375.0 / 65536 * lin[2];
+    xyz[1] = 14581.0 / 65536 * lin[0] + 46983.0 / 65536 * lin[1] + 3972.0 / 65536 * lin[2];
+    xyz[2] = 912.0 / 65536 * lin[0] + 6361.0 / 65536 * lin[1] + 46788.0 / 65536 * lin[2];
 }
 
 // Linear sRGB clamped to [0, 1].
