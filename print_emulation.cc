@@ -749,7 +749,9 @@ void exp10_neg(const double* e, double* t, int n) {
 void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]) {
   if (m.table_n > 0) return table_to_xyz(m, amount, xyz);
   xyz[0] = xyz[1] = xyz[2] = 0.0;
-  // The material's spectra hold exactly kSpectralSamples values: load_spektrafilm_print refuses one whose do not.
+  // The material's spectra always hold kSpectralSamples values: resample_column gives every one of them that many,
+  // the observer is sized so, and a profile whose columns do not match its wavelengths is refused before
+  // (load_spektrafilm_print: "a field of the spektrafilm print profile is missing or malformed").
   const size_t n = kSpectralSamples;
   double d[kSpectralSamples], t[kSpectralSamples];
   for (size_t w = 0; w < n; ++w) {
@@ -1091,16 +1093,6 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
       m.observer[c][i] = light[i] * cmf[c][i] / light_y;
       m.white[c] += m.observer[c][i];
     }
-  }
-  // The spectra are on the kSpectralSamples grid amounts_to_xyz integrates over (resample_column gives that many).
-  bool on_grid_n = m.base.size() == (size_t)kSpectralSamples;
-  for (int c = 0; c < 3; ++c)
-    on_grid_n = on_grid_n && m.dye[c].size() == (size_t)kSpectralSamples &&
-                m.observer[c].size() == (size_t)kSpectralSamples;
-  if (!on_grid_n) {
-    err = "the spektrafilm print profile's spectra are not on neg_process's grid of " +
-          std::to_string(kSpectralSamples) + " samples (380 to 780 nm at 1 nm)";
-    return false;
   }
   viewing_to_srgb(m.white, m.to_srgb);
   // aim: the exposure of each layer at which the print is an 18 % grey under its light, neutral against the paper's
