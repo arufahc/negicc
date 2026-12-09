@@ -178,7 +178,7 @@ bin_out/neg_process --film_stock portra400 --light_source d65 --print kodak_port
 # 2. The density file, then its CLF.
 bin_out/neg_process --film_stock portra400 --light_source d65 -P apd --print kodak_portra_endura \
     --roi auto -o scan.tif scan.RAW
-oiiotool scan.tif --ociofiletransform scan.tif.kodak_portra_endura.clf -o print.jpg
+oiiotool scan.tif --ociofiletransform scan.tif.clf -o print.jpg
 ```
 
 Without `--film_base`, the base is read from the scan itself, from the rebate beside the frame or else from the
@@ -405,7 +405,7 @@ can. The scan is the one above, through the other route and on another material.
 
 ```sh
 bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto -P apd --print kodak_2383 -o scan.tif scan.RAW
-oiiotool scan.tif --ociofiletransform scan.tif.kodak_2383.clf -o print.tif
+oiiotool scan.tif --ociofiletransform scan.tif.clf -o print.tif
 ```
 
 ![Hands holding a marble, the scan and its print on Vision 2383](samples/web_72a0a8b2e5_2383_clf.jpg)
