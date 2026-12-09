@@ -595,7 +595,8 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
 
 int write_print_clf(const DensityRecord& rec, const DensityPrints& prints, const std::string& write_path) {
   if (prints.path.empty()) return 0;
-  // A table material's cube is written at its table's size, so the CLF carries its nodes.
+  // A table material's cube is written at its table's size, so the CLF carries its nodes. No table material exists
+  // yet: the built-in looks use it next, and the part that adds them uses it or removes it.
   const PrintMaterial& m = prints.material;
   const std::string nodes = print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube);
   if (nodes.empty()) {

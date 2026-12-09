@@ -747,6 +747,7 @@ void exp10_neg(const double* e, double* t, int n) {
 }
 
 void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]) {
+  // A table material: none yet; the built-in looks use it next, and the part that adds them uses it or removes it.
   if (m.table_n > 0) return table_to_xyz(m, amount, xyz);
   xyz[0] = xyz[1] = xyz[2] = 0.0;
   // The material's spectra always hold kSpectralSamples values: resample_column gives every one of them that many,
@@ -1184,6 +1185,7 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   return true;
 }
 
+// No caller yet (negicc.h): the built-in looks use it next, and the part that adds them uses it or removes it.
 void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m) {
   if (bundle.film_model.present) {
     const DensityMatrix& apd = bundle.density_matrix[kDensityApd];
@@ -1319,6 +1321,8 @@ const PrintKind& paper_print_kind() {
   return kind;
 }
 
+// A new kind: its source file in the Makefile's sources, its declaration in negicc.h and one entry here; its built-in
+// ids neither end in .json nor hold a slash or a backslash (is_print_file would read them as a path).
 const std::vector<const PrintKind*>& print_kinds() {
   static const std::vector<const PrintKind*> kinds{&paper_print_kind()};
   return kinds;

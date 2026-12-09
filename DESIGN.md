@@ -839,12 +839,13 @@ key; `split_print_value` refuses a part that is not `key=value` or a value that 
 (`--print` alone, each material with its keys), the sidecar's `settings` and the cli_equivalent's `--print` value are
 made from the registrations, and nothing else names a key. The sidecar's `settings` hold every key of the kind with its
 value, defaults included; the cli_equivalent writes only the keys that are not their default, in the kind's order. A
-new kind is its own source file and one entry in `print_kinds()`, an explicit list: negicc is also linked as a static
-library, which would drop a self-registering static that nothing references.
+new kind is its own source file, listed in the Makefile's sources, with its declaration in `negicc.h` and one entry in
+`print_kinds()`, an explicit list: negicc is also linked as a static library, which would drop a self-registering
+static that nothing references. Its built-in ids must not end in `.json` or hold a slash, which would read as a path.
 
 | kind | key | type | range | default | applied by |
 |---|---|---|---|---|---|
-| spektrafilm print material (built in, or a profile given by its path) | `pre_flash` | number | 0 to 0.10 | 0 | `apply_print_preflash` (5.5) |
+| spektrafilm print material (built in, or by path) | `pre_flash` | number | 0 to 0.10 | 0 | `apply_print_preflash` |
 
 ## 5.4 The print ICC
 
@@ -929,12 +930,13 @@ to 0.14 per print material over the three stocks; the 95th percentile is at most
 white-light sets the table's sampling error on the chart is at most 0.8 ΔE00 (median under 0.1).
 
 Nothing of the print ICC is stored: `neg_process` computes it when a print asks for it, from the material (a built-in
-spektrafilm profile or one given by its path, with the correction) and the bundle's film. The chain's `10^−d` (`exp10_neg`), the CIELAB cube root (`print_cbrt`) and the chroma's `hypot`
-(`print_hypot`) are negicc's own arithmetic, not the C library's, whose last bits differ between machines: with
-contraction off every machine computes the same table, the same CLF and the same paper white. `exp10_neg` is within 2
-units in the last place of the correctly rounded value on the densities it is given, held to ±300. The solve takes
-5–30 ms; the table with the correction about 0.6 s on one thread and 0.05 s on 16. The table's rows run on the
-program's threads, as do the nodes of the CLF's neutral-greys LUT3D (5.9).
+spektrafilm profile or one given by its path, with the correction) and the bundle's film. The chain's `10^−d`
+(`exp10_neg`), the CIELAB cube root (`print_cbrt`) and the chroma's `hypot` (`print_hypot`) are negicc's own arithmetic,
+not the C library's, whose last bits differ between machines: with contraction off every machine computes the same
+table, the same CLF and the same paper white. `exp10_neg` is within 2 units in the last place of the correctly rounded
+value on the densities it is given, held to ±300. The solve takes 5–30 ms; the table with the correction about 0.6 s on
+one thread and 0.05 s on 16. The table's rows run on the program's threads, as do the nodes of the CLF's neutral-greys
+LUT3D (5.9).
 
 ## 5.5 The print's exposure and its curves
 

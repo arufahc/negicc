@@ -2191,14 +2191,16 @@ bool density_balance_offset(const DensityRecord& rec, double offset[3], double* 
 // and a printing density pd is exposed as logE = aim - (pd - grey_density), aim the exposure that prints an 18 % grey
 // neutral against the paper's white.
 
-// ---- Print settings: the keys a --print value takes, registered per kind of print material ---------------------------
+// ---- Print settings: the keys a --print value takes, registered per kind of print material --------------------------
 //
 // A --print value is a material and its settings: --print <material>,<key>=<value>,... Each kind of print material
 // declares its keys in one place, its PrintKind; one parser serves every kind (split_print_value, then
 // apply_print_settings), and nothing else names a key. --help (print_settings_help), the sidecar's settings
 // (print_settings_record) and the cli_equivalent's --print value (print_settings_value) are made from the
-// registrations. A kind is added by its own source file and one entry in print_kinds(), an explicit list: negicc is
-// also linked as a static library, which would drop a self-registering static that nothing references.
+// registrations. A kind is added by its own source file (listed in the Makefile's sources), its declaration here and
+// one entry in print_kinds(), an explicit list: negicc is also linked as a static library, which would drop a
+// self-registering static that nothing references. A kind's built-in ids must not end in .json or hold a slash or a
+// backslash, which would read as a spektrafilm print profile's path (is_print_file).
 struct PrintMaterial;
 struct PrintKey {
   const char* name;                          // as written in the --print value: "pre_flash"
@@ -2218,7 +2220,8 @@ struct PrintKind {
   const char* copyright;
   std::string (*clf_tables)(const PrintMaterial&);
 };
-// The kinds, in the order --print lists their materials. The spektrafilm print materials (built in, or a spektrafilm
+// The kinds, in the order --print lists their materials (a new kind: its file in the Makefile's sources and one entry
+// here; its ids neither end in .json nor hold a slash). The spektrafilm print materials (built in, or a spektrafilm
 // print profile given by its path) take pre_flash.
 const PrintKind& paper_print_kind();
 const std::vector<const PrintKind*>& print_kinds();
@@ -2320,6 +2323,7 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
 // so that a printing density is pd = 0.70 + alpha with eta = P M psi = (1, 1, 1): no matrix mixes the channels
 // (print_table: Q L (psi alpha)). Without a film_model the material has no matrix, which a print refuses; a matrix that
 // cannot be computed leaves no_print_matrix saying why.
+// Nothing calls it yet: the built-in looks use it next, and the part that adds them uses it or removes it.
 void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m);
 
 // The material as CLF nodes, to follow a Matrix that gives its printing density: Matrix (density -> log exposure) /
@@ -2394,8 +2398,8 @@ std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle =
 bool is_print_file(const std::string& name);
 
 // The text of a spektrafilm print profile given by its path, and its stem (the name without folder and .json), the id
-// of a profile without info.stock. False with "cannot be read" in err for a file that cannot be opened or read. The file
-// last read is kept (one file): the same path with the same size and modification time is not opened again.
+// of a profile without info.stock. False with "cannot be read" in err for a file that cannot be opened or read. The
+// file last read is kept (one file): the same path with the same size and modification time is not opened again.
 bool read_print_file(const std::string& path, std::string& text, std::string& stem, std::string& err);
 
 struct DensityPrints {
@@ -2561,7 +2565,7 @@ struct PrintContinuum {
 struct BracketPrints {
   PrintContinuum continuum;                    // the print at a continuous A
   std::string id, name;
-  std::string file, file_sha256;               // a spektrafilm print profile given by its path: the path and its SHA-256
+  std::string file, file_sha256;               // a spektrafilm print profile given by its path: path and SHA-256
   std::string value, settings;                 // print_settings_value and print_settings_record
   bool own_greys = false;                      // a table material (PrintMaterial::table_n): its greys are its own
   std::vector<std::vector<uint8_t>> icc;       // per bundle.targets, in its order (greys held neutral: print_neutral)
@@ -2569,15 +2573,15 @@ struct BracketPrints {
                                                 // table material, whose greys are its own
 };
 
-// The largest pre_flash (--print <material>,pre_flash=f): a tenth of the 18 % grey's exposure, beyond which the flash alone prints near the toe
-// of the steeper papers' curves.
+// The largest pre_flash (--print <material>,pre_flash=f): a tenth of the 18 % grey's exposure, beyond which the flash
+// alone prints near the toe of the steeper papers' curves.
 constexpr double kMaxPrintPreflash = 0.10;
 
-// A pre-flash on a print material (its key pre_flash, paper_print_kind): a uniform exposure f times each layer's exposure that prints the
-// 18 % grey (its aim, as loaded) added before the picture, logE' = log10(10^logE + f 10^aim_c); the material's curves
-// are read so on their own grid, so every use of them (its colour, its paper curve and table, its paper white, the
-// CLF's curve) takes the flash. The aim is left where it was, so the print's search re-meters with the flash in. f 0
-// (none) leaves the material as it is.
+// A pre-flash on a print material (its key pre_flash, paper_print_kind): a uniform exposure f times each layer's
+// exposure that prints the 18 % grey (its aim, as loaded) added before the picture,
+// logE' = log10(10^logE + f 10^aim_c); the material's curves are read so on their own grid, so every use of them (its
+// colour, its paper curve and table, its paper white, the CLF's curve) takes the flash. The aim is left where it was,
+// so the print's search re-meters with the flash in. f 0 (none) leaves the material as it is.
 void apply_print_preflash(PrintMaterial& m, double f);
 
 // The print profiles of every bracket on one material, computed from the material with its settings
