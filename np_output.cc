@@ -1454,9 +1454,11 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
                                                   num(sc.print_paper_xyz[2], "%.6g")};
       j["profile"]["print"]["a"] = num(sc.print_a, "%.17g");
       if (sc.print_preflash > 0.0) j["profile"]["print"]["preflash"] = num(sc.print_preflash, "%.9g");
-      // The correction that holds the print's greys neutral (print_neutral): in effect, or why not.
+      // The correction that holds the print's greys neutral (print_neutral): in effect, or why not; none on a negicc
+      // print material file, whose greys are its own.
       j["profile"]["print"]["neutral_greys"] =
-          sc.print_greys_not_held.empty() ? std::string("held") : "not held: " + sc.print_greys_not_held;
+          sc.print_greys_own ? std::string("the material's own")
+          : sc.print_greys_not_held.empty() ? std::string("held") : "not held: " + sc.print_greys_not_held;
       if (std::isfinite(sc.print_bracket_a_mid))
         j["profile"]["print"]["bracket_a_mid"] = num(sc.print_bracket_a_mid, "%.17g");
       // The brackets' tilt (grey_relative.b) at that A, linear in A between brackets.

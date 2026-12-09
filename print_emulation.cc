@@ -2106,10 +2106,12 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& prin
                    "finite (its density at the film's brightest is not above 0)", false;
     }
   }
-  // The correction that holds the print's greys neutral (print_neutral), which the table carries.
+  // The correction that holds the print's greys neutral (print_neutral), which the table carries. A negicc print
+  // material file's table is a look whose greys are its own: it is used as the file gives it (null, no correction).
   const double* m_apd = bundle.density_matrix[kDensityApd].m;
-  const std::shared_ptr<const PrintNeutral> neutral = print_neutral(material, p, m_apd);
-  if (!neutral->not_held.empty()) {
+  const std::shared_ptr<const PrintNeutral> neutral =
+      material.table_n > 0 ? nullptr : print_neutral(material, p, m_apd);
+  if (neutral && !neutral->not_held.empty()) {
     log_warn("The greys of %s are not held neutral (%s): it prints without that correction\n", print.c_str(),
              neutral->not_held.c_str());
   }
@@ -2668,12 +2670,15 @@ std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, c
          xml(print.bracket) + "). The Matrix \"light density\" takes the file's code values to each light channel's "
          "density as the print reads it, with that exposure and those gains, scaled onto the film's grey balance "
          "curve's range; the LUT1D \"grey balance curve\" is that curve at A, times one plus the brackets' tilt at A "
-         "(grey_relative.b, linear in A between the brackets); the Range \"alpha range\" and the LUT3D \"neutral "
-         "greys\" correct that alpha so that the print's greys are neutral along the whole tone ramp, by less as a "
-         "colour's chroma grows (none from C*ab 20), as the picture's table does; the next Matrix takes it to the "
-         "print's printing density. A grey of the film prints as the picture prints it, all along the curve. The "
-         "density file holds none of this. Add a constant to the three offsets of the Matrix after the curve to "
-         "print lighter (+) or darker (-), 0.30 a stop.</Description>\n";
+         "(grey_relative.b, linear in A between the brackets); " +
+         // A negicc print material file's greys are its own: its CLF has no correction (print_curve_nodes).
+         (print.neutral ? std::string("the Range \"alpha range\" and the LUT3D \"neutral greys\" correct that alpha so "
+                                      "that the print's greys are neutral along the whole tone ramp, by less as a "
+                                      "colour's chroma grows (none from C*ab 20), as the picture's table does; ")
+                        : std::string()) +
+         "the next Matrix takes it to the print's printing density. A grey of the film prints as the picture prints "
+         "it, all along the curve. The density file holds none of this. Add a constant to the three offsets of the "
+         "Matrix after the curve to print lighter (+) or darker (-), 0.30 a stop.</Description>\n";
   } else {
     s += "  <Description>This frame (" + xml(rec.bundle_key) + ", " + buf + ") printed on " + print_name +
          ", as sRGB. The first Matrix takes the file's code values to the print's printing density with the frame's "
@@ -2772,8 +2777,9 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
       out.error = "no print CLF for " + material.id + ": " + err;
       return out;
     }
-    // With its own print search the CLF carries the correction of the print's greys, as the picture's table does.
-    if (print.print_searched) {
+    // With its own print search the CLF carries the correction of the print's greys, as the picture's table does; a
+    // negicc print material file's greys are its own, and its CLF carries none.
+    if (print.print_searched && material.table_n == 0) {
       const double* p = apd_print_matrix(*rec.bundle, material);
       if (p) print.neutral = print_neutral(material, p, rec.bundle->density_matrix[kDensityApd].m);
       if (!print.neutral) {
@@ -2812,9 +2818,12 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
                                                     "slopes times one plus the bracket's tilt"
                                                   : "the bracket's entry in the profile set"}};
       if (rec.print_preflash > 0.0) one["preflash"] = rec.print_preflash;   // --print_preflash, in the CLF's curve
-      // With its own print search the CLF carries the correction of the print's greys (print_neutral), or says why not.
+      // With its own print search the CLF carries the correction of the print's greys (print_neutral), or says why not;
+      // a negicc print material file's greys are its own.
       if (p.neutral)
         one["neutral_greys"] = p.neutral->not_held.empty() ? "held" : "not held: " + p.neutral->not_held;
+      else if (p.print_searched && !p.table_file_sha256.empty())
+        one["neutral_greys"] = "the material's own";
       if (p.print_searched) {
         one["mid_grey_a"] = p.a;
         one["gains"] = {p.gain_g, p.gain_b};
