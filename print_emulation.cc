@@ -2737,12 +2737,11 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
                              const std::vector<std::string>& print_ids) {
   DensityPrints out;
   if (print_ids.empty()) return out;
-  // The materials asked for: built-in ones by id (or all of them), and print material files (either kind) by path,
-  // whose matrices are computed here for the bundle's film.
-  const bool all = std::find(print_ids.begin(), print_ids.end(), "all") != print_ids.end();
+  // The materials asked for: built-in ones by id, and print material files (either kind) by path, whose matrices are
+  // computed here for the bundle's film.
   std::vector<PrintMaterial> materials;
   for (PrintMaterial& material : builtin_print_materials(rec.bundle)) {
-    if (all || std::find(print_ids.begin(), print_ids.end(), material.id) != print_ids.end()) {
+    if (std::find(print_ids.begin(), print_ids.end(), material.id) != print_ids.end()) {
       materials.push_back(std::move(material));
     }
   }
