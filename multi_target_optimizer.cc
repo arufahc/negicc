@@ -278,12 +278,18 @@ class GreyPoint {
     return lab_out[0][0];
   }
 
+  // The start of the search for a grey: inputs k * kStartDir, the green-normalised neutral input of the Portra
+  // brackets (a colour like the orange mask, only a starting direction), at the kLevels levels k = level(i), 2^-10 ..
+  // 2^3 in half stops (reference_grey; solve_print_knobs with its gains held).
+  static constexpr float kStartDir[3] = {1.4f, 1.0f, 0.88f};
+  static constexpr int kLevels = 27;
+  static float level(int i) { return std::pow(2.0f, -10.0f + 0.5f * i); }
+
   // Whether the bracket can render some camera-linear input as a neutral mid grey (L* 50, a* = b* = 0) within
   // 0.25 dE. The bootstrap does not meter a bracket that cannot.
   //
-  // The start point: inputs k * (1.4, 1.0, 0.88), the green-normalised neutral input of the Portra brackets (a
-  // colour like the orange mask, only a starting direction), for k = 2^-10 .. 2^3 in half stops; the k whose L* is
-  // nearest 50 wins. newton() then moves all three channels freely from there to hit (50, 0, 0) exactly.
+  // The start point: inputs k * kStartDir at each level above; the k whose L* is nearest 50 wins. newton() then moves
+  // all three channels freely from there to hit (50, 0, 0) exactly.
   //
   // With steady_ (the knobs), a solve that misses runs again from the same start with newton()'s step control, and
   // if that misses too, from the grid of the same inputs taken per channel (each channel at any of the 27 levels
@@ -292,9 +298,7 @@ class GreyPoint {
   // direction), and there the render does not move with that channel: no step computed from it finds the way out.
   // A solve that reaches the grey the first time is the one the bootstrap and every earlier build ran.
   bool reference_grey(float log_t0[3] = nullptr, float* miss = nullptr) const {
-    const float dir[3] = {1.4f, 1.0f, 0.88f};
-    constexpr int kLevels = 27;
-    auto level = [](int i) { return std::pow(2.0f, -10.0f + 0.5f * i); };
+    const float* dir = kStartDir;
     float best_k = 0.0f, best_d = std::numeric_limits<float>::infinity();
     for (int i = 0; i < kLevels; ++i) {
       const float k = level(i);
@@ -1505,19 +1509,20 @@ bool solve_print_knobs(const std::function<void(double a, double g, double b, Pa
   print_at(a0, g0, b0, prof);
   float log_t0[3];
   if (gains_held) {
-    // The level k of k (1.4, 1.0, 0.88) whose render is L* 50, as GreyPoint's start, by bisection over GreyPoint's
-    // levels (2^-10 to 2^3): on a print L* falls as k rises (more light through the negative prints darker).
-    const float dir[3] = {1.4f, 1.0f, 0.88f};
+    // The level k of k * GreyPoint::kStartDir whose render is L* 50, by bisection (kPrintKnobBisectSteps halvings) over
+    // GreyPoint's levels: on a print L* falls as k rises (more light through the negative prints darker).
+    constexpr int kPrintKnobBisectSteps = 40;   // halvings of the 13 stops between the levels' ends: far below a code
+    const float* dir = GreyPoint::kStartDir;
     const GreyPoint gp(prof.data);
     auto lstar_at = [&](double log_k) {
       const float t[3] = {(float)std::exp(log_k) * dir[0], (float)std::exp(log_k) * dir[1],
                           (float)std::exp(log_k) * dir[2]};
       return gp.lstar(t);
     };
-    double lo = std::log(std::pow(2.0, -10.0)), hi = std::log(8.0);
+    double lo = std::log((double)GreyPoint::level(0)), hi = std::log((double)GreyPoint::level(GreyPoint::kLevels - 1));
     const bool falls = lstar_at(lo) > lstar_at(hi);
     if (!((lstar_at(lo) - 50.0f) * (lstar_at(hi) - 50.0f) < 0.0f)) return false;
-    for (int it = 0; it < 40; ++it) {
+    for (int it = 0; it < kPrintKnobBisectSteps; ++it) {
       const double mid = 0.5 * (lo + hi);
       if ((lstar_at(mid) > 50.0f) == falls) lo = mid; else hi = mid;
     }
