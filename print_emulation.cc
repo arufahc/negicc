@@ -705,6 +705,8 @@ constexpr double kExp10Bound = 300.0;
 // rest, so every product of heads is exact. Only IEEE additions, multiplications and integer operations, with
 // contraction off (-ffp-contract=off), so every machine gives the same bits. Two passes: the first, without the table,
 // is one that compilers vectorise (SSE2, AVX, NEON); the second reads the table. n at most kSpectralSamples.
+// Precondition: |e[i]| at most about 307, and not infinite. Beyond that 2^n leaves the exponent field and the result is
+// wrong, not 0 or infinity; amounts_to_xyz, its only caller, holds every input to +-kExp10Bound (300) first.
 void exp10_neg(const double* e, double* t, int n) {
   const double kScale = 128.0 * 3.3219280948873623479;  // 128 log2 10
   const double kShift = 6755399441055744.0;              // 1.5 2^52: x + kShift rounds x to an integer in its low bits
@@ -747,8 +749,8 @@ void exp10_neg(const double* e, double* t, int n) {
 void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]) {
   if (m.table_n > 0) return table_to_xyz(m, amount, xyz);
   xyz[0] = xyz[1] = xyz[2] = 0.0;
-  // The material's spectra are on the kSpectralSamples grid (resample_column).
-  const size_t n = std::min(m.base.size(), (size_t)kSpectralSamples);
+  // The material's spectra hold exactly kSpectralSamples values: load_spektrafilm_print refuses one whose do not.
+  const size_t n = kSpectralSamples;
   double d[kSpectralSamples], t[kSpectralSamples];
   for (size_t w = 0; w < n; ++w) {
     const double v = amount[0] * m.dye[0][w] + amount[1] * m.dye[1][w] + amount[2] * m.dye[2][w] + m.base[w];
@@ -1089,6 +1091,16 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
       m.observer[c][i] = light[i] * cmf[c][i] / light_y;
       m.white[c] += m.observer[c][i];
     }
+  }
+  // The spectra are on the kSpectralSamples grid amounts_to_xyz integrates over (resample_column gives that many).
+  bool on_grid_n = m.base.size() == (size_t)kSpectralSamples;
+  for (int c = 0; c < 3; ++c)
+    on_grid_n = on_grid_n && m.dye[c].size() == (size_t)kSpectralSamples &&
+                m.observer[c].size() == (size_t)kSpectralSamples;
+  if (!on_grid_n) {
+    err = "the spektrafilm print profile's spectra are not on neg_process's grid of " +
+          std::to_string(kSpectralSamples) + " samples (380 to 780 nm at 1 nm)";
+    return false;
   }
   viewing_to_srgb(m.white, m.to_srgb);
   // aim: the exposure of each layer at which the print is an 18 % grey under its light, neutral against the paper's
@@ -1690,6 +1702,8 @@ namespace {
 // The cube root of t > 0 in negicc's own arithmetic, not the C library's (whose last bits differ between machines): an
 // estimate from t's bits (its exponent divided by 3), then six Newton steps; within 3 units in the last place of the C
 // library's cbrt on the CIELAB range it is used on (t above kLabEpsilon).
+// Precondition: t a positive normal finite number. For 0, a denormal, a negative or an infinity the estimate is wrong
+// and so is the result; neutral_lab, its only caller, takes the cube root only above kLabEpsilon (216 / 24389).
 double print_cbrt(double t) {
   uint64_t bits;
   std::memcpy(&bits, &t, 8);
@@ -1700,8 +1714,10 @@ double print_cbrt(double t) {
   return y;
 }
 
-// sqrt(a^2 + b^2) in IEEE arithmetic, the same on every machine (the C library's hypot is not): for the CIELAB
-// differences it takes, a few hundred at most, nothing overflows.
+// sqrt(a^2 + b^2) in IEEE arithmetic, the same on every machine (the C library's hypot is not).
+// Precondition: |a| and |b| below about 1.3e154 (above, a^2 overflows to infinity) and, for full precision, above about
+// 1e-154 (below, a^2 underflows); neutral_alpha, its only caller, gives it differences of CIELAB a* and b*, a few
+// hundred at most.
 double print_hypot(double a, double b) { return std::sqrt(a * a + b * b); }
 
 // CIELAB of xyz against the white wt.

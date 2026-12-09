@@ -467,11 +467,11 @@ photographs, credited above. The print profiles in `3rd_party/spektrafilm/` are
 (`3rd_party/spektrafilm/README.md`); a CLF that `neg_process` writes with one carries that notice for its two tables,
 and the pictures made through one are free. The `film_model` block of every profile set's `bundle.json` holds
 spektrafilm's film spectra, under the same licence; a print ICC that `neg_process` computes from a spektrafilm print
-profile says so in its own copyright tag. The licence covers those blocks and files only, not the rest of a bundle or its chart profiles (`Target_<n>.icc`), nor
-the pictures made with a print ICC. The Kinoton 75P projector's spectrum
+profile says so in its own copyright tag. The licence covers those blocks and files only, not the rest of a bundle or
+its chart profiles (`Target_<n>.icc`), nor the pictures made with a print ICC. The Kinoton 75P projector's spectrum
 (`3rd_party/colour/kinoton_75p.h`) is colour-science's, under the BSD-3-Clause licence (Copyright 2013 Colour
 Developers; its notice, conditions and disclaimer are in the header and go with any copy of the source or of a binary
 built from it), and the Schott KG3 filter's transmission (`3rd_party/spektrafilm/kg3.h`) is spektrafilm's, under its
-GPL-3.0. The SHA-256 in `3rd_party/picosha2/` is PicoSHA2's, unmodified, under the MIT
-licence (Copyright (c) 2017 okdshin, `3rd_party/picosha2/LICENSE`). The ICC profiles the pictures embed
-(`3rd_party/elle_icc_profiles/`) are Elle Stone's, under CC BY-SA 3.0 (`3rd_party/elle_icc_profiles/LICENSE`).
+GPL-3.0. The SHA-256 in `3rd_party/picosha2/` is PicoSHA2's, unmodified, under the MIT licence (Copyright (c) 2017
+okdshin, `3rd_party/picosha2/LICENSE`). The ICC profiles the pictures embed (`3rd_party/elle_icc_profiles/`) are Elle
+Stone's, under CC BY-SA 3.0 (`3rd_party/elle_icc_profiles/LICENSE`).

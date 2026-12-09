@@ -2484,8 +2484,8 @@ std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], c
 std::vector<uint8_t> write_print_icc(const PrintCurves& curves, const std::vector<double>& table,
                                      const std::string& description, const std::string& copyright,
                                      const std::array<int, 6>& date);
-// The date a print ICC computed for a bundle carries: its source file's timestamp (profile_<Key>_<YYYYMMDD>_<HHMMSS>), else
-// 2026-01-01 00:00:00.
+// The date a print ICC computed for a bundle carries: its source file's timestamp (profile_<Key>_<YYYYMMDD>_<HHMMSS>),
+// else 2026-01-01 00:00:00.
 std::array<int, 6> bundle_date(const ProfileBundle& bundle);
 // Multiplies the X, Y and Z of an ICC's A2B0 table (a lut16's) by k[0], k[1] and k[2] in place, each code rounded and
 // held at 65535: the print relative to its paper's white in the profile an output embeds. False when it has none.

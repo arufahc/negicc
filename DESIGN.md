@@ -981,8 +981,9 @@ alone.
 **Pre-flash** (`--print_preflash f`, 0 to 0.10, default 0): a uniform exposure on the print material before the
 picture, `f` times each layer's exposure that prints the 18 % grey, `logE_c' = log10(10^logE_c + f · 10^aim_c)`. The
 material's curves are read so on their own grid when it is loaded, so its colour, its paper curve and table, its paper
-white and the CLF's curve all take it. `aim` stays where it was, so the print's search measures `A` with the flash in. The flash lifts the print's lightest tones off the paper's
-white and lowers that white a little; the sidecar records it (`profile.print.preflash`).
+white and the CLF's curve all take it. `aim` stays where it was, so the print's search measures `A` with the flash in.
+The flash lifts the print's lightest tones off the paper's white and lowers that white a little; the sidecar records it
+(`profile.print.preflash`).
 
 ## 5.6 The print's search
 
@@ -1050,10 +1051,10 @@ in all three channels. The paper's tint is then not shown, as an eye adapted to 
 paper does not see it, and mid grey, solved with the paper's chromaticity (5.3), shows neutral. A saturated light
 colour can still have an sRGB channel above 1, which is cut (`profile.print.search.above_white_pct`).
 
-The print ICC stays absolute as computed; the scaling is made when the print is prepared. With no output space the embedded
-profile carries the scaled table and the paper's XYZ in its `wtpt`, a media-relative profile in the ICC's sense.
-With an output space (`-P srgb`) the file embeds that space's profile, and the paper's XYZ is recorded in the sidecar
-(`profile.print.white`, `paper_white_xyz`).
+The print ICC stays absolute as computed; the scaling is made when the print is prepared. With no output space the
+embedded profile carries the scaled table and the paper's XYZ in its `wtpt`, a media-relative profile in the ICC's
+sense. With an output space (`-P srgb`) the file embeds that space's profile, and the paper's XYZ is recorded in the
+sidecar (`profile.print.white`, `paper_white_xyz`).
 
 The papers' whites (the print ICCs computed for the Portra 400 TriLED set):
 
