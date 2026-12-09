@@ -559,14 +559,14 @@ static int prepare_print(const Options& o, Setup& s) {
   ProfileBundle& bundle = s.bundle;
   // --print. With a picture output the print's own search (A, g, b) runs on the print profile, with no chart profile,
   // and the conversion renders that profile at the search's A: the print ICC computed for the bundle (the print part
-  // of negicc.h, bracket_print_profiles) and made relative to the paper's white. A density output writes a CLF per
-  // material, each material's print searched for its CLF (density_print_searches). A white-light bundle takes the same
+  // of negicc.h, bracket_print_profiles) and made relative to the paper's white. A density output writes the print's
+  // CLF, the print searched for it (search_density_print). A white-light bundle takes the same
   // print on its decode, with no curve fit: the fit composes into
   // the chart profiles, which a print does not use.
-  if (!o.prints.empty()) {
-    // On a density output the knobs move each print's search, which needs the film's grey balance curve.
+  if (!o.print.material.empty()) {
+    // On a density output the knobs move the print's search, which needs the film's grey balance curve.
     if (s.density && o.knobs_given && !bundle.grey_balance.present) {
-      log_error("--brightness, --tint and --warmth on a density output move each print's search, which needs the "
+      log_error("--brightness, --tint and --warmth on a density output move the print's search, which needs the "
                 "profile bundle's grey_balance_curves\n");
       return 1;
     }
@@ -581,10 +581,10 @@ static int prepare_print(const Options& o, Setup& s) {
       return 1;
     }
     if (!s.density) {
-      const std::string& print = o.prints.front();
+      const std::string& print = o.print.material;
       BracketPrints prints;
       std::string why;
-      if (!bracket_print_profiles(bundle, print, prints, why, o.print_preflash)) {
+      if (!bracket_print_profiles(bundle, o.print, prints, why)) {
         log_error("--print %s: %s\n", print.c_str(), why.c_str());
         return 1;
       }
@@ -619,12 +619,9 @@ static int prepare_print(const Options& o, Setup& s) {
         // viewer on the relative intent shows the picture; on the absolute intent it gets the paper back). negicc
         // reads only the A2B0.
         for (size_t i = 0; i < s.print_iccs.size(); ++i) {
-          // A print material file's table is not clipped: a node that would pass what the lut16 holds is refused.
-          if (!scale_print_icc_table(s.print_iccs[i], k, prints.table_file)) {
-            log_error("--print %s: the print ICC of %s cannot be made relative to its paper's white%s\n", print.c_str(),
-                      bundle.targets[i].name.c_str(),
-                      prints.table_file ? " (a node would pass what its lut16 holds, and a print material file's "
-                                          "table is not clipped)" : "");
+          if (!scale_print_icc_table(s.print_iccs[i], k)) {
+            log_error("--print %s: the print ICC of %s cannot be made relative to its paper's white\n", print.c_str(),
+                      bundle.targets[i].name.c_str());
             return 1;
           }
           set_icc_wtpt(s.print_iccs[i], s.print_paper_xyz);
@@ -645,8 +642,10 @@ static int prepare_print(const Options& o, Setup& s) {
       s.print_name = prints.name;
       s.print_file = prints.file;
       s.print_file_sha256 = prints.file_sha256;
+      s.print_value = prints.value;
+      s.print_settings = prints.settings;
       if (prints.neutral) s.print_greys_not_held = prints.neutral->not_held;
-      s.print_greys_own = prints.table_file;
+      s.print_greys_own = prints.own_greys;
       log_info("Print: %s (%s), the print ICC computed for the bundle: with a picture output the print's own search "
                "runs on the print profile (no chart profile) and the conversion renders the print\n",
                prints.name.c_str(), prints.id.c_str());
@@ -874,7 +873,7 @@ static int plan_search(const Options& o, Setup& s) {
   // --fit_curves auto or on: the curve fit wherever it applies (on has checked above that it does), nothing
   // elsewhere; off: none. --tone_stage likewise, after every bundle search with -P srgb.
   s.fit_curves_active = o.fit_curves != Options::kFitCurvesOff && s.is_bundle && s.white_light && !s.has_crosstalk &&
-                        fit_encoding_ok && s.bundle_search && o.prints.empty();   // a print takes no curve fit
+                        fit_encoding_ok && s.bundle_search && o.print.material.empty();   // a print takes no curve fit
   s.tone_active = tone_wanted && s.is_bundle && s.bundle_search;
   return 0;
 }
@@ -1612,7 +1611,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
               combined ? ", or with --fit_curves off" : "");
   };
   // On a print the knobs act on the print's own A, g and b, solved on its profile; E held.
-  // A density output's knobs move its print CLFs (density_print_searches), not its suggested balance.
+  // A density output's knobs move its print CLFs (search_density_print), not its suggested balance.
   const bool knobs_here = o.knobs_given && !s.density;
   if (knobs_here && !s.print_profs.empty() && std::isfinite(s.print_a) && target_idx >= 0 &&
       target_idx < (int)s.print_profs.size()) {
@@ -1759,136 +1758,107 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
   return true;
 }
 
-// A density run with --print, on either light: each material's own print search, so that its CLF prints the frame
-// as the picture conversion would (DensityRecord::print_search). The scene's search before it gives the file's
-// suggested balance: on TriLED as without --print; on white light the search's own, where without --print it is the
-// curve fit's (with --print no fit runs).
-static bool density_print_searches(const Options& o, Setup& s, const negicc::RgbView& frame, double scan_shutter_s,
-                                   double scan_iso, const ParamSearchOptions& opts) {
+// A density run with --print, on either light: the print's own search, so that its CLF prints the frame as the
+// picture conversion would (DensityRecord::print_search). The scene's search before it gives the file's suggested
+// balance: on TriLED as without --print; on white light the search's own, where without --print it is the curve fit's
+// (with --print no fit runs).
+static bool search_density_print(const Options& o, Setup& s, const negicc::RgbView& frame, double scan_shutter_s,
+                                 double scan_iso, const ParamSearchOptions& opts) {
   ProfileBundle& bundle = s.bundle;
-  // In density_prints' order, which writes the CLFs: the built-in materials asked for, then the files in command-line
-  // order; a material id met twice keeps its first search, as its first CLF.
-  std::vector<std::string> ids;
-  for (const PrintMaterial& m : builtin_print_materials(&bundle))
-    if (std::find(o.prints.begin(), o.prints.end(), m.id) != o.prints.end()) ids.push_back(m.id);
-  for (const std::string& id : o.prints)
-    if (is_print_file(id)) ids.push_back(id);
-  // A bundle without the film's grey balance curve has no print search: its CLFs take the scene search's bracket
+  const std::string& id = o.print.material;
+  // A bundle without the film's grey balance curve has no print search: its CLF takes the scene search's bracket
   // and slopes (frame_print). Any other failure is the material's, and fails the run as on a picture output.
   if (!bundle.grey_balance.present) {
-    log_warn("No print search for the CLFs: the profile bundle has no grey_balance_curves; they take the scene "
+    log_warn("No print search for the CLF: the profile bundle has no grey_balance_curves; it takes the scene "
              "search's bracket\n");
     return true;
   }
-  // Each material's print profile and continuum, then the searches of all of them (search_print_continuous, which
-  // reads the frame once for them), then each one's record. At fixed addresses: the searches point at them.
-  struct Material {
-    BracketPrints prints;
-    ParsedFilmProfile prof;
-    ContinuousPrint in;
-    ParamSearchResult res;
-    ContinuousPrintResult cr;
-  };
-  std::vector<std::unique_ptr<Material>> materials;
-  for (const std::string& id : ids) {
-    auto m = std::make_unique<Material>();
-    BracketPrints& prints = m->prints;
-    std::string why;
-    if (!bracket_print_profiles(bundle, id, prints, why, o.print_preflash)) {
-      log_error("--print %s: %s\n", id.c_str(), why.c_str());
-      return false;
-    }
-    if (s.density_print_search.count(prints.id) ||
-        std::any_of(materials.begin(), materials.end(),
-                    [&](const std::unique_ptr<Material>& o) { return o->prints.id == prints.id; })) {
-      continue;
-    }
-    std::vector<uint8_t>& icc = prints.icc[prints.icc.size() / 2];
-    cmsHPROFILE h = cmsOpenProfileFromMem(icc.data(), (cmsUInt32Number)icc.size());
-    ParsedFilmProfile& prof = m->prof;
-    const bool ok = h && parse_film_profile_pipeline(h, prof);
-    if (h) cmsCloseProfile(h);
-    if (!ok) {
-      log_error("--print %s: its print ICC cannot be read\n", id.c_str());
-      return false;
-    }
-    prof.rebind_pointers();
-    if (!to_paper_white(prof)) {
-      log_error("--print %s: its print ICC has no paper white (its brightest node has an X, Y or Z of 0)\n", id.c_str());
-      return false;
-    }
-    const PrintContinuum& pc = prints.continuum;
-    m->in.trc_at = [&pc](double a, const double gains[3], std::vector<float> trc[3]) { pc.trc_at(a, gains, trc); };
-    m->in.a_lo = pc.a_lo();
-    m->in.a_hi = pc.a_hi();
-    m->in.a_mid = pc.a_mid;
-    materials.push_back(std::move(m));
+  // The material's print profile and continuum, then its search (search_print_continuous), then its record.
+  BracketPrints prints;
+  std::string why;
+  if (!bracket_print_profiles(bundle, o.print, prints, why)) {
+    log_error("--print %s: %s\n", id.c_str(), why.c_str());
+    return false;
   }
-  std::vector<PrintMaterialSearch> searches;
-  for (const std::unique_ptr<Material>& m : materials) searches.push_back({&m->prof, &m->in, &m->res, &m->cr});
-  if (!search_print_continuous(bundle, searches, s.engine, frame, scan_shutter_s, scan_iso, opts)) return false;
-  for (const std::unique_ptr<Material>& m : materials) {
-    const BracketPrints& prints = m->prints;
-    const ParsedFilmProfile& prof = m->prof;
-    const PrintContinuum& pc = prints.continuum;
-    const ParamSearchResult& res = m->res;
-    const ContinuousPrintResult& cr = m->cr;
-    DensityRecord::PrintSearch ps;
-    ps.a = cr.a;
-    ps.e = res.params.e;
-    ps.g = res.params.g;
-    ps.b = res.params.b;
-    ps.bracket = res.target_name;
-    ps.converged = cr.converged;
-    ps.steps = cr.steps;
-    for (int c = 0; c < 3; ++c) ps.last_move[c] = cr.last_move[c];
-    ps.above_knee = cr.above_knee;
-    for (int c = 0; c < 3; ++c) ps.past_knee[c] = cr.past_knee[c], ps.past_cut[c] = cr.past_cut[c];
-    ps.stopped_by = cr.stopped_by;
-    ps.a0 = cr.a0;
-    ps.target_l = cr.target_mean_l;
-    for (int c = 0; c < 3; ++c) {
-      ps.above_white[c] = cr.above_white[c];
-      ps.at_white[c] = cr.at_white[c];
-    }
-    if (o.knobs_given) {
-      // The knobs on this print as on the picture (solve_knobs_and_rolloff): A, g and b moved on its profile, E held.
-      auto print_at = [&](double a, double g, double b, ParsedFilmProfile& p) {
-        p = prof;
-        p.rebind_pointers();
-        const double gains[3] = {1.0, g, b};
-        pc.set_curves_at(a, p, gains);
-      };
-      PrintKnobResult pk;
-      if (!solve_print_knobs(print_at, cr.a, res.params.g, res.params.b, pc.a_lo(), pc.a_hi(), o.brightness, o.tint,
-                             o.warmth, pk)) {
-        log_error("Failed to solve the knobs on the print %s\n", prints.id.c_str());
-        return false;
-      }
-      ps.knobs = true;
-      ps.knobs_limited = pk.limited;
-      ps.knob_base_a = ps.a;
-      ps.knob_base_g = ps.g;
-      ps.knob_base_b = ps.b;
-      ps.knob_given[0] = o.brightness;
-      ps.knob_given[1] = o.tint;
-      ps.knob_given[2] = o.warmth;
-      for (int c = 0; c < 3; ++c) ps.knob_grey_lab[c] = pk.grey_lab[c];
-      ps.a = pk.a;
-      ps.g = pk.g;
-      ps.b = pk.b;
-      // The bracket is the one nearest the moved A, as the search names the one nearest its own (the CLF is computed
-      // at A from the curve; the bracket only names it).
-      ps.bracket = bundle.targets[nearest_bracket(pc.a_mid, ps.a)].name;
-      log_info("Knobs on %s's CLF: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f; the grey L* %.3f a* %.3f "
-               "b* %.3f%s\n",
-               prints.id.c_str(), ps.knob_base_a, ps.a, ps.knob_base_g, ps.g, ps.knob_base_b, ps.b, pk.grey_lab[0],
-               pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
-    }
-    s.density_print_search[prints.id] = ps;
-    log_info("Print for %s's CLF: A %.4f (nearest %s), g %.4f, b %.4f%s\n", prints.id.c_str(), ps.a,
-             ps.bracket.c_str(), ps.g, ps.b, ps.knobs ? ", the search's moved by the knobs" : "");
+  std::vector<uint8_t>& icc = prints.icc[prints.icc.size() / 2];
+  cmsHPROFILE h = cmsOpenProfileFromMem(icc.data(), (cmsUInt32Number)icc.size());
+  ParsedFilmProfile prof;
+  const bool ok = h && parse_film_profile_pipeline(h, prof);
+  if (h) cmsCloseProfile(h);
+  if (!ok) {
+    log_error("--print %s: its print ICC cannot be read\n", id.c_str());
+    return false;
   }
+  prof.rebind_pointers();
+  if (!to_paper_white(prof)) {
+    log_error("--print %s: its print ICC has no paper white (its brightest node has an X, Y or Z of 0)\n", id.c_str());
+    return false;
+  }
+  const PrintContinuum& pc = prints.continuum;
+  ContinuousPrint in;
+  in.trc_at = [&pc](double a, const double gains[3], std::vector<float> trc[3]) { pc.trc_at(a, gains, trc); };
+  in.a_lo = pc.a_lo();
+  in.a_hi = pc.a_hi();
+  in.a_mid = pc.a_mid;
+  ParamSearchResult res;
+  ContinuousPrintResult cr;
+  if (!search_print_continuous(bundle, {&prof, &in, &res, &cr}, s.engine, frame, scan_shutter_s, scan_iso, opts))
+    return false;
+  DensityRecord::PrintSearch ps;
+  ps.a = cr.a;
+  ps.e = res.params.e;
+  ps.g = res.params.g;
+  ps.b = res.params.b;
+  ps.bracket = res.target_name;
+  ps.converged = cr.converged;
+  ps.steps = cr.steps;
+  for (int c = 0; c < 3; ++c) ps.last_move[c] = cr.last_move[c];
+  ps.above_knee = cr.above_knee;
+  for (int c = 0; c < 3; ++c) ps.past_knee[c] = cr.past_knee[c], ps.past_cut[c] = cr.past_cut[c];
+  ps.stopped_by = cr.stopped_by;
+  ps.a0 = cr.a0;
+  ps.target_l = cr.target_mean_l;
+  for (int c = 0; c < 3; ++c) {
+    ps.above_white[c] = cr.above_white[c];
+    ps.at_white[c] = cr.at_white[c];
+  }
+  if (o.knobs_given) {
+    // The knobs on this print as on the picture (solve_knobs_and_rolloff): A, g and b moved on its profile, E held.
+    auto print_at = [&](double a, double g, double b, ParsedFilmProfile& p) {
+      p = prof;
+      p.rebind_pointers();
+      const double gains[3] = {1.0, g, b};
+      pc.set_curves_at(a, p, gains);
+    };
+    PrintKnobResult pk;
+    if (!solve_print_knobs(print_at, cr.a, res.params.g, res.params.b, pc.a_lo(), pc.a_hi(), o.brightness, o.tint,
+                           o.warmth, pk)) {
+      log_error("Failed to solve the knobs on the print %s\n", prints.id.c_str());
+      return false;
+    }
+    ps.knobs = true;
+    ps.knobs_limited = pk.limited;
+    ps.knob_base_a = ps.a;
+    ps.knob_base_g = ps.g;
+    ps.knob_base_b = ps.b;
+    ps.knob_given[0] = o.brightness;
+    ps.knob_given[1] = o.tint;
+    ps.knob_given[2] = o.warmth;
+    for (int c = 0; c < 3; ++c) ps.knob_grey_lab[c] = pk.grey_lab[c];
+    ps.a = pk.a;
+    ps.g = pk.g;
+    ps.b = pk.b;
+    // The bracket is the one nearest the moved A, as the search names the one nearest its own (the CLF is computed
+    // at A from the curve; the bracket only names it).
+    ps.bracket = bundle.targets[nearest_bracket(pc.a_mid, ps.a)].name;
+    log_info("Knobs on %s's CLF: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f; the grey L* %.3f a* %.3f "
+             "b* %.3f%s\n",
+             prints.id.c_str(), ps.knob_base_a, ps.a, ps.knob_base_g, ps.g, ps.knob_base_b, ps.b, pk.grey_lab[0],
+             pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
+  }
+  s.density_print_search = ps;
+  log_info("Print for %s's CLF: A %.4f (nearest %s), g %.4f, b %.4f%s\n", prints.id.c_str(), ps.a,
+           ps.bracket.c_str(), ps.g, ps.b, ps.knobs ? ", the search's moved by the knobs" : "");
   return true;
 }
 
@@ -1899,15 +1869,15 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
   if (s.print_profs.empty()) {
     if (!search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res))
       return false;
-    if (s.density && !o.prints.empty() && !scan.cand.auto_res.probed &&
-        !density_print_searches(o, s, frame, scan_shutter_s, scan_iso, opts)) {
+    if (s.density && !o.print.material.empty() && !scan.cand.auto_res.probed &&
+        !search_density_print(o, s, frame, scan_shutter_s, scan_iso, opts)) {
       return false;
     }
     return true;
   }
   const PrintMaterialSearch print_search{&s.print_profs[s.print_profs.size() / 2], &s.print_in, &scan.cand.auto_res,
                                          &s.print_res};
-  if (!search_print_continuous(bundle, {print_search}, s.engine, frame, scan_shutter_s, scan_iso, opts)) {
+  if (!search_print_continuous(bundle, print_search, s.engine, frame, scan_shutter_s, scan_iso, opts)) {
     return false;
   }
   s.print_a = s.print_res.a;
@@ -2003,7 +1973,7 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
 static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
                               const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
                               double scan_shutter_s, double scan_iso) {
-  const bool print = !s.print_profs.empty() || (s.density && !o.prints.empty());
+  const bool print = !s.print_profs.empty() || (s.density && !o.print.material.empty());
   // A print without --roi: its search reads the RAW's inset crop, or the whole scan (whatever the base, a capture
   // included). Said once.
   if (print && s.is_bundle && !scan.has_roi && !scan.print_floor_applied)
@@ -2545,7 +2515,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   // Whether the search looks for a shadow alternative: only where one could be kept, an sRGB export with the tone
   // stage on (the choice is its clip check's), no density output, no print, and more than one bracket.
   d.shadow_possible = s.tone_active && decides_as_srgb(o.colorspace) && !s.density && s.print_profs.empty() &&
-                      o.prints.empty() && bundle.targets.size() > 1;
+                      o.print.material.empty() && bundle.targets.size() > 1;
   HalfSizeAnalysis analyse;
   if (s.is_bundle) {
     analyse = [&](const LibRaw& raw) { return ::analyse(o, s, scan, d, raw); };
@@ -3700,8 +3670,8 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
 // ---- write: the output file and its sidecar -------------------------------------------------------------------------
 // The picture's TIFF, or the density file with its print CLFs, and the JSON sidecar that records the conversion.
 
-// The density file and its print CLFs: the density record, the prints --print names, and the file. The record's JSON
-// goes to density_json for the sidecar, the prints to prints; opened is set once the density file is opened for
+// The density file and its print CLF: the density record, the print --print names, and the file. The record's JSON
+// goes to density_json for the sidecar, the print to prints; opened is set once the density file is opened for
 // writing. Returns 0, or nonzero when a print or a file cannot be made.
 static int write_density(const Options& o, const Setup& s, Scan& scan, Conversion& c, std::string& density_json,
                          DensityPrints& prints, OutputSet& outs, bool& opened) {
@@ -3728,10 +3698,9 @@ static int write_density(const Options& o, const Setup& s, Scan& scan, Conversio
   }
   rec.print_search = s.density_print_search;
   rec.tool_version = std::string("neg_process ") + neg_process_version();
-  rec.print_preflash = o.print_preflash;
-  // The prints of the file (the print part of negicc.h), for the print materials --print names: how the frame
-  // prints on each, recorded in the metadata, and the CLFs that go beside it. Without --print there are none.
-  prints = density_prints(rec, o.output, o.prints);
+  // The print of the file (the print part of negicc.h), for the print material --print names: how the frame prints on
+  // it, recorded in the metadata, and the CLF that goes beside it. Without --print there is none.
+  prints = density_prints(rec, o.output, o.print);
   // A print asked for and not made fails the run, as on a picture output (and writes nothing, below).
   if (!prints.error.empty()) log_error("--print: %s\n", prints.error.c_str());
   rec.print_json = prints.metadata_json;
@@ -3744,16 +3713,16 @@ static int write_density(const Options& o, const Setup& s, Scan& scan, Conversio
   info.file_name = o.output;   // the DPX header names the output, not the temporary file it is written to
   const RgbInput img = scan.image();
   if (!prints.error.empty()) return 1;
-  // The CLFs, then the density file, each to its staged temporary (OutputSet): the run's write renames them all only
+  // The CLF, then the density file, each to its staged temporary (OutputSet): the run's write renames them all only
   // when every one is written.
-  std::vector<std::string> clf_tmp;
-  for (const std::string& p : prints.paths) {
-    clf_tmp.push_back(outs.stage(p));
-    if (clf_tmp.back().empty()) return 1;
+  std::string clf_tmp;
+  if (!prints.path.empty()) {
+    clf_tmp = outs.stage(prints.path);
+    if (clf_tmp.empty()) return 1;
   }
   const std::string out_tmp = outs.stage(o.output);
   if (out_tmp.empty()) return 1;
-  ret = write_print_clfs(rec, prints, clf_tmp);
+  ret = write_print_clf(rec, prints, clf_tmp);
   if (ret == 0) {
     log_info("Writing %s '%s'\n", o.output_dpx ? "DPX" : "TIFF", o.output.c_str());
     ret = o.output_dpx ? write_density_dpx(out_tmp, img.pixels, img.width, img.height, img.channels, density_json,
@@ -3838,8 +3807,10 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.density_json = density_json;
   // As the sidecar's writer writes it: a byte that is not UTF-8 as U+FFFD.
   sc.used_json = used.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
-  sc.density_fit_off = s.density && s.white_light && o.prints.empty() && o.fit_curves == Options::kFitCurvesOff;
-  if (s.density) sc.density_prints = o.prints;
+  sc.density_fit_off =
+      s.density && s.white_light && o.print.material.empty() && o.fit_curves == Options::kFitCurvesOff;
+  sc.print_value = s.print_value;
+  sc.print_settings = s.print_settings;
   sc.print_id = s.print_id;
   sc.print_name = s.print_name;
   sc.print_file = s.print_file;
@@ -3847,7 +3818,6 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   if (s.is_bundle) sc.bundle_files = bundle_side_files(s.bundle);
   sc.print_greys_not_held = s.print_greys_not_held;
   sc.print_greys_own = s.print_greys_own;
-  sc.print_preflash = o.print_preflash;
   std::string print_bracket_name;   // a picture print's bracket as recorded: nearest its final A
   if (!s.print_profs.empty()) {
     sc.print_a = s.print_a;
@@ -3934,7 +3904,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
     sc.warmth = o.warmth;
     for (int i = 0; i < 3; ++i) sc.knob_base[i] = scan.cand.knob_base[i];
     sc.knob_res = scan.cand.knob_res;
-  } else if (s.density && o.knobs_given && !o.prints.empty()) {
+  } else if (s.density && o.knobs_given && !o.print.material.empty()) {
     sc.brightness = o.brightness;
     sc.tint = o.tint;
     sc.warmth = o.warmth;
@@ -4033,6 +4003,11 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
 
   Sidecar sc;
   fill_sidecar(sc, o, s, scan, c, used, density_json, cs_name, roi_source, film_base_applied);
+  // A density file's print, as its replay gives it.
+  if (s.density && !prints.path.empty()) {
+    sc.print_value = print_settings_value(o.print, prints.material);
+    sc.print_settings = print_settings_record(prints.material);
+  }
   // The sidecar last: staged and written, then every output renamed into place, the sidecar after the files it
   // describes. A sidecar that cannot be written fails the run, which replaces nothing.
   const std::string json_tmp = outs.stage(json_path);

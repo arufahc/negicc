@@ -1861,10 +1861,8 @@ struct PrintMaterialSearch {
   ParamSearchResult* out = nullptr;
   ContinuousPrintResult* res = nullptr;
 };
-// The print's search on one frame for each material in prints, in order (a picture print has one, a density output's
-// --print one per material). The materials share the bundle's copy, the frame's crop, statistics and scale, and its
-// shares at E; each has its own search.
-bool search_print_continuous(const ProfileBundle& bundle, const std::vector<PrintMaterialSearch>& prints,
+// The print's search on one frame, on one print material (a picture's print, or a density output's).
+bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSearch& print,
                              DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
                              double scan_iso, const ParamSearchOptions& opts);
 // The bracket that names a print at mid grey a: the one whose own A_mid is nearest a (the first of equals, in the
@@ -2136,14 +2134,13 @@ struct DensityRecord {
   double balance_e = 1.0, balance_g = 1.0, balance_b = 1.0;
   std::string balance_target;
   std::string tool_version;
-  double print_preflash = 0.0;        // --print_preflash: the flash every print material's CLF takes (0: none)
-  // The metadata's "print" block, as JSON text: how the frame prints on each print material
+  // The metadata's "print" block, as JSON text: how the frame prints on its print material
   // (DensityPrints::metadata_json). Empty: none.
   std::string print_json;
-  // A density run with --print, on either light: each material's own print search (pipeline.cc;
-  // search_print_continuous), by material id: its mid grey A, E (the -E units), g, b and the nearest bracket. Its CLF
-  // prints the frame as the picture conversion would print it on that material. Empty (a material without a print
-  // search): its CLF takes the scene's search.
+  // A density run with --print, on either light: the material's own print search (pipeline.cc;
+  // search_print_continuous): its mid grey A, E (the -E units), g, b and the nearest bracket. The CLF prints the frame
+  // as the picture conversion would print it on that material. None (no print search): the CLF takes the scene's
+  // search.
   struct PrintSearch {
     double a = 0.0, e = 1.0, g = 1.0, b = 1.0;
     std::string bracket;
@@ -2162,7 +2159,7 @@ struct DensityRecord {
     double knob_given[3] = {0, 0, 0};
     double knob_grey_lab[3] = {0, 0, 0};
   };
-  std::map<std::string, PrintSearch> print_search;
+  std::optional<PrintSearch> print_search;
 };
 // The metadata as JSON text (schema negicc.density/1); indent < 0 for one line.
 std::string density_metadata_json(const DensityRecord& rec, int indent = -1);
@@ -2194,8 +2191,72 @@ bool density_balance_offset(const DensityRecord& rec, double offset[3], double* 
 // and a printing density pd is exposed as logE = aim - (pd - grey_density), aim the exposure that prints an 18 % grey
 // neutral against the paper's white.
 
+// ---- Print settings: the keys a --print value takes, registered per kind of print material --------------------------
+//
+// A --print value is a material and its settings: --print <material>,<key>=<value>,... Each kind of print material
+// declares its keys in one place, its PrintKind; one parser serves every kind (split_print_value, then
+// apply_print_settings), and nothing else names a key. --help (print_settings_help), the sidecar's settings
+// (print_settings_record) and the cli_equivalent's --print value (print_settings_value) are made from the
+// registrations. A kind is added by its own source file (listed in the Makefile's sources), its declaration here and
+// one entry in print_kinds(), an explicit list: negicc is also linked as a static library, which would drop a
+// self-registering static that nothing references. A kind's built-in ids must not end in .json or hold a slash or a
+// backslash, which would read as a spektrafilm print profile's path (is_print_file).
+struct PrintMaterial;
+struct PrintKey {
+  const char* name;                          // as written in the --print value: "pre_flash"
+  bool whole;                                // whole numbers only
+  double lo, hi, fallback;                   // the range (inclusive), and the value when it is not given
+  const char* help;                          // one line, for --help
+  void (*apply)(PrintMaterial&, double);     // what the value does to the material; null: the kind's build reads it
+};
+struct PrintKind {
+  const char* name;                                              // in --help: "spektrafilm print material"
+  std::vector<PrintKey> keys;                                    // applied in this order
+  std::vector<PrintMaterial> (*built_in)(const ProfileBundle*);  // the kind's built-in materials, for the bundle's film
+  void (*build)(PrintMaterial&);                                 // after the keys (null: none)
+  // What the print ICC and the CLF say of the material's tables: the ICC description's parenthesis ("<bundle> printed
+  // on <name> (<source>)"), its copyright tag, and the CLF's description of its 1D and 3D tables.
+  const char* source;
+  const char* copyright;
+  std::string (*clf_tables)(const PrintMaterial&);
+};
+// The kinds, in the order --print lists their materials (a new kind: its file in the Makefile's sources and one entry
+// here; its ids neither end in .json nor hold a slash). The spektrafilm print materials (built in, or a spektrafilm
+// print profile given by its path) take pre_flash.
+const PrintKind& paper_print_kind();
+const std::vector<const PrintKind*>& print_kinds();
+
+// One --print value, as given.
+struct PrintChoice {
+  std::string material;                                        // a built-in id or a spektrafilm print profile's path
+  std::vector<std::pair<std::string, std::string>> given;      // key=value, as written, in order
+};
+// Splits a --print value. A value that names an existing file is that file, with no settings; otherwise the material
+// is the text before the first comma, and each later comma-separated part is key=value, the value a finite number. A
+// path that holds a comma therefore takes no settings. False with why in err (an empty material, a part without =, an
+// empty key or value, a value that is not a number).
+bool split_print_value(const std::string& value, PrintChoice& out, std::string& err);
+// The material's settings from a choice: each given key looked up in m.kind's keys, the rest at their fallbacks, into
+// m.settings in the kind's key order; then each key's apply and the kind's build. False with why in err, naming the
+// material and the key, for a key the material's kind does not take, a value out of its range or not whole where it
+// must be, or a key given twice; m is then not changed.
+bool apply_print_settings(const PrintChoice& choice, PrintMaterial& m, std::string& err);
+// The print material a choice names (a built-in one of any kind by id, else a spektrafilm print profile by its path,
+// for the bundle's film), with its settings applied. False with why in err.
+bool load_print_material(const PrintChoice& choice, const ProfileBundle& bundle, PrintMaterial& out,
+                         std::string& err);
+// --help's text on the settings, from every kind's keys.
+std::string print_settings_help();
+// The sidecar's settings: every key of the material's kind with its value, defaults included, as a JSON object (text).
+std::string print_settings_record(const PrintMaterial& m);
+// The cli_equivalent's --print value: the material as given, then each key whose value is not its fallback, in the
+// kind's order, whole numbers as integers and other numbers %.9g.
+std::string print_settings_value(const PrintChoice& choice, const PrintMaterial& m);
+
 struct PrintMaterial {
   std::string id, name, viewing_illuminant;
+  const PrintKind* kind = nullptr;            // its kind, whose keys it takes
+  std::vector<double> settings;               // its keys' values, in the kind's order (apply_print_settings)
   // The printing density exposed as the print's mid grey: a stated value (DESIGN.md), which cancels inside the CLF.
   double grey_density = 0.70;
   // The 3x3 from a measure's density to the density this material reads, indexed by DensityMeasure (Status M, RP 180,
@@ -2221,12 +2282,11 @@ struct PrintMaterial {
   double white[3] = {1, 1, 1};
   double aim[3] = {0, 0, 0};
   double to_srgb[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};   // XYZ under the viewing light -> linear sRGB
-  // A material given as a negicc print material file (load_print_file): its colours are its table, table_n^3 nodes of
-  // XYZ D50 (red slowest), looked up tetrahedrally at the three curves' values, in place of the dye spectra; and the
-  // file's SHA-256. table_n is 0 for a spektrafilm print profile.
+  // A table material: its colours are its table, table_n^3 nodes of XYZ D50 (red slowest), looked up tetrahedrally at
+  // the three curves' values, in place of the dye spectra; its print matrix is table_print_matrices', and its greys
+  // are its own (print_neutral does not correct them). table_n is 0 for a spektrafilm print material.
   int table_n = 0;
   std::vector<double> table;
-  std::string table_file_sha256;
 };
 
 // A print material from its spektrafilm print profile (a JSON with info and data), for the film of one bundle.
@@ -2259,30 +2319,12 @@ struct PrintMaterial {
 bool load_spektrafilm_print(const std::string& json_text, const std::string& id, const ProfileBundle& bundle,
                             PrintMaterial& out, std::string& err);
 
-// A print material given as a file (--print <path>), of either kind, told apart by what the JSON holds: a spektrafilm
-// print profile (info and data; load_spektrafilm_print), or a negicc print material file (DESIGN.md 5.3, "A print
-// material given as a file"):
-//
-//   negicc_print_material   1, the kind and its version
-//   name                    the material's name (the id is the file's stem)
-//   density                 the printing density axis, strictly ascending; 0.70 prints as mid grey
-//   curves                  one row per density: three values in [0, 1], each channel's coordinate in the table, 0 the
-//                           lightest; each column never rises with density and falls overall
-//   table                   N^3 rows of XYZ D50 (N >= 2), red slowest, blue fastest; node (i, j, k) is the colour at
-//                           (i, j, k) / (N - 1), as the print is seen
-//
-// The second kind is read as a material of log_exposure 0.70 - density (reversed to ascend), aim 0, the white and
-// viewing light D50, and its colour a tetrahedral lookup in the table (amounts_to_xyz); its print matrix for each
-// measure is P = diag(1 / psi) M^-1, psi = M_apd^-1 (1, 1, 1), so that a printing density is pd = 0.70 + alpha with
-// eta = P M psi = (1, 1, 1): no matrix mixes the channels. Its white is the colour at the curves' least values; it is
-// refused (err, the reason) when a key is missing, unknown or malformed, a curve rises with density or does not fall
-// within the printing densities the print ICC samples, a node is negative, beyond what a lut16 holds, brighter than
-// the white or, scaled to the display's white, beyond what a lut16 holds, or the white has an X, Y or Z not above 0.
-// id is the file's stem. The material of the negicc print material file last loaded is kept (one file): the same id
-// and text loaded again (at option time, for the print profiles, for the CLFs) take it, with the matrices for this
-// bundle, and are not parsed again. False with why in err.
-bool load_print_file(const std::string& json_text, const std::string& id, const ProfileBundle& bundle,
-                     PrintMaterial& out, std::string& err);
+// A table material's print matrix for each measure of the bundle: P = diag(1 / psi) M^-1, psi = M_apd^-1 (1, 1, 1),
+// so that a printing density is pd = 0.70 + alpha with eta = P M psi = (1, 1, 1): no matrix mixes the channels
+// (print_table: Q L (psi alpha)). Without a film_model the material has no matrix, which a print refuses; a matrix that
+// cannot be computed leaves no_print_matrix saying why.
+// Nothing calls it yet: the built-in looks use it next, and the part that adds them uses it or removes it.
+void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m);
 
 // The material as CLF nodes, to follow a Matrix that gives its printing density: Matrix (density -> log exposure) /
 // Range / LUT1D (the curve of each layer) / Matrix / LUT3D (dye amounts -> linear sRGB, cube points a side) /
@@ -2329,16 +2371,17 @@ struct FramePrint {
   // The material's print matrix for APD, the picture's: with its own print search (print_searched) the CLF carries the
   // film's grey balance curve in two nodes before its first matrix, which takes it through this (frame_print_clf).
   double to_print_apd[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  std::string table_file_sha256;               // a negicc print material file's SHA-256 (PrintMaterial); else empty
+  bool own_greys = false;                       // a table material (PrintMaterial::table_n): its greys are its own
+  std::string tables;                           // the CLF's description of its 1D and 3D tables (PrintKind::clf_tables)
   // The material's correction of print greys (print_neutral): with its own print search the CLF carries it as a 3D
-  // table on alpha after the grey balance curve (print_curve_nodes). Null: none (a negicc print material file, whose
-  // greys are its own).
+  // table on alpha after the grey balance curve (print_curve_nodes). Null: none (a table material, whose greys are its
+  // own).
   std::shared_ptr<const PrintNeutral> neutral;
 };
 // False, with why in err, when the bundle has nothing for the bracket or the material has no matrix for the measure.
 bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FramePrint& out, std::string& err);
 
-// A Common LUT Format (CLF, ST 2136-1) transform for one density file and one print material: the file's code values
+// A Common LUT Format (CLF, ST 2136-1) transform for one density file and its print material: the file's code values
 // (0-1) to the print, as sRGB. With the material's own print search (print_searched), its first nodes carry the film's
 // grey balance curve at that search's A, E and gains, then a Matrix to the printing density; otherwise its first node
 // is a Matrix for the frame, with the balance (density_balance_offset), the exposure and the slopes of FramePrint.
@@ -2350,28 +2393,26 @@ std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, c
 // with their matrices for the film of bundle; without a bundle, or with one that has no film_model, they have no
 // matrix (enough to list them). One that cannot be read is left out, with a warning.
 std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle = nullptr);
-// Whether a --print value names a file (a print material file: a path, or a name ending in .json) and not a built-in
-// print material.
+// Whether a --print material names a file (a spektrafilm print profile: a path, or a name ending in .json) and not a
+// built-in print material.
 bool is_print_file(const std::string& name);
 
-// The text of a print material given as a file, and its stem (the name without folder and .json), the id of
-// a profile without info.stock. False with "cannot be read" in err for a file that cannot be opened or read. The file
-// last read is kept (one file): the same path with the same size and modification time is not opened again.
+// The text of a spektrafilm print profile given by its path, and its stem (the name without folder and .json), the id
+// of a profile without info.stock. False with "cannot be read" in err for a file that cannot be opened or read. The
+// file last read is kept (one file): the same path with the same size and modification time is not opened again.
 bool read_print_file(const std::string& path, std::string& text, std::string& stem, std::string& err);
 
 struct DensityPrints {
-  std::vector<PrintMaterial> materials;
-  std::vector<FramePrint> frames;
-  std::vector<std::string> paths;
+  PrintMaterial material;
+  FramePrint frame;
+  std::string path;                   // the CLF's; empty with no print
   std::string metadata_json;          // the "print" block of the file's metadata; empty with no print
-  std::string error;                  // a material asked for that has no CLF, and why: the run fails
+  std::string error;                  // the material asked for has no CLF, and why: the run fails
 };
-// The prints of one density file: for each print material asked for (--print: ids of builtin_print_materials or the
-// path of a print material file; none gives no print), how the frame prints on it and the CLF to write,
-// named after the whole output as the sidecar is (<output>.<material>.clf: a CLF fits one file, its code scale,
-// measure and channel factors).
-DensityPrints density_prints(const DensityRecord& rec, const std::string& output,
-                             const std::vector<std::string>& print_ids);
+// The print of one density file: for the print material --print names (none gives no print), how the frame prints on
+// it and the CLF to write, named after the whole output as the sidecar is (<output>.clf: a CLF fits one file, its
+// code scale, measure and channel factors). One print per density file.
+DensityPrints density_prints(const DensityRecord& rec, const std::string& output, const PrintChoice& print);
 
 // ---- The print ICC: a frame printed as the picture conversion renders it --------------------------------------------
 //
@@ -2394,8 +2435,8 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
 //   unknee    the inverse of the soft knee at kKnee the conversion applies before the profile
 //
 // and the table, at node a: alpha_c = Paper_c^-1(a_c), printing density 0.70 + Q L (psi alpha) with
-// psi = M^-1 (1, 1, 1) and Q L = P M, the material's dyes (a print material file's table), XYZ under its viewing light
-// adapted to D50 (Bradford; none for a paper or a print material file) (print_table).
+// psi = M^-1 (1, 1, 1) and Q L = P M, the material's dyes (a table material's table), XYZ under its viewing light
+// adapted to D50 (Bradford; none for a paper or a table material) (print_table).
 // The print ICC's copyright tag, as spektrafilm's licence asks of a derivative (its author, its source, the licence,
 // and that and by whom it was modified).
 // The print CLF's description (frame_print_clf in print_emulation.cc) gives the same attribution in its own words,
@@ -2452,8 +2493,8 @@ PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& 
 //             kNeutralChromaNone, linear between; 0 where that chroma is not a finite number.
 //   corrected alpha_c = alpha_c + k (N_c(alpha_c) - alpha_c).
 // It depends on the material and the bundle's film alone (no A, no frame), so it is computed once per material. A
-// colour whose k is 0 prints as uncorrected; a grey (equal alpha) takes the whole correction. A negicc print material
-// file is not corrected: its table is a look whose greys are its own (bracket_print_profiles).
+// colour whose k is 0 prints as uncorrected; a grey (equal alpha) takes the whole correction. A table material is not
+// corrected: its table is a look whose greys are its own (bracket_print_profiles).
 constexpr double kNeutralChromaFull = 5.0;    // C*ab: the bound below which a colour counts as near-neutral
 constexpr double kNeutralChromaNone = 20.0;   // C*ab: the bound from which a colour counts as saturated
 constexpr double kNeutralTolerance = 1e-4;    // the solve's tolerance in L*, a* and b*
@@ -2489,9 +2530,7 @@ std::vector<uint8_t> write_print_icc(const PrintCurves& curves, const std::vecto
 std::array<int, 6> bundle_date(const ProfileBundle& bundle);
 // Multiplies the X, Y and Z of an ICC's A2B0 table (a lut16's) by k[0], k[1] and k[2] in place, each code rounded and
 // held at 65535: the print relative to its paper's white in the profile an output embeds. False when it has none.
-// refuse_overflow (a material given as a negicc print material file): a code that would pass 65535 is not held but
-// refused, false with the table left as it was.
-bool scale_print_icc_table(std::vector<uint8_t>& icc, const double k[3], bool refuse_overflow = false);
+bool scale_print_icc_table(std::vector<uint8_t>& icc, const double k[3]);
 // Writes xyz into an ICC's wtpt tag in place (the media white: the paper's, for a print made relative to its paper).
 // False when it has none.
 bool set_icc_wtpt(std::vector<uint8_t>& icc, const double xyz[3]);
@@ -2521,32 +2560,34 @@ struct PrintContinuum {
   double a_hi() const;
 };
 
-// The print profile of every bracket of a bundle on one print material (a built-in id or a print material file).
+// The print profile of every bracket of a bundle on one print material (a built-in id or a spektrafilm print profile's
+// path, with its settings).
 struct BracketPrints {
   PrintContinuum continuum;                    // the print at a continuous A
   std::string id, name;
-  std::string file, file_sha256;               // a material given as a file: its path as given and its SHA-256
-  bool table_file = false;                     // the file is a negicc print material file (PrintMaterial::table_n)
+  std::string file, file_sha256;               // a spektrafilm print profile given by its path: path and SHA-256
+  std::string value, settings;                 // print_settings_value and print_settings_record
+  bool own_greys = false;                      // a table material (PrintMaterial::table_n): its greys are its own
   std::vector<std::vector<uint8_t>> icc;       // per bundle.targets, in its order (greys held neutral: print_neutral)
   std::shared_ptr<const PrintNeutral> neutral;  // the material's correction of its greys (print_neutral); null for a
-                                                // negicc print material file, whose greys are its own
+                                                // table material, whose greys are its own
 };
 
-// The largest --print_preflash: a tenth of the 18 % grey's exposure, beyond which the flash alone prints near the toe
-// of the steeper papers' curves.
+// The largest pre_flash (--print <material>,pre_flash=f): a tenth of the 18 % grey's exposure, beyond which the flash
+// alone prints near the toe of the steeper papers' curves.
 constexpr double kMaxPrintPreflash = 0.10;
 
-// A pre-flash on a print material (--print_preflash): a uniform exposure f times each layer's exposure that prints the
-// 18 % grey (its aim, as loaded) added before the picture, logE' = log10(10^logE + f 10^aim_c); the material's curves
-// are read so on their own grid, so every use of them (its colour, its paper curve and table, its paper white, the
-// CLF's curve) takes the flash. The aim is left where it was, so the print's search re-meters with the flash in. f 0
-// (none) leaves the material as it is.
+// A pre-flash on a print material (its key pre_flash, paper_print_kind): a uniform exposure f times each layer's
+// exposure that prints the 18 % grey (its aim, as loaded) added before the picture,
+// logE' = log10(10^logE + f 10^aim_c); the material's curves are read so on their own grid, so every use of them (its
+// colour, its paper curve and table, its paper white, the CLF's curve) takes the flash. The aim is left where it was,
+// so the print's search re-meters with the flash in. f 0 (none) leaves the material as it is.
 void apply_print_preflash(PrintMaterial& m, double f);
 
-// The print profiles of every bracket on one material, computed from the material and the bundle's film. preflash:
-// --print_preflash's fraction (apply_print_preflash), 0 for none.
-bool bracket_print_profiles(const ProfileBundle& bundle, const std::string& print, BracketPrints& out,
-                            std::string& err, double preflash = 0.0);
+// The print profiles of every bracket on one material, computed from the material with its settings
+// (load_print_material) and the bundle's film.
+bool bracket_print_profiles(const ProfileBundle& bundle, const PrintChoice& print, BracketPrints& out,
+                            std::string& err);
 
 // ====================================================================================================================
 // Film base: declarations
@@ -2690,13 +2731,10 @@ struct Options {
   bool density = false;
   DensityMeasure density_measure = kDensityStatusM;
   bool output_dpx = false;
-  // --print: the print materials (ids of the built-in ones, or the path of a spektrafilm print profile): with a
-  // picture output the first is the print the conversion renders; with a density output a CLF is written beside the
-  // file for each.
-  std::vector<std::string> prints;
-  // --print_preflash: a uniform exposure on the print material before the picture, as a fraction of each layer's
-  // exposure that prints the 18 % grey (0 to kMaxPrintPreflash; 0, the default, none).
-  double print_preflash = 0.0;
+  // --print: the print material (a built-in id, or the path of a spektrafilm print profile) and its settings
+  // (split_print_value): with a picture output the print the conversion renders; with a density output the print of
+  // the CLF written beside the file. An empty material: no --print.
+  PrintChoice print;
   bool no_metadata = false;
 };
 
@@ -2769,10 +2807,9 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
                       const std::string& description, const DensityEncoding& enc, DensityMeasure measure,
                       const DensityFileInfo& info, bool* opened = nullptr);
 
-// Writes the print CLFs of a density file (density_prints, the print part), CLF k to write_paths[k] (its staged path;
-// prints.paths[k] is its final name). 0 on success, 1 when one cannot be written.
-int write_print_clfs(const DensityRecord& rec, const DensityPrints& prints,
-                     const std::vector<std::string>& write_paths);
+// Writes the print CLF of a density file (density_prints, the print part) to write_path (its staged path; prints.path
+// is its final name). 0 on success or with no print, 1 when it cannot be written.
+int write_print_clf(const DensityRecord& rec, const DensityPrints& prints, const std::string& write_path);
 
 // What the sidecar records.
 // An input's size and CRC-32 (file_fingerprint), kept so a run hashes each input once: the sidecar loader's check and
@@ -2902,18 +2939,18 @@ struct Sidecar {
   std::string used_json;                 // what the conversion used (conversion_used in pipeline.cc)
   bool density_fit_off = false;      // a white-light density run without --print, with --fit_curves off: its replay
                                      // keeps it
-  // A density run's --print materials as given (built-in ids or files): its replay gives them again, so the
-  // base's floor (raised only with --print) and the CLFs are made again. Empty: no --print.
-  std::vector<std::string> density_prints;
+  // --print, on a picture or a density output: the value its replay gives (print_settings_value), so a density run's
+  // base floor (raised only with --print) and its CLF are made again. Empty: no --print.
+  std::string print_value;
+  std::string print_settings;        // the print's settings (print_settings_record), JSON; empty without a print
   std::string print_id, print_name;  // --print with a picture output: the print ICC that replaced the chart profiles
-  std::string print_file, print_file_sha256;  // a material given as a file: its path as given and its SHA-256
+  std::string print_file, print_file_sha256;  // a spektrafilm print profile given by its path: the path and its SHA-256
   std::string print_greys_not_held;  // why the print's greys are not held neutral (PrintNeutral::not_held); else empty
-  bool print_greys_own = false;      // a negicc print material file: its greys are its own, not corrected
+  bool print_greys_own = false;      // a table material: its greys are its own, not corrected
   // The print's mid grey A (NaN without a print), the chosen bracket's A_mid, and the search's A0 (the A at which
   // the frame's log-average cell prints at L* 50).
   double print_a = NAN, print_bracket_a_mid = NAN, print_a0 = NAN;
   double print_tilt[3] = {NAN, NAN, NAN};   // the brackets' tilt at the A the print used (print_tilt_at)
-  double print_preflash = 0.0;              // --print_preflash (0: none, and no record field)
   // The paper's white the print is relative to (PCS D50).
   double print_paper_xyz[3] = {negicc::kPcsWhite[0], negicc::kPcsWhite[1], negicc::kPcsWhite[2]};
   bool print_searched = false, print_converged = false;
@@ -3031,9 +3068,10 @@ struct Setup {
   // (search_print_continuous); the conversion renders the print at its mid grey A (print_a: the search's, or the
   // reused run's). Empty without.
   std::string print_id, print_name;
-  std::string print_file, print_file_sha256;  // a material given as a file: the path as given and the file's SHA-256
+  std::string print_file, print_file_sha256;  // a spektrafilm print profile given by its path: the path and its SHA-256
+  std::string print_value, print_settings;    // print_settings_value and print_settings_record (BracketPrints)
   std::string print_greys_not_held;      // why the print's greys are not held neutral (PrintNeutral::not_held)
-  bool print_greys_own = false;          // a negicc print material file: its greys are its own, not corrected
+  bool print_greys_own = false;          // a table material: its greys are its own, not corrected
   std::vector<ParsedFilmProfile> print_profs;
   std::vector<std::vector<uint8_t>> print_iccs;
   PrintContinuum print_cont;          // the print at a continuous mid grey (the print part of negicc.h)
@@ -3042,7 +3080,7 @@ struct Setup {
   // The lightest node of the print's table: the paper's white.
   double print_paper_xyz[3] = {negicc::kPcsWhite[0], negicc::kPcsWhite[1], negicc::kPcsWhite[2]};
   ContinuousPrintResult print_res;    // the print's search
-  std::map<std::string, DensityRecord::PrintSearch> density_print_search;   // a density run's --print, per material
+  std::optional<DensityRecord::PrintSearch> density_print_search;   // a density run's --print: its print search
   bool print_searched = false;
   bool has_crosstalk = false;
   bool camera_rgb_input = false;         // a TIFF of linear camera RGB (a TIFF with a camera_raw_rgb bundle)
