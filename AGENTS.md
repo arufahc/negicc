@@ -24,13 +24,12 @@ tone stage), then cast, then the settings, crop, artifacts, and speed last.
 
 ## Git Configuration Rules
 
-All commits to this repository must use the repository owner's Git author and committer identity:
-- **Name**: `Alpha Lam`
-- **Email**: `arufa.hc@gmail.com`
+All commits to this repository use the repository owner's Git author and committer identity, the one the existing
+history shows. Merge commits made on GitHub carry the account's login instead, so read it from the last ordinary commit:
 
 **Command to run at startup:**
 ```bash
-git config user.name "Alpha Lam" && git config user.email "arufa.hc@gmail.com"
+git config user.name "$(git log --no-merges -1 --format='%an')" && git config user.email "$(git log --no-merges -1 --format='%ae')"
 ```
 
 ### No Agent Signatures or Attribution Trailers
