@@ -26,7 +26,8 @@ LibRaw, Little-CMS 2, zlib, libtiff and libjpeg-turbo are built from the submodu
 ([3rd_party/README.md](3rd_party/README.md)). The vision model runs through ONNX Runtime or TensorRT. ONNX Runtime is
 linked as a shared library, which `make` fetches from Microsoft's PyPI wheel the first time (needs `curl` and `python3`;
 [3rd_party/onnxruntime_prebuilt/README.md](3rd_party/onnxruntime_prebuilt/README.md)), unless an ONNX Runtime in the
-same layout is found in `3rd_party/onnxruntime` or beside the checkout; the build prints which it links.
+same layout is given (`make ORT_DIR=<dir>`) or found in `3rd_party/onnxruntime` or beside the checkout
+(`../onnxruntime`); the build prints which it links.
 `make STATIC=1 neg_process` instead builds ONNX Runtime from the `3rd_party/onnxruntime` submodule and links it into the
 binary, with the compiler's runtime libraries (libstdc++, libgcc, libgomp): the binary then needs only the C library
 (glibc 2.38 or later when built on Ubuntu 24.04). The release archive is built with `STATIC=1 ORT_STATIC=0`: the

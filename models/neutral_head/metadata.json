@@ -20,7 +20,7 @@
     "epochs": 4,
     "lr": 0.002,
     "batch": 8192,
-    "source": "negicc-station exp-neutral-head: training scripts 1781969, weights 0ac462b"
+    "source": "trained outside this repository: scripts 1781969, weights 0ac462b"
   },
   "validation": {
     "image_split_5fold_auroc": 0.906,
