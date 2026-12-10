@@ -874,15 +874,18 @@ S_k  = 1 + 0.04 k on the diagonal, −0.02 k off it; 1/3 everywhere at k = −9 
 C_v  = clip(V0 + w (V1 − V0), 0, 1020),  w = 0.05 v (v ≥ 0), 0.025 v (v < 0)    the colour table itself at v = 0
 adj  = XYZ(output(clip(C_v(clip(S_k T_n, 0, 1023)), 0, 1023)))                  tetrahedral lookups in the pieces
 base = XYZ(output(clip(colour(T_n), 0, 1023)))                                  the same at zero settings
-node = max(plain + adj − base, 0)
+node = max(plain + adj − base, 0)                                               adj alone at k = −9
 ```
 
 with the output's sRGB codes held to 0 to 255 and taken to XYZ D50 through the colorants of the profile neg_process
 embeds in its sRGB outputs. The difference keeps zero settings exact and cancels most of the pieces' own sampling
-error. Against the look computed at full resolution for the same setting, on 200,000 film-like colours, the table is
-0.045 ΔE₀₀ off on average at zero settings and 0.05 to 0.09 at the settings, and its worst colour is under 1.2 ΔE₀₀
-except at saturation −9 (up to 2.1, near black) and vividness −50 (up to 4.6, dark near-neutrals; at most 0.2 % of the
-colours over 1). Building the table takes 26 ms on one thread and 2 ms on 16. `pre_flash` acts on the curves (5.5).
+error. At saturation −9 `S_k T_n` is grey, far from a coloured node's `T_n`, so the error in `plain − base` no longer
+cancels and would give two nodes of the same mean tone different colours; the node is `adj` alone there, which
+depends on the mean tone only. Against the look computed at full resolution for the same setting, on 200,000
+film-like colours, the table is 0.045 ΔE₀₀ off on average at zero settings and 0.05 to 0.09 at the settings, and its
+worst colour is under 1.2 ΔE₀₀ except at vividness −50 (up to 4.6, dark near-neutrals; at most 0.2 % of the colours
+over 1). Building the table takes 26 ms on one thread and 2 ms on 16, and half that at saturation −9. `pre_flash`
+acts on the curves (5.5).
 
 The gains `g` and `b` act on the layers before `S`. When every row of `S` is the same, `S` gives one tone in all three
 channels whatever the layers' balance, so `g` and `b` change no colour, only lightness, which `A` sets: the print's
@@ -893,7 +896,7 @@ rows are equal only at `k = −50/3`, outside its range, and vividness acts afte
 
 The chain is written as an ICC profile shaped as the chart profiles are (ICC v2, RGB → PCS XYZ D50, A2B0 `lut16`:
 three 4096-entry input curves, a 45³ table, identity output curves), so the conversion runs it as it runs them
-(`print_emulation.cc`: `bracket_print_profiles`, `print_table`, `bracket_print_curves`). For the profile's input `x`
+(`print_emulation.cc`: `print_profile`, `print_table`, `bracket_print_curves`). For the profile's input `x`
 (2.5, after the knee) in channel `c`:
 
 ```
@@ -1065,7 +1068,7 @@ and leave them as the search measured them. A density output's `print.search` re
 The table's lightest node is the paper's base under its viewing light, against a perfect white (`Y` = 1). The print
 is shown relative to its paper, as the ICC defines media-relative colorimetry: each of X, Y and Z of every node is
 scaled by the PCS white's over the paper base's, so the base becomes the display's white in the preview the search
-sees and in the output (`pipeline.cc`: `to_paper_white`). The PCS white is D50 as an ICC profile stores it,
+sees and in the output (`print_emulation.cc`: `to_paper_white`). The PCS white is D50 as an ICC profile stores it,
 (63190, 65536, 54061) / 65536 (`kPcsWhite`), which the sRGB profile's colorants sum to, so the base is written at 65535
 in all three channels. The paper's tint is then not shown, as an eye adapted to the
 paper does not see it, and mid grey, solved with the paper's chromaticity (5.3), shows neutral. A saturated light

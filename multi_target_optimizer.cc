@@ -1519,7 +1519,7 @@ bool solve_print_knobs(const std::function<void(double a, double g, double b, Pa
     };
     double lo = std::log((double)GreyPoint::level(0)), hi = std::log((double)GreyPoint::level(GreyPoint::kLevels - 1));
     const bool falls = lstar_at(lo) > lstar_at(hi);
-    if (!((lstar_at(lo) - 50.0f) * (lstar_at(hi) - 50.0f) < 0.0f)) return false;
+    if (!((lstar_at(lo) - 50.0f) * (lstar_at(hi) - 50.0f) <= 0.0f)) return false;   // an end at 50 is the answer
     for (int it = 0; it < kPrintKnobBisectSteps; ++it) {
       const double mid = 0.5 * (lo + hi);
       if ((lstar_at(mid) > 50.0f) == falls) lo = mid; else hi = mid;

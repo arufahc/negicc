@@ -1239,7 +1239,7 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
   }
   if (!s.print_id.empty() && !s.density) {
     // The print ICC is computed here from the material given as a file, else from the built-in spektrafilm profile
-    // bracket_print_profiles reads.
+    // print_profile reads.
     const std::string id = utf8_replaced(s.print_id);
     const std::string file = s.print_file.empty() ? "[built-in] 3rd_party/spektrafilm/profiles/" + id + ".json"
                                                   : utf8_replaced(s.print_file);
@@ -2295,8 +2295,9 @@ bool try_load_cached_sidecar(const Options& o, Setup& s) {
     }
     // A print's knobs move the print's A: a sidecar without it, or with one outside this print's range (another
     // bundle's curve), has no print result to move.
-    if (ok && !s.print_profs.empty() &&
-        !(s.cached_sidecar.print_a >= s.print_cont.a_lo() && s.cached_sidecar.print_a <= s.print_cont.a_hi())) {
+    const PrintContinuum& pc = s.print.continuum;
+    if (ok && !s.print_id.empty() &&
+        !(s.cached_sidecar.print_a >= pc.a_lo() && s.cached_sidecar.print_a <= pc.a_hi())) {
       why = "it records no print mid grey A (profile.print.a) within this print's range";
       ok = false;
     }
