@@ -35,17 +35,16 @@ the conversion closest to it.
   ranks seed 42 first (2.15880 against 2.15911 for seed 43; `metadata.json` at commit `3be27f1`), so the calibration
   decided which seed ships. Sigma calibrated per channel on the validation photographers (scale 1.26, 1.24, 1.39 for L*,
   a*, b*, folded into the variance head's bias); the mean is not changed.
-- Trained by `tools/build_profile_adapter.py` of the companion repository (negicc's profiling tools, which are not
-  public), at commit `d66dc5e` (`git_commit`), which its tag `adapter-portra400-full` holds.
-  The command, as run (`metadata.json` `training`):
+- Trained outside this repository, by negicc's profiling tools (not public). The command, as run (`metadata.json`
+  `training`):
 
   ```
-  NEGICC_CORPUS_DIR=<corpus> python tools/build_profile_adapter.py \
-      --profile profiles/profile_Portra160-A7R4-TriLED_20261003_190751.json --weighting token \
+  NEGICC_CORPUS_DIR=<corpus> <the adapter build script> \
+      --profile profile_Portra160-A7R4-TriLED_20261003_190751.json --weighting token \
       --jobs 24 --threads 16 --no-combined-onnx --force --models-dir <output>
   ```
 
-  The rest are the script's defaults at that commit: 15 epochs, the final checkpoint, batch 64, learning rate 1e-3,
+  The rest were the script's defaults: 15 epochs, the final checkpoint, batch 64, learning rate 1e-3,
   seeds 42, 43 and 44, sigma calibration on. Only the stock is read from the profile, from its file name; the
   photographs are the corpus manifest `portra160.json` under `NEGICC_CORPUS_DIR` (`corpus_manifest_sha256`).
 
@@ -54,14 +53,13 @@ the conversion closest to it.
 photographers; the seed choice and the loss gate therefore use the photographers the calibration was fitted on. The
 absolute errors do not change with the calibration. `metrics.epoch` is the last of the 15 epochs (`checkpoint` is
 `final`). `backbone_details` describes a square 512 x 512 input (32 x 32 = 1024 patches); the adapter takes any number
-of patches, and `neg_process` gives it the preview at the frame's own aspect (672 patches for 3:2). `git_commit` and
-`training.commit` are commits of the companion repository, not of negicc. `exported_files` lists the files shipped here,
-and `adapter_onnx_sha256` is the hash of `adapter.onnx`. `seed_runs[*].checkpoint_sha256` are the hashes of the three
-seeds' PyTorch checkpoints, which stay with the training tools. The held-out figures were computed after training, by
-the statistics of the comparison that chose this recipe, from the selected seed's checkpoint on the split's test
-photographers; the training script does not write them. Computed the same way, the validation errors equal
-`metrics.val_mae_L` and `metrics.val_mae_ab` to three decimals, and running the shipped `adapter.onnx` on the held-out
-patches gives the held-out errors above, so the two are the same statistic of the same model.
+of patches, and `neg_process` gives it the preview at the frame's own aspect (672 patches for 3:2). `exported_files`
+lists the files shipped here, and `adapter_onnx_sha256` is the hash of `adapter.onnx`. `seed_runs[*].checkpoint_sha256`
+are the hashes of the three seeds' PyTorch checkpoints, which stay with the training tools. The held-out figures were
+computed after training, by the statistics of the comparison that chose this recipe, from the selected seed's checkpoint
+on the split's test photographers; the training script does not write them. Computed the same way, the validation errors
+equal `metrics.val_mae_L` and `metrics.val_mae_ab` to three decimals, and running the shipped `adapter.onnx` on the
+held-out patches gives the held-out errors above, so the two are the same statistic of the same model.
 
 ## Files
 

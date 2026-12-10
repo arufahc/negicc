@@ -22,7 +22,7 @@
     "epochs": 40,
     "batch": 256,
     "early_stopping": "5 % of pool A's photographers held out; best epoch by mean absolute error over the perturbed copies",
-    "source": "whitelab TONE arm: tools/extract_corpus.py --K 4, tools/train_heads.py A --kind pool"
+    "source": "trained outside this repository, a pool head on corpus features (K 4)"
   },
   "validation_pool_C": {
     "note": "mean absolute error over the perturbed copies, in L* (C* for Cmean): head / corpus mean / the perturbed input's own value",
