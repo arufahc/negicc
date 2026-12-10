@@ -1854,9 +1854,10 @@ static bool same_number(const std::string& a, const std::string& b) {
 
 // Whether the previous run (its sidecar's argv) was given the same arguments as this one, apart from the output and the
 // knobs: the same normalised arguments (result_args), a number also matching the same number written otherwise (1 and
-// 1.0) and a path the same existing file. Any option that changes the result (the profile, the flat field, -r/-g/-b,
-// -E, --target, the gains, --roi, --film_format, -P, --fit_curves, -q, --no_crop, --dino, --dino_iters ...) must
-// therefore be the same. A sidecar without an argv array matches nothing.
+// 1.0), a path the same existing file, and --print's value the same print however written (same_print_value). Any
+// option that changes the result (the profile, the flat field, -r/-g/-b, -E, --target, the gains, --roi, --film_format,
+// -P, --fit_curves, -q, --no_crop, --dino, --dino_iters ...) must therefore be the same. A sidecar without an argv
+// array matches nothing.
 static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, const Options& o, std::string& why) {
   if (!argv_json.is_array()) {
     why = "it records no argv";
@@ -1879,7 +1880,8 @@ static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, c
   }
   for (size_t i = 0; i < pa.size(); ++i) {
     if (pa[i] != ca[i] && !same_number(pa[i], ca[i]) &&
-        !(is_regular_file(pa[i]) && is_regular_file(ca[i]) && paths_match(pa[i], ca[i]))) {
+        !(is_regular_file(pa[i]) && is_regular_file(ca[i]) && paths_match(pa[i], ca[i])) &&
+        !(i > 0 && pa[i - 1] == "--print" && ca[i - 1] == "--print" && same_print_value(pa[i], ca[i]))) {
       why = "it was given " + pa[i] + " where this run has " + ca[i];
       return false;
     }

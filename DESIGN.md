@@ -825,11 +825,13 @@ XYZ    = Σ_λ τ(λ) light(λ) observer(λ) / Σ_λ light(λ) ȳ(λ)
 
 ### The print's material and its settings
 
-`--print` takes one value: a material, then its settings, `--print <material>,<key>=<value>,...`
-(`split_print_value`). The material is a built-in id or the path of a spektrafilm print profile. A value that names an
-existing file is that file, with no settings; otherwise the material is the text before the first comma, so a path that
-holds a comma takes no settings. One print per output: a picture is one print, and a density file has one CLF
-(`<output>.clf`, 5.9); a second `--print` is refused.
+`--print` takes one value: a material, then its settings, `--print <material>,<key>=<value>,...` (`split_print_value`).
+The material is a built-in id or the path of a spektrafilm print profile (a name with a slash, or one ending in
+`.json`). A value that names an existing file is that file, with no settings; otherwise the material is the text before
+the first comma, so a path that holds a comma takes no settings. One print per output: a picture is one print, and a
+density file has one CLF (`<output>.clf`, 5.9); a second `--print` is refused. A run reuses `<output>.json` of one whose
+`--print` value gives the same print however it is written: the same material (the same file, or the same id) and the
+same settings as numbers, defaults included (`same_print_value`).
 
 Each kind of print material registers its keys in one place, its `PrintKind`: for each key its name, whether it is a
 whole number, its range, its default, a line of help, and what it does to the material (`PrintKey`). One parser serves
