@@ -2406,7 +2406,8 @@ std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, c
 // The print materials built into neg_process (3rd_party/spektrafilm/profiles/<id>.json), in the order of their ids,
 // with their matrices for the film of bundle; without a bundle, or with one that has no film_model, they have no
 // matrix (enough to list them). One that cannot be read is left out, with a warning. With an id, only the file
-// <id>.json is read.
+// <id>.json is read, and left out without a warning when it cannot be read (load_print_material's refusal then lists
+// every material, which warns of it).
 std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle = nullptr, const std::string& id = "");
 // Whether a --print material names a file (a spektrafilm print profile: a path, or a name ending in .json) and not a
 // built-in print material.

@@ -1271,7 +1271,9 @@ std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle, 
     if (!load_spektrafilm_print(std::string((const char*)file.data, file.size),
                                 name.substr(folder.size(), name.size() - folder.size() - 5),
                                 bundle ? *bundle : no_bundle, material, err)) {
-      log_warn("Print profile %s cannot be read: %s\n", name.c_str(), err.c_str());
+      // Looked up by id, a file that cannot be read is left out quietly: the refusal's listing (load_print_material)
+      // reads every file after a miss and warns of it there, once.
+      if (id.empty()) log_warn("Print profile %s cannot be read: %s\n", name.c_str(), err.c_str());
       continue;
     }
     out.push_back(std::move(material));
