@@ -179,10 +179,9 @@ ifeq ($(ORT_STATIC),1)
     ORT_DEPS = $(ORT_STATIC_LIB)
     ORT_LDFLAGS = $(ORT_STATIC_LIB) -ldl -lpthread -lrt -Wl,--gc-sections -Wl,-z,noexecstack
 else ifeq ($(ORT_STATIC),0)
-    # ORT_DIR (make ORT_DIR=<dir>, or the environment) names an ONNX Runtime in the release layout (include/,
-    # lib/<arch>/). Without it, one already in that layout is taken: in 3rd_party, or beside this checkout (a parent
-    # project's, when negicc is its submodule); else the pinned prebuilt one is fetched. The link says which
-    # (bin_out/neg_process).
+    # An ONNX Runtime already in the release layout (include/, lib/<arch>/) is taken first: one in 3rd_party, or beside
+    # this checkout (a parent project's, when negicc is its submodule); else the pinned prebuilt one is fetched. One
+    # elsewhere is passed explicitly: make ORT_DIR=<its folder>. The link says which (bin_out/neg_process).
     ORT_CANDIDATES := $(wildcard 3rd_party/onnxruntime/include/onnxruntime_cxx_api.h \
                                  ../onnxruntime/include/onnxruntime_cxx_api.h)
     ifneq ($(strip $(ORT_CANDIDATES)),)
