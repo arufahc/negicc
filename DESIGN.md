@@ -896,7 +896,7 @@ rows are equal only at `k = −50/3`, outside its range, and vividness acts afte
 
 The chain is written as an ICC profile shaped as the chart profiles are (ICC v2, RGB → PCS XYZ D50, A2B0 `lut16`:
 three 4096-entry input curves, a 45³ table, identity output curves), so the conversion runs it as it runs them
-(`print_emulation.cc`: `bracket_print_profiles`, `print_table`, `bracket_print_curves`). For the profile's input `x`
+(`print_emulation.cc`: `print_profile`, `print_table`, `bracket_print_curves`). For the profile's input `x`
 (2.5, after the knee) in channel `c`:
 
 ```
@@ -1068,7 +1068,7 @@ and leave them as the search measured them. A density output's `print.search` re
 The table's lightest node is the paper's base under its viewing light, against a perfect white (`Y` = 1). The print
 is shown relative to its paper, as the ICC defines media-relative colorimetry: each of X, Y and Z of every node is
 scaled by the PCS white's over the paper base's, so the base becomes the display's white in the preview the search
-sees and in the output (`pipeline.cc`: `to_paper_white`). The PCS white is D50 as an ICC profile stores it,
+sees and in the output (`print_emulation.cc`: `to_paper_white`). The PCS white is D50 as an ICC profile stores it,
 (63190, 65536, 54061) / 65536 (`kPcsWhite`), which the sRGB profile's colorants sum to, so the base is written at 65535
 in all three channels. The paper's tint is then not shown, as an eye adapted to the
 paper does not see it, and mid grey, solved with the paper's chromaticity (5.3), shows neutral. A saturated light
