@@ -13,11 +13,11 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// The print materials that mimic the SP-3000 look: the Nega Standard and Nega Soft looks, built into neg_process, and
-// their kind of print material (sp3000_print_kind), with the settings saturation, vividness and pre_flash (DESIGN.md
-// 5.3). Their data, one file per look in profiles/sp3000_looks/ (its README.md says how to read one), is resampled
-// onto negicc's grids, generated outside this repository and embedded by the build (the Makefile's EMBED_FILES); this
-// file reads it (looks).
+// The print materials that mimic the SP-3000 look: the Nega Standard and Nega Soft looks, built into negicc's library,
+// and their kind of print material (sp3000_print_kind), with the settings saturation, vividness and pre_flash
+// (DESIGN.md 5.3). Their data, one file per look in profiles/sp3000_looks/ (its README.md says how to read one), is
+// resampled onto negicc's grids, generated outside this repository and embedded by the build with the print materials'
+// data (the Makefile's PRINT_EMBED_FILES, print_data_files); this file reads it (looks).
 
 #include <algorithm>
 #include <cmath>
@@ -121,7 +121,10 @@ struct Look {
 // or its header, its sizes, its id or its length are not the ones above.
 bool read_look(const std::string& id, Look& out, std::string& err) {
   const std::string path = kSp3000Dir + id + ".bin";
-  const EmbeddedFile* f = find_embedded_file(path);
+  const EmbeddedFile* f = nullptr;
+  const std::vector<EmbeddedFile> files = print_data_files();
+  for (const EmbeddedFile& e : files)
+    if (path == e.name) f = &e;
   if (!f) return err = path + " is not built in", false;
   const unsigned char* p = (const unsigned char*)f->data;
   const size_t size = (size_t)f->size;
