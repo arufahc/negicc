@@ -1004,7 +1004,8 @@ bool file_fingerprint(const std::string& path, uintmax_t& size, uint32_t& crc) {
 
 // The files the options name, as the sidecar records them (inputs.option_files): every argument (and every comma-separated
 // piece of one, and either side of its first colon: --film_base's file:x,y,w,h, --dino's head:path) that names a
-// regular file other than the inputs and the output, in the order given, with its size and CRC-32. A later run reuses
+// regular file other than the inputs and the output, in the order given, with its size and CRC-32 (--print's value only
+// by the file split_print_value reads it as, if any). A later run reuses
 // the sidecar only when its own option files are these, unchanged: a bundle, flat field, output profile, print or head
 // edited in place gives another size or CRC-32.
 // bundle_files: the files a bundle given as a file reads besides itself (its brackets' and prints' ICC profiles,
@@ -1028,6 +1029,18 @@ ordered_json option_files_json(int argc, char** argv, const std::vector<std::str
   };
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
+    // --print's value names a file by split_print_value's rule alone (its material, when is_print_file), not by any
+    // file named like the value or one of its parts.
+    const bool print_value = (i > 1 && std::strcmp(argv[i - 1], "--print") == 0) || a.rfind("--print=", 0) == 0;
+    if (print_value) {
+      PrintChoice choice;
+      std::string err;
+      if (split_print_value(a.rfind("--print=", 0) == 0 ? a.substr(8) : a, choice, err) &&
+          is_print_file(choice.material)) {
+        consider(choice.material);
+      }
+      continue;
+    }
     consider(a);
     size_t from = 0;
     while (from <= a.size()) {

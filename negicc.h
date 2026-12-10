@@ -2238,6 +2238,9 @@ struct PrintChoice {
 // settings. False with why in err (an empty material, a part without =, an empty key or value, a value that is not a
 // number, a path that cannot be looked at for another reason than its absence).
 bool split_print_value(const std::string& value, PrintChoice& out, std::string& err);
+// Text from the command line as an error message quotes it: each control character written as \n, \r, \t or \xHH, so
+// a value holding one cannot break the message's line.
+std::string control_escaped(const std::string& text);
 // The material's settings from a choice: each given key looked up in m.kind's keys, the rest at their fallbacks, into
 // m.settings in the kind's key order; then each key's apply and the kind's build. False with why in err, naming the
 // material and the key, for a key the material's kind does not take, a value that is not a number (as

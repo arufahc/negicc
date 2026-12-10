@@ -1348,16 +1348,18 @@ bool print_setting_values(const PrintChoice& choice, const PrintKind& kind, cons
     if (k == keys.size()) {
       std::string names;
       for (const PrintKey& key : keys) names += (names.empty() ? "" : ", ") + std::string(key.name);
-      return err = id + " takes no key \"" + kv.first + "\" (its keys: " + (names.empty() ? "none" : names) + ")",
-             false;
+      return err = id + " takes no key \"" + control_escaped(kv.first) + "\" (its keys: " +
+                   (names.empty() ? "none" : names) + ")", false;
     }
-    if (given[k]) return err = id + ": \"" + kv.first + "\" is given twice", false;
+    if (given[k]) return err = id + ": \"" + control_escaped(kv.first) + "\" is given twice", false;
     double v = 0.0;
     if (!print_number(kv.second, v)) {
-      return err = id + ": the value of " + kv.first + ", \"" + kv.second + "\", is not a number", false;
+      return err = id + ": the value of " + kv.first + ", \"" + control_escaped(kv.second) + "\", is not a number",
+             false;
     }
     if (!(v >= keys[k].lo && v <= keys[k].hi) || (keys[k].whole && v != std::floor(v))) {
-      return err = id + ": " + keys[k].name + " is " + key_range_text(keys[k]) + " (given " + kv.second + ")", false;
+      return err = id + ": " + keys[k].name + " is " + key_range_text(keys[k]) + " (given " +
+                   control_escaped(kv.second) + ")", false;
     }
     values[k] = v;
     given[k] = true;
@@ -1390,6 +1392,23 @@ const std::vector<const PrintKind*>& print_kinds() {
   return kinds;
 }
 
+std::string control_escaped(const std::string& text) {
+  std::string out;
+  for (unsigned char c : text) {
+    if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else if (c < 0x20 || c == 0x7f) {
+      char buf[8];
+      snprintf(buf, sizeof buf, "\\x%02x", c);
+      out += buf;
+    } else {
+      out += (char)c;
+    }
+  }
+  return out;
+}
+
 bool split_print_value(const std::string& value, PrintChoice& out, std::string& err) {
   out = PrintChoice{};
   if (value.empty()) return err = "no print material", false;
@@ -1401,7 +1420,7 @@ bool split_print_value(const std::string& value, PrintChoice& out, std::string& 
     std::error_code ec;
     whole = std::filesystem::is_regular_file(value, ec);
     if (ec && ec != std::errc::no_such_file_or_directory && ec != std::errc::not_a_directory) {
-      return err = "\"" + value + "\" cannot be looked at: " + ec.message(), false;
+      return err = "\"" + control_escaped(value) + "\" cannot be looked at: " + ec.message(), false;
     }
   }
   if (whole) {
@@ -1416,14 +1435,17 @@ bool split_print_value(const std::string& value, PrintChoice& out, std::string& 
     const std::string part = value.substr(at + 1, next == std::string::npos ? std::string::npos : next - at - 1);
     const size_t eq = part.find('=');
     if (eq == std::string::npos) {
-      return err = "\"" + part + "\" is not key=value (a path that holds a comma takes no settings: it is read as a "
+      return err = "\"" + control_escaped(part) + "\" is not key=value (a path that holds a comma takes no settings: it is read as a "
                    "path only when it is the whole value, and a path has a slash or ends in .json)", false;
     }
     const std::string key = part.substr(0, eq), text = part.substr(eq + 1);
-    if (key.empty()) return err = "\"" + part + "\" has no key before =", false;
-    if (text.empty()) return err = "\"" + part + "\" has no value after =", false;
+    if (key.empty()) return err = "\"" + control_escaped(part) + "\" has no key before =", false;
+    if (text.empty()) return err = "\"" + control_escaped(part) + "\" has no value after =", false;
     double v = 0.0;
-    if (!print_number(text, v)) return err = "the value of " + key + ", \"" + text + "\", is not a number", false;
+    if (!print_number(text, v)) {
+      return err = "the value of " + control_escaped(key) + ", \"" + control_escaped(text) + "\", is not a number",
+             false;
+    }
     out.given.emplace_back(key, text);
     at = next;
   }
