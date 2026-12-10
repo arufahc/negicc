@@ -308,10 +308,11 @@ DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char 
 
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
 # shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
-# search, the preview renderers).
+# search, the preview renderers, the print materials and the print, with the print materials' data).
 DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/film_detector.o \
               bin_out/tone_stage.o bin_out/profile_bundle.o \
-              bin_out/multi_target_optimizer.o
+              bin_out/multi_target_optimizer.o bin_out/print_emulation.o bin_out/sp3000_emulation.o \
+              bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
 ifeq ($(USE_CUDA),1)
@@ -348,6 +349,18 @@ bin_out/profile_bundle.o: profile_bundle.cc negicc.h negicc_core.h $(BUILD_STAMP
 bin_out/multi_target_optimizer.o: multi_target_optimizer.cc negicc.h negicc_core.h $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c multi_target_optimizer.cc -o $@
+
+# The print materials, a frame's print, its CLF and the print ICC, with the print materials' data (print_data_files).
+bin_out/print_emulation.o: print_emulation.cc negicc.h negicc_core.h 3rd_party/picosha2/picosha2.h \
+                           3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
+	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -c print_emulation.cc -o $@
+
+# The built-in looks that mimic the SP-3000 look: their data and their kind of print material.
+bin_out/sp3000_emulation.o: sp3000_emulation.cc negicc.h negicc_core.h $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c sp3000_emulation.cc -o $@
 
 
 bin_out/libnegicc_dinov3.a: $(DINOV3_OBJS) $(BUILD_STAMP)
@@ -394,48 +407,53 @@ bin_out/tone_stage.o: tone_stage.cc negicc.h negicc_core.h $(BUILD_STAMP)
 BACKBONE_ONNX = $(wildcard models/dinov3-small/backbone.onnx)
 ENGINE_FILES = $(if $(filter 1,$(USE_CUDA)),$(BACKBONE_ONNX:.onnx=.engine) \
                  $(patsubst %.onnx,%.engine,$(wildcard models/dinov3-small_*/adapter.onnx)))
-EMBED_FILES = $(sort $(wildcard profiles/*/bundle.json profiles/*/*.icc profiles/sp3000_looks/*.bin \
-                                3rd_party/spektrafilm/profiles/*.json \
+EMBED_FILES = $(sort $(wildcard profiles/*/bundle.json profiles/*/*.icc \
                                 models/dinov3-small_*/adapter.onnx models/neutral_head/neutral_head.bin \
                                 models/tone_head/tone_head.bin)) \
               $(BACKBONE_ONNX) $(ENGINE_FILES)
-
-EMBED_IDX = $(shell seq 1 $(words $(EMBED_FILES)))
+# The print materials' data, built into the library (print_data_files, print_emulation.cc): the spektrafilm print
+# profiles and the tables of the looks that mimic the SP-3000 look.
+PRINT_EMBED_FILES = $(sort $(wildcard 3rd_party/spektrafilm/profiles/*.json profiles/sp3000_looks/*.bin))
 
 # The symbols of the embedded data, shared by bin_out/embedded_data.S and embedded_data.cc: EMBED_TABLE, an array of
-# {name, data, size} entries (EmbeddedFile), and EMBED_COUNT, the number of entries.
+# {name, data, size} entries (EmbeddedFile), and EMBED_COUNT, the number of entries. The print materials' data has its
+# own, shared by bin_out/print_data.S and print_emulation.cc: PRINT_EMBED_TABLE and PRINT_EMBED_COUNT.
 EMBED_TABLE = negicc_embedded_table
 EMBED_COUNT = negicc_embedded_count
+PRINT_EMBED_TABLE = negicc_print_data_table
+PRINT_EMBED_COUNT = negicc_print_data_count
 
 define newline
 
 
 endef
 
-# Embeds file $(2) as entry $(1): its bytes, a NUL byte after them (so text files parse in place) and its path,
-# which is its name in the table.
+# Embeds file $(3) as entry $(2) of table $(1): its bytes, a NUL byte after them (so text files parse in place) and its
+# path, which is its name in the table.
 define EMBED_FILE_ASM
     .section .rodata
     .balign 16
-$(EMBED_TABLE)_data_$(1):
-    .incbin "$(2)"
-$(EMBED_TABLE)_end_$(1):
+$(1)_data_$(2):
+    .incbin "$(3)"
+$(1)_end_$(2):
     .byte 0
-$(EMBED_TABLE)_name_$(1):
-    .asciz "$(2)"
+$(1)_name_$(2):
+    .asciz "$(3)"
 
 endef
 
+# The files $(3) as table $(1), with their count as $(2): each file's entry, then the table.
 define EMBED_TABLE_ASM
+$(foreach i,$(shell seq 1 $(words $(3))),$(call EMBED_FILE_ASM,$(1),$(i),$(word $(i),$(3))))
     .section .data.rel.ro, "aw"
     .balign 8
-    .globl $(EMBED_TABLE)
-$(EMBED_TABLE):
-$(foreach i,$(EMBED_IDX),    .quad $(EMBED_TABLE)_name_$(i), $(EMBED_TABLE)_data_$(i), \
-                                   $(EMBED_TABLE)_end_$(i) - $(EMBED_TABLE)_data_$(i)$(newline))
-    .globl $(EMBED_COUNT)
-$(EMBED_COUNT):
-    .quad $(words $(EMBED_FILES))
+    .globl $(1)
+$(1):
+$(foreach i,$(shell seq 1 $(words $(3))),    .quad $(1)_name_$(i), $(1)_data_$(i), \
+                                   $(1)_end_$(i) - $(1)_data_$(i)$(newline))
+    .globl $(2)
+$(2):
+    .quad $(words $(3))
     .section .note.GNU-stack, "", %progbits
 endef
 
@@ -445,7 +463,7 @@ bin_out:
 # Track the list of embedded files so removing a file from profiles/ or models/ triggers regeneration of
 # embedded_data.S.
 EMBED_MANIFEST = bin_out/.embed_manifest
-$(shell mkdir -p bin_out; printf '%s\n' $(EMBED_FILES) > $(EMBED_MANIFEST).tmp; \
+$(shell mkdir -p bin_out; printf '%s\n' $(EMBED_FILES) $(PRINT_EMBED_FILES) > $(EMBED_MANIFEST).tmp; \
         if ! cmp -s $(EMBED_MANIFEST).tmp $(EMBED_MANIFEST) 2>/dev/null; then \
             mv $(EMBED_MANIFEST).tmp $(EMBED_MANIFEST); \
         else \
@@ -453,9 +471,15 @@ $(shell mkdir -p bin_out; printf '%s\n' $(EMBED_FILES) > $(EMBED_MANIFEST).tmp; 
         fi)
 
 bin_out/embedded_data.S: $(EMBED_FILES) $(EMBED_MANIFEST) Makefile $(BUILD_STAMP) | bin_out
-	$(file > $@,$(foreach i,$(EMBED_IDX),$(call EMBED_FILE_ASM,$(i),$(word $(i),$(EMBED_FILES))))$(EMBED_TABLE_ASM))
+	$(file > $@,$(call EMBED_TABLE_ASM,$(EMBED_TABLE),$(EMBED_COUNT),$(EMBED_FILES)))
 
 bin_out/embedded_data_files.o: bin_out/embedded_data.S
+	$(CC) -c $< -o $@
+
+bin_out/print_data.S: $(PRINT_EMBED_FILES) $(EMBED_MANIFEST) Makefile $(BUILD_STAMP) | bin_out
+	$(file > $@,$(call EMBED_TABLE_ASM,$(PRINT_EMBED_TABLE),$(PRINT_EMBED_COUNT),$(PRINT_EMBED_FILES)))
+
+bin_out/print_data_files.o: bin_out/print_data.S
 	$(CC) -c $< -o $@
 
 bin_out/embedded_data.o: embedded_data.cc negicc.h negicc_core.h Makefile $(BUILD_STAMP)
@@ -463,27 +487,17 @@ bin_out/embedded_data.o: embedded_data.cc negicc.h negicc_core.h Makefile $(BUIL
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) \
 	    -c embedded_data.cc -o $@
 
-# neg_process's own sources: neg_process.cc (the command line and main), print_emulation.cc, sp3000_emulation.cc,
-# np_output.cc and pipeline.cc, and np_input.cc, its inputs and the film base capture (which the companion application
-# compiles too). Not in the library the companion application links. Compiled alike, and with the library's
-# -fsigned-char, so moving code between them, or between them and the library, leaves its meaning as it was.
+# neg_process's own sources: neg_process.cc (the command line and main), np_output.cc and pipeline.cc, and
+# np_input.cc, its inputs and the film base capture (which the companion application compiles too). Not in the library
+# the companion application links. Compiled alike, and with the library's -fsigned-char, so moving code between them,
+# or between them and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -I3rd_party $(LIBRAW_INC) \
               $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
-NP_SRCS = np_input.cc print_emulation.cc sp3000_emulation.cc np_output.cc pipeline.cc
+NP_SRCS = np_input.cc np_output.cc pipeline.cc
 NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(NP_SRCS))
 NP_HDRS = negicc.h negicc_core.h 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
 
 bin_out/neg_process.o: neg_process.cc $(NP_HDRS) $(BUILD_STAMP)
-	mkdir -p bin_out
-	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
-
-bin_out/print_emulation.o: print_emulation.cc $(NP_HDRS) 3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h \
-                           $(BUILD_STAMP)
-	mkdir -p bin_out
-	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
-
-# The built-in looks that mimic the SP-3000 look: their data and their kind of print material.
-bin_out/sp3000_emulation.o: sp3000_emulation.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
