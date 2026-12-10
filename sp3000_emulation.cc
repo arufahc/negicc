@@ -225,7 +225,10 @@ void look_xyz(const Look& d, const double s[9], const double t[3], const Node& c
 // The look's table at its settings (sp3000_print_kind's build). At saturation 0 and vividness 0 the table is the plain
 // table as loaded, and nothing is computed. Otherwise each node is the plain table plus the change the settings make
 // there, max(plain + adj - base, 0), with base the look at zero settings and adj the look at its settings, both from
-// the stored pieces at the node's tones: the pieces' own sampling error largely cancels in adj - base.
+// the stored pieces at the node's tones: the pieces' own sampling error largely cancels in adj - base. When every row
+// of S is the same (saturation -9), the node is adj alone: S t is then grey, far from a coloured node's t, so the
+// sampling error in plain - base no longer cancels and would bring back a colour that depends on the node's balance;
+// adj alone depends on the mean tone only, which is what holding g and b at 1 needs.
 void build_look(PrintMaterial& m) {
   const Look* d = look_data(m.id);
   if (!d || m.settings.size() != 3) return;
@@ -262,8 +265,12 @@ void build_look(PrintMaterial& m) {
                              d->node_tones[3 * b + 2] * kSp3000CodeScale};
         double adj[3], base[3];
         look_xyz(*d, s, t, blended, adj);
-        look_xyz(*d, identity, t, colour, base);
         const size_t at = 3 * (((size_t)r * n + g) * n + b);
+        if (m.gains_held) {
+          for (int c = 0; c < 3; ++c) m.table[at + c] = adj[c];
+          continue;
+        }
+        look_xyz(*d, identity, t, colour, base);
         for (int c = 0; c < 3; ++c)
           m.table[at + c] = std::max(d->plain[at + c] * kSp3000TableScale + adj[c] - base[c], 0.0);
       }
