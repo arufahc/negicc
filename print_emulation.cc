@@ -1256,7 +1256,7 @@ bool is_print_file(const std::string& name) {
          (name.size() > 5 && name.substr(name.size() - 5) == ".json");
 }
 
-std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle) {
+std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle, const std::string& id) {
   static const ProfileBundle no_bundle;
   const std::string folder = "3rd_party/spektrafilm/profiles/";
   std::vector<PrintMaterial> out;
@@ -1265,12 +1265,15 @@ std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle) 
     if (name.rfind(folder, 0) != 0 || name.size() < folder.size() + 6 || name.substr(name.size() - 5) != ".json") {
       continue;
     }
+    if (!id.empty() && name != folder + id + ".json") continue;
     PrintMaterial material;
     std::string err;
     if (!load_spektrafilm_print(std::string((const char*)file.data, file.size),
                                 name.substr(folder.size(), name.size() - folder.size() - 5),
                                 bundle ? *bundle : no_bundle, material, err)) {
-      log_warn("Print profile %s cannot be read: %s\n", name.c_str(), err.c_str());
+      // Looked up by id, a file that cannot be read is left out quietly: the refusal's listing (load_print_material)
+      // reads every file after a miss and warns of it there, once.
+      if (id.empty()) log_warn("Print profile %s cannot be read: %s\n", name.c_str(), err.c_str());
       continue;
     }
     out.push_back(std::move(material));
@@ -1405,10 +1408,9 @@ bool load_print_material(const PrintChoice& choice, const ProfileBundle& bundle,
     if (!read_print_file(name, text, stem, err) || !load_spektrafilm_print(text, stem, bundle, m, err)) return false;
     found = true;
   } else {
-    std::string names;
+    // Each kind reads only the material named; the others are read only to list them when none has it.
     for (const PrintKind* kind : print_kinds()) {
-      for (PrintMaterial& b : kind->built_in(&bundle)) {
-        names += " " + b.id;
+      for (PrintMaterial& b : kind->built_in(&bundle, name)) {
         if (!found && b.id == name) {
           m = std::move(b);
           found = true;
@@ -1416,6 +1418,9 @@ bool load_print_material(const PrintChoice& choice, const ProfileBundle& bundle,
       }
     }
     if (!found) {
+      std::string names;
+      for (const PrintKind* kind : print_kinds())
+        for (const PrintMaterial& b : kind->built_in(&bundle, "")) names += " " + b.id;
       return err = "no such print material (built in:" + names + "; or the path of a spektrafilm print profile)",
              false;
     }

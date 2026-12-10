@@ -214,7 +214,7 @@ int parse_options(int ac, char* av[], Options& o) {
       for (const PrintKind* kind : print_kinds()) {
         std::string keys;
         for (const PrintKey& key : kind->keys) keys += (keys.empty() ? "" : ", ") + std::string(key.name);
-        for (const PrintMaterial& m : kind->built_in(nullptr)) {
+        for (const PrintMaterial& m : kind->built_in(nullptr, "")) {
           log_info("--print %s  (%s; keys: %s)\n", m.id.c_str(), m.name.c_str(), keys.c_str());
         }
       }

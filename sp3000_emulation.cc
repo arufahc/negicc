@@ -295,10 +295,13 @@ PrintMaterial look_material(const Look& d, const ProfileBundle& bundle) {
   return m;
 }
 
-std::vector<PrintMaterial> builtin_looks(const ProfileBundle* bundle) {
+std::vector<PrintMaterial> builtin_looks(const ProfileBundle* bundle, const std::string& id) {
   static const ProfileBundle no_bundle;
   std::vector<PrintMaterial> out;
-  for (const Look& l : looks()) out.push_back(look_material(l, bundle ? *bundle : no_bundle));
+  // An id that is no look's reads no look's file.
+  if (!id.empty() && std::find(std::begin(kSp3000Ids), std::end(kSp3000Ids), id) == std::end(kSp3000Ids)) return out;
+  for (const Look& l : looks())
+    if (id.empty() || l.id == id) out.push_back(look_material(l, bundle ? *bundle : no_bundle));
   return out;
 }
 
