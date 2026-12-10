@@ -2238,20 +2238,31 @@ struct PrintChoice {
   std::string material;                                        // a built-in id or a spektrafilm print profile's path
   std::vector<std::pair<std::string, std::string>> given;      // key=value, as written, in order
 };
-// Splits a --print value. A value that names an existing file is that file, with no settings; otherwise the material
-// is the text before the first comma, and each later comma-separated part is key=value, the value a finite number. A
-// path that holds a comma therefore takes no settings. False with why in err (an empty material, a part without =, an
-// empty key or value, a value that is not a number).
+// Splits a --print value. A value that names an existing file is that file, with no settings: one that is_print_file
+// reads as a file (the rule load_print_material reads a file by) and that names an existing regular file. Otherwise
+// the material is the text before the first comma, and each later comma-separated part is key=value, the value a
+// finite number written out in full (not hexadecimal, no leading space). A path that holds a comma therefore takes no
+// settings. False with why in err (an empty material, a part without =, an empty key or value, a value that is not a
+// number, a path that cannot be looked at for another reason than its absence).
 bool split_print_value(const std::string& value, PrintChoice& out, std::string& err);
+// Text from the command line as an error message quotes it: each control character written as \n, \r, \t or \xHH, so
+// a value holding one cannot break the message's line.
+std::string control_escaped(const std::string& text);
 // The material's settings from a choice: each given key looked up in m.kind's keys, the rest at their fallbacks, into
 // m.settings in the kind's key order; then each key's apply and the kind's build. False with why in err, naming the
-// material and the key, for a key the material's kind does not take, a value out of its range or not whole where it
-// must be, or a key given twice; m is then not changed.
+// material and the key, for a key the material's kind does not take, a value that is not a number (as
+// split_print_value reads one), out of its range or not whole where it must be, or a key given twice; m is then not
+// changed.
 bool apply_print_settings(const PrintChoice& choice, PrintMaterial& m, std::string& err);
 // The print material a choice names (a built-in one of any kind by id, else a spektrafilm print profile by its path,
-// for the bundle's film), with its settings applied. False with why in err.
+// for the bundle's film), with its settings applied. False with why in err. file_sha256: for a profile given by its
+// path, the SHA-256 of the text it was loaded from (the file is read once); empty for a built-in material.
 bool load_print_material(const PrintChoice& choice, const ProfileBundle& bundle, PrintMaterial& out,
-                         std::string& err);
+                         std::string& err, std::string* file_sha256 = nullptr);
+// Whether two --print values give the same print, however written: the same material (the same file, paths_match, or
+// the same built-in id) and the same settings as numbers in its kind's key order, defaults filled in (key order,
+// 0.05 and 0.050, and a default given or left out do not matter). recorded is the earlier run's value.
+bool same_print_value(const std::string& recorded, const std::string& value);
 // --help's text on the settings, from every kind's keys.
 std::string print_settings_help();
 // The sidecar's settings: every key of the material's kind with its value, defaults included, as a JSON object (text).
