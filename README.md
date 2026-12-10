@@ -22,25 +22,11 @@ You give `neg_process` the RAW file and the film stock. It finds the frame and t
 exposure, the colour balance and the contrast on its own. Next to the picture it writes a small JSON file with
 everything it decided, so a conversion can be repeated or adjusted.
 
-## Under an RGB LED or white light
-
-![An RGB-LED scan and a white-light scan, each converted by negicc](samples/two_lights.jpg)
-
-*Left: Portra 400 scanned under a narrow-band RGB LED. Right: a white-light scan from another camera and lamp,
-[“Seaplane on shore / thunderclouds / mountains”](https://discuss.pixls.us/t/50826/1) by gsinha, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); converted by negicc.*
-
-A narrow-band RGB LED separates the film's three dye layers best, and the RGB-LED profiles were measured that way.
-White light works too, with any camera: the lamp's colour is taken out using the film base found in the scan.
-
 ## Print emulation
 
 ![Flower fields printed on Kodak Portra Endura paper and on Kodak Vision 2383 print film](samples/print_materials.jpg)
 
-*An RGB-LED scan on Kodak Portra Endura paper (left) and on Kodak Vision 2383 print film (right).*
-
-![A white-light scan printed on Kodak Portra Endura paper and on Kodak Vision 2383 print film](samples/print_white_light.jpg)
-
-*A white-light scan on the same paper and print film. [“Seaplane on shore / thunderclouds / mountains”](https://discuss.pixls.us/t/50826/1) by gsinha, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); converted by negicc.*
+*Flower fields on Kodak Portra Endura paper (left) and on Kodak Vision 2383 print film (right).*
 
 `--print <material>` renders the frame as if the negative were printed. Eight materials from
 [spektrafilm](https://github.com/andreavolpato/spektrafilm) are built in: six papers, such as Kodak Portra Endura, and
