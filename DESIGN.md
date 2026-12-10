@@ -842,6 +842,8 @@ value, defaults included; the cli_equivalent writes only the keys that are not t
 new kind is its own source file, listed in the Makefile's sources, with its declaration in `negicc.h` and one entry in
 `print_kinds()`, an explicit list: negicc is also linked as a static library, which would drop a self-registering
 static that nothing references. Its built-in ids must not end in `.json` or hold a slash, which would read as a path.
+The kind also names the embedded file each of its built-in materials is read from (`built_in_file`), which the
+sidecar's `used.print.computed_from` and the log give for a built-in material.
 
 | kind | key | type | range | default | applied by |
 |---|---|---|---|---|---|
