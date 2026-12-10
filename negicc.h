@@ -2583,9 +2583,32 @@ struct PrintContinuum {
 // between them.
 struct PrintProfile {
   PrintContinuum continuum;                    // the print at a continuous A
+  // A ParsedFilmProfile whose pointers (data) follow it: every copy and move points them at its own tables, so a
+  // PrintProfile can be copied, moved, assigned, returned and kept in a container like any value, and its prof read
+  // through prof.data wherever it is.
+  struct Profile : ParsedFilmProfile {
+    Profile() = default;
+    Profile(const Profile& o) : ParsedFilmProfile(o) { rebind_pointers(); }
+    Profile(Profile&& o) noexcept : ParsedFilmProfile(std::move(o)) {
+      rebind_pointers();
+      o.rebind_pointers();
+    }
+    Profile& operator=(const Profile& o) {
+      ParsedFilmProfile::operator=(o);
+      rebind_pointers();
+      return *this;
+    }
+    Profile& operator=(Profile&& o) noexcept {
+      if (this == &o) return *this;
+      ParsedFilmProfile::operator=(std::move(o));
+      rebind_pointers();
+      o.rebind_pointers();
+      return *this;
+    }
+  };
   // The print profile: the table relative to the paper's white (to_paper_white) and identity output curves; its input
   // curves are the middle bracket's until a use rewrites them.
-  ParsedFilmProfile prof;
+  Profile prof;
   // The same profile as an ICC, its table relative to the paper's white and its wtpt the paper's XYZ: what an output
   // embeds, its input curves rewritten at the print's A (set_print_icc_curves).
   std::vector<uint8_t> icc;
