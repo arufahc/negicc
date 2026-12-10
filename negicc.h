@@ -1772,14 +1772,19 @@ struct PrintKnobResult {
   bool limited = false;
   float grey_lab[3] = {50.0f, 0.0f, 0.0f};  // the grey's Lab through the print at (a, g, b)
 };
+// Entries k[c] and k[c] + 1 of each of a print profile's three input tables at mid grey a with gains g, b in its
+// curves: out[c][0] and out[c][1] (PrintContinuum::trc_entries_at).
+using PrintTableEntries = std::function<void(double a, double g, double b, const int k[3], float out[3][2])>;
 // The knobs on a print, solved on the print's own profile (multi_target_optimizer.cc).
-// print_at(a, g, b, prof) builds the print profile at mid grey a with gains g, b in its curves; A stays within
-// [a_lo, a_hi], the range the print's curves are defined on (PrintContinuum::a_lo, a_hi). gains_held: g and b change
-// no colour on this print (ContinuousPrint::gains_held): brightness moves A alone, and tint or warmth leave it limited.
-// A PrintProfile's knobs: the form in the print part below.
+// print_at(a, g, b, prof) builds the print profile at mid grey a with gains g, b in its curves, its input tables of
+// kPrintIccPoints entries; entries_at gives two entries of each of those tables, the only ones the solve's grey reads
+// once it is found. A stays within [a_lo, a_hi], the range the print's curves are defined on (PrintContinuum::a_lo,
+// a_hi). gains_held: g and b change no colour on this print (ContinuousPrint::gains_held): brightness moves A alone,
+// and tint or warmth leave it limited. A PrintProfile's knobs: the form in the print part below.
 bool solve_print_knobs(const std::function<void(double a, double g, double b, ParsedFilmProfile& prof)>& print_at,
-                       double a0, float g0, float b0, double a_lo, double a_hi, float brightness_stops, float tint_a,
-                       float warmth_b, PrintKnobResult& out, bool gains_held = false);
+                       const PrintTableEntries& entries_at, double a0, float g0, float b0, double a_lo, double a_hi,
+                       float brightness_stops, float tint_a, float warmth_b, PrintKnobResult& out,
+                       bool gains_held = false);
 // The Lab through prof at gains egb of the grey that base renders as neutral L* 50 through grey_prof. False when base
 // or egb is not positive and finite, or when no grey is found.
 bool knob_grey_lab(const ProfileData& grey_prof, const ProfileData& prof, const float base[3], const float egb[3],
@@ -2569,6 +2574,9 @@ struct PrintContinuum {
   void set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3] = nullptr) const;
   // The tables set_curves_at writes into prof.in_trc.
   void trc_at(double a, const double gains[3], std::vector<float> trc[3]) const;
+  // Entries k[c] and k[c] + 1 (k[c] from 0 to kPrintIccPoints - 2) of each of those tables, the same values, computed
+  // alone: out[c][0] and out[c][1].
+  void trc_entries_at(double a, const double gains[3], const int k[3], float out[3][2]) const;
   double a_lo() const;                        // the range A is searched in: the curve's green APD range
   double a_hi() const;
 };
