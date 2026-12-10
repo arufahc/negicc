@@ -19692,7 +19692,6 @@
    "samples": 3000,
    "colour_sigma": 0.15,
    "seed": 0,
-   "hostname": "wp0",
    "log_exposure_range": [
     -1.5,
     1.0

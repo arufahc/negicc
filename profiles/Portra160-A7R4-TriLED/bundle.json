@@ -19790,7 +19790,6 @@
  },
  "flat_corrected": true,
  "provenance": {
-  "hostname": "wp0",
   "git_commit": "1c362d98a6cb261fe547217abcb8e50877f4f597",
   "build_info": {
    "cuda_compiled": false,
@@ -21450,7 +21449,6 @@
    "samples": 3000,
    "colour_sigma": 0.15,
    "seed": 0,
-   "hostname": "wp0",
    "log_exposure_range": [
     -1.5,
     1.0
