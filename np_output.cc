@@ -1002,7 +1002,8 @@ bool file_fingerprint(const std::string& path, uintmax_t& size, uint32_t& crc) {
 
 // The files the options name, as the sidecar records them (inputs.option_files): every argument (and every comma-separated
 // piece of one, and either side of its first colon: --film_base's file:x,y,w,h, --dino's head:path) that names a
-// regular file other than the inputs and the output, in the order given, with its size and CRC-32. A later run reuses
+// regular file other than the inputs and the output, in the order given, with its size and CRC-32 (--print's value only
+// by the file split_print_value reads it as, if any). A later run reuses
 // the sidecar only when its own option files are these, unchanged: a bundle, flat field, output profile, print or head
 // edited in place gives another size or CRC-32.
 // bundle_files: the files a bundle given as a file reads besides itself (its brackets' and prints' ICC profiles,
@@ -1026,6 +1027,18 @@ ordered_json option_files_json(int argc, char** argv, const std::vector<std::str
   };
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
+    // --print's value names a file by split_print_value's rule alone (its material, when is_print_file), not by any
+    // file named like the value or one of its parts.
+    const bool print_value = (i > 1 && std::strcmp(argv[i - 1], "--print") == 0) || a.rfind("--print=", 0) == 0;
+    if (print_value) {
+      PrintChoice choice;
+      std::string err;
+      if (split_print_value(a.rfind("--print=", 0) == 0 ? a.substr(8) : a, choice, err) &&
+          is_print_file(choice.material)) {
+        consider(choice.material);
+      }
+      continue;
+    }
     consider(a);
     size_t from = 0;
     while (from <= a.size()) {
@@ -1851,9 +1864,10 @@ static bool same_number(const std::string& a, const std::string& b) {
 
 // Whether the previous run (its sidecar's argv) was given the same arguments as this one, apart from the output and the
 // knobs: the same normalised arguments (result_args), a number also matching the same number written otherwise (1 and
-// 1.0) and a path the same existing file. Any option that changes the result (the profile, the flat field, -r/-g/-b,
-// -E, --target, the gains, --roi, --film_format, -P, --fit_curves, -q, --no_crop, --dino, --dino_iters ...) must
-// therefore be the same. A sidecar without an argv array matches nothing.
+// 1.0), a path the same existing file, and --print's value the same print however written (same_print_value). Any
+// option that changes the result (the profile, the flat field, -r/-g/-b, -E, --target, the gains, --roi, --film_format,
+// -P, --fit_curves, -q, --no_crop, --dino, --dino_iters ...) must therefore be the same. A sidecar without an argv
+// array matches nothing.
 static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, const Options& o, std::string& why) {
   if (!argv_json.is_array()) {
     why = "it records no argv";
@@ -1876,7 +1890,8 @@ static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, c
   }
   for (size_t i = 0; i < pa.size(); ++i) {
     if (pa[i] != ca[i] && !same_number(pa[i], ca[i]) &&
-        !(is_regular_file(pa[i]) && is_regular_file(ca[i]) && paths_match(pa[i], ca[i]))) {
+        !(is_regular_file(pa[i]) && is_regular_file(ca[i]) && paths_match(pa[i], ca[i])) &&
+        !(i > 0 && pa[i - 1] == "--print" && ca[i - 1] == "--print" && same_print_value(pa[i], ca[i]))) {
       why = "it was given " + pa[i] + " where this run has " + ca[i];
       return false;
     }

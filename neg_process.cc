@@ -883,7 +883,7 @@ int parse_options(int ac, char* av[], Options& o) {
     std::string why;
     PrintMaterial material;
     if (!split_print_value(value, o.print, why) || !load_print_material(o.print, ProfileBundle(), material, why)) {
-      log_error("--print %s: %s\n", value.c_str(), why.c_str());
+      log_error("--print %s: %s\n", control_escaped(value).c_str(), why.c_str());
       return 1;
     }
   }
