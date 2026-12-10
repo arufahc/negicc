@@ -2201,10 +2201,11 @@ bool density_balance_offset(const DensityRecord& rec, double offset[3], double* 
 // declares its keys in one place, its PrintKind; one parser serves every kind (split_print_value, then
 // apply_print_settings), and nothing else names a key. --help (print_settings_help), the sidecar's settings
 // (print_settings_record) and the cli_equivalent's --print value (print_settings_value) are made from the
-// registrations. A kind is added by its own source file (listed in the Makefile's sources), its declaration here and
-// one entry in print_kinds(), an explicit list: negicc is also linked as a static library, which would drop a
-// self-registering static that nothing references. A kind's built-in ids must not end in .json or hold a slash or a
-// backslash, which would read as a spektrafilm print profile's path (is_print_file).
+// registrations, and the sidecar's used.print.computed_from from its built_in_file. A kind is added by its own source
+// file (listed in the Makefile's sources), its declaration here and one entry in print_kinds(), an explicit list:
+// negicc is also linked as a static library, which would drop a self-registering static that nothing references. A
+// kind's built-in ids must not end in .json or hold a slash or a backslash, which would read as a spektrafilm print
+// profile's path (is_print_file).
 struct PrintMaterial;
 struct PrintKey {
   const char* name;                          // as written in the --print value: "pre_flash"
@@ -2219,6 +2220,9 @@ struct PrintKind {
   // The kind's built-in materials, for the bundle's film: the one whose id is given (none when no material has it), or
   // all of them for an empty id. Only the one asked for is read, so naming a material reads none of the others.
   std::vector<PrintMaterial> (*built_in)(const ProfileBundle*, const std::string& id);
+  // The embedded file a built-in material of this id is read from, as the sidecar's used.print.computed_from and the
+  // log name it ("[built-in] <file>").
+  std::string (*built_in_file)(const std::string& id);
   void (*build)(PrintMaterial&);                                 // after the keys (null: none)
   // What the print ICC and the CLF say of the material's tables: the ICC description's parenthesis ("<bundle> printed
   // on <name> (<source>)"), its copyright tag, and the CLF's description of its 1D and 3D tables.
@@ -2582,6 +2586,8 @@ struct BracketPrints {
   PrintContinuum continuum;                    // the print at a continuous A
   std::string id, name;
   std::string file, file_sha256;               // a spektrafilm print profile given by its path: path and SHA-256
+  // What the table was computed from: the file's path, or "[built-in] " and the kind's built_in_file for the id.
+  std::string computed_from;
   std::string value, settings;                 // print_settings_value and print_settings_record
   bool own_greys = false;                      // a table material (PrintMaterial::table_n): its greys are its own
   bool gains_held = false;                     // PrintMaterial::gains_held
@@ -3091,6 +3097,7 @@ struct Setup {
   // reused run's). Empty without.
   std::string print_id, print_name;
   std::string print_file, print_file_sha256;  // a spektrafilm print profile given by its path: the path and its SHA-256
+  std::string print_computed_from;            // BracketPrints::computed_from
   std::string print_value, print_settings;    // print_settings_value and print_settings_record (BracketPrints)
   std::string print_greys_not_held;      // why the print's greys are not held neutral (PrintNeutral::not_held)
   bool print_greys_own = false;          // a table material: its greys are its own, not corrected

@@ -1256,16 +1256,25 @@ bool is_print_file(const std::string& name) {
          (name.size() > 5 && name.substr(name.size() - 5) == ".json");
 }
 
+namespace {
+
+const char* const kSpektrafilmDir = "3rd_party/spektrafilm/profiles/";
+
+// A built-in spektrafilm print material's file (PrintKind::built_in_file).
+std::string spektrafilm_file(const std::string& id) { return kSpektrafilmDir + id + ".json"; }
+
+}  // namespace
+
 std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle, const std::string& id) {
   static const ProfileBundle no_bundle;
-  const std::string folder = "3rd_party/spektrafilm/profiles/";
+  const std::string folder = kSpektrafilmDir;
   std::vector<PrintMaterial> out;
   for (const EmbeddedFile& file : list_embedded_files()) {
     const std::string name = file.name;
     if (name.rfind(folder, 0) != 0 || name.size() < folder.size() + 6 || name.substr(name.size() - 5) != ".json") {
       continue;
     }
-    if (!id.empty() && name != folder + id + ".json") continue;
+    if (!id.empty() && name != spektrafilm_file(id)) continue;
     PrintMaterial material;
     std::string err;
     if (!load_spektrafilm_print(std::string((const char*)file.data, file.size),
@@ -1320,6 +1329,7 @@ const PrintKind& paper_print_kind() {
         "its A with the flash in",
         apply_print_preflash}},
       builtin_print_materials,
+      spektrafilm_file,
       nullptr,
       "spektrafilm",
       kPrintIccCopyright,
@@ -2199,6 +2209,9 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const PrintChoice& prin
     if (!read_print_file(print.material, file_text, stem, err)) return false;
     out.file = print.material;
     out.file_sha256 = picosha2::hash256_hex_string(file_text);
+    out.computed_from = print.material;
+  } else {
+    out.computed_from = "[built-in] " + material.kind->built_in_file(material.id);
   }
   const DensityBracket* mid =
       bracket_of(bundle.targets.empty() ? "" : bundle.targets[bundle.targets.size() / 2].name);

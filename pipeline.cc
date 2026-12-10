@@ -643,6 +643,7 @@ static int prepare_print(const Options& o, Setup& s) {
       s.print_name = prints.name;
       s.print_file = prints.file;
       s.print_file_sha256 = prints.file_sha256;
+      s.print_computed_from = prints.computed_from;
       s.print_value = prints.value;
       s.print_settings = prints.settings;
       if (prints.neutral) s.print_greys_not_held = prints.neutral->not_held;

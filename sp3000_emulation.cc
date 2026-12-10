@@ -117,10 +117,13 @@ struct Look {
   std::vector<uint16_t> curves, plain, node_tones, colour, vivid_start, vivid_target, output;
 };
 
+// A look's file (PrintKind::built_in_file).
+std::string look_file(const std::string& id) { return kSp3000Dir + id + ".bin"; }
+
 // The look id from its embedded file, profiles/sp3000_looks/<id>.bin. False, with why in err, when the file is missing
 // or its header, its sizes, its id or its length are not the ones above.
 bool read_look(const std::string& id, Look& out, std::string& err) {
-  const std::string path = kSp3000Dir + id + ".bin";
+  const std::string path = look_file(id);
   const EmbeddedFile* f = find_embedded_file(path);
   if (!f) return err = path + " is not built in", false;
   const unsigned char* p = (const unsigned char*)f->data;
@@ -338,6 +341,7 @@ const PrintKind& sp3000_print_kind() {
         "the highlights and lowers the white a little, and the print's search measures its A with the flash in",
         apply_print_preflash}},
       builtin_looks,
+      look_file,
       build_look,
       "built in",
       "Print material built into negicc; it mimics the SP-3000 look.",
