@@ -876,15 +876,18 @@ S_k  = 1 + 0.04 k on the diagonal, −0.02 k off it; 1/3 everywhere at k = −9 
 C_v  = clip(V0 + w (V1 − V0), 0, 1020),  w = 0.05 v (v ≥ 0), 0.025 v (v < 0)    the colour table itself at v = 0
 adj  = XYZ(output(clip(C_v(clip(S_k T_n, 0, 1023)), 0, 1023)))                  tetrahedral lookups in the pieces
 base = XYZ(output(clip(colour(T_n), 0, 1023)))                                  the same at zero settings
-node = max(plain + adj − base, 0)
+node = max(plain + adj − base, 0)                                               adj alone at k = −9
 ```
 
 with the output's sRGB codes held to 0 to 255 and taken to XYZ D50 through the colorants of the profile neg_process
 embeds in its sRGB outputs. The difference keeps zero settings exact and cancels most of the pieces' own sampling
-error. Against the look computed at full resolution for the same setting, on 200,000 film-like colours, the table is
-0.045 ΔE₀₀ off on average at zero settings and 0.05 to 0.09 at the settings, and its worst colour is under 1.2 ΔE₀₀
-except at saturation −9 (up to 2.1, near black) and vividness −50 (up to 4.6, dark near-neutrals; at most 0.2 % of the
-colours over 1). Building the table takes 26 ms on one thread and 2 ms on 16. `pre_flash` acts on the curves (5.5).
+error. At saturation −9 `S_k T_n` is grey, far from a coloured node's `T_n`, so the error in `plain − base` no longer
+cancels and would give two nodes of the same mean tone different colours; the node is `adj` alone there, which
+depends on the mean tone only. Against the look computed at full resolution for the same setting, on 200,000
+film-like colours, the table is 0.045 ΔE₀₀ off on average at zero settings and 0.05 to 0.09 at the settings, and its
+worst colour is under 1.2 ΔE₀₀ except at vividness −50 (up to 4.6, dark near-neutrals; at most 0.2 % of the colours
+over 1). Building the table takes 26 ms on one thread and 2 ms on 16, and half that at saturation −9. `pre_flash`
+acts on the curves (5.5).
 
 The gains `g` and `b` act on the layers before `S`. When every row of `S` is the same, `S` gives one tone in all three
 channels whatever the layers' balance, so `g` and `b` change no colour, only lightness, which `A` sets: the print's
