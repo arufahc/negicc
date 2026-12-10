@@ -1,5 +1,3 @@
-// Copyright 2024-2026 Alpha Lam <arufa.hc@gmail.com>
-//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
@@ -1660,7 +1658,7 @@ struct CurveFitOptions {
   // constant, not a tuning knob: the gains and the curves' slope terms (1 + a) move the residuals almost alike, so
   // without it the Levenberg-Marquardt normal matrix is nearly singular along that direction.
   float joint_lambda = 1.5f;
-  bool hold_slope = true;       // InputCurves::hold for the fitted curves (on: Alpha Lam, 2026-11-05)
+  bool hold_slope = true;       // InputCurves::hold for the fitted curves (on since 2026-11-05)
   // The joint fit (fit_input_curves_joint): E solved for each candidate so the grid's median L* equals Auto's. Off:
   // E stays at Auto's (the measurement of the solver against the pattern search).
   bool solve_e = true;
