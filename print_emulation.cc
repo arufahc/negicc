@@ -1265,11 +1265,23 @@ std::string spektrafilm_file(const std::string& id) { return kSpektrafilmDir + i
 
 }  // namespace
 
+// Defined by bin_out/print_data.S, which the Makefile writes; it passes the symbol names as PRINT_EMBED_TABLE and
+// PRINT_EMBED_COUNT.
+#if !defined(PRINT_EMBED_TABLE) || !defined(PRINT_EMBED_COUNT)
+#error Build with -DPRINT_EMBED_TABLE=... -DPRINT_EMBED_COUNT=... (see the Makefile)
+#endif
+extern "C" const EmbeddedFile PRINT_EMBED_TABLE[];
+extern "C" const uint64_t PRINT_EMBED_COUNT;
+
+std::vector<EmbeddedFile> print_data_files() {
+  return std::vector<EmbeddedFile>(PRINT_EMBED_TABLE, PRINT_EMBED_TABLE + PRINT_EMBED_COUNT);
+}
+
 std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle, const std::string& id) {
   static const ProfileBundle no_bundle;
   const std::string folder = kSpektrafilmDir;
   std::vector<PrintMaterial> out;
-  for (const EmbeddedFile& file : list_embedded_files()) {
+  for (const EmbeddedFile& file : print_data_files()) {
     const std::string name = file.name;
     if (name.rfind(folder, 0) != 0 || name.size() < folder.size() + 6 || name.substr(name.size() - 5) != ".json") {
       continue;
@@ -1614,7 +1626,7 @@ void print_tilt_at(const std::vector<double>& a_mid, const std::vector<std::arra
 }
 
 void print_tilt_at(const ProfileBundle& bundle, double a, double t[3]) {
-  // Over the brackets of bundle.targets, as the picture's print (bracket_print_profiles' continuum).
+  // Over the brackets of bundle.targets, as the picture's print (print_profile's continuum).
   std::vector<double> am;
   std::vector<std::array<double, 3>> tl;
   for (const BundleTarget& target : bundle.targets)
@@ -2145,8 +2157,7 @@ void apply_print_preflash(PrintMaterial& m, double f) {
   }
 }
 
-bool bracket_print_profiles(const ProfileBundle& bundle, const PrintChoice& print, BracketPrints& out,
-                            std::string& err) {
+bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintProfile& out, std::string& err) {
   if (!bundle.grey_balance.present) {
     return err = "the profile bundle has no grey_balance_curves (a print ICC is computed from them): rebuild it with "
                  "the profile-building tools", false;
@@ -2197,7 +2208,7 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const PrintChoice& prin
   // The table, computed here from the material; its kind says where its tables come from.
   const std::string description = bundle.key + " printed on " + material.name + " (" + material.kind->source + ")";
   const std::string copyright = material.kind->copyright;
-  out = BracketPrints{};
+  out = PrintProfile{};
   out.id = material.id;
   out.name = material.name;
   out.own_greys = material.table_n > 0;
@@ -2239,21 +2250,79 @@ bool bracket_print_profiles(const ProfileBundle& bundle, const PrintChoice& prin
   for (const BundleTarget& t : bundle.targets) {
     const DensityBracket* b = bracket_of(t.name);
     if (!b) return err = "the profile bundle has no density_matrices.brackets entry for " + t.name, false;
-    std::vector<uint8_t> icc = base;
-    if (!set_print_icc_curves(icc, bracket_print_curves(bundle.grey_balance, paper, bracket_mid_apd(bundle, *b), n0,
-                                                        b->tilt))) {
-      return err = "the print ICC has no lut16 A2B0 to write curves into", false;
-    }
-    out.icc.push_back(std::move(icc));
     out.continuum.a_mid.push_back(bracket_mid_apd(bundle, *b));
     out.continuum.tilt.push_back({b->tilt[0], b->tilt[1], b->tilt[2]});
   }
+  // The profile: the ICC read back as the conversion reads a chart profile, then made relative to the paper's white;
+  // the ICC an output embeds carries the same scaled table and the paper's XYZ in its wtpt (a viewer on the relative
+  // intent shows the picture; on the absolute intent it gets the paper back). negicc reads only the A2B0.
+  cmsHPROFILE h = cmsOpenProfileFromMem(base.data(), (cmsUInt32Number)base.size());
+  const bool parsed = h && parse_film_profile_pipeline(h, out.prof);
+  if (h) cmsCloseProfile(h);
+  if (!parsed) return err = "the print ICC cannot be read", false;
+  out.prof.rebind_pointers();
+  if (!to_paper_white(out.prof, out.paper_xyz)) {
+    return err = "the print ICC has no paper white (its brightest node has an X, Y or Z of 0)", false;
+  }
+  out.icc = base;
+  double k[3];
+  for (int c = 0; c < 3; ++c) k[c] = negicc::kPcsWhite[c] / out.paper_xyz[c];
+  if (!scale_print_icc_table(out.icc, k)) {
+    return err = "the print ICC cannot be made relative to its paper's white", false;
+  }
+  set_icc_wtpt(out.icc, out.paper_xyz);
   out.neutral = neutral;
   out.continuum.g = bundle.grey_balance;
   out.continuum.paper = paper;
   out.continuum.n0 = n0;
   return true;
 }
+
+bool to_paper_white(ParsedFilmProfile& p, double* paper_xyz) {
+  if (p.clut.size() < 3) return true;      // no table to scale
+  const double* d50 = negicc::kPcsWhite;   // the white the outputs write at full scale
+  size_t best = 0;
+  for (size_t i = 1; i < p.clut.size(); i += 3)
+    if (p.clut[i] > p.clut[best * 3 + 1]) best = i / 3;
+  double base[3], k[3];
+  for (int c = 0; c < 3; ++c) {
+    base[c] = (double)p.clut[best * 3 + c] * negicc::kPcsScale;   // in double
+    if (!(base[c] > 0.0)) return false;
+  }
+  for (int c = 0; c < 3; ++c) {
+    k[c] = d50[c] / base[c];
+    if (paper_xyz) paper_xyz[c] = base[c];
+  }
+  for (size_t i = 0; i < p.clut.size(); ++i) p.clut[i] *= (float)k[i % 3];
+  p.rebind_pointers();
+  return true;
+}
+
+bool solve_print_knobs(const PrintProfile& print, double a0, float g0, float b0, float brightness_stops, float tint_a,
+                       float warmth_b, PrintKnobResult& out) {
+  out = PrintKnobResult{};
+  if (print.continuum.g.apd[1].empty() || !print.prof.data.has_profile) return false;   // no print
+  auto print_at = [&print](double a, double g, double b, ParsedFilmProfile& prof) {
+    prof = print.prof;
+    prof.rebind_pointers();
+    const double gains[3] = {1.0, g, b};
+    print.continuum.set_curves_at(a, prof, gains);
+  };
+  return solve_print_knobs(print_at, a0, g0, b0, print.continuum.a_lo(), print.continuum.a_hi(), brightness_stops,
+                           tint_a, warmth_b, out, print.gains_held);
+}
+
+ContinuousPrint continuous_print(const PrintContinuum& pc, bool gains_held) {
+  ContinuousPrint in;
+  const PrintContinuum* p = &pc;
+  in.trc_at = [p](double a, const double gains[3], std::vector<float> trc[3]) { p->trc_at(a, gains, trc); };
+  in.a_lo = pc.a_lo();
+  in.a_hi = pc.a_hi();
+  in.a_mid = pc.a_mid;
+  in.gains_held = gains_held;
+  return in;
+}
+
 
 // ---- The print's exposure and its curves (DESIGN.md 5.5) ------------------------------------------------------------
 

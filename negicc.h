@@ -17,11 +17,12 @@
 //
 //   1. negicc's library: negicc_core.h, then the parts that need a third-party header (LittleCMS's lcms2.h, LibRaw's
 //      libraw/libraw.h), in this order (each needs only those before it): the white-light balance, neg_process's
-//      inputs, the profile bundle, the DINOv3 intent model with the Auto search, and the conversion parameter search.
-//      The library's sources (libnegicc_dinov3.a) and the companion application's own sources use only this part.
+//      inputs, the profile bundle, the DINOv3 intent model with the Auto search, the conversion parameter search, and
+//      the print. The library's sources (libnegicc_dinov3.a) and the companion application's own sources use only
+//      this part.
 //   2. neg_process's own declarations, from the banner "neg_process's own declarations" to the end: what its program
-//      sources (neg_process.cc, np_input.cc, print_emulation.cc, np_output.cc and pipeline.cc) share, in this order:
-//      the print, the film base, the options, the output and the pipeline.
+//      sources (neg_process.cc, np_input.cc, np_output.cc and pipeline.cc) share, in this order: the film base, the
+//      options, the output and the pipeline.
 //
 // Contents, each part under a banner with its name:
 //
@@ -31,9 +32,9 @@
 //                            input matrix and the shoulder
 //   DINOv3                   the intent model and the Auto search that runs on it
 //   Parameter search         the conversion parameter search, its renderers, the curve fit and the tone stage's plan
-//   ---- neg_process's own declarations ----
 //   Print                    the density output's encoding and record, the print materials, a frame's print and its
 //                            CLF, and the print ICC
+//   ---- neg_process's own declarations ----
 //   Film base                the film base read from a capture of unexposed film
 //   Options                  the command line
 //   Output                   the picture's TIFF, the density file (TIFF or DPX) and its print CLFs, and the sidecar
@@ -1775,6 +1776,7 @@ struct PrintKnobResult {
 // print_at(a, g, b, prof) builds the print profile at mid grey a with gains g, b in its curves; A stays within
 // [a_lo, a_hi], the range the print's curves are defined on (PrintContinuum::a_lo, a_hi). gains_held: g and b change
 // no colour on this print (ContinuousPrint::gains_held): brightness moves A alone, and tint or warmth leave it limited.
+// A PrintProfile's knobs: the form in the print part below.
 bool solve_print_knobs(const std::function<void(double a, double g, double b, ParsedFilmProfile& prof)>& print_at,
                        double a0, float g0, float b0, double a_lo, double a_hi, float brightness_stops, float tint_a,
                        float warmth_b, PrintKnobResult& out, bool gains_held = false);
@@ -2046,15 +2048,6 @@ bool run_white_light_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negi
                          const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
                          int encoding, const ToneHead* tone_head, WhiteLightFitResult& out);
 
-// ####################################################################################################################
-// neg_process's own declarations
-// ####################################################################################################################
-//
-// The library's interface ends above. From here to the end are the declarations neg_process's program sources share
-// (neg_process.cc, np_input.cc, print_emulation.cc, np_output.cc and pipeline.cc): the print, the film base, the
-// options, the output and the pipeline. The library's sources and the companion application's own sources use none
-// of them. They are in the global namespace, so their names reach every source that includes this header.
-
 // ====================================================================================================================
 // Print: declarations
 // ====================================================================================================================
@@ -2183,8 +2176,8 @@ bool density_balance_offset(const DensityRecord& rec, double offset[3], double* 
 // matrix for the frame, and the print's curves and colour table as CLF nodes.
 //
 // A print material is a print profile of spektrafilm (https://github.com/andreavolpato/spektrafilm), a JSON file read
-// as published: those under 3rd_party/spektrafilm/profiles/ are built into neg_process, and --print takes any other
-// by its path. The profile gives the curve of each layer, the dye spectra and base, and the layers' spectral
+// as published: those under 3rd_party/spektrafilm/profiles/ are built in (print_data_files), and --print takes any
+// other by its path. The profile gives the curve of each layer, the dye spectra and base, and the layers' spectral
 // sensitivity; the rest is computed when it is loaded (load_spektrafilm_print), the print matrix for the film of the
 // bundle in use. A profile holds nothing of a film stock, and a film's bundle holds nothing of a print material.
 //
@@ -2407,7 +2400,11 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
 // slopes are applied. Empty when a matrix it inverts cannot be inverted.
 std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, const std::string& nodes);
 
-// The print materials built into neg_process (3rd_party/spektrafilm/profiles/<id>.json), in the order of their ids,
+// The print materials' data built into negicc's library (the Makefile's PRINT_EMBED_FILES): the spektrafilm print
+// profiles under 3rd_party/spektrafilm/profiles/ and the tables of the looks that mimic the SP-3000 look under
+// profiles/sp3000_looks/, named by their paths in the repository, in build order.
+std::vector<EmbeddedFile> print_data_files();
+// The print materials built in (3rd_party/spektrafilm/profiles/<id>.json), in the order of their ids,
 // with their matrices for the film of bundle; without a bundle, or with one that has no film_model, they have no
 // matrix (enough to list them). One that cannot be read is left out, with a warning. With an id, only the file
 // <id>.json is read, and left out without a warning when it cannot be read (load_print_material's refusal then lists
@@ -2440,7 +2437,7 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
 // (search_print_continuous) and the conversion renders that profile at the search's A: the film printed on the print
 // material, shaped as the chart profiles are (ICC v2, RGB -> PCS XYZ D50, A2B0 lut16: 4096-entry input curves, a 45^3
 // table, identity output curves), so the conversion and the output run it as they run them. The print ICC is computed
-// here from the material and the bundle's film (bracket_print_profiles); its table serves every bracket, and each
+// here from the material and the bundle's film (print_profile); its table serves every bracket, and each
 // bracket's three input curves are:
 //
 //     in_c(x) = Paper_c((G_c(-log10(unknee(x) / n0)) - A_mid) (1 + t_c))
@@ -2514,7 +2511,7 @@ PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& 
 //   corrected alpha_c = alpha_c + k (N_c(alpha_c) - alpha_c).
 // It depends on the material and the bundle's film alone (no A, no frame), so it is computed once per material. A
 // colour whose k is 0 prints as uncorrected; a grey (equal alpha) takes the whole correction. A table material is not
-// corrected: its table is a look whose greys are its own (bracket_print_profiles).
+// corrected: its table is a look whose greys are its own (print_profile).
 constexpr double kNeutralChromaFull = 5.0;    // C*ab: the bound below which a colour counts as near-neutral
 constexpr double kNeutralChromaNone = 20.0;   // C*ab: the bound from which a colour counts as saturated
 constexpr double kNeutralTolerance = 1e-4;    // the solve's tolerance in L*, a* and b*
@@ -2580,10 +2577,46 @@ struct PrintContinuum {
   double a_hi() const;
 };
 
-// The print profile of every bracket of a bundle on one print material (a built-in id or a spektrafilm print profile's
-// path, with its settings).
-struct BracketPrints {
+// A print on one material with its settings (a built-in id or a spektrafilm print profile's path), as neg_process
+// and an interactive caller such as a GUI hold it: the material's one table, made relative to the paper's white, and
+// the print at a continuous mid grey A. Every bracket's print profile is this table with that bracket's input curves,
+// and every use rewrites the curves at its own A, so one profile serves them all. The print's search
+// (search_print_continuous on prof, with continuous_print), its knobs (solve_print_knobs) and its conversion (prof with
+// continuum.set_curves_at at A and the gains (1, g, b), the matrix at E alone, no highlight shoulder and no tone stage)
+// all read this one table. A new material or a new setting is a new PrintProfile (print_profile): nothing is kept
+// between them.
+struct PrintProfile {
   PrintContinuum continuum;                    // the print at a continuous A
+  // A ParsedFilmProfile whose pointers (data) follow it: every copy and move points them at its own tables, so a
+  // PrintProfile can be copied, moved, assigned, returned and kept in a container like any value, and its prof read
+  // through prof.data wherever it is.
+  struct Profile : ParsedFilmProfile {
+    Profile() = default;
+    Profile(const Profile& o) : ParsedFilmProfile(o) { rebind_pointers(); }
+    Profile(Profile&& o) noexcept : ParsedFilmProfile(std::move(o)) {
+      rebind_pointers();
+      o.rebind_pointers();
+    }
+    Profile& operator=(const Profile& o) {
+      ParsedFilmProfile::operator=(o);
+      rebind_pointers();
+      return *this;
+    }
+    Profile& operator=(Profile&& o) noexcept {
+      if (this == &o) return *this;
+      ParsedFilmProfile::operator=(std::move(o));
+      rebind_pointers();
+      o.rebind_pointers();
+      return *this;
+    }
+  };
+  // The print profile: the table relative to the paper's white (to_paper_white) and identity output curves; its input
+  // curves are the middle bracket's until a use rewrites them.
+  Profile prof;
+  // The same profile as an ICC, its table relative to the paper's white and its wtpt the paper's XYZ: what an output
+  // embeds, its input curves rewritten at the print's A (set_print_icc_curves).
+  std::vector<uint8_t> icc;
+  double paper_xyz[3] = {negicc::kPcsWhite[0], negicc::kPcsWhite[1], negicc::kPcsWhite[2]};   // the paper's white
   std::string id, name;
   std::string file, file_sha256;               // a spektrafilm print profile given by its path: path and SHA-256
   // What the table was computed from: the file's path, or "[built-in] " and the kind's built_in_file for the id.
@@ -2591,7 +2624,6 @@ struct BracketPrints {
   std::string value, settings;                 // print_settings_value and print_settings_record
   bool own_greys = false;                      // a table material (PrintMaterial::table_n): its greys are its own
   bool gains_held = false;                     // PrintMaterial::gains_held
-  std::vector<std::vector<uint8_t>> icc;       // per bundle.targets, in its order (greys held neutral: print_neutral)
   std::shared_ptr<const PrintNeutral> neutral;  // the material's correction of its greys (print_neutral); null for a
                                                 // table material, whose greys are its own
 };
@@ -2611,10 +2643,43 @@ constexpr double kMaxPrintPreflash = 0.10;
 // so the print's search re-meters with the flash in. f 0 (none) leaves the material as it is.
 void apply_print_preflash(PrintMaterial& m, double f);
 
-// The print profiles of every bracket on one material, computed from the material with its settings
-// (load_print_material) and the bundle's film.
-bool bracket_print_profiles(const ProfileBundle& bundle, const PrintChoice& print, BracketPrints& out,
-                            std::string& err);
+// The print on one material, computed from the material with its settings (load_print_material) and the bundle's film:
+// the table once, its ICC with the middle bracket's curves, read back as a profile and made relative to the paper's
+// white. False with why in err.
+bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintProfile& out, std::string& err);
+
+// The paper's white is the display's white: a print profile made media-relative, as the ICC defines it (ICC.1:2022
+// 6.3.2.2: each of X, Y and Z scaled by the PCS white's over the medium's), as an eye adapted to the paper sees it.
+// The node of largest Y in the print's table (PCS XYZ D50 as a lut16 holds it, its code scaled by kPcsScale) is the
+// paper's base; each of X, Y and Z of every node is scaled by D50's over the base's, so the base is exactly the
+// display's white (its tint is not shown) and no node's Y passes D50's. Another node's X or Z can pass D50's, by a few
+// parts in a thousand on the built-in prints, and nothing clamps them; a saturated light colour can also have an sRGB
+// channel above 1, which the print, keeping no shoulder, cuts. The print ICC itself stays absolute. paper_xyz gets
+// the base. False, with the table and paper_xyz left as they were, when the base has an X, Y or Z not above 0 (no paper
+// white to divide by; print_profile refuses such a table).
+bool to_paper_white(ParsedFilmProfile& p, double* paper_xyz = nullptr);
+
+// The print's search's view of a print (search_print_continuous): its input tables at A (pc.trc_at), the range of A,
+// the brackets' A_mid and gains_held. It refers to pc, which outlives it.
+ContinuousPrint continuous_print(const PrintContinuum& pc, bool gains_held);
+
+// The knobs on a print's own profile: the grey the print at (a0, g0, b0) renders as neutral L* 50 is moved by
+// brightness_stops (stops of its luminance), tint_a (a*) and warmth_b (b*), by moving A, g and b, E held
+// (solve_print_knobs in the search part above, on print.prof with its curves at each A and the gains (1, g, b), A
+// within the continuum's a_lo and a_hi, gains_held the print's). A setting changed after the search is a new print:
+// the same a0, g0, b0 and knobs solved on it give the knobs on the new table, with no new search. False when the
+// print has no profile or the solve fails.
+bool solve_print_knobs(const PrintProfile& print, double a0, float g0, float b0, float brightness_stops, float tint_a,
+                       float warmth_b, PrintKnobResult& out);
+
+// ####################################################################################################################
+// neg_process's own declarations
+// ####################################################################################################################
+//
+// The library's interface ends above. From here to the end are the declarations neg_process's program sources share
+// (neg_process.cc, np_input.cc, np_output.cc and pipeline.cc): the film base, the options, the output and the
+// pipeline. The library's sources and the companion application's own sources use none of them. They are in the
+// global namespace, so their names reach every source that includes this header.
 
 // ====================================================================================================================
 // Film base: declarations
@@ -3091,23 +3156,17 @@ struct Setup {
   bool white_light = false;              // a rec2020_linear (d65) bundle
   bool density = false;                  // -P statusm, rp180 or apd: the output is density (the print declarations
                                          // above)
-  // --print with a picture output on a profile bundle: the print material, and each bracket's print profile
-  // (bracket_print_profiles in the print part of negicc.h, in bundle.targets' order). Auto searches the print itself
-  // (search_print_continuous); the conversion renders the print at its mid grey A (print_a: the search's, or the
-  // reused run's). Empty without.
+  // --print with a picture output on a profile bundle: the print material and its print (print_profile in the print
+  // part of negicc.h). Auto searches the print itself (search_print_continuous); the conversion renders the print at
+  // its mid grey A (print_a: the search's, or the reused run's). Empty (print_id) without.
   std::string print_id, print_name;
   std::string print_file, print_file_sha256;  // a spektrafilm print profile given by its path: the path and its SHA-256
-  std::string print_computed_from;            // BracketPrints::computed_from
-  std::string print_value, print_settings;    // print_settings_value and print_settings_record (BracketPrints)
+  std::string print_value, print_settings;    // print_settings_value and print_settings_record (PrintProfile)
   std::string print_greys_not_held;      // why the print's greys are not held neutral (PrintNeutral::not_held)
   bool print_greys_own = false;          // a table material: its greys are its own, not corrected
-  std::vector<ParsedFilmProfile> print_profs;
-  std::vector<std::vector<uint8_t>> print_iccs;
-  PrintContinuum print_cont;          // the print at a continuous mid grey (the print part of negicc.h)
+  PrintProfile print;                 // the print: its table, its profile and ICC, its continuum, its paper's white
   ContinuousPrint print_in;           // the search's view of it
   double print_a = NAN;               // the print's mid grey A: the search's or a reused run's (NaN until then)
-  // The lightest node of the print's table: the paper's white.
-  double print_paper_xyz[3] = {negicc::kPcsWhite[0], negicc::kPcsWhite[1], negicc::kPcsWhite[2]};
   ContinuousPrintResult print_res;    // the print's search
   std::optional<DensityRecord::PrintSearch> density_print_search;   // a density run's --print: its print search
   bool print_searched = false;
