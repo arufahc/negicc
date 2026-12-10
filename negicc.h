@@ -1,5 +1,3 @@
-// Copyright 2026 Alpha Lam <arufa.hc@gmail.com>
-//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
@@ -1772,14 +1770,19 @@ struct PrintKnobResult {
   bool limited = false;
   float grey_lab[3] = {50.0f, 0.0f, 0.0f};  // the grey's Lab through the print at (a, g, b)
 };
+// Entries k[c] and k[c] + 1 of each of a print profile's three input tables at mid grey a with gains g, b in its
+// curves: out[c][0] and out[c][1] (PrintContinuum::trc_entries_at).
+using PrintTableEntries = std::function<void(double a, double g, double b, const int k[3], float out[3][2])>;
 // The knobs on a print, solved on the print's own profile (multi_target_optimizer.cc).
-// print_at(a, g, b, prof) builds the print profile at mid grey a with gains g, b in its curves; A stays within
-// [a_lo, a_hi], the range the print's curves are defined on (PrintContinuum::a_lo, a_hi). gains_held: g and b change
-// no colour on this print (ContinuousPrint::gains_held): brightness moves A alone, and tint or warmth leave it limited.
-// A PrintProfile's knobs: the form in the print part below.
+// print_at(a, g, b, prof) builds the print profile at mid grey a with gains g, b in its curves, its input tables of
+// kPrintIccPoints entries; entries_at gives two entries of each of those tables, the only ones the solve's grey reads
+// once it is found. A stays within [a_lo, a_hi], the range the print's curves are defined on (PrintContinuum::a_lo,
+// a_hi). gains_held: g and b change no colour on this print (ContinuousPrint::gains_held): brightness moves A alone,
+// and tint or warmth leave it limited. A PrintProfile's knobs: the form in the print part below.
 bool solve_print_knobs(const std::function<void(double a, double g, double b, ParsedFilmProfile& prof)>& print_at,
-                       double a0, float g0, float b0, double a_lo, double a_hi, float brightness_stops, float tint_a,
-                       float warmth_b, PrintKnobResult& out, bool gains_held = false);
+                       const PrintTableEntries& entries_at, double a0, float g0, float b0, double a_lo, double a_hi,
+                       float brightness_stops, float tint_a, float warmth_b, PrintKnobResult& out,
+                       bool gains_held = false);
 // The Lab through prof at gains egb of the grey that base renders as neutral L* 50 through grey_prof. False when base
 // or egb is not positive and finite, or when no grey is found.
 bool knob_grey_lab(const ProfileData& grey_prof, const ProfileData& prof, const float base[3], const float egb[3],
@@ -2194,10 +2197,11 @@ bool density_balance_offset(const DensityRecord& rec, double offset[3], double* 
 // declares its keys in one place, its PrintKind; one parser serves every kind (split_print_value, then
 // apply_print_settings), and nothing else names a key. --help (print_settings_help), the sidecar's settings
 // (print_settings_record) and the cli_equivalent's --print value (print_settings_value) are made from the
-// registrations. A kind is added by its own source file (listed in the Makefile's sources), its declaration here and
-// one entry in print_kinds(), an explicit list: negicc is also linked as a static library, which would drop a
-// self-registering static that nothing references. A kind's built-in ids must not end in .json or hold a slash or a
-// backslash, which would read as a spektrafilm print profile's path (is_print_file).
+// registrations, and the sidecar's used.print.computed_from from its built_in_file. A kind is added by its own source
+// file (listed in the Makefile's sources), its declaration here and one entry in print_kinds(), an explicit list:
+// negicc is also linked as a static library, which would drop a self-registering static that nothing references. A
+// kind's built-in ids must not end in .json or hold a slash or a backslash, which would read as a spektrafilm print
+// profile's path (is_print_file).
 struct PrintMaterial;
 struct PrintKey {
   const char* name;                          // as written in the --print value: "pre_flash"
@@ -2212,6 +2216,9 @@ struct PrintKind {
   // The kind's built-in materials, for the bundle's film: the one whose id is given (none when no material has it), or
   // all of them for an empty id. Only the one asked for is read, so naming a material reads none of the others.
   std::vector<PrintMaterial> (*built_in)(const ProfileBundle*, const std::string& id);
+  // The embedded file a built-in material of this id is read from, as the sidecar's used.print.computed_from and the
+  // log name it ("[built-in] <file>").
+  std::string (*built_in_file)(const std::string& id);
   void (*build)(PrintMaterial&);                                 // after the keys (null: none)
   // What the print ICC and the CLF say of the material's tables: the ICC description's parenthesis ("<bundle> printed
   // on <name> (<source>)"), its copyright tag, and the CLF's description of its 1D and 3D tables.
@@ -2580,6 +2587,9 @@ struct PrintContinuum {
   void set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3] = nullptr) const;
   // The tables set_curves_at writes into prof.in_trc.
   void trc_at(double a, const double gains[3], std::vector<float> trc[3]) const;
+  // Entries k[c] and k[c] + 1 (k[c] from 0 to kPrintIccPoints - 2) of each of those tables, the same values, computed
+  // alone: out[c][0] and out[c][1].
+  void trc_entries_at(double a, const double gains[3], const int k[3], float out[3][2]) const;
   double a_lo() const;                        // the range A is searched in: the curve's green APD range
   double a_hi() const;
 };
@@ -2626,6 +2636,8 @@ struct PrintProfile {
   double paper_xyz[3] = {negicc::kPcsWhite[0], negicc::kPcsWhite[1], negicc::kPcsWhite[2]};   // the paper's white
   std::string id, name;
   std::string file, file_sha256;               // a spektrafilm print profile given by its path: path and SHA-256
+  // What the table was computed from: the file's path, or "[built-in] " and the kind's built_in_file for the id.
+  std::string computed_from;
   std::string value, settings;                 // print_settings_value and print_settings_record
   bool own_greys = false;                      // a table material (PrintMaterial::table_n): its greys are its own
   bool gains_held = false;                     // PrintMaterial::gains_held

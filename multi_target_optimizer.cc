@@ -1,5 +1,3 @@
-// Copyright 2026 Alpha Lam <arufa.hc@gmail.com>
-//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
@@ -259,16 +257,28 @@ class GreyPoint {
     const negicc::PipelineConfig pc = make_pipeline_config(prof_, AUTO_KNEE, 1.0f);
     for (int i = 0; i < n; ++i) {
       uint16_t px[3];
-      for (int c = 0; c < 3; ++c) {
-        const float v = t[i][c] / s;
-        const float vv = std::isfinite(v) ? v : 0.0f;
-        px[c] = std::lround(std::fmin(1.0f, std::fmax(0.0f, vv)) * 65535.0f);
-      }
+      pixel(t[i], s, px);
       const Lab lab = negicc::srgb_to_lab(negicc::convert_pixel(pc, m, px));
       out[i][0] = lab.L;
       out[i][1] = lab.a;
       out[i][2] = lab.b;
     }
+  }
+
+  // The 16-bit pixel lab renders for input t at its scale s.
+  static void pixel(const float t[3], float s, uint16_t px[3]) {
+    for (int c = 0; c < 3; ++c) {
+      const float v = t[c] / s;
+      const float vv = std::isfinite(v) ? v : 0.0f;
+      px[c] = std::lround(std::fmin(1.0f, std::fmax(0.0f, vv)) * 65535.0f);
+    }
+  }
+
+  // The input grey renders: the grey at log_t0 through base, moved to egb.
+  static void grey_input(const float log_t0[3], const float base[3], const float egb[3], float t[3]) {
+    const float log_base[3] = {std::log(base[0]), std::log(base[0] * base[1]), std::log(base[0] * base[2])};
+    const float log_egb[3] = {std::log(egb[0]), std::log(egb[0] * egb[1]), std::log(egb[0] * egb[2])};
+    for (int c = 0; c < 3; ++c) t[c] = std::exp(log_t0[c] + log_egb[c] - log_base[c]);
   }
 
   float lstar(const float t[3]) const {
@@ -363,12 +373,26 @@ class GreyPoint {
 
   // Evaluates the (L*, a*, b*) of the grey that base renders as neutral L* 50, when rendered with gains egb.
   void grey(const float log_t0[3], const float base[3], const float egb[3], float lab_out[3]) const {
-    const float log_base[3] = {std::log(base[0]), std::log(base[0] * base[1]), std::log(base[0] * base[2])};
-    const float log_egb[3] = {std::log(egb[0]), std::log(egb[0] * egb[1]), std::log(egb[0] * egb[2])};
     float t[1][3], l[1][3];
-    for (int c = 0; c < 3; ++c) t[0][c] = std::exp(log_t0[c] + log_egb[c] - log_base[c]);
+    grey_input(log_t0, base, egb, t[0]);
     lab(t, 1, l);
     for (int c = 0; c < 3; ++c) lab_out[c] = l[0][c];
+  }
+
+  // What grey renders, before the profile: the corrected value, after the matrix and the knee, that the profile's
+  // input tables read (the input of apply_profile).
+  negicc::Rgb grey_corrected(const float log_t0[3], const float base[3], const float egb[3]) const {
+    float t[3];
+    grey_input(log_t0, base, egb, t);
+    float tmax = -std::numeric_limits<float>::infinity();   // lab's scale, for this one input
+    for (int c = 0; c < 3; ++c) tmax = std::max(tmax, t[c]);
+    const float s = tmax / 0.9f;
+    static const float kIdentity[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    float m[9];
+    negicc::candidate_matrix(kIdentity, s, 1.0f, 1.0f, m);
+    uint16_t px[3];
+    pixel(t, s, px);
+    return negicc::convert_pixel_corrected(make_pipeline_config(prof_, AUTO_KNEE, 1.0f), m, px);
   }
 
  private:
@@ -1484,13 +1508,16 @@ bool solve_grey_knobs(const ProfileData& prof, float base_e, float base_g, float
 // targets are scaled back as solve_grey_knobs scales them. A stays in [a_lo, a_hi]: the print's curves hold flat past
 // the ends of the grey balance curve, where the grey would not move with A.
 //
+// The print is built whole once, at (a0, g0, b0), where the grey is found; the Newton steps then read the grey's two
+// entries of each input table at each (A, g, b) (entries_at) through that print's table, which is all the grey reads.
+//
 // With gains_held (ContinuousPrint::gains_held) g and b change no colour, and there is no input the print renders as a
 // neutral grey to solve from: the grey is the input along the neutral direction GreyPoint starts from that the print at
 // a0 renders at L* 50 (bisection in its level), and brightness moves A alone (Newton on L*, the same steps), g and b
 // held. tint and warmth cannot move the print's colour there: given, they leave the result limited.
 bool solve_print_knobs(const std::function<void(double a, double g, double b, ParsedFilmProfile& prof)>& print_at,
-                       double a0, float g0, float b0, double a_lo, double a_hi, float brightness_stops, float tint_a,
-                       float warmth_b, PrintKnobResult& out, bool gains_held) {
+                       const PrintTableEntries& entries_at, double a0, float g0, float b0, double a_lo, double a_hi,
+                       float brightness_stops, float tint_a, float warmth_b, PrintKnobResult& out, bool gains_held) {
   constexpr double kPrintKnobDA = 1e-3;      // APD: the step of d Lab / d A
   constexpr double kPrintKnobMaxDA = 0.1;    // APD: the largest Newton step in A (the paper's curve is
                                              // steep, and a full step overshoots there)
@@ -1531,10 +1558,30 @@ bool solve_print_knobs(const std::function<void(double a, double g, double b, Pa
     return false;
   }
   const float one[3] = {1.0f, 1.0f, 1.0f};
+  // The grey's input to the profile is the same at every (A, g, b): the gains are in the print's curves, after the
+  // knee, and E is held. So it reads entries k_c and k_c + 1 of each input table (apply_trc) and nothing else of them:
+  // render rewrites those two entries alone (entries_at) in a copy of the tables, the table itself shared with prof,
+  // and renders the grey through that, as through the print built whole at (A, g, b).
+  int k[3];
+  const negicc::Rgb grey_in = GreyPoint(prof.data).grey_corrected(log_t0, one, one);
+  const float grey_in_c[3] = {grey_in.r, grey_in.g, grey_in.b};
+  for (int c = 0; c < 3; ++c) {
+    if (prof.data.in_trc_size[c] != kPrintIccPoints) return false;   // not a print profile's tables
+    const int n = prof.data.in_trc_size[c];
+    k[c] = (int)(grey_in_c[c] * (n - 1));   // as apply_trc indexes the table
+    k[c] = k[c] < 0 ? 0 : (k[c] > n - 2 ? n - 2 : k[c]);
+  }
+  std::vector<float> trc[3] = {prof.in_trc[0], prof.in_trc[1], prof.in_trc[2]};
+  ProfileData at = prof.data;
+  for (int c = 0; c < 3; ++c) at.in_trc[c] = trc[c].data();
   auto render = [&](double a, double lg, double lb, float lab[3]) {
-    ParsedFilmProfile p;
-    print_at(a, std::exp(lg), std::exp(lb), p);
-    GreyPoint(p.data).grey(log_t0, one, one, lab);
+    float e[3][2];
+    entries_at(a, std::exp(lg), std::exp(lb), k, e);
+    for (int c = 0; c < 3; ++c) {
+      trc[c][k[c]] = e[c][0];
+      trc[c][k[c] + 1] = e[c][1];
+    }
+    GreyPoint(at).grey(log_t0, one, one, lab);
   };
   if (brightness_stops == 0.0f && tint_a == 0.0f && warmth_b == 0.0f) {   // as solve_grey_knobs: nothing to move
     render(a0, std::log((double)g0), std::log((double)b0), out.grey_lab);

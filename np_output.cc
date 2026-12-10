@@ -1,5 +1,3 @@
-// Copyright 2024-2026 Alpha Lam <arufa.hc@gmail.com>
-//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
@@ -1253,11 +1251,10 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
     }
   }
   if (!s.print_id.empty() && !s.density) {
-    // The print ICC is computed here from the material given as a file, else from the built-in spektrafilm profile
-    // print_profile reads.
+    // The print ICC is computed here from the material given as a file, else from the built-in file its kind names
+    // (PrintProfile::computed_from).
     const std::string id = utf8_replaced(s.print_id);
-    const std::string file = s.print_file.empty() ? "[built-in] 3rd_party/spektrafilm/profiles/" + id + ".json"
-                                                  : utf8_replaced(s.print_file);
+    const std::string file = utf8_replaced(s.print.computed_from);
     print = {{"id", id}, {"computed_from", file}};
     log_info("  Print ICC: %s (%s), computed by neg_process from %s\n", id.c_str(), utf8_replaced(s.print_name).c_str(),
              file.c_str());

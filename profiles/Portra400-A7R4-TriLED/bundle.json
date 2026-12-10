@@ -20372,7 +20372,7 @@
   "name": "kodak_portra_400",
   "source": "The film profile of this stock in spektrafilm (Andrea Volpato, https://github.com/andreavolpato/spektrafilm). A model built from the datasheet.",
   "licence": "CC BY-SA 4.0, as spektrafilm's profiles: https://github.com/andreavolpato/spektrafilm/blob/3bb2c2d2801ff68b92019cf1dbcbb133d60832bc/SPEKTRAFILM_LICENSE.txt. It covers this block only.",
-  "modified": "by Alpha Lam: dye spectra and base resampled to 1 nm, gaps held at the nearest measured value; the other fields of the profile left out",
+  "modified": "modified for negicc: dye spectra and base resampled to 1 nm, gaps held at the nearest measured value; the other fields of the profile left out",
   "wavelength_nm": {
    "start": 380.0,
    "step": 1.0,
