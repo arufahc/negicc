@@ -662,7 +662,8 @@ using BundleFileReader = std::function<bool(const std::string& name, std::vector
 // profiles in base64), or a split one (profiles/<Key>/bundle.json, its directory, with the ICC profiles in files
 // next to it, as the companion application exports it). Throws when the bundle cannot be read or has no usable bracket,
 // when its input_space is neither camera_raw_rgb nor rec2020_linear (no input_space is camera_raw_rgb: bundles from
-// before the field), or when a rec2020_linear bundle carries a crosstalk correction matrix.
+// before the field), or when a rec2020_linear bundle carries a crosstalk correction matrix. The bundle given is
+// replaced, not added to: a load into a used bundle gives what a load into a new one gives.
 void load_profile_bundle(const std::string& resolved_path, ProfileBundle& bundle);
 
 // Parse a JSON profile bundle held in memory (one embedded in neg_process); name is reported as bundle.path and
