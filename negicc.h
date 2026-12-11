@@ -2690,7 +2690,7 @@ void apply_print_preflash(PrintMaterial& m, double f);
 
 // The print on one material, computed from the material with its settings (load_print_material) and the bundle's film:
 // the table once, its ICC with the middle bracket's curves, read back as a profile and made relative to the paper's
-// white. False with why in err.
+// white. False with why in err, out then as it was.
 bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintProfile& out, std::string& err);
 
 // The paper's white is the display's white: a print profile made media-relative, as the ICC defines it (ICC.1:2022

@@ -2341,19 +2341,20 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
   // The table, computed here from the material; its kind says where its tables come from.
   const std::string description = bundle.key + " printed on " + material.name + " (" + material.kind->source + ")";
   const std::string copyright = material.kind->copyright;
-  out = PrintProfile{};
-  out.id = material.id;
-  out.name = material.name;
-  out.own_greys = material.table_n > 0;
-  out.gains_held = material.gains_held;
-  out.value = print_settings_value(print, material);
-  out.settings = print_settings_record(material);
+  // Built in a profile of its own and moved into out only when every step has passed: on a failure out is as it was.
+  PrintProfile built;
+  built.id = material.id;
+  built.name = material.name;
+  built.own_greys = material.table_n > 0;
+  built.gains_held = material.gains_held;
+  built.value = print_settings_value(print, material);
+  built.settings = print_settings_record(material);
   if (is_print_file(print.material)) {
-    out.file = print.material;
-    out.file_sha256 = file_sha256;   // of the text the material was loaded from
-    out.computed_from = print.material;
+    built.file = print.material;
+    built.file_sha256 = file_sha256;   // of the text the material was loaded from
+    built.computed_from = print.material;
   } else {
-    out.computed_from = "[built-in] " + material.kind->built_in_file(material.id);
+    built.computed_from = "[built-in] " + material.kind->built_in_file(material.id);
   }
   const DensityBracket* mid =
       bracket_of(bundle.targets.empty() ? "" : bundle.targets[bundle.targets.size() / 2].name);
@@ -2382,30 +2383,31 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
     const DensityBracket* b = bracket_of(t.name);
     if (!b)
       return err = "the profile bundle has no density_matrices.brackets entry for " + control_escaped(t.name), false;
-    out.continuum.a_mid.push_back(bracket_mid_apd(bundle, *b));
-    out.continuum.tilt.push_back({b->tilt[0], b->tilt[1], b->tilt[2]});
+    built.continuum.a_mid.push_back(bracket_mid_apd(bundle, *b));
+    built.continuum.tilt.push_back({b->tilt[0], b->tilt[1], b->tilt[2]});
   }
   // The profile: the ICC read back as the conversion reads a chart profile, then made relative to the paper's white;
   // the ICC an output embeds carries the same scaled table and the paper's XYZ in its wtpt (a viewer on the relative
   // intent shows the picture; on the absolute intent it gets the paper back). negicc reads only the A2B0.
   cmsHPROFILE h = cmsOpenProfileFromMem(base.data(), (cmsUInt32Number)base.size());
-  const bool parsed = h && parse_film_profile_pipeline(h, out.prof);
+  const bool parsed = h && parse_film_profile_pipeline(h, built.prof);
   if (h) cmsCloseProfile(h);
   if (!parsed) return err = "the print ICC cannot be read", false;
-  if (!to_paper_white(out.prof, out.paper_xyz)) {
+  if (!to_paper_white(built.prof, built.paper_xyz)) {
     return err = "the print ICC has no paper white (its brightest node has an X, Y or Z of 0)", false;
   }
-  out.icc = base;
+  built.icc = base;
   double k[3];
-  for (int c = 0; c < 3; ++c) k[c] = negicc::kPcsWhite[c] / out.paper_xyz[c];
-  if (!scale_print_icc_table(out.icc, k)) {
+  for (int c = 0; c < 3; ++c) k[c] = negicc::kPcsWhite[c] / built.paper_xyz[c];
+  if (!scale_print_icc_table(built.icc, k)) {
     return err = "the print ICC cannot be made relative to its paper's white", false;
   }
-  set_icc_wtpt(out.icc, out.paper_xyz);
-  out.neutral = neutral;
-  out.continuum.g = bundle.grey_balance;
-  out.continuum.paper = paper;
-  out.continuum.n0 = n0;
+  set_icc_wtpt(built.icc, built.paper_xyz);
+  built.neutral = neutral;
+  built.continuum.g = bundle.grey_balance;
+  built.continuum.paper = paper;
+  built.continuum.n0 = n0;
+  out = std::move(built);
   return true;
 }
 
@@ -2484,11 +2486,12 @@ void PrintContinuum::trc_entries_at(double a, const double gains[3], const int k
   for (int c = 0; c < 3; ++c) {
     const double gain = gains ? gains[c] : 1.0;
     // The curve is held non-decreasing by a running maximum from its first entry (bracket_print_curves). With the
-    // grey balance curve's column rising and Paper_c falling, as every built-in bundle and material has them, each
-    // entry is already its running maximum, so two entries are computed; otherwise every entry up to them.
+    // grey balance curve's column rising, Paper_c falling and 1 + tilt not below 0, as every built-in bundle and
+    // material has them, each entry is already its running maximum, so two entries are computed; otherwise every
+    // entry up to them. (A tilt below -1 turns alpha around, so the entries fall from the first.)
     const std::vector<double>& gc = g.apd[c];
     const std::vector<double>& pc = paper[c];
-    bool rising = true;
+    bool rising = 1.0 + t[c] >= 0.0;
     for (size_t i = 1; i < gc.size() && rising; ++i) rising = gc[i] >= gc[i - 1];
     for (size_t i = 1; i < pc.size() && rising; ++i) rising = pc[i] <= pc[i - 1];
     double run = -INFINITY;
