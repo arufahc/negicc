@@ -1865,9 +1865,46 @@ static bool same_number(const std::string& a, const std::string& b) {
          std::isfinite(vb) && va == vb;
 }
 
+// Whether the token at i of result_args' list args is a value its option reads, whole, as one file, by that option's own
+// rule: an input; the value of --film_profile or --flat; -P's unless it is a built-in space (srgb, srgb-g10,
+// srgb-linear, prophoto) or a density measure; --film_base's unless it is auto or scan or ends in a region (:x,y,w,h);
+// --dino's when it is one entry without a head before a colon. Not a flag, and not --print's value (a print is compared
+// as a print, same_print_value) or any other option's: a file named like a word such as 645 or kodak_2383 is not what
+// the option reads.
+static bool value_is_one_file(const std::vector<std::string>& args, size_t i) {
+  const std::string& v = args[i];
+  size_t f = i;
+  while (f > 0 && args[f].compare(0, 2, "--") != 0) --f;
+  // The inputs follow "--"; before it, a token that starts with "--" is a flag and the others are its values.
+  if (std::find(args.begin(), args.begin() + i, std::string("--")) != args.begin() + i) return true;
+  if (f == i || args[f].compare(0, 2, "--") != 0) return false;
+  const std::string& flag = args[f];
+  if (flag == "--film_profile" || flag == "--flat") return true;
+  if (flag == "--colorspace") {
+    if (v == "srgb" || v == "srgb-g10" || v == "srgb-linear" || v == "prophoto") return false;
+    for (int m = 0; m < kDensityMeasures; ++m)
+      if (v == density_measure_name((DensityMeasure)m)) return false;
+    return true;
+  }
+  if (flag == "--film_base") {
+    if (v == "auto" || v == "scan") return false;
+    // Numbers after the last colon are a region (or refused by the option), not part of the file's name.
+    const size_t colon = v.rfind(':');
+    return colon == std::string::npos || colon + 1 == v.size() ||
+           v.find_first_not_of("0123456789,.-+ ", colon + 1) != std::string::npos;
+  }
+  if (flag == "--dino") {
+    if (v.find(',') != std::string::npos) return false;
+    const std::string head = v.substr(0, v.find(':'));
+    return v.find(':') == std::string::npos || (head != "intent" && head != "neutral" && head != "tone");
+  }
+  return false;
+}
+
 // Whether the previous run (its sidecar's argv) was given the same arguments as this one, apart from the output and the
 // knobs: the same normalised arguments (result_args), a number also matching the same number written otherwise (1 and
-// 1.0), a path the same existing file, and --print's value the same print however written (same_print_value). Any
+// 1.0), a value its option reads as one file the same existing file (value_is_one_file), and --print's value the same
+// print however written (same_print_value). Any
 // option that changes the result (the profile, the flat field, -r/-g/-b, -E, --target, the gains, --roi, --film_format,
 // -P, --fit_curves, -q, --no_crop, --dino, --dino_iters ...) must therefore be the same. A sidecar without an argv
 // array matches nothing.
@@ -1893,7 +1930,8 @@ static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, c
   }
   for (size_t i = 0; i < pa.size(); ++i) {
     if (pa[i] != ca[i] && !same_number(pa[i], ca[i]) &&
-        !(is_regular_file(pa[i]) && is_regular_file(ca[i]) && paths_match(pa[i], ca[i])) &&
+        !(value_is_one_file(pa, i) && value_is_one_file(ca, i) && is_regular_file(pa[i]) && is_regular_file(ca[i]) &&
+          paths_match(pa[i], ca[i])) &&
         !(i > 0 && pa[i - 1] == "--print" && ca[i - 1] == "--print" && same_print_value(pa[i], ca[i]))) {
       why = "it was given " + pa[i] + " where this run has " + ca[i];
       return false;
