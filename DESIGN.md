@@ -1017,8 +1017,9 @@ correction (not on an SP-3000 look), the print matrix with the slopes that give 
 the three channels, and the material's curves and colour as a 1D and a 3D table.
 
 Each CLF fits the one file it is named after. To print lighter or darker, add a constant to the three offsets of its
-frame matrix: a negative constant lowers the printing density and makes the print lighter, a positive one darker; 0.30
-is a stop. Its tables derive from spektrafilm's print profiles and carry their licence notice (CC BY-SA 4.0).
+frame matrix: a positive constant raises the printing density, so each layer gets less light and less dye and the print
+is lighter; a negative one makes it darker; 0.30 is a stop. Its tables derive from spektrafilm's print profiles and
+carry their licence notice (CC BY-SA 4.0).
 
 **Where the CLF and the picture differ.** On film thinner than its base: the picture takes it through the soft knee,
 while the density file keeps it down to its lowest code. Elsewhere they agree closely: on two RGB-LED frames printed on
