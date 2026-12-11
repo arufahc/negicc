@@ -42,14 +42,50 @@ emulation needs.
 Every pixel is converted once, by one chain of per-pixel steps. Everything else in the program is a search that decides
 the numbers this chain uses. The searches work on small previews and never touch the output's pixels.
 
-| Stage | Section | Picture | Print | Density file |
-|---|---|---|---|---|
-| From the scan to film RGB | 2 | yes | yes | yes |
-| Auto search on the chart profiles | 4.2 | yes | no | recorded only |
-| White-light curve fit | 4.3 | white light | no | white light: suggested balance only |
-| Tone stage | 4.4 | `srgb`, `prophoto` | no | no |
-| The print's search | 5.6 | no | yes | with `--print` |
-| Conversion | 4.1, 5.4 | chart profile | print profile | density, then CLF |
+```mermaid
+flowchart TB
+  scan[/"Scan: RAW, TIFF,<br/>JPEG or DNG"/] --> flat["Flat field"]
+  flat --> xt["Crosstalk correction (RGB LED)<br/>or camera matrix (white light)"]
+  xt --> base["Film base scaling"]
+  base --> to1(["To the picture and the print"])
+  base --> to2(["To the density file"])
+```
+
+*The shared front (section 2), the same for every output.*
+
+```mermaid
+flowchart TB
+  mat["Exposure, balance,<br/>soft knee"] --> prof["Chart profile"]
+  prof --> tone["Shoulder,<br/>tone curve"]
+  tone --> f1[("Picture")]
+  mat --> pprof["Print profile"]
+  pprof --> pw["Paper's white"]
+  pw --> f2[("Print")]
+  dens["Density"] --> f3[("Density file")]
+  dens -.-> clf[("CLF")]
+  auto(["Auto search"]) -.->|"bracket, E, g, b"| mat
+  fit(["Curve fit,<br/>tone stage"]) -.-> prof
+  fit -.-> tone
+  ps(["Print's search"]) -.->|"A, g, b"| pprof
+  ps -.-> clf
+```
+
+*The three outputs. Solid arrows carry pixels; dotted arrows carry the numbers the searches (rounded) decide. Cylinders
+are the files written; each picture or print passes through the output profile before it is written.*
+
+Step by step:
+
+1. **The shared front** (section 2) runs for every output: the flat field, the crosstalk correction under the RGB LED
+   (under white light the camera's matrix is applied when the scan is decoded), and the film base scaling. The crosstalk
+   correction comes first and the base scaling after it, as one matrix.
+2. **The picture of the scene** adds the exposure, the colour balance and the knee, then the chart profile of the
+   bracket the Auto search chose (4.1). On white light the curve fit reshapes the profile's input curves (4.3); the tone
+   stage adds a lightness curve for sRGB and ProPhoto outputs (4.4).
+3. **The print** goes through the print profile instead, at the exposure and balance the print's own search found
+   (section 5). The Auto search does not run, and there is no curve fit or tone stage.
+4. **The density file** branches off before the exposure and the knee: it is the film's density above its base, as
+   measured (5.9). The Auto search still runs and its result is recorded as a suggested balance. With `--print`, the
+   print's search runs too, and its numbers go into the CLF written beside the file.
 
 **Symbols used throughout.** `E` is the exposure, a gain on all three channels; `g` and `b` are the green and blue gains
 against red, the colour balance. A **bracket** is one capture of the chart at one exposure, and the profile made from it
@@ -227,7 +263,35 @@ range holds the scene (4.2).
 
 ## 3.2 Building one profile
 
-The profile-building tools are not in this repository. Each bracket's profile is made in four steps.
+The profile-building tools are not in this repository; the profile sets they made are, with a README each. The diagram
+shows what goes into a profile set and what comes out.
+
+```mermaid
+flowchart TB
+  chart[/"IT8 chart and its<br/>reference colours"/] --> shoot["Photographed on the<br/>film, seven exposures"]
+  shoot --> scan["Each negative<br/>scanned"]
+  scan --> front["Front steps:<br/>flat field, crosstalk,<br/>film base"]
+  front --> patches["Patch means"]
+  patches --> curves["Input curves,<br/>seven brackets together"]
+  curves --> table["Colour table"]
+  chart -.-> table
+  table --> icc[("Seven ICC<br/>profiles")]
+  patches --> grey["Grey balance curve,<br/>mid greys, tilts"]
+  dyes[/"Film's dye spectra"/] --> dm["Density matrices"]
+  bare[/"Bare light, one<br/>LED at a time"/] --> xt["Crosstalk correction"]
+  grey ~~~ dyes
+  dm ~~~ bare
+```
+
+*How a profile set is made. Slanted boxes are data from outside: the chart maker's reference, the film's published
+spectra, and captures of the bare light.*
+
+Besides the seven profiles, the profile set (`bundle.json`) keeps the patch readings, the crosstalk correction, the film
+base and the density data the print emulation uses: the grey balance curve, each bracket's mid grey and tilt, and the
+density matrices (5.2). A bracket's calibrated range (3.3) is not stored; it is computed at each conversion from the
+kept patches.
+
+The steps of one profile:
 
 1. **Reading the patches.** The chart capture is decoded as a scan is (section 2): flat field, crosstalk correction, and
    the film base scaling, with the base read on a separate capture of unexposed film. Each patch's mean is taken over a
@@ -254,6 +318,17 @@ The profile-building tools are not in this repository. Each bracket's profile is
    ![A chart profile in a profile inspector: its red input curve and its table's gamut](samples/icc.png)
 
    *A Portra 400 chart profile in a profile inspector: its red input curve (left) and the gamut of its table (right).*
+
+**How a profile is applied.** At conversion a profile is used exactly as it was built, on film RGB scaled the same way:
+
+```mermaid
+flowchart TB
+  rgb["Film RGB"] --> c["Input curves"] --> t["Colour table"]
+  t --> pcs["PCS colour"] --> out["Output profile"]
+```
+
+*Applying a chart profile to one pixel of film RGB at the searched `E`, `g`, `b`. On white light the curve fit (4.3)
+reshapes the input curves first.*
 
 ## 3.3 A bracket's calibrated range
 
@@ -330,18 +405,28 @@ Code: the DINOv3 part of `negicc.h`; the models are in `models/`.
 
 ## 4.1 The per-pixel conversion
 
-This is the one chain every output pixel goes through. It takes the scan's value through the input matrix and the knee
-(2.5), the chosen bracket's input curves and colour table, to colour, and then to the output space:
+This is the one chain every pixel of a scene picture goes through. The searches before it only choose its numbers.
 
-1. the input matrix with `E`, `g`, `b`, and the soft knee;
-2. the bracket's three input curves;
-3. the bracket's colour table, giving XYZ;
-4. conversion to linear sRGB;
-5. the highlight shoulder (below);
-6. the tone curve of the tone stage (4.4);
-7. the sRGB encoding, written as 16 bits.
+```mermaid
+flowchart TB
+  rgb["Pixel after the shared front<br/>(section 2)"] --> mat["Exposure and colour balance"]
+  mat --> knee["Soft knee"]
+  knee --> curves["Bracket's input curves"]
+  curves --> table["Bracket's colour table"]
+  table --> srgb["Linear sRGB"]
+  srgb --> sh["Highlight shoulder"]
+  sh --> tone["Tone curve"]
+  tone --> enc[("sRGB or ProPhoto file")]
+  auto(["Auto search"]) -.->|"E, g, b"| mat
+  auto -.->|"bracket"| curves
+  fit(["Curve fit, white light"]) -.-> curves
+  ts(["Tone stage"]) -.-> tone
+```
 
-With another ICC profile as the output, steps 1–3 are followed by Little-CMS and there is no shoulder or tone curve.
+*The per-pixel chain of a scene picture. Dotted arrows show where each decision acts.*
+
+With another ICC profile as the output, the colour goes from the table to the profile through Little-CMS, with no
+shoulder or tone curve. With `-P srgb-g10` the file is linear sRGB, with no shoulder or tone curve.
 
 **The highlight shoulder.** A profile holds colour up to about a third above the chart's white. Rather than clip that
 headroom at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code 252). Where it
@@ -395,6 +480,26 @@ the next optimisation aims off by that gap. When the loop settles, the picture i
 prediction.
 
 ### The steps
+
+```mermaid
+flowchart TB
+  br["Brackets and their<br/>calibrated ranges"] --> meter["Meter each bracket"]
+  meter --> target["Predict, average:<br/>the lightness target"]
+  target --> screen["Optimise E, g, b<br/>for each bracket"]
+  screen --> best["Best two brackets"]
+  best --> render
+  subgraph loop ["Loop, for each of the two"]
+    render["Render a preview"] --> predict["Network predicts<br/>the colours"]
+    predict --> score["Score the preview"]
+    score --> opt["Optimise E, g, b,<br/>with the penalties"]
+    opt --> render
+  end
+  score --> win["Lower score wins"]
+  win --> checks["Checks: clipping,<br/>highlights, shadows"]
+  checks --> out(["Bracket, E, g, b"])
+```
+
+*The Auto search. The loop runs until the settings stop moving; the checks after it may change the bracket.*
 
 1. **Brackets.** In a set of five or more, brackets whose grey scale is much shorter than the widest one's are left out.
    Each remaining bracket gets its ranges (3.3).
