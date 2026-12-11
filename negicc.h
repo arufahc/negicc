@@ -669,6 +669,13 @@ double bracket_mid_apd(const ProfileBundle& bundle, const DensityBracket& bracke
 
 bool is_directory(const std::string& path);
 bool is_regular_file(const std::string& path);
+// s with its bytes that are not UTF-8 written as U+FFFD, as the sidecar's writer writes them (a camera model or a
+// path need not be UTF-8). The log shows a string as the sidecar records it, and a previous run's sidecar is compared
+// with this run's strings as they would be recorded. Valid UTF-8 comes back unchanged.
+std::string utf8_replaced(const std::string& s);
+// Whether a path a previous run's sidecar records names this run's path: the same name as the sidecar records it
+// (utf8_replaced), or the same existing file.
+bool paths_match(const std::string& recorded, const std::string& path);
 // The path of a profile argument: as given, else under profiles/ (and a few historical locations).
 std::string resolve_profile_path(const std::string& input_path);
 // Loads an ICC film profile (-p with a single ICC profile, for research).
@@ -3084,17 +3091,10 @@ bool file_fingerprint(const std::string& path, uintmax_t& size, uint32_t& crc);
 // The same for bytes in memory (a built-in model).
 FileFingerprint memory_fingerprint(const void* data, size_t size);
 
-// s with its bytes that are not UTF-8 written as U+FFFD, as the sidecar's writer writes them (a camera model or a
-// path need not be UTF-8). The log shows a string as the sidecar records it, and a previous run's sidecar is compared
-// with this run's strings as they would be recorded. Valid UTF-8 comes back unchanged.
-std::string utf8_replaced(const std::string& s);
-
 // Writes the sidecar of <output> (<output>.json) to path, its staged path; false, after an error, when it cannot be
 // written (the run then fails).
 bool write_json_sidecar(const Sidecar& sc, const std::string& path);
 
-// Whether a path a previous run's sidecar records names this run's path (pipeline.cc).
-bool paths_match(const std::string& recorded, const std::string& path);
 // The ICC files beside a bundle given as a file (a split bundle's brackets), as paths; none for a built-in
 // bundle or one that holds its profiles inline (np_output.cc).
 std::vector<std::string> bundle_side_files(const ProfileBundle& b);
