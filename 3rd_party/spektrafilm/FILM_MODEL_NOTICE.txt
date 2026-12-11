@@ -1,0 +1,18 @@
+The film dye data built into neg_process
+
+Each profile bundle built into neg_process (profiles/<profile>/bundle.json) has a film_model block: the dye spectra
+and base of its film stock. The blocks of these film stocks are built in:
+
+  kodak_ektar_100   (Ektar100-A7R4-D65, Ektar100-A7R4-TriLED)
+  kodak_portra_160  (Portra160-A7R4-D65, Portra160-A7R4-TriLED)
+  kodak_portra_400  (Portra400-A7R4-D65, Portra400-A7R4-TriLED)
+
+Every film_model block states its source, licence and modification as follows (the block's "source", "licence" and
+"modified" fields, quoted):
+
+  source:   The film profile of this stock in spektrafilm (Andrea Volpato, https://github.com/andreavolpato/spektrafilm). A model built from the datasheet.
+  licence:  CC BY-SA 4.0, as spektrafilm's profiles: https://github.com/andreavolpato/spektrafilm/blob/3bb2c2d2801ff68b92019cf1dbcbb133d60832bc/SPEKTRAFILM_LICENSE.txt. It covers this block only.
+  modified: modified for negicc: dye spectra and base resampled to 1 nm, gaps held at the nearest measured value; the other fields of the profile left out
+
+The licence covers the film_model block only, not the rest of the bundle. Its full text is in LICENSE.spektrafilm
+(3rd_party/spektrafilm/SPEKTRAFILM_LICENSE.txt in the source).
