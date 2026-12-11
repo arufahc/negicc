@@ -1328,6 +1328,52 @@ std::string key_range_text(const PrintKey& key) {
   return buf;
 }
 
+// A setting's value as a --print value gives it: a finite number written out in full (strtod's whole text, without
+// leading space and not hexadecimal). -0 is 0. False when the text is not one.
+bool print_number(const std::string& text, double& v) {
+  if (text.empty() || std::isspace((unsigned char)text[0]) || text.find_first_of("xXpP") != std::string::npos) {
+    return false;
+  }
+  char* end = nullptr;
+  v = std::strtod(text.c_str(), &end);
+  if (!end || *end != '\0' || !std::isfinite(v)) return false;
+  v += 0.0;   // -0 + 0 is 0
+  return true;
+}
+
+// The settings of a choice for a kind: each given key looked up in the kind's keys, the rest at their fallbacks, in
+// the kind's key order (apply_print_settings). False with why in err, naming the material id.
+bool print_setting_values(const PrintChoice& choice, const PrintKind& kind, const std::string& id,
+                          std::vector<double>& values, std::string& err) {
+  const std::vector<PrintKey>& keys = kind.keys;
+  values.clear();
+  for (const PrintKey& key : keys) values.push_back(key.fallback);
+  std::vector<bool> given(keys.size(), false);
+  for (const auto& kv : choice.given) {
+    size_t k = 0;
+    while (k < keys.size() && kv.first != keys[k].name) ++k;
+    if (k == keys.size()) {
+      std::string names;
+      for (const PrintKey& key : keys) names += (names.empty() ? "" : ", ") + std::string(key.name);
+      return err = id + " takes no key \"" + control_escaped(kv.first) + "\" (its keys: " +
+                   (names.empty() ? "none" : names) + ")", false;
+    }
+    if (given[k]) return err = id + ": \"" + control_escaped(kv.first) + "\" is given twice", false;
+    double v = 0.0;
+    if (!print_number(kv.second, v)) {
+      return err = id + ": the value of " + kv.first + ", \"" + control_escaped(kv.second) + "\", is not a number",
+             false;
+    }
+    if (!(v >= keys[k].lo && v <= keys[k].hi) || (keys[k].whole && v != std::floor(v))) {
+      return err = id + ": " + keys[k].name + " is " + key_range_text(keys[k]) + " (given " +
+                   control_escaped(kv.second) + ")", false;
+    }
+    values[k] = v;
+    given[k] = true;
+  }
+  return true;
+}
+
 }  // namespace
 
 const PrintKind& paper_print_kind() {
@@ -1354,12 +1400,38 @@ const std::vector<const PrintKind*>& print_kinds() {
   return kinds;
 }
 
+std::string control_escaped(const std::string& text) {
+  std::string out;
+  for (unsigned char c : text) {
+    if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else if (c < 0x20 || c == 0x7f) {
+      char buf[8];
+      snprintf(buf, sizeof buf, "\\x%02x", c);
+      out += buf;
+    } else {
+      out += (char)c;
+    }
+  }
+  return out;
+}
+
 bool split_print_value(const std::string& value, PrintChoice& out, std::string& err) {
   out = PrintChoice{};
-  // A value that names an existing file is that file, with no settings, whatever it holds.
-  std::error_code ec;
-  if (value.find(',') == std::string::npos || std::filesystem::is_regular_file(value, ec)) {
-    if (value.empty()) return err = "no print material", false;
+  if (value.empty()) return err = "no print material", false;
+  // A value that names an existing file is that file, with no settings, whatever it holds: a value is a file by the
+  // one rule load_print_material reads a file by (is_print_file), and then the file must exist. A path that cannot be
+  // looked at for another reason than its absence is refused with the reason.
+  bool whole = value.find(',') == std::string::npos;
+  if (!whole && is_print_file(value)) {
+    std::error_code ec;
+    whole = std::filesystem::is_regular_file(value, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory && ec != std::errc::not_a_directory) {
+      return err = "\"" + control_escaped(value) + "\" cannot be looked at: " + ec.message(), false;
+    }
+  }
+  if (whole) {
     out.material = value;
     return true;
   }
@@ -1371,16 +1443,17 @@ bool split_print_value(const std::string& value, PrintChoice& out, std::string& 
     const std::string part = value.substr(at + 1, next == std::string::npos ? std::string::npos : next - at - 1);
     const size_t eq = part.find('=');
     if (eq == std::string::npos) {
-      return err = "\"" + part + "\" is not key=value (a path that holds a comma takes no settings: it is read as a "
-                   "path only when it is the whole value)", false;
+      return err = "\"" + control_escaped(part) +
+                   "\" is not key=value (a path that holds a comma takes no settings: it is read as a path only when "
+                   "it is the whole value, and a path has a slash or ends in .json)", false;
     }
     const std::string key = part.substr(0, eq), text = part.substr(eq + 1);
-    if (key.empty()) return err = "\"" + part + "\" has no key before =", false;
-    if (text.empty()) return err = "\"" + part + "\" has no value after =", false;
-    char* end = nullptr;
-    const double v = std::strtod(text.c_str(), &end);
-    if (!end || *end != '\0' || !std::isfinite(v) || text.find_first_of("xXpP") != std::string::npos) {
-      return err = "the value of " + key + ", \"" + text + "\", is not a number", false;
+    if (key.empty()) return err = "\"" + control_escaped(part) + "\" has no key before =", false;
+    if (text.empty()) return err = "\"" + control_escaped(part) + "\" has no value after =", false;
+    double v = 0.0;
+    if (!print_number(text, v)) {
+      return err = "the value of " + control_escaped(key) + ", \"" + control_escaped(text) + "\", is not a number",
+             false;
     }
     out.given.emplace_back(key, text);
     at = next;
@@ -1392,25 +1465,7 @@ bool apply_print_settings(const PrintChoice& choice, PrintMaterial& m, std::stri
   if (!m.kind) return err = m.id + " has no kind of print material", false;
   const std::vector<PrintKey>& keys = m.kind->keys;
   std::vector<double> values;
-  for (const PrintKey& key : keys) values.push_back(key.fallback);
-  std::vector<bool> given(keys.size(), false);
-  for (const auto& kv : choice.given) {
-    size_t k = 0;
-    while (k < keys.size() && kv.first != keys[k].name) ++k;
-    if (k == keys.size()) {
-      std::string names;
-      for (const PrintKey& key : keys) names += (names.empty() ? "" : ", ") + std::string(key.name);
-      return err = m.id + " takes no key \"" + kv.first + "\" (its keys: " + (names.empty() ? "none" : names) + ")",
-             false;
-    }
-    if (given[k]) return err = m.id + ": \"" + kv.first + "\" is given twice", false;
-    const double v = std::strtod(kv.second.c_str(), nullptr);
-    if (!(v >= keys[k].lo && v <= keys[k].hi) || (keys[k].whole && v != std::floor(v))) {
-      return err = m.id + ": " + keys[k].name + " is " + key_range_text(keys[k]) + " (given " + kv.second + ")", false;
-    }
-    values[k] = v;
-    given[k] = true;
-  }
+  if (!print_setting_values(choice, *m.kind, m.id, values, err)) return false;
   m.settings = values;
   for (size_t k = 0; k < keys.size(); ++k)
     if (keys[k].apply) keys[k].apply(m, values[k]);
@@ -1419,13 +1474,15 @@ bool apply_print_settings(const PrintChoice& choice, PrintMaterial& m, std::stri
 }
 
 bool load_print_material(const PrintChoice& choice, const ProfileBundle& bundle, PrintMaterial& out,
-                         std::string& err) {
+                         std::string& err, std::string* file_sha256) {
   const std::string& name = choice.material;
   PrintMaterial m;
   bool found = false;
+  std::string sha;
   if (is_print_file(name)) {
     std::string text, stem;
     if (!read_print_file(name, text, stem, err) || !load_spektrafilm_print(text, stem, bundle, m, err)) return false;
+    if (file_sha256) sha = picosha2::hash256_hex_string(text);
     found = true;
   } else {
     // Each kind reads only the material named; the others are read only to list them when none has it.
@@ -1447,7 +1504,28 @@ bool load_print_material(const PrintChoice& choice, const ProfileBundle& bundle,
   }
   if (!apply_print_settings(choice, m, err)) return false;
   out = std::move(m);
+  if (file_sha256) *file_sha256 = sha;
   return true;
+}
+
+bool same_print_value(const std::string& recorded, const std::string& value) {
+  if (recorded == value) return true;
+  PrintChoice a, b;
+  std::string err;
+  if (!split_print_value(recorded, a, err) || !split_print_value(value, b, err)) return false;
+  // The material: the same file, or the same built-in id.
+  const bool file = is_print_file(b.material);
+  if (is_print_file(a.material) != file ||
+      (file ? !paths_match(a.material, b.material) : a.material != b.material)) {
+    return false;
+  }
+  // Its kind's keys: a file is a spektrafilm print material; a built-in id is looked up in each kind.
+  const PrintKind* kind = file ? &paper_print_kind() : nullptr;
+  for (const PrintKind* k : print_kinds())
+    if (!kind && !k->built_in(nullptr, b.material).empty()) kind = k;
+  std::vector<double> va, vb;
+  return kind && print_setting_values(a, *kind, a.material, va, err) &&
+         print_setting_values(b, *kind, b.material, vb, err) && va == vb;
 }
 
 std::string print_settings_help() {
@@ -1463,7 +1541,8 @@ std::string print_settings_help() {
     s += ".";
   }
   s += " A value that names an existing file is that file, with no settings; otherwise the material is the text "
-       "before the first comma, so a path that holds a comma takes no settings.";
+       "before the first comma, so a path that holds a comma takes no settings. A file is given by its path (one with "
+       "a slash) or by a name ending in .json.";
   return s;
 }
 
@@ -2179,7 +2258,8 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
   }
   // The material: a built-in one by id, or a spektrafilm print profile by its path, with its settings.
   PrintMaterial material;
-  if (!load_print_material(print, bundle, material, err)) return false;
+  std::string file_sha256;
+  if (!load_print_material(print, bundle, material, err, &file_sha256)) return false;
   const double* p = apd_print_matrix(bundle, material);
   if (!p) {
     const std::string& why = material.no_print_matrix[kDensityApd];
@@ -2227,10 +2307,8 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
   out.value = print_settings_value(print, material);
   out.settings = print_settings_record(material);
   if (is_print_file(print.material)) {
-    std::string file_text, stem;
-    if (!read_print_file(print.material, file_text, stem, err)) return false;
     out.file = print.material;
-    out.file_sha256 = picosha2::hash256_hex_string(file_text);
+    out.file_sha256 = file_sha256;   // of the text the material was loaded from
     out.computed_from = print.material;
   } else {
     out.computed_from = "[built-in] " + material.kind->built_in_file(material.id);
