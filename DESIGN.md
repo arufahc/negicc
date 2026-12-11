@@ -47,7 +47,7 @@ the numbers this chain uses. The searches work on small previews and never touch
 | From the scan to film RGB | 2 | yes | yes | yes |
 | Auto search on the chart profiles | 4.2 | yes | no | recorded only |
 | White-light curve fit | 4.3 | white light | no | white light: suggested balance only |
-| Tone stage | 4.4 | `srgb` | no | no |
+| Tone stage | 4.4 | `srgb`, `prophoto` | no | no |
 | The print's search | 5.6 | no | yes | with `--print` |
 | Conversion | 4.1, 5.4 | chart profile | print profile | density, then CLF |
 
@@ -95,8 +95,8 @@ better than bilinear and 0.5 dB better than DCB.
 
 ![Crops of a Portra 160 scan through each demosaic, with the difference from the pixel-shift capture](samples/demosaic_comparison.png)
 
-*Two crops of one Portra 160 frame through each demosaic, at 4× zoom. Each inset shows the difference from the
-pixel-shift capture, magnified 6×.*
+*Two crops of a Kodak Portra 160 645 scan through each demosaic, at 4× pixel zoom. Each inset shows the difference from
+the 4-shot ground truth, magnified 6×.*
 
 Under the **white light**, LibRaw decodes the scan to linear Rec.2020 through the camera's colour matrix, after the
 channels have been balanced so that this scan's film base matches the profile's (2.3). A TIFF or JPEG is converted to
@@ -179,8 +179,10 @@ Code: `profile_bundle.cc`, `negicc.h`.
 
 ## 2.5 The input matrix and the soft knee
 
-All the scalings above are combined into one 3×3 matrix per frame, together with the exposure and the colour balance.
-The exposure `E` multiplies all three channels, which moves the whole picture lighter or darker along the film's curve.
+The film base scaling and the crosstalk correction are combined into one 3×3 matrix per frame, together with the
+exposure and the colour balance. (The flat field, a division at each pixel, comes before it.) The exposure `E`
+multiplies all three channels, which moves the whole picture lighter or darker along the film's curve.
+
 The gains `g` and `b` move green and blue against red, which changes the colour balance. At `E = g = b = 1` the film
 base reads 0.839.
 
@@ -384,8 +386,8 @@ For one bracket and a fixed prediction, a fast optimiser first tries `E` across 
 lightness; then `g` against the green–magenta error and `b` against the blue–yellow error; then refines `g` and `b`
 together. It scores a grid of averaged camera values rather than a full preview, which makes it fast.
 
-Two penalties steer it: one against renders that clip more than 2.5 % of the cells at white, and one that pulls `E`
-towards the centre of the bracket's calibrated range.
+Two soft penalties steer it: one that grows once more than 2.5 % of the grid's channel values clip at white, and one
+that pulls `E` towards the centre of the bracket's calibrated range.
 
 Rendering an average is not the same as averaging a render: a negative's bright grains render dark and its dark grains
 bright. So after each full preview, the gap between the preview and the optimiser's quick estimate is remembered, and
@@ -525,8 +527,8 @@ flowchart TB
   colour --> out["Output picture"]
 ```
 
-*How the emulation transfers the negative's density to a print seen under a viewing light. The slanted boxes are
-the data it starts from: the film's measured densities, the paper's published data, and the viewing light.*
+*How the emulation transfers the negative's density to a print seen under a viewing light. The slanted boxes are the
+data it starts from: the film's measured densities, the paper's published data, and the viewing light.*
 
 Step by step:
 
@@ -572,8 +574,9 @@ flowchart TB
   t3 --> w["Paper white, output"]
 ```
 
-*The same chain as the computer runs it. The rounded nodes are where the print's search acts: `E` on the scan, the
-colour balance `g` and `b` on the film's density, and the print exposure `A` on the grey balance.*
+*The same chain as the computer runs it. The rounded nodes are where the print's settings act: the print's search moves
+the colour balance `g` and `b` on the film's density and the print exposure `A` on the grey balance, and holds the
+scan's exposure `E` where the film base reads its normal level.*
 
 The split is chosen for speed and accuracy. The paper's S-shaped curve would be sampled badly by a table of 45 points,
 so it goes into the input curves, which have 4096 entries per channel.
@@ -610,16 +613,13 @@ that density. It lets the print know what "grey" means on this film at every den
 bracket's grey steps against the grey balance curve is its **tilt**: how the film's channels drift apart as exposure
 changes, which some stocks do more than others.
 
-![Each bracket's tilt in the profile set](samples/slopes_across_brackets.png)
-
-*Each bracket's tilt per channel, across the seven brackets of each profile set.*
-
 Code: `print_emulation.cc` (`density_encode_in_place`); the matrices and curves are in `bundle.json`.
 
 ## 5.3 The print matrix and the print material
 
-A print material is a spektrafilm print profile, used as published. Eight are built in: six papers (such as Kodak Portra
-Endura) and two print films (Kodak Vision 2383 and 2393). `--print <file>` takes another one.
+Ten print materials are built in. Eight are spektrafilm print profiles, used as published: six papers (such as Kodak
+Portra Endura) and two print films (Kodak Vision 2383 and 2393); `--print <file>` takes another such profile. The other
+two are the SP-3000 looks (section 6).
 
 From the material, negicc computes what it needs:
 
@@ -722,10 +722,10 @@ There is no tournament, clip fallback or highlight pullback: there is no bracket
 paper's. The conversion then renders the print with no shoulder and no tone stage, since the paper's curve gives the
 tone.
 
-A print is made by its own search: `--target`, `-E`, `--gain_g`, `--gain_b` and `--tone_stage` are refused with
-`--print`, and running the recorded command again reproduces it. `--brightness` moves the print's `A`, and `--tint` and
-`--warmth` its colour balance, solved on the print profile. A setting that changes the table (`saturation`, `vividness`,
-`pre_flash`) has the search run again on the changed print.
+A print is made by its own search: `--target`, `-E`, `--gain_g`, `--gain_b`, `--tone_stage on` and a recorded tone curve
+are refused with `--print`, and running the recorded command again reproduces it. `--brightness` moves the print's `A`,
+and `--tint` and `--warmth` its colour balance, solved on the print profile. A setting that changes the table
+(`saturation`, `vividness`, `pre_flash`) has the search run again on the changed print.
 
 Code: `multi_target_optimizer.cc` (`search_print_continuous`).
 
@@ -783,8 +783,8 @@ correction (not on an SP-3000 look), the print matrix with the slopes that give 
 the three channels, and the material's curves and colour as a 1D and a 3D table.
 
 Each CLF fits the one file it is named after. To print lighter or darker, add a constant to the three offsets of its
-frame matrix; 0.30 is a stop. Its tables derive from spektrafilm's print profiles and carry their licence notice (CC
-BY-SA 4.0).
+frame matrix: a negative constant lowers the printing density and makes the print lighter, a positive one darker; 0.30
+is a stop. Its tables derive from spektrafilm's print profiles and carry their licence notice (CC BY-SA 4.0).
 
 **Where the CLF and the picture differ.** On film thinner than its base: the picture takes it through the soft knee,
 while the density file keeps it down to its lowest code. Elsewhere they agree closely: on two RGB-LED frames printed on
@@ -881,12 +881,12 @@ flowchart LR
 The look's greys are its own: the neutral-greys correction of the papers (5.4) is not applied.
 
 **Saturation** (−9 to 9, default 0) strengthens or weakens the colour. It moves each channel's tone away from, or
-towards, the mean of the three, by 6 % per step; equal tones (a grey) stay as they are. For example, at saturation 4 the
-tones (600, 500, 400) become (624, 500, 376): the spread around 500 grows from ±100 to ±124.
+towards, the mean of the three, by 6 % per step from −8 to 9; equal tones (a grey) stay as they are. For example, at
+saturation 4 the tones (600, 500, 400) become (624, 500, 376): the spread around 500 grows from ±100 to ±124.
 
-At −9 every channel becomes the mean of the three, so no colour difference is left and the print depends on the tone
-alone. The colour balance `g` and `b` then cannot change the colour, so the print's search holds them and searches only
-the exposure.
+Saturation −9 is its own case, not one more step: every channel becomes the mean of the three, so no colour difference
+is left and the print depends on the tone alone. The colour balance `g` and `b` then cannot change the colour, so the
+print's search holds them and searches only the exposure.
 
 **Vividness** (−50 to 50, default 0) moves the look's colours towards a more vivid rendering, or away from it. Positive
 steps move 5 % of the way per step, so 20 reaches the vivid rendering and higher values go beyond it; negative steps

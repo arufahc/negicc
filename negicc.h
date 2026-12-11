@@ -1836,9 +1836,9 @@ inline const double kStopDensity = std::log10(2.0);
 // The print's film base held no darker than the picture's thinnest film, for a base that is not a capture (the
 // scan's rebate or statistics, or the bundle's): a base darker than the thinnest film would push thin film past the
 // knee and cut the print's shadows. The factor β = max(1, the largest over the three channels of the inner crop's
-// kBasePercentile point of (X v)_c / fb_c) (DESIGN.md 5.8), v a pixel of the frame, X the bundle's crosstalk matrix
-// and fb the base (f in DESIGN.md) in the conversion's film base space (fb_c reads n0 at the print's E). The base the
-// print takes is fb β, its colour kept; on a base already raised β is 1. Every 4th pixel each way.
+// kBasePercentile point of (X v)_c / fb_c) (DESIGN.md 5.8, "The film base of a print"), v a pixel of the frame, X
+// the bundle's crosstalk matrix and fb the base in the conversion's film base space (fb_c reads n0 at the print's
+// E). The base the print takes is fb β, its colour kept; on a base already raised β is 1. Every 4th pixel each way.
 float print_floor_factor(const ProfileBundle& bundle, const negicc::RgbView& frame, float crop_ratio,
                          const double fb[3]);
 // The base a print takes when the film base is not a capture: found (the scan's rebate or statistics), or null for none
@@ -3310,7 +3310,7 @@ class CpuBackend : public Backend {
 // the picture are copied to the device and the result copied back.
 //
 // Against the CPU's picture: the debayer and the merge are equal in every value. The conversion computes the same
-// convert_pixel, but the device rounds powf, tanhf and cbrtf differently in the last place (DESIGN.md 4.2), so a
+// convert_pixel, but the device rounds powf, tanhf and cbrtf differently in the last place (DESIGN.md 4.1), so a
 // value of the exported picture can differ from the CPU's by one 16-bit code.
 //
 // Another output encoding, or an image that is not three samples a pixel, keeps the CPU's conversion (a custom

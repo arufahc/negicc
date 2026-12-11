@@ -44,7 +44,7 @@ channel the fastest: element `3 * ((r * n + g) * n + b) + c`.
 - **output**: output code to sRGB code (0 to 255), on a grid uniform from 0 to `code_hi`. It is the same in both files.
 
 With settings, negicc rebuilds the plain table from the node tones, `saturation`, the colour, vividness and output
-tables (DESIGN.md).
+tables (see the comment at `build_look` in `sp3000_emulation.cc`).
 
 **Example.** The plain table's XYZ at node (r, g, b) = (22, 22, 22) of `sp3000_nega_standard.bin` starts at byte
 1,696 + 6 * ((22 * 45 + 22) * 45 + 22) = 275,068. The three `uint16` there are (6122, 6337, 4974), so XYZ =
