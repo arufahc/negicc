@@ -368,7 +368,18 @@ bin_out/libnegicc_dinov3.a: $(DINOV3_OBJS) $(BUILD_STAMP)
 	rm -f $@
 	ar rcs $@ $(DINOV3_OBJS)
 
-lib: bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(LCMS2_LIB) $(ZLIB_LIB) $(TIFF_LIB) $(JPEG_LIB)
+lib: bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(LCMS2_LIB) $(ZLIB_LIB) $(TIFF_LIB) $(JPEG_LIB) bin_out/.lib_links_alone
+
+# The library links by itself: every symbol its objects use is defined in it or in the libraries it is linked with
+# (LibRaw, libtiff, libjpeg, Little-CMS, zlib, ONNX Runtime), never only in neg_process's own sources, which the
+# companion application does not link. An empty program links the whole archive; the stamp records that it linked.
+bin_out/.lib_links_alone: bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) \
+                          $(ORT_DEPS)
+	echo 'int main() { return 0; }' | $(CXX) -x c++ - -x none -o bin_out/lib_links_alone \
+	    -Wl,--whole-archive bin_out/libnegicc_dinov3.a -Wl,--no-whole-archive $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) \
+	    $(LCMS2_LIB) $(ZLIB_LIB) $(LIBRAW_LDLIBS) $(NP_LINK_OPENMP) $(ORT_LDFLAGS) $(DINOV3_EXTRA_LIBS)
+	rm -f bin_out/lib_links_alone
+	touch $@
 
 GIT_VERSION ?= $(shell git describe --always --dirty --tags --exclude latest 2>/dev/null || echo "master")
 # The version np_output.o embeds, rewritten only when it changes: a build at another commit rebuilds np_output.o, so
@@ -520,7 +531,7 @@ NEG_PROCESS_OBJS = bin_out/embedded_data.o bin_out/embedded_data_files.o $(NP_OB
 neg_process: bin_out/neg_process
 
 bin_out/neg_process: bin_out/neg_process.o $(NEG_PROCESS_OBJS) bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) \
-                     $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) $(ORT_DEPS) $(NP_HDRS) $(BUILD_STAMP)
+                     $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) $(ORT_DEPS) $(NP_HDRS) $(BUILD_STAMP) bin_out/.lib_links_alone
 	mkdir -p bin_out
 	@echo "ONNX Runtime: $(if $(filter 1,$(ORT_STATIC)),static from $(ORT_SRC_DIR),$(ORT_LIB_DIR))"
 	$(CXX) -o $@ bin_out/neg_process.o $(NEG_PROCESS_OBJS) \

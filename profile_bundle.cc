@@ -551,6 +551,22 @@ bool is_regular_file(const std::string& path) {
   return std::filesystem::is_regular_file(path, ec);
 }
 
+std::string utf8_replaced(const std::string& s) {
+  using nlohmann::ordered_json;
+  return ordered_json::parse(ordered_json(s).dump(-1, ' ', false, ordered_json::error_handler_t::replace))
+      .get<std::string>();
+}
+
+bool paths_match(const std::string& recorded, const std::string& path) {
+  if (recorded == path || recorded == utf8_replaced(path)) return true;
+  std::error_code ec;
+  if (std::filesystem::exists(recorded, ec) && std::filesystem::exists(path, ec) &&
+      std::filesystem::equivalent(recorded, path, ec)) {
+    return true;
+  }
+  return false;
+}
+
 static bool path_exists_file_or_dir(const std::string& path) {
   return is_regular_file(path) || is_directory(path);
 }

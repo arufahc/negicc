@@ -345,18 +345,6 @@ static bool output_profile_ok(const std::string& arg) {
   return probe != nullptr;
 }
 
-// Whether a path a previous run's sidecar records names this run's path: the same name as the sidecar records it
-// (its bytes that are not UTF-8 as U+FFFD, utf8_replaced), or the same existing file.
-bool paths_match(const std::string& recorded, const std::string& path) {
-  if (recorded == path || recorded == utf8_replaced(path)) return true;
-  std::error_code ec;
-  if (std::filesystem::exists(recorded, ec) && std::filesystem::exists(path, ec) &&
-      std::filesystem::equivalent(recorded, path, ec)) {
-    return true;
-  }
-  return false;
-}
-
 // Whether the search's passes run on the GPU: a USE_CUDA=1 build with a device that runs its kernels, unless
 // --dino_backend cpu or --check_renderer (the CPU's, counted, and compared with the GPU's where it can run them).
 bool search_runs_on_gpu(const Options& o) { return device_allowed(o) && negicc::gpu_device_available(); }
