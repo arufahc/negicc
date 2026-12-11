@@ -1323,6 +1323,7 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
   read_grey_balance_curves(j, raw_path, bundle);
   read_film_model(j, raw_path, bundle);
   read_input_space(j, raw_path, bundle);
+  bundle.table_paper = std::make_shared<TablePaperMatrices>();   // none yet for this film (table_print_matrices)
   read_film_base(j, raw_path, bundle);
 
   if (!j.contains("targets") || !j["targets"].is_array()) {
