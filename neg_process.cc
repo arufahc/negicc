@@ -773,6 +773,11 @@ int parse_options(int ac, char* av[], Options& o) {
       }
       seen[h] = true;
       *dst[h] = path;
+      // A head's file is checked here: it is read only where its stage runs, so a missing one would go unsaid.
+      if (h > 0 && !is_regular_file(path)) {
+        log_error("--dino %s: \"%s\" is not a file\n", heads[h], control_escaped(path).c_str());
+        return 1;
+      }
     }
     if (!any || (!v.empty() && v.back() == ',')) {
       log_error("--dino: an empty entry in '%s'\n", v.c_str());
