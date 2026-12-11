@@ -887,8 +887,18 @@ materials (`sp3000_emulation.cc`): per layer a curve from printing density to a 
 density), then a 45³ table from the three coordinates to XYZ D50, looked up tetrahedrally as the CLF's LUT3D is. The
 curve is read at `logE_c = −(pd_c − 0.70)` (aim 0). The table is media-relative to its lightest node (5.7), and its
 greys are its own: `print_neutral` does not correct them, and the sidecar's `neutral_greys` says `the material's own`.
-Its print matrix is `P = diag(1 / ψ) M⁻¹`, `ψ = M_APD⁻¹ (1, 1, 1)`, so that `P M ψ = (1, 1, 1)` and no matrix mixes
-the channels (`table_print_matrices`). The data is generated outside this repository, resampled onto negicc's grids,
+Its print matrix (`table_print_matrices`) depends on the bundle's light:
+
+- **RGB LED** (a `camera_raw_rgb` bundle): `P = diag(1 / ψ) M⁻¹`, `ψ = M_APD⁻¹ (1, 1, 1)`, so that `P M ψ = (1, 1, 1)`
+  and no matrix mixes the channels. The look reads each LED channel's density, which under the narrow-band LEDs is
+  close to one dye's: on Portra 400 the red channel reads magenta at 0.09 of cyan.
+- **White light** (a `rec2020_linear` bundle): `P = diag(n) Q L M⁻¹`, the print matrix of the paper
+  `kodak_portra_endura` (5.3) with each row scaled by `n_r = 1 / (Q L ψ)_r`, so that `P M ψ = (1, 1, 1)` again and a
+  grey stays grey. The look reads the printing density that paper reads. The white-light channels (linear Rec.2020,
+  the CIE observer under D65) mix the dyes: on Portra 400 the red channel reads magenta at 0.58 of cyan. Read as on
+  the RGB LED, reds lose chroma and turn orange, skin turns yellow-green and blue skies purple-grey.
+
+The data is generated outside this repository, resampled onto negicc's grids,
 and stored as 2-byte numbers in one file per look, `profiles/sp3000_looks/<id>.bin` (its README says how to read it),
 which the build embeds with the profile files.
 

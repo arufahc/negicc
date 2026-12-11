@@ -2347,9 +2347,11 @@ struct PrintMaterial {
 bool load_spektrafilm_print(const std::string& json_text, const std::string& id, const ProfileBundle& bundle,
                             PrintMaterial& out, std::string& err);
 
-// A table material's print matrix for each measure of the bundle: P = diag(1 / psi) M^-1, psi = M_apd^-1 (1, 1, 1),
-// so that a printing density is pd = 0.70 + alpha with eta = P M psi = (1, 1, 1): no matrix mixes the channels
-// (print_table: Q L (psi alpha)). Without a film_model the material has no matrix, which a print refuses; a matrix that
+// A table material's print matrix for each measure of the bundle, by the bundle's light (its input_space). On an RGB
+// LED (camera_raw_rgb) bundle P = diag(1 / psi) M^-1, psi = M_apd^-1 (1, 1, 1), so that a printing density is
+// pd = 0.70 + alpha with eta = P M psi = (1, 1, 1): no matrix mixes the channels (print_table: Q L (psi alpha)). On a
+// white-light (rec2020_linear) bundle, whose channels mix the dyes, P = diag(n) Q L M^-1: the print matrix of the
+// built-in paper kodak_portra_endura, each row scaled by n_r = 1 / (Q L psi)_r so that P M psi = (1, 1, 1) again. Without a film_model the material has no matrix, which a print refuses; a matrix that
 // cannot be computed leaves no_print_matrix saying why.
 // The SP-3000 looks take their matrices from it (sp3000_emulation.cc).
 void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m);
