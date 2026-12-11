@@ -17,7 +17,7 @@ PYTHON ?= python3
 CMAKE ?= cmake
 
 .PHONY: all lib libraw deps onnxruntime onnxruntime_prebuilt neg_process dinov3_model dinov3_engine clean clean_lib \
-        clean_all
+        clean_all release_notices
 all: neg_process
 
 # ----------------------------------------------------------------------
@@ -562,6 +562,31 @@ models/dinov3-small_%/adapter.engine: models/dinov3-small_%/adapter.onnx
 models/dinov3-small/backbone.engine: models/dinov3-small/backbone.onnx
 	@echo "$@ is missing or older than $<: run make dinov3_engine on this machine" >&2; exit 1
 endif
+
+# The licence notices of the third-party items shipped in neg_process, copied into NOTICES_DIR for the release archive
+# (make release_notices NOTICES_DIR=<dir>) as 3rd_party/NOTICES lists them. The shipped third-party items are every
+# entry of 3rd_party/ (but README.md and NOTICES), every directory in models/ with a LICENSE file, and every profile
+# bundle whose film_model block names a licence. It fails, copying nothing, when one of them has no row in NOTICES, a
+# row names an item that is not there or a notice file that is missing, two rows give one name in the archive to two
+# files, or a bundle's film_model name, source, licence or modification is not quoted in its notice.
+release_notices:
+	@test -n "$(NOTICES_DIR)" || { echo "make release_notices NOTICES_DIR=<dir>" >&2; exit 1; }
+	@m=3rd_party/NOTICES; t=$$(printf '\t'); rows=$$(grep -v '^#' $$m | grep .); \
+	film() { sed -n '/^ "film_model": {/,/^  "wavelength_nm"/s/^  "\(name\|source\|licence\|modified\)": "\(.*\)",\{0,1\}$$/\1\t\2/p' "$$1"; }; \
+	shipped=$$( { ls -d 3rd_party/* | grep -vx '3rd_party/README.md\|3rd_party/NOTICES'; \
+	              ls -d models/*/LICENSE* | xargs -n1 dirname; \
+	              for b in profiles/*/bundle.json; do film $$b | grep -q '^licence' && echo $$b; done; } | sort -u); \
+	listed=$$(printf '%s\n' "$$rows" | cut -f1 | sort -u); \
+	errors=$$(printf '%s\n' "$$shipped" | grep -vxF "$$listed" | sed "s|$$|: shipped in neg_process, but $$m gives it no notice|"; \
+	    printf '%s\n' "$$listed" | grep -vxF "$$shipped" | sed "s|$$|: listed in $$m, but not a shipped third-party item|"; \
+	    printf '%s\n' "$$rows" | cut -f2,3 | sort -u | cut -f2 | sort | uniq -d | sed 's|$$|: two notice files take this name|'; \
+	    printf '%s\n' "$$rows" | while IFS="$$t" read -r item src dst; do \
+	        if [ ! -f "$$src" ]; then echo "$$item: its notice $$src is missing"; \
+	        else case $$item in profiles/*) film $$item | while IFS="$$t" read -r k v; do grep -qF -- "$$v" "$$src" || \
+	            echo "$$item: the film_model $$k is not quoted in $$src"; done;; esac; fi; done); \
+	if [ -n "$$errors" ]; then echo "$$errors" >&2; exit 1; fi; mkdir -p "$(NOTICES_DIR)"; \
+	printf '%s\n' "$$rows" | cut -f2,3 | sort -u | while IFS="$$t" read -r src dst; do \
+	    cp "$$src" "$(NOTICES_DIR)/$$dst" && echo "$$dst <- $$src"; done
 
 clean: clean_lib
 

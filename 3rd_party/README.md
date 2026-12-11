@@ -52,5 +52,10 @@
 - `colour/kinoton_75p.h`: the Kinoton 75P projector's relative spectral power, exported from
   [colour-science](https://github.com/colour-science/colour) 0.4.7's `DATA_LIGHT_SOURCES_COMMON["Kinoton 75P"]` (380 to
   780 nm at 2 nm, as that file writes it; BSD-3-Clause, Copyright 2013 Colour Developers, whose notice, conditions and
-  disclaimer the header carries). It is the viewing light spektrafilm's two print films name (`print_emulation.cc`,
-  interpolated linearly onto the 1 nm grid). The header says how it was exported.
+  disclaimer the header carries, and `colour/LICENSE` colour-science's licence file). It is the viewing light
+  spektrafilm's two print films name (`print_emulation.cc`, interpolated linearly onto the 1 nm grid). The header says
+  how it was exported.
+- `NOTICES`: the licence notices the release archive carries, one row per notice file: the third-party item shipped in
+  `neg_process` (an entry here, a model directory with a licence, or a profile bundle whose `film_model` block names a
+  licence), the file with its notice, and its name in the archive. `make release_notices NOTICES_DIR=<dir>` copies
+  them, and fails when a shipped third-party item has no row or its notice is missing.

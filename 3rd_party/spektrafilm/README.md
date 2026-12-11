@@ -27,6 +27,10 @@ through a CLF. The same holds for a print ICC: those `neg_process` computes from
 a file, carry the notice in their copyright tag for their table and input curves, which derive from this data; the
 pictures made through one are not under that licence.
 
+`FILM_MODEL_NOTICE.txt` quotes the source, licence and modification that each profile bundle's `film_model` block (its
+film stock's dye spectra and base, from spektrafilm's film profiles) states, for the release archive, which carries it
+as `NOTICE.film-model.txt` beside this licence as `LICENSE.spektrafilm`.
+
 The profiles are models built from datasheets and have not been compared with real prints.
 
 `kg3.h` is spektrafilm's Schott KG3 heat filter transmission

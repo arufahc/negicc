@@ -1,0 +1,35 @@
+# The licence notices the release archive of neg_process carries, read by make release_notices (Makefile). One row per
+# notice file: the third-party item shipped in neg_process, the file holding its notice, and the file's name in the
+# archive, separated by tabs. An item may have several rows; a notice file may serve several items.
+3rd_party/argparse	3rd_party/argparse/LICENSE	LICENSE.argparse
+3rd_party/colour	3rd_party/colour/LICENSE	LICENSE.colour
+3rd_party/config	3rd_party/libjpeg-turbo/LICENSE.md	LICENSE.libjpeg-turbo.md
+3rd_party/config	3rd_party/libjpeg-turbo/README.ijg	README.ijg
+3rd_party/config	3rd_party/libtiff/LICENSE.md	LICENSE.libtiff.md
+3rd_party/elle_icc_profiles	3rd_party/elle_icc_profiles/LICENSE	LICENSE.elle-icc-profiles
+3rd_party/json	3rd_party/json/LICENSE.MIT	LICENSE.nlohmann-json
+3rd_party/lcms2	3rd_party/lcms2/COPYING	LICENSE.lcms2
+3rd_party/libjpeg-turbo	3rd_party/libjpeg-turbo/LICENSE.md	LICENSE.libjpeg-turbo.md
+3rd_party/libjpeg-turbo	3rd_party/libjpeg-turbo/README.ijg	README.ijg
+3rd_party/libraw	3rd_party/libraw/COPYRIGHT	COPYRIGHT.libraw
+3rd_party/libraw	3rd_party/libraw/LICENSE.LGPL	LICENSE.libraw.LGPL
+3rd_party/libraw	3rd_party/libraw/LICENSE.CDDL	LICENSE.libraw.CDDL
+3rd_party/libtiff	3rd_party/libtiff/LICENSE.md	LICENSE.libtiff.md
+3rd_party/onnxruntime	3rd_party/onnxruntime_prebuilt/LICENSE	LICENSE.onnxruntime
+3rd_party/onnxruntime_prebuilt	3rd_party/onnxruntime_prebuilt/LICENSE	LICENSE.onnxruntime
+3rd_party/onnxruntime_prebuilt	3rd_party/onnxruntime_prebuilt/ThirdPartyNotices.txt	ThirdPartyNotices.onnxruntime.txt
+3rd_party/picosha2	3rd_party/picosha2/LICENSE	LICENSE.picosha2
+3rd_party/spektrafilm	3rd_party/spektrafilm/SPEKTRAFILM_LICENSE.txt	LICENSE.spektrafilm
+3rd_party/spektrafilm	COPYING	COPYING
+3rd_party/tiff.h	3rd_party/libtiff/LICENSE.md	LICENSE.libtiff.md
+3rd_party/tiff_head.h	3rd_party/libraw/COPYRIGHT	COPYRIGHT.libraw
+3rd_party/tiff_head.h	3rd_party/libraw/LICENSE.LGPL	LICENSE.libraw.LGPL
+3rd_party/tiff_head.h	3rd_party/libraw/LICENSE.CDDL	LICENSE.libraw.CDDL
+3rd_party/zlib	3rd_party/zlib/LICENSE	LICENSE.zlib
+models/dinov3-small	models/dinov3-small/LICENSE.md	LICENSE.dinov3.md
+profiles/Ektar100-A7R4-D65/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
+profiles/Ektar100-A7R4-TriLED/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
+profiles/Portra160-A7R4-D65/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
+profiles/Portra160-A7R4-TriLED/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
+profiles/Portra400-A7R4-D65/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
+profiles/Portra400-A7R4-TriLED/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt

@@ -13,9 +13,9 @@
 
 // The print materials that mimic the SP-3000 look: the Nega Standard and Nega Soft looks, built into negicc's library,
 // and their kind of print material (sp3000_print_kind), with the settings saturation, vividness and pre_flash
-// (DESIGN.md 5.3). Their data, one file per look in profiles/sp3000_looks/ (its README.md says how to read one), is
-// resampled onto negicc's grids, generated outside this repository and embedded by the build with the print materials'
-// data (the Makefile's PRINT_EMBED_FILES, print_data_files); this file reads it (looks).
+// (DESIGN.md section 6). Their data, one file per look in profiles/sp3000_looks/ (its README.md says how to read one),
+// is resampled onto negicc's grids, generated outside this repository and embedded by the build with the print
+// materials' data (the Makefile's PRINT_EMBED_FILES, print_data_files); this file reads it (looks).
 
 #include <algorithm>
 #include <cmath>
