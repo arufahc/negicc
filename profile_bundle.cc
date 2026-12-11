@@ -1316,21 +1316,24 @@ static void set_display_names(ProfileBundle& bundle) {
 }
 
 static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw_path,
-                                 const BundleFileReader& read_file, ProfileBundle& bundle) {
+                                 const BundleFileReader& read_file, ProfileBundle& out) {
+  // Into a new bundle, given to the caller only once it is whole: a load into a used bundle equals a load into a new
+  // one (the readers below append to their lists and leave a field the bundle does not give as it was), and a load
+  // that throws leaves the caller's bundle as it was. The new bundle has no paper matrices of its own yet
+  // (table_paper, table_print_matrices).
+  ProfileBundle bundle;
   read_bundle_identity(j, raw_path, bundle);
   read_normalization_target(j, raw_path, bundle);
   read_density_matrices(j, raw_path, bundle);
   read_grey_balance_curves(j, raw_path, bundle);
   read_film_model(j, raw_path, bundle);
   read_input_space(j, raw_path, bundle);
-  bundle.table_paper = std::make_shared<TablePaperMatrices>();   // none yet for this film (table_print_matrices)
   read_film_base(j, raw_path, bundle);
 
   if (!j.contains("targets") || !j["targets"].is_array()) {
     throw std::runtime_error("profile bundle " + raw_path + " has no targets array");
   }
 
-  bundle.targets.clear();
   for (size_t ti = 0; ti < j["targets"].size(); ++ti) read_target(j["targets"][ti], ti, raw_path, read_file, bundle);
 
   if (bundle.targets.empty()) {
@@ -1338,6 +1341,8 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
   }
 
   set_display_names(bundle);
+  // Moving the brackets' vector keeps each bracket's film profile tables where they are, so its pointers stay valid.
+  out = std::move(bundle);
 }
 
 // --------------------------------------------------------------------------------------------------------------------
