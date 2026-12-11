@@ -44,34 +44,39 @@ the numbers this chain uses. The searches work on small previews and never touch
 
 ```mermaid
 flowchart TB
-  scan[/"Scan: RAW, TIFF,<br/>JPEG or DNG"/] --> flat["Flat field"]
-  flat --> xt["Crosstalk correction (RGB LED)<br/>or camera matrix (white light)"]
-  xt --> base["Film base scaling"]
-  base --> to1(["To the picture and the print"])
-  base --> to2(["To the density file"])
-```
-
-*The shared front (section 2), the same for every output.*
-
-```mermaid
-flowchart TB
-  mat["Exposure, balance,<br/>soft knee"] --> prof["Chart profile"]
-  prof --> tone["Shoulder,<br/>tone curve"]
-  tone --> f1[("Picture")]
-  mat --> pprof["Print profile"]
-  pprof --> pw["Paper's white"]
-  pw --> f2[("Print")]
-  dens["Density"] --> f3[("Density file")]
-  dens -.-> clf[("CLF")]
-  auto(["Auto search"]) -.->|"bracket, E, g, b"| mat
-  fit(["Curve fit,<br/>tone stage"]) -.-> prof
-  fit -.-> tone
-  ps(["Print's search"]) -.->|"A, g, b"| pprof
+  subgraph front ["Shared front"]
+    scan[/"Scan"/] --> flat["Flat field"]
+    flat --> xt["Crosstalk or<br/>camera matrix"]
+    xt --> base["Film base scaling"]
+  end
+  subgraph scene ["Scene picture"]
+    m1["Exposure,<br/>balance, knee"] --> prof["Chart<br/>profile"]
+    prof --> tone["Shoulder,<br/>tone curve"]
+    tone --> o1["Output<br/>profile"]
+    o1 --> f1[("Picture")]
+  end
+  subgraph print ["Print"]
+    m2["Exposure,<br/>balance, knee"] --> pprof["Print<br/>profile"]
+    pprof --> pw["Paper's<br/>white"]
+    pw --> o2["Output<br/>profile"]
+    o2 --> f2[("Print")]
+  end
+  subgraph density ["Density file"]
+    dens["Density"] --> f3[("File")]
+    dens -.-> clf[("CLF")]
+  end
+  base --> m1
+  base --> m2
+  base --> dens
+  auto(["Auto search"]) -.->|"bracket,<br/>E, g, b"| m1
+  fit(["Curve<br/>fit"]) -.-> prof
+  ts(["Tone<br/>stage"]) -.-> tone
+  ps(["Print's<br/>search"]) -.->|"A, g, b"| pprof
   ps -.-> clf
 ```
 
-*The three outputs. Solid arrows carry pixels; dotted arrows carry the numbers the searches (rounded) decide. Cylinders
-are the files written; each picture or print passes through the output profile before it is written.*
+*The program from the scan to the written file. Solid arrows carry pixels; dotted arrows carry the numbers the searches
+(rounded nodes) decide. Cylinders are the files written.*
 
 Step by step:
 
@@ -268,19 +273,24 @@ shows what goes into a profile set and what comes out.
 
 ```mermaid
 flowchart TB
-  chart[/"IT8 chart and its<br/>reference colours"/] --> shoot["Photographed on the<br/>film, seven exposures"]
-  shoot --> scan["Each negative<br/>scanned"]
-  scan --> front["Front steps:<br/>flat field, crosstalk,<br/>film base"]
-  front --> patches["Patch means"]
-  patches --> curves["Input curves,<br/>seven brackets together"]
-  curves --> table["Colour table"]
-  chart -.-> table
-  table --> icc[("Seven ICC<br/>profiles")]
-  patches --> grey["Grey balance curve,<br/>mid greys, tilts"]
-  dyes[/"Film's dye spectra"/] --> dm["Density matrices"]
-  bare[/"Bare light, one<br/>LED at a time"/] --> xt["Crosstalk correction"]
-  grey ~~~ dyes
-  dm ~~~ bare
+  subgraph charts ["The seven chart profiles"]
+    chart[/"IT8 chart and its<br/>reference colours"/] --> shoot["Photographed on the<br/>film, seven exposures"]
+    shoot --> scan["Each negative<br/>scanned"]
+    scan --> front["Front steps:<br/>flat field, crosstalk,<br/>film base"]
+    front --> patches["Patch means"]
+    patches --> curves["Input curves,<br/>seven brackets together"]
+    curves --> table["Colour table"]
+    chart -.-> table
+    table --> icc[("Seven ICC<br/>profiles")]
+  end
+  subgraph kept ["Also kept in the profile set"]
+    grey["Grey balance curve,<br/>mid greys, tilts"]
+    dyes[/"Film's dye spectra"/] --> dm["Density matrices"]
+    bare[/"Bare light, one<br/>LED at a time"/] --> xt["Crosstalk correction"]
+    grey ~~~ dyes
+    dm ~~~ bare
+  end
+  patches --> grey
 ```
 
 *How a profile set is made. Slanted boxes are data from outside: the chart maker's reference, the film's published
@@ -416,7 +426,8 @@ flowchart TB
   table --> srgb["Linear sRGB"]
   srgb --> sh["Highlight shoulder"]
   sh --> tone["Tone curve"]
-  tone --> enc[("sRGB or ProPhoto file")]
+  tone --> enc["Output profile"]
+  enc --> file[("Picture file")]
   auto(["Auto search"]) -.->|"E, g, b"| mat
   auto -.->|"bracket"| curves
   fit(["Curve fit, white light"]) -.-> curves
@@ -425,8 +436,11 @@ flowchart TB
 
 *The per-pixel chain of a scene picture. Dotted arrows show where each decision acts.*
 
-With another ICC profile as the output, the colour goes from the table to the profile through Little-CMS, with no
-shoulder or tone curve. With `-P srgb-g10` the file is linear sRGB, with no shoulder or tone curve.
+Linear sRGB is a real intermediate: the shoulder and the tone curve are defined on it, so every decision is made on the
+sRGB render. The output profile comes last. With `-P srgb` it is the sRGB curve; with `-P prophoto` the colour goes from
+linear sRGB to ProPhoto, keeping what sRGB would clip; with `-P srgb-g10` the file is linear sRGB, with no shoulder or
+tone curve. With an ICC file as the output, the colour goes from the table straight to that profile through Little-CMS,
+with no shoulder or tone curve.
 
 **The highlight shoulder.** A profile holds colour up to about a third above the chart's white. Rather than clip that
 headroom at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code 252). Where it
