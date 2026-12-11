@@ -169,7 +169,7 @@ bool read_look(const std::string& id, Look& out, std::string& err) {
   l.name.assign((const char*)p + 108, strnlen((const char*)p + 108, 48));
   l.density_lo = f64(32);
   l.density_hi = f64(40);
-  if (l.id != id) return err = path + " holds the look \"" + l.id + "\", not its file's name", false;
+  if (l.id != id) return err = path + " holds the look \"" + control_escaped(l.id) + "\", not its file's name", false;
   if (l.name.empty() || !(l.density_hi > l.density_lo))
     return err = path + " has no name or no rising density axis", false;
   l.curves = next((size_t)3 * kSp3000CurveRows);

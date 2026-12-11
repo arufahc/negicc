@@ -69,7 +69,7 @@ static bool check_pixel_shift_files(const std::vector<std::string>& files) {
           (std::filesystem::exists(files[i], ec) && std::filesystem::exists(files[j], ec) &&
            std::filesystem::equivalent(files[i], files[j], ec))) {
         log_error("4-shot pixel shift requires 4 distinct RAW files (duplicate: %s)\n",
-                files[i].c_str());
+                control_escaped(files[i]).c_str());
         return false;
       }
     }
@@ -164,7 +164,7 @@ static bool parse_roi(const std::vector<std::string>& roi_tokens, Options& o) {
       } else if (roi_tokens[1] == "v" || roi_tokens[1] == "V") {
         o.roi_axis_hint = 'v';
       } else {
-        log_error("Invalid --roi auto axis hint '%s' (must be 'h' or 'v')\n", roi_tokens[1].c_str());
+        log_error("Invalid --roi auto axis hint '%s' (must be 'h' or 'v')\n", control_escaped(roi_tokens[1]).c_str());
         return false;
       }
     }
@@ -182,11 +182,12 @@ static bool parse_roi(const std::vector<std::string>& roi_tokens, Options& o) {
   int v[7] = {0, 0, 0, 0, 0, 0, 0};
   for (size_t i = 0; i < roi_tokens.size() && i < 7; ++i) {
     if (!parse_int(roi_tokens[i], v[i])) {
-      log_error("Invalid --roi value '%s': each must be an integer\n", roi_tokens[i].c_str());
+      log_error("Invalid --roi value '%s': each must be an integer\n", control_escaped(roi_tokens[i]).c_str());
       return false;
     }
     if (i >= 5 && v[i] != 0 && v[i] != 1) {
-      log_error("Invalid --roi %s '%s': it must be 0 or 1\n", i == 5 ? "hflip" : "vflip", roi_tokens[i].c_str());
+      log_error("Invalid --roi %s '%s': it must be 0 or 1\n", i == 5 ? "hflip" : "vflip",
+                control_escaped(roi_tokens[i]).c_str());
       return false;
     }
   }
@@ -538,7 +539,7 @@ int parse_options(int ac, char* av[], Options& o) {
   } catch (const std::exception& err) {
     std::ostringstream help;
     help << parser;
-    log_error("%s\n%s", err.what(), help.str().c_str());
+    log_error("%s\n%s", control_escaped(err.what()).c_str(), help.str().c_str());
     return 1;
   }
   o.argc = ac;
@@ -587,13 +588,13 @@ int parse_options(int ac, char* av[], Options& o) {
       int target = -1, used = 0;
       if (std::sscanf(item.c_str(), "%d,%f,%f,%f%n", &target, &p[1], &p[2], &p[3], &used) != 4 ||
           used != (int)item.size()) {
-        log_error("--probe_params: \"%s\" is not target,E,g,b (target an integer)\n", item.c_str());
+        log_error("--probe_params: \"%s\" is not target,E,g,b (target an integer)\n", control_escaped(item).c_str());
         return 1;
       }
       p[0] = (float)target;
       if (!(std::isfinite(p[1]) && p[1] > 0.0f && std::isfinite(p[2]) && p[2] > 0.0f && std::isfinite(p[3]) &&
             p[3] > 0.0f)) {
-        log_error("--probe_params: \"%s\": E, g and b must be positive numbers\n", item.c_str());
+        log_error("--probe_params: \"%s\": E, g and b must be positive numbers\n", control_escaped(item).c_str());
         return 1;
       }
       o.probe_params.push_back(p);
@@ -672,7 +673,8 @@ int parse_options(int ac, char* av[], Options& o) {
   const std::string film_format_arg = parser.get<std::string>("--film_format");
   o.film_format = film_format_from_name(film_format_arg);
   if (o.film_format == FILM_FORMAT_AUTO && film_format_arg != "auto") {
-    log_error("Invalid --film_format '%s' (must be 35mm, 645, 6x6, 6x7, 6x9, or auto)\n", film_format_arg.c_str());
+    log_error("Invalid --film_format '%s' (must be 35mm, 645, 6x6, 6x7, 6x9, or auto)\n",
+              control_escaped(film_format_arg).c_str());
     return 1;
   }
 
@@ -701,7 +703,7 @@ int parse_options(int ac, char* av[], Options& o) {
         if (!parse_number(fc[i], v[i])) {
           log_error("--fit_curves: '%s' is not a number (give off, auto, on, or "
                     "ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB with u_loG,u_loB appended for a held curve)\n",
-                    fc[i].c_str());
+                    control_escaped(fc[i]).c_str());
           return 1;
         }
       }
@@ -742,7 +744,7 @@ int parse_options(int ac, char* av[], Options& o) {
     while (std::getline(ss, entry, ',')) {
       any = true;
       if (entry.empty()) {
-        log_error("--dino: an empty entry in '%s'\n", v.c_str());
+        log_error("--dino: an empty entry in '%s'\n", control_escaped(v).c_str());
         return 1;
       }
       int h = 0;
@@ -759,12 +761,13 @@ int parse_options(int ac, char* av[], Options& o) {
           h = k;
           path = entry.substr(colon + 1);
         } else if (word) {
-          log_error("--dino: unknown head '%s' in '%s' (heads: intent, neutral, tone)\n", name.c_str(), entry.c_str());
+          log_error("--dino: unknown head '%s' in '%s' (heads: intent, neutral, tone)\n", control_escaped(name).c_str(),
+                    control_escaped(entry).c_str());
           return 1;
         }
       }
       if (path.empty()) {
-        log_error("--dino: the entry '%s' has no path\n", entry.c_str());
+        log_error("--dino: the entry '%s' has no path\n", control_escaped(entry).c_str());
         return 1;
       }
       if (seen[h]) {
@@ -775,7 +778,7 @@ int parse_options(int ac, char* av[], Options& o) {
       *dst[h] = path;
     }
     if (!any || (!v.empty() && v.back() == ',')) {
-      log_error("--dino: an empty entry in '%s'\n", v.c_str());
+      log_error("--dino: an empty entry in '%s'\n", control_escaped(v).c_str());
       return 1;
     }
   }
@@ -806,7 +809,7 @@ int parse_options(int ac, char* av[], Options& o) {
     }
     log_error("%s takes auto, on, off, highlights_first, least_total, or recorded values: %s followed by %d "
               "comma-separated numbers, not '%s'\n",
-              name, prefix, count, v.c_str());
+              name, prefix, count, control_escaped(v).c_str());
     return false;
   };
   if (!replay("--tone_stage", "curve:", 4, o.tone_replay_given, o.tone_replay)) return 1;
@@ -835,7 +838,7 @@ int parse_options(int ac, char* av[], Options& o) {
         if (ok) {
           if (v[0] < 0 || v[1] < 0 || v[2] <= 0 || v[3] <= 0 || v[0] > 1e9 || v[1] > 1e9 || v[2] > 1e9 || v[3] > 1e9) {
             log_error("--film_base: the region x,y,w,h must lie on the sensor with a positive size (got %s)\n",
-                      fb.substr(colon + 1).c_str());
+                      control_escaped(fb.substr(colon + 1)).c_str());
             return 1;
           }
           for (int k = 0; k < 4; ++k) o.film_base_roi[k] = (int)v[k];
@@ -844,7 +847,7 @@ int parse_options(int ac, char* av[], Options& o) {
         } else if (fb.find_first_not_of("0123456789,.-+ ", colon + 1) == std::string::npos) {
           // Numbers after the colon that are not a region: not part of a file name.
           log_error("--film_base: the region after the colon takes four whole numbers, x,y,w,h in sensor pixels "
-                    "(got '%s')\n", fb.substr(colon + 1).c_str());
+                    "(got '%s')\n", control_escaped(fb.substr(colon + 1)).c_str());
           return 1;
         }
       }
@@ -905,7 +908,7 @@ int parse_options(int ac, char* av[], Options& o) {
     o.output_dpx = true;
   } else if (ext != ".tif" && ext != ".tiff") {
     log_error("-P %s writes density to a .dpx (10 bits) or a .tif / .tiff (16 bits) file, by -o's extension (got "
-              "'%s')\n", o.colorspace.c_str(), o.output.c_str());
+              "'%s')\n", o.colorspace.c_str(), control_escaped(o.output).c_str());
     return 1;
   }
   // Density is the negative as measured: no given bracket, exposure or gains, no curves, no tone stage and no look.
@@ -1125,10 +1128,11 @@ int main(int ac, char* av[]) {
     if (convert(o, s, scan, c, backend)) return 1;
     return write(o, s, scan, c);
   } catch (const negicc::GpuError& e) {
-    log_error("%s (a step on the GPU failed: --dino_backend cpu keeps everything on the CPU)\n", e.what());
+    log_error("%s (a step on the GPU failed: --dino_backend cpu keeps everything on the CPU)\n",
+              control_escaped(e.what()).c_str());
     return 1;
   } catch (const std::exception& e) {
-    log_error("%s\n", e.what());
+    log_error("%s\n", control_escaped(e.what()).c_str());
     return 1;
   }
 }

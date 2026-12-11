@@ -73,7 +73,7 @@ std::string embedded_bundle_key(const std::string& film_stock, const std::string
   } else if (lower(light_source) == "d65") {
     light = "d65";
   } else {
-    error = "unknown light source '" + light_source + "' (tri or d65)";
+    error = "unknown light source '" + control_escaped(light_source) + "' (tri or d65)";
     return "";
   }
   const std::string prefix = lower(film_stock) + "-", suffix = "-" + light;
@@ -86,7 +86,7 @@ std::string embedded_bundle_key(const std::string& film_stock, const std::string
   }
   if (found.size() != 1) {
     error = std::string(found.empty() ? "no" : "more than one") + " built-in profile bundle for film stock '" +
-            film_stock + "' and light source '" + light_source + "'";
+            control_escaped(film_stock) + "' and light source '" + control_escaped(light_source) + "'";
     return "";
   }
   return found[0];

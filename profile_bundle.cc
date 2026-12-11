@@ -95,7 +95,8 @@ bool parse_film_profile_pipeline(cmsHPROFILE hprof, ParsedFilmProfile& prof) {
     layout += std::string(layout.empty() ? "" : ", ") + stage_name(cmsStageType(st));
   auto refuse = [&](const char* why) {
     prof = ParsedFilmProfile{};
-    log_error("The profile's AToB0 (%s) is not input curves, a cLUT and output curves: %s\n", layout.c_str(), why);
+    log_error("The profile's AToB0 (%s) is not input curves, a cLUT and output curves: %s\n",
+              control_escaped(layout).c_str(), why);
     return false;
   };
   if (cmsPipelineInputChannels(pipeline) != 3 || cmsPipelineOutputChannels(pipeline) != 3)
@@ -295,27 +296,29 @@ double shutter_to_seconds_d(const std::string& shutter) {
   const size_t e = s.find_last_not_of(" \t\r\n");
   s = (b == std::string::npos) ? std::string() : s.substr(b, e - b + 1);
   while (!s.empty() && s.back() == 's') s.pop_back();
-  if (s.empty()) throw std::invalid_argument("bad shutter speed '" + shutter + "'");
+  if (s.empty()) throw std::invalid_argument("bad shutter speed '" + control_escaped(shutter) + "'");
   auto to_double = [&](const std::string& t) {
-    if (t.empty()) throw std::invalid_argument("bad shutter speed '" + shutter + "'");
+    if (t.empty()) throw std::invalid_argument("bad shutter speed '" + control_escaped(shutter) + "'");
     // Decimals only (an optional exponent): std::stod also reads hex floats, "inf" and "nan".
     if (t.find_first_not_of("0123456789+-.eE") != std::string::npos)
-      throw std::invalid_argument("bad shutter speed '" + shutter + "'");
+      throw std::invalid_argument("bad shutter speed '" + control_escaped(shutter) + "'");
     size_t used = 0;
     const double v = std::stod(t, &used);
-    if (used != t.size() || !std::isfinite(v)) throw std::invalid_argument("bad shutter speed '" + shutter + "'");
+    if (used != t.size() || !std::isfinite(v))
+      throw std::invalid_argument("bad shutter speed '" + control_escaped(shutter) + "'");
     return v;
   };
   const size_t slash = s.find('/');
   double val = 0.0;
   if (slash != std::string::npos) {
     const double den = to_double(s.substr(slash + 1));
-    if (den <= 0.0) throw std::invalid_argument("bad shutter speed '" + shutter + "'");
+    if (den <= 0.0) throw std::invalid_argument("bad shutter speed '" + control_escaped(shutter) + "'");
     val = to_double(s.substr(0, slash)) / den;
   } else {
     val = to_double(s);
   }
-  if (!std::isfinite(val) || val <= 0.0) throw std::invalid_argument("bad shutter speed '" + shutter + "'");
+  if (!std::isfinite(val) || val <= 0.0)
+    throw std::invalid_argument("bad shutter speed '" + control_escaped(shutter) + "'");
   return val;
 }
 
@@ -599,11 +602,11 @@ bool load_film_profile(const std::string& raw_path, ParsedFilmProfile& prof) {
   std::string resolved_path = resolve_profile_path(raw_path);
   cmsHPROFILE hprof = cmsOpenProfileFromFile(resolved_path.c_str(), "r");
   if (!hprof) {
-    log_error("Cannot open film ICC profile: %s\n", raw_path.c_str());
+    log_error("Cannot open film ICC profile: %s\n", control_escaped(raw_path).c_str());
     return false;
   }
   if (!parse_film_profile_pipeline(hprof, prof)) {
-    log_error("Film ICC profile %s cannot be read as a film profile\n", resolved_path.c_str());
+    log_error("Film ICC profile %s cannot be read as a film profile\n", control_escaped(resolved_path).c_str());
     cmsCloseProfile(hprof);
     return false;
   }
@@ -647,7 +650,7 @@ int read_profile(const std::string& prof_name, unsigned **prof_out, unsigned *si
     }
     fclose(fp);
   }
-  log_error("Cannot read ICC profile: %s\n", prof_name.c_str());
+  log_error("Cannot read ICC profile: %s\n", control_escaped(prof_name).c_str());
   return -1;
 }
 
@@ -663,7 +666,7 @@ static nlohmann::json parse_bundle_json(const char* begin, const char* end, cons
   try {
     return nlohmann::json::parse(begin, end);
   } catch (const nlohmann::json::exception& e) {
-    throw std::runtime_error("profile bundle " + name + ": " + e.what());
+    throw std::runtime_error("profile bundle " + control_escaped(name) + ": " + e.what());
   }
 }
 
@@ -694,7 +697,7 @@ void load_profile_bundle(const std::string& raw_path, ProfileBundle& bundle) {
       break;
     }
   }
-  if (opened.empty()) throw std::runtime_error("cannot open profile bundle " + raw_path);
+  if (opened.empty()) throw std::runtime_error("cannot open profile bundle " + control_escaped(raw_path));
 
   // ICC profiles of a split bundle (profiles/<Key>/bundle.json) sit next to it.
   const fs::path dir = opened.parent_path();
@@ -708,7 +711,7 @@ void load_profile_bundle(const std::string& raw_path, ProfileBundle& bundle) {
 // A field given with a type the loader cannot use refuses the bundle, naming it; a field left out takes its default.
 // (The JSON parser refuses a number outside double's range, so every number read is finite.)
 static void refuse(const std::string& raw_path, const std::string& field, const nlohmann::json& v, const char* why) {
-  throw std::runtime_error("profile bundle " + raw_path + ": " + field + " " + v.dump() + " " + why);
+  throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": " + field + " " + v.dump() + " " + why);
 }
 
 static void read_bundle_identity(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
@@ -735,7 +738,10 @@ static void read_bundle_identity(const nlohmann::json& j, const std::string& raw
     const nlohmann::json& models = j["camera_models"];
     bool ok = models.is_array();
     for (size_t i = 0; ok && i < models.size(); ++i) ok = models[i].is_string();
-    if (!ok) throw std::runtime_error("profile bundle " + raw_path + ": camera_models is not a list of model names");
+    if (!ok) {
+      throw std::runtime_error("profile bundle " + control_escaped(raw_path) +
+                               ": camera_models is not a list of model names");
+    }
     for (const auto& m : models) bundle.camera_models.push_back(m.get<std::string>());
     bundle.has_camera_models = true;
   }
@@ -793,20 +799,21 @@ static void read_density_matrices(const nlohmann::json& j, const std::string& ra
       double film_to_measure[9];
       if (!has_light || !node.is_object() || !node.contains("film_to_measure") ||
           !parse_3x3_matrix(node["film_to_measure"], unused, film_to_measure) || !finite(film_to_measure)) {
-        throw std::runtime_error("profile bundle " + raw_path + ": density_matrices needs a finite 3x3 "
-                                 "light_to_film.matrix and " + key + ".film_to_measure");
+        throw std::runtime_error("profile bundle " + control_escaped(raw_path) +
+                                 ": density_matrices needs a finite 3x3 light_to_film.matrix and " + key +
+                                 ".film_to_measure");
       }
       double factor[3] = {1.0, 1.0, 1.0};
       if (node.contains("light_density_factors")) {
         const nlohmann::json& f = node["light_density_factors"];
         if (!f.is_array() || f.size() != 3 || !f[0].is_number() || !f[1].is_number() || !f[2].is_number()) {
-          throw std::runtime_error("profile bundle " + raw_path + ": density_matrices." + key +
+          throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": density_matrices." + key +
                                    ".light_density_factors needs three positive numbers");
         }
         for (int c = 0; c < 3; ++c) {
           factor[c] = f[c].get<double>();
           if (!std::isfinite(factor[c]) || !(factor[c] > 0.0)) {
-            throw std::runtime_error("profile bundle " + raw_path + ": density_matrices." + key +
+            throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": density_matrices." + key +
                                      ".light_density_factors needs three positive numbers");
           }
         }
@@ -817,7 +824,7 @@ static void read_density_matrices(const nlohmann::json& j, const std::string& ra
           for (int k = 0; k < 3; ++k) v += film_to_measure[r * 3 + k] * light_to_film[k * 3 + c];
           out.m[r * 3 + c] = v * factor[c];
           if (!std::isfinite(out.m[r * 3 + c])) {
-            throw std::runtime_error("profile bundle " + raw_path + ": density_matrices." + key +
+            throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": density_matrices." + key +
                                      ": the product of film_to_measure and light_to_film is not finite");
           }
         }
@@ -852,7 +859,7 @@ static void read_density_matrices(const nlohmann::json& j, const std::string& ra
       };
       const nlohmann::json& targets = dm["brackets"]["targets"];
       for (auto it = targets.begin(); it != targets.end(); ++it) {
-        const std::string at = "density_matrices.brackets.targets." + it.key();
+        const std::string at = "density_matrices.brackets.targets." + control_escaped(it.key());
         const nlohmann::json& e = it.value();
         if (!e.is_object()) refuse(raw_path, at, e, "is not an object");
         DensityBracket bracket;
@@ -930,8 +937,8 @@ static void read_grey_balance_curves(const nlohmann::json& j, const std::string&
       gb = GreyBalanceCurves{};
       log_warn("Profile bundle %s: density_matrices.grey_balance_curves is not whole (a start and a positive step that "
                "put every node at its own finite light density, and three rising columns of one length; "
-               "light_density_start %s, light_density_step %s): left out\n", raw_path.c_str(), start.c_str(),
-               step.c_str());
+               "light_density_start %s, light_density_step %s): left out\n", control_escaped(raw_path).c_str(),
+               start.c_str(), step.c_str());
     }
   }
 }
@@ -944,7 +951,7 @@ static void read_grey_balance_curves(const nlohmann::json& j, const std::string&
 static void read_film_model(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   if (!j.contains("film_model")) return;
   auto leave_out = [&](const char* key, const std::string& why) {
-    log_warn("Profile bundle %s: %s %s: film_model left out\n", raw_path.c_str(), key, why.c_str());
+    log_warn("Profile bundle %s: %s %s: film_model left out\n", control_escaped(raw_path).c_str(), key, why.c_str());
   };
   const nlohmann::json& fm = j["film_model"];
   if (!fm.is_object()) return leave_out("film_model", "is not an object");
@@ -1017,7 +1024,7 @@ static void read_input_space(const nlohmann::json& j, const std::string& raw_pat
   } else if (space == "rec2020_linear") {
     bundle.input_space = InputSpace::kRec2020Linear;
   } else {
-    throw std::runtime_error("profile bundle " + raw_path + ": unknown input_space " + space.dump() +
+    throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": unknown input_space " + space.dump() +
                              " (camera_raw_rgb or rec2020_linear)");
   }
   if (bundle.input_space == InputSpace::kRec2020Linear) {
@@ -1027,7 +1034,8 @@ static void read_input_space(const nlohmann::json& j, const std::string& raw_pat
                         !j["crosstalk_profile"]["crosstalk_correction_matrix"].is_null();
     const bool top = j.contains("crosstalk_correction_matrix") && !j["crosstalk_correction_matrix"].is_null();
     if (nested || top) {
-      throw std::runtime_error("profile bundle " + raw_path + ": a rec2020_linear bundle must not carry a crosstalk "
+      throw std::runtime_error("profile bundle " + control_escaped(raw_path) +
+                               ": a rec2020_linear bundle must not carry a crosstalk "
                                "correction matrix (re-export it from the companion application, which leaves it "
                                "out)");
     }
@@ -1054,7 +1062,8 @@ static void read_input_space(const nlohmann::json& j, const std::string& raw_pat
       }
       ok = ok && crosstalk_matrix_invertible(bundle.crosstalk_matrix);
       if (!ok) {
-        throw std::runtime_error("profile bundle " + raw_path + ": the crosstalk correction matrix is not an "
+        throw std::runtime_error("profile bundle " + control_escaped(raw_path) +
+                                 ": the crosstalk correction matrix is not an "
                                  "invertible 3x3 of numbers within float range (its float determinant a normal "
                                  "float)");
       }
@@ -1094,7 +1103,7 @@ static void read_film_base(const nlohmann::json& j, const std::string& raw_path,
       const bool given = fb.contains(c) && fb[c].is_object() && fb[c].contains("avg") && fb[c]["avg"].is_number();
       const double v = given ? fb[c]["avg"].get<double>() : 0.0;
       if (!(v >= 0.5 && v <= (double)std::numeric_limits<int>::max())) {
-        throw std::runtime_error("profile bundle " + raw_path + ": film_base." + c + ".avg " +
+        throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": film_base." + c + ".avg " +
                                  (given ? fb[c]["avg"].dump() : std::string("(not a number)")) +
                                  " is not in [0.5, 2147483647]");
       }
@@ -1117,8 +1126,9 @@ static void read_film_base(const nlohmann::json& j, const std::string& raw_path,
       iso = fb["iso"].get<double>();
     }
     if (!exposure_ok(bundle.film_base_shutter, iso)) {
-      throw std::runtime_error("profile bundle " + raw_path + ": the film base's exposure (shutter " +
-                               bundle.film_base_shutter + ", ISO " + std::to_string(iso) + ") " + kBadExposure);
+      throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": the film base's exposure (shutter " +
+                               control_escaped(bundle.film_base_shutter) + ", ISO " + std::to_string(iso) + ") " +
+                               kBadExposure);
     }
     bundle.film_base_iso = (float)iso;
     bundle.profile_film_base_rgb[0] = (int)std::round(r_avg);
@@ -1156,8 +1166,9 @@ static void read_target(const nlohmann::json& tj, size_t ti, const std::string& 
   }
 
   if (!exposure_ok(tgt.shutter, tgt.iso)) {
-    throw std::runtime_error("profile bundle " + raw_path + ": the exposure of target " + tgt.name + " (shutter " +
-                             tgt.shutter + ", ISO " + std::to_string(tgt.iso) + ") " + kBadExposure);
+    throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": the exposure of target " +
+                             control_escaped(tgt.name) + " (shutter " + control_escaped(tgt.shutter) + ", ISO " +
+                             std::to_string(tgt.iso) + ") " + kBadExposure);
   }
   tgt.exposure_s = std::max(1e-6f, shutter_to_seconds(tgt.shutter) * float(tgt.iso) / 100.0f);
 
@@ -1215,14 +1226,14 @@ static void read_target(const nlohmann::json& tj, size_t ti, const std::string& 
   if (tj.contains("icc_profile_base64") && tj["icc_profile_base64"].is_string()) {
     have_icc = true;
     if (!base64_decode(tj["icc_profile_base64"].get<std::string>(), tgt.icc_bytes)) {
-      throw std::runtime_error("profile bundle " + raw_path + ": the inline ICC profile of target " + tgt.name +
-                               " is not valid base64");
+      throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": the inline ICC profile of target " +
+                               control_escaped(tgt.name) + " is not valid base64");
     }
   } else if (tj.contains("icc_profile") && tj["icc_profile"].is_string()) {
     const std::string icc_name = tj["icc_profile"].get<std::string>();
     if (!read_file || !read_file(icc_name, tgt.icc_bytes)) {
-      throw std::runtime_error("profile bundle " + raw_path + ": cannot read ICC profile " + icc_name +
-                               " of target " + tgt.name);
+      throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": cannot read ICC profile " +
+                               control_escaped(icc_name) + " of target " + control_escaped(tgt.name));
     }
     tgt.icc_file = icc_name;
     have_icc = true;
@@ -1234,7 +1245,8 @@ static void read_target(const nlohmann::json& tj, size_t ti, const std::string& 
     const bool parsed = hprof && parse_film_profile_pipeline(hprof, tgt.film_prof);
     if (hprof) cmsCloseProfile(hprof);
     if (!parsed) {
-      throw std::runtime_error("profile bundle " + raw_path + ": the ICC profile of target " + tgt.name +
+      throw std::runtime_error("profile bundle " + control_escaped(raw_path) + ": the ICC profile of target " +
+                               control_escaped(tgt.name) +
                                (tgt.icc_bytes.empty() ? " is empty" : " cannot be read as a film profile"));
     }
     tgt.film_prof.rebind_pointers();
@@ -1327,14 +1339,14 @@ static void parse_profile_bundle(const nlohmann::json& j, const std::string& raw
   read_film_base(j, raw_path, bundle);
 
   if (!j.contains("targets") || !j["targets"].is_array()) {
-    throw std::runtime_error("profile bundle " + raw_path + " has no targets array");
+    throw std::runtime_error("profile bundle " + control_escaped(raw_path) + " has no targets array");
   }
 
   bundle.targets.clear();
   for (size_t ti = 0; ti < j["targets"].size(); ++ti) read_target(j["targets"][ti], ti, raw_path, read_file, bundle);
 
   if (bundle.targets.empty()) {
-    throw std::runtime_error("profile bundle " + raw_path + " has no valid targets");
+    throw std::runtime_error("profile bundle " + control_escaped(raw_path) + " has no valid targets");
   }
 
   set_display_names(bundle);

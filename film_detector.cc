@@ -4327,16 +4327,18 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
   // Two views of the same half-size pixels, a sensor whose half-size decode (2x2 photosites to a pixel) they hold, and
   // a white level to count the clipping at.
   if (!view.valid() || !raw_view.valid() || raw_view.width != view.width || raw_view.height != view.height) {
-    err = "the film base capture " + path + " has no half-size view to read (or its two views differ in size)";
+    err = "the film base capture " + control_escaped(path) +
+          " has no half-size view to read (or its two views differ in size)";
     return false;
   }
   if (src_w < 2 || src_h < 2 || src_w / 2 > view.width || src_h / 2 > view.height) {
-    err = "the film base capture " + path + " (" + std::to_string(src_w) + "x" + std::to_string(src_h) +
-          ") does not fit its half-size view (" + std::to_string(view.width) + "x" + std::to_string(view.height) + ")";
+    err = "the film base capture " + control_escaped(path) + " (" + std::to_string(src_w) + "x" +
+          std::to_string(src_h) + ") does not fit its half-size view (" + std::to_string(view.width) + "x" +
+          std::to_string(view.height) + ")";
     return false;
   }
   if (!std::isfinite(white_level) || !(white_level > 0.0f)) {
-    err = "the film base capture " + path + " has no white level to count its clipping at";
+    err = "the film base capture " + control_escaped(path) + " has no white level to count its clipping at";
     return false;
   }
   const int half_w = src_w / 2, half_h = src_h / 2;
@@ -4363,11 +4365,11 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
     const int hh = std::max(1, std::min(half_h - hy, (roi[1] + roi[3] + 1) / 2 - hy));
     const RegionStats st = region_stats(view, raw_view, hx, hy, hw, hh, clip);
     if (!st.n || st.med[0] <= 0.0 || st.med[1] <= 0.0 || st.med[2] <= 0.0) {
-      err = "the film base region of " + path + " holds no light";
+      err = "the film base region of " + control_escaped(path) + " holds no light";
       return false;
     }
     if (st.clipped > negicc::kBaseClipFraction) {
-      err = "the film base region of " + path + " is clipped (" + std::to_string(100.0 * st.clipped) +
+      err = "the film base region of " + control_escaped(path) + " is clipped (" + std::to_string(100.0 * st.clipped) +
             "% of its pixels): capture the film base at a shorter exposure";
       return false;
     }
@@ -4376,7 +4378,8 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
     out.roi_source = "given";
     out.spread_density = st.spread;
     if (st.spread > kBaseTileMaxSpread) {
-      log_warn("the film base region of %s is not smooth (green density spread %.4f)\n", path.c_str(), st.spread);
+      log_warn("the film base region of %s is not smooth (green density spread %.4f)\n", control_escaped(path).c_str(),
+               st.spread);
     }
   } else if (base_from_tiles(view, raw_view, 0, 0, half_w, half_h, clip, crosstalk, expected_base, white_light, out)) {
     out.roi_source = "tiles";
@@ -4389,15 +4392,17 @@ bool film_base_from_capture(const RgbView& view, const RgbView& raw_view, int sr
     thinnest_film_base_impl(view, white_light, white_level, thin, &thin_clipped, &raw_view);
     if (!(thin[0] > 1.0f) || !(thin[1] > 1.0f) || !(thin[2] > 1.0f)) {
       out = FilmBaseCapture{};
-      err = "no usable film base on " + path + " (no smooth film)";
+      err = "no usable film base on " + control_escaped(path) + " (no smooth film)";
       return false;
     }
     if (thin_clipped) {
       out = FilmBaseCapture{};
-      err = "the film base capture " + path + " is clipped: capture the film base at a shorter exposure";
+      err = "the film base capture " + control_escaped(path) +
+            " is clipped: capture the film base at a shorter exposure";
       return false;
     }
-    log_warn("the film base capture %s has no smooth region; its thinnest film is taken\n", path.c_str());
+    log_warn("the film base capture %s has no smooth region; its thinnest film is taken\n",
+             control_escaped(path).c_str());
     for (int c = 0; c < 3; ++c) out.decode_rgb[c] = thin[c];
     out.roi[0] = out.roi[1] = 0;
     out.roi[2] = src_w;
@@ -4416,18 +4421,19 @@ bool film_base_over_tiles(const RgbView& view, const RgbView& raw_view, float wh
   // As film_base_from_capture: two views of the same half-size pixels, a white level to count the clipping at, and
   // each tile a rectangle of positive size within the views.
   if (!view.valid() || !raw_view.valid() || raw_view.width != view.width || raw_view.height != view.height) {
-    err = "the film base capture " + path + " has no half-size view to read (or its two views differ in size)";
+    err = "the film base capture " + control_escaped(path) +
+          " has no half-size view to read (or its two views differ in size)";
     return false;
   }
   if (!std::isfinite(white_level) || !(white_level > 0.0f)) {
-    err = "the film base capture " + path + " has no white level to count its clipping at";
+    err = "the film base capture " + control_escaped(path) + " has no white level to count its clipping at";
     return false;
   }
   for (const auto& t : tiles) {
     if (t[0] < 0 || t[1] < 0 || t[2] <= 0 || t[3] <= 0 || (long long)t[0] + t[2] > view.width ||
         (long long)t[1] + t[3] > view.height) {
       err = "the film base tile " + std::to_string(t[0]) + "," + std::to_string(t[1]) + "," + std::to_string(t[2]) +
-            "," + std::to_string(t[3]) + " of " + path + " is off the capture's half-size view (" +
+            "," + std::to_string(t[3]) + " of " + control_escaped(path) + " is off the capture's half-size view (" +
             std::to_string(view.width) + "x" + std::to_string(view.height) + ")";
       return false;
     }
@@ -4437,17 +4443,18 @@ bool film_base_over_tiles(const RgbView& view, const RgbView& raw_view, float wh
   for (const auto& t : tiles) {
     const RegionStats st = region_stats(view, raw_view, t[0], t[1], t[2], t[3], clip);
     if (!st.n || st.med[0] <= 0.0 || st.med[1] <= 0.0 || st.med[2] <= 0.0) {
-      err = "the film base tiles of " + path + " hold no light";
+      err = "the film base tiles of " + control_escaped(path) + " hold no light";
       return false;
     }
     if (st.clipped > negicc::kBaseClipFraction) {
-      err = "the film base tiles of " + path + " are clipped: capture the film base at a shorter exposure";
+      err = "the film base tiles of " + control_escaped(path) +
+            " are clipped: capture the film base at a shorter exposure";
       return false;
     }
     for (int c = 0; c < 3; ++c) ch[c].push_back((float)st.med[c]);
   }
   if (ch[0].empty()) {
-    err = "no film base tiles on " + path;
+    err = "no film base tiles on " + control_escaped(path);
     return false;
   }
   for (int c = 0; c < 3; ++c) decode_rgb[c] = median_of(ch[c]);

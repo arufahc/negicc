@@ -129,7 +129,7 @@ std::string OutputSet::stage(const std::string& final_path) {
   std::error_code ec;
   const fs::file_status st = fs::status(final_path, ec);
   if (fs::is_directory(st)) {
-    log_error("Cannot write %s: it is a folder; nothing was written\n", final_path.c_str());
+    log_error("Cannot write %s: it is a folder; nothing was written\n", control_escaped(final_path).c_str());
     return "";
   }
   if (fs::exists(st) && !fs::is_regular_file(st)) {
@@ -148,10 +148,10 @@ std::string OutputSet::stage(const std::string& final_path) {
     const int err = errno;
     const fs::path folder = fs::path(real).has_parent_path() ? fs::path(real).parent_path() : fs::path(".");
     if (err == EACCES || err == EROFS || err == EPERM) {
-      log_error("Cannot write in %s: the folder is not writable (%s); nothing was written\n", folder.string().c_str(),
-                strerror(err));
+      log_error("Cannot write in %s: the folder is not writable (%s); nothing was written\n",
+                control_escaped(folder.string()).c_str(), strerror(err));
     } else {
-      log_error("Cannot create %s (%s); nothing was written\n", tmp.c_str(), strerror(err));
+      log_error("Cannot create %s (%s); nothing was written\n", control_escaped(tmp).c_str(), strerror(err));
     }
     return "";
   }
@@ -169,7 +169,8 @@ bool OutputSet::commit() {
     std::error_code ec;
     const fs::file_status st = fs::symlink_status(f.real, ec);
     if (fs::exists(st) && !fs::is_regular_file(st)) {
-      log_error("Cannot write %s: something other than a file is there; nothing was replaced\n", f.real.c_str());
+      log_error("Cannot write %s: something other than a file is there; nothing was replaced\n",
+                control_escaped(f.real).c_str());
       discard();
       return false;
     }
@@ -181,7 +182,8 @@ bool OutputSet::commit() {
     struct stat old_st;
     if (stat(f.real.c_str(), &old_st) == 0 && S_ISREG(old_st.st_mode)) chmod(f.tmp.c_str(), old_st.st_mode & 07777);
     if (rename(f.tmp.c_str(), f.real.c_str()) != 0) {
-      log_error("Cannot rename %s to %s (%s)\n", f.tmp.c_str(), f.real.c_str(), strerror(errno));
+      log_error("Cannot rename %s to %s (%s)\n", control_escaped(f.tmp).c_str(), control_escaped(f.real).c_str(),
+                strerror(errno));
       discard();
       return false;
     }
@@ -251,7 +253,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   tiff_head(proc, &header, profile_size);
   auto* fp = fopen(output.c_str(), "wb+");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", output.c_str());
+    log_error("Cannot open %s for writing\n", control_escaped(output).c_str());
     if (dynamically_allocated && output_profile) free(output_profile);
     return -1;
   }
@@ -280,7 +282,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   ok = (fclose(fp) == 0) && ok;
   if (!ok) {
     // A full disk or another write error: the truncated file is removed (not a device or pipe given as the output).
-    log_error("Failed to write %s\n", output.c_str());
+    log_error("Failed to write %s\n", control_escaped(output).c_str());
     std::error_code ec;
     if (std::filesystem::is_regular_file(output, ec)) unlink(output.c_str());
     return -1;
@@ -311,7 +313,7 @@ std::string date_time(long long timestamp, char sep) {
 // that nothing is left half written.
 int finish_write(const std::string& path, bool ok) {
   if (ok) return 0;
-  log_error("Failed to write %s\n", path.c_str());
+  log_error("Failed to write %s\n", control_escaped(path).c_str());
   std::error_code ec;
   if (std::filesystem::is_regular_file(path, ec)) remove(path.c_str());
   return -1;
@@ -453,7 +455,7 @@ int write_density_tiff(const std::string& path, const uint16_t* pixels, int widt
 
   FILE* fp = fopen(path.c_str(), "wb");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", path.c_str());
+    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
     return -1;
   }
   if (opened) *opened = true;
@@ -572,7 +574,7 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
 
   FILE* fp = fopen(path.c_str(), "wb");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", path.c_str());
+    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
     return -1;
   }
   if (opened) *opened = true;
@@ -599,19 +601,20 @@ int write_print_clf(const DensityRecord& rec, const DensityPrints& prints, const
   const std::string nodes = print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube);
   if (nodes.empty()) {
     log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
-              m.id.c_str());
+              control_escaped(m.id).c_str());
     return 1;
   }
   const FramePrint& print = prints.frame;
   const std::string clf = frame_print_clf(rec, print, nodes);
   if (clf.empty()) {
-    log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n", print.id.c_str());
+    log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n",
+              control_escaped(print.id).c_str());
     return 1;
   }
   FILE* f = fopen(write_path.c_str(), "wb");
   const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
   if ((f && fclose(f) != 0) || !ok) {
-    log_error("Cannot write '%s'\n", prints.path.c_str());
+    log_error("Cannot write '%s'\n", control_escaped(prints.path).c_str());
     return 1;
   }
   log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
@@ -1805,7 +1808,7 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   // partial sidecar.
   FILE* fp = fopen(path.c_str(), "w");
   if (!fp) {
-    log_error("Cannot open sidecar file %s for writing\n", path.c_str());
+    log_error("Cannot open sidecar file %s for writing\n", control_escaped(path).c_str());
     return false;
   }
   // Paths and arguments need not be UTF-8; invalid bytes are written as U+FFFD rather than failing.
@@ -1813,7 +1816,7 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   const bool write_ok = fwrite(text.data(), 1, text.size(), fp) == text.size();
   const bool close_ok = fclose(fp) == 0;
   if (!write_ok || !close_ok) {
-    log_error("Failed to flush/close sidecar %s\n", path.c_str());
+    log_error("Failed to flush/close sidecar %s\n", control_escaped(path).c_str());
     return false;
   }
   return true;
