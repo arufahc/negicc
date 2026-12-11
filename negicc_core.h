@@ -1371,7 +1371,7 @@ void cpu_preview_debayer(const PreviewDebayerArgs& a);
 //   3. Falls back to bilinear red and blue where the photosite or its green is within 64 DN of white_level, where
 //      a clipped channel makes the ratios meaningless.
 //
-// Against the 4-shot pixel-shift ground truth (Portra 400, Sony A7RM4; see README.md, Demosaicing): +1.22 dB
+// Against the 4-shot pixel-shift ground truth (Portra 400, Sony A7RM4; see DESIGN.md, 2.1 Reading the scan): +1.22 dB
 // positive PSNR over bilinear and +0.53 dB over LibRaw DCB, with half bilinear's R-G zippering.
 //
 // Under white light the blue channel is too noisy for the ratios; those scans decode through LibRaw instead.
