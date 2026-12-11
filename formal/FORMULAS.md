@@ -2,7 +2,7 @@
 
 Every formula of the scene conversion that the Lean specification covers, in ordinary notation, with
 the C++ function it mirrors and its Lean name. The sections follow `DESIGN.md`: reading the scan and
-the film base (2), the inner crop the statistics read (3.3), the per-pixel conversion and the outputs
+the film base (2), the inner crop the statistics read (4.2), the per-pixel conversion and the outputs
 (4.1), given input curves on a white-light profile (4.3) and the tone stage (4.4). Two parts that the
 code is still changing are left out (see "Not in this specification" at the end): a bracket's
 calibrated range on a frame (3.3), and the white-light curve fit with the re-anchoring after the
