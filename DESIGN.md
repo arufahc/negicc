@@ -43,20 +43,24 @@ Every pixel is converted once, by one chain of per-pixel steps. Everything else 
 the numbers this chain uses. The searches work on small previews and never touch the output's pixels.
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 25, "rankSpacing": 35, "padding": 8}}}%%
+%%{init: {"flowchart": {"nodeSpacing": 15, "rankSpacing": 35, "padding": 6}}}%%
 flowchart TB
   subgraph front ["Shared front"]
     scan[/"Scan"/] --> flat["Flat field<br/>gain grid"]
-    flat --> xt["RGB LED: crosstalk, 3×3 matrix<br/>White: per-channel gains,<br/>then camera 3×3 at decode"]
+    flat --> deb["Grain-aware debayer<br/>formula<br/>RGB LED only"]
+    deb --> xt["Crosstalk correction<br/>3×3 matrix<br/>RGB LED only"]
+    flat --> wg["Daylight and film base<br/>gains, per channel<br/>white light only"]
+    wg --> cam["Demosaic, camera matrix<br/>3×3 matrix<br/>white light only"]
     xt --> base["Film base scaling<br/>3×3 matrix"]
+    cam --> base
   end
   subgraph scene ["Scene picture"]
     m1["Exposure, balance<br/>3×3 matrix"] --> k1["Soft knee<br/>formula"]
     k1 --> c1["Input curves<br/>per-channel table, 4096"]
     c1 --> t1["Colour table<br/>3D LUT, 45³"]
     t1 --> s1["To linear sRGB<br/>3×3 matrix"]
-    s1 --> sh["Shoulder<br/>formula, per channel"]
-    sh --> tone["Tone curve<br/>one table, 8193"]
+    s1 --> sh["Shoulder<br/>formula, per channel<br/>sRGB, ProPhoto"]
+    sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ProPhoto"]
     tone --> o1["Output curve<br/>formula"]
     o1 --> f1[("Picture")]
   end
@@ -79,18 +83,18 @@ flowchart TB
   base --> ld
   auto(["Auto<br/>search"]) -.->|"E, g, b"| m1
   auto -.->|"bracket"| c1
-  fit(["Curve<br/>fit"]) -.-> c1
-  ts(["Tone<br/>stage"]) -.-> tone
+  fit(["Curve fit<br/>white light only"]) -.-> c1
+  ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
   ps(["Print's<br/>search"]) -.->|"A, g, b"| c2
   ps -.-> clf
   classDef mat stroke-width:2px
   classDef tab stroke-width:2px,stroke-dasharray:7 4
   classDef lut stroke-width:5px
   classDef fx stroke-width:2px,stroke-dasharray:2 3
-  class xt,base,m1,s1,m2,s2,dm mat
+  class xt,cam,base,m1,s1,m2,s2,dm mat
   class c1,c2,tone tab
   class t1,t2 lut
-  class k1,sh,o1,k2,o2,ld,code fx
+  class deb,wg,k1,sh,o1,k2,o2,ld,code fx
 ```
 
 *The program from the scan to the written file, with each step's encoding. Solid arrows carry pixels; dotted arrows
@@ -109,13 +113,18 @@ A chart profile's sizes (4096 entries per curve, 45 nodes a side) are read from 
 profiles hold these. A print profile's are constants of the code, the same numbers. The GPU path computes every step the
 same way; the density file and an ICC output run on the CPU.
 
-**The two lights differ in the front.** The flat field is a coarse grid of gains over the sensor, interpolated at each
-pixel. Under the RGB LED, the crosstalk correction, the film base scaling and the exposure and balance are multiplied
-into one 3×3 matrix, applied once.
+**What each light adds.** The flat field (a coarse grid of gains, interpolated at each pixel) and every step after the
+film base scaling run on both lights, except where a box's last line says otherwise ("RGB LED only", "white light only",
+or the output spaces it runs for). Under the RGB LED the crosstalk correction, the film base scaling and the exposure
+and balance are multiplied into one 3×3 matrix.
 
-Under white light, per-channel gains (the daylight white balance and the film base balance) act on the mosaic, the
-camera's own 3×3 matrix is applied while LibRaw decodes, and the merged 3×3 then holds only the base scaling, exposure
-and balance.
+| RGB LED only | White light only |
+|---|---|
+| Grain-aware debayer, or the pixel-shift merge (formula; 2.1) | Daylight white balance and film base balance on the mosaic (gain per channel; 2.1, 2.3) |
+| Crosstalk correction (3×3 matrix, merged; 2.4) | LibRaw's demosaic with the camera's colour matrix (3×3 matrix; 2.1) |
+| | The curve fit: `g`, `b` and the slopes of the input curves (reshapes the per-channel table; 4.3) |
+| | A density file's suggested balance comes from the curve fit, without `--print` (5.9) |
+| | An SP-3000 look reads the Portra Endura paper's printing density (inside the 3D LUT; 6) |
 
 The other outputs: `-P prophoto` adds a 3×3 matrix to ProPhoto before a power curve (formula); `-P srgb-g10` writes
 linear values with no shoulder, tone curve or output curve; an ICC output goes from the colour table's PCS colour
@@ -128,19 +137,16 @@ through Little-CMS, with no shoulder or tone curve.
 | Density file | gain grid → 3×3 matrix → formula (log) → 3×3 matrix → formula (code) |
 | Its CLF | 3×3 matrix → per-channel table (4096) → formula (range) → 3D LUT (45³, neutral greys) → 3×3 matrix → 3×3 matrix → formula (range) → per-channel table (4096) → 3×3 matrix (scale) → 3D LUT (45³) → formula (sRGB curve) |
 
-Under white light, each row starts instead with: gain grid and per-channel gains (on the mosaic) → the camera's 3×3
-matrix (at decode) → the merged 3×3 matrix. In the CLF the matrices carry offsets; the first three nodes (light density,
-grey balance, neutral greys) are written only when the print's own search ran, and the neutral-greys LUT is left out on
-an SP-3000 look.
+Under white light, each row starts with the gain grid, the per-channel gains and the camera's 3×3 matrix before the
+merged 3×3 matrix. In the CLF the matrices carry offsets; the first three nodes (light density, grey balance, neutral
+greys) are written only when the print's own search ran, and the neutral-greys LUT is left out on an SP-3000 look.
 
 Step by step:
 
-1. **The shared front** (section 2) runs for every output: the flat field, the crosstalk correction under the RGB LED
-   (under white light the camera's matrix is applied when the scan is decoded), and the film base scaling. The crosstalk
-   correction comes first and the base scaling after it, as one matrix.
+1. **The shared front** (section 2) runs for every output, with the components each light adds (table above).
 2. **The picture of the scene** adds the exposure, the colour balance and the knee, then the chart profile of the
    bracket the Auto search chose (4.1). On white light the curve fit corrects the balance and reshapes the profile's
-   input curves (4.3); the tone stage adds a lightness curve for sRGB and ProPhoto outputs (4.4).
+   input curves (4.3); on both lights the tone stage adds a lightness curve for sRGB and ProPhoto outputs (4.4).
 3. **The print** takes only the exposure and the knee in the matrix, then the print profile: its curves carry the print
    exposure `A` and the balance its own search found, and its table is already relative to the paper's white (section
    5). The Auto search does not run, and there is no curve fit or tone stage.
@@ -333,7 +339,7 @@ flowchart TB
   subgraph charts ["The seven chart profiles"]
     chart[/"IT8 chart and its<br/>reference colours"/] --> shoot["Photographed on the<br/>film, seven exposures"]
     shoot --> scan["Each negative<br/>scanned"]
-    scan --> front["Front steps: flat field,<br/>crosstalk (RGB LED),<br/>film base"]
+    scan --> front["Front steps: flat field,<br/>crosstalk (RGB LED only),<br/>film base"]
     front --> patches["Patch means"]
     patches --> curves["Input curves"]
     curves --> table["Colour table"]
@@ -343,7 +349,7 @@ flowchart TB
   subgraph kept ["Also kept in the profile set"]
     grey["Grey balance curve,<br/>mid greys, tilts"]
     dyes[/"Film's dye spectra,<br/>light's channels"/] --> dm["Density matrices"]
-    bare[/"Bare light, one LED<br/>at a time (RGB LED)"/] --> xt["Crosstalk correction<br/>(RGB LED)"]
+    bare[/"Bare light, one LED<br/>at a time<br/>RGB LED only"/] --> xt["Crosstalk correction<br/>RGB LED only"]
     grey ~~~ dyes
     dm ~~~ bare
   end
@@ -497,15 +503,15 @@ flowchart TB
   knee --> curves["Input curves<br/>per-channel table, 4096"]
   curves --> table["Colour table<br/>3D LUT, 45³"]
   table --> srgb["To linear sRGB<br/>3×3 matrix"]
-  srgb --> sh["Highlight shoulder<br/>formula, per channel"]
-  sh --> tone["Tone curve<br/>one table, 8193"]
+  srgb --> sh["Highlight shoulder<br/>formula, per channel<br/>sRGB, ProPhoto"]
+  sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ProPhoto"]
   tone --> enc["Output curve<br/>formula"]
   enc --> file[("Picture file")]
   auto(["Auto search"]) -.->|"E, g, b"| mat
   auto -.->|"bracket"| curves
-  fit(["Curve fit, white light"]) -.->|"g, b"| mat
+  fit(["Curve fit<br/>white light only"]) -.->|"g, b"| mat
   fit -.->|"curves"| curves
-  ts(["Tone stage"]) -.-> tone
+  ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
   classDef mat stroke-width:2px
   classDef tab stroke-width:2px,stroke-dasharray:7 4
   classDef lut stroke-width:5px
