@@ -437,10 +437,12 @@ flowchart TB
 *The per-pixel chain of a scene picture. Dotted arrows show where each decision acts.*
 
 Linear sRGB is a real intermediate: the shoulder and the tone curve are defined on it, so every decision is made on the
-sRGB render. The output profile comes last. With `-P srgb` it is the sRGB curve; with `-P prophoto` the colour goes from
-linear sRGB to ProPhoto, keeping what sRGB would clip; with `-P srgb-g10` the file is linear sRGB, with no shoulder or
-tone curve. With an ICC file as the output, the colour goes from the table straight to that profile through Little-CMS,
-with no shoulder or tone curve.
+sRGB render.
+
+The output profile comes last. With `-P srgb` it is the sRGB curve; with `-P prophoto` the colour goes from linear sRGB
+to ProPhoto, keeping what sRGB would clip; with `-P srgb-g10` the file is linear sRGB, with no shoulder or tone curve.
+With an ICC file as the output, the colour goes from the table straight to that profile through Little-CMS, with no
+shoulder or tone curve.
 
 **The highlight shoulder.** A profile holds colour up to about a third above the chart's white. Rather than clip that
 headroom at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code 252). Where it
