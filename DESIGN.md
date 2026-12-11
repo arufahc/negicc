@@ -47,7 +47,7 @@ the numbers this chain uses. The searches work on small previews and never touch
 flowchart TB
   subgraph front ["Shared front"]
     scan[/"Scan"/] --> flat["Flat field<br/>gain grid"]
-    flat --> xt["Crosstalk or camera<br/>matrix: 3×3 matrix"]
+    flat --> xt["RGB LED: crosstalk, 3×3 matrix<br/>White: per-channel gains,<br/>then camera 3×3 at decode"]
     xt --> base["Film base scaling<br/>3×3 matrix"]
   end
   subgraph scene ["Scene picture"]
@@ -55,8 +55,8 @@ flowchart TB
     k1 --> c1["Input curves<br/>per-channel table, 4096"]
     c1 --> t1["Colour table<br/>3D LUT, 45³"]
     t1 --> s1["To linear sRGB<br/>3×3 matrix"]
-    s1 --> sh["Shoulder<br/>formula"]
-    sh --> tone["Tone curve<br/>one table, 8192"]
+    s1 --> sh["Shoulder<br/>formula, per channel"]
+    sh --> tone["Tone curve<br/>one table, 8193"]
     tone --> o1["Output curve<br/>formula"]
     o1 --> f1[("Picture")]
   end
@@ -101,22 +101,37 @@ Cylinders are the files written. The output curve shown is the sRGB one (below f
 |---|---|---|
 | 3×3 matrix | solid | Each output channel a weighted sum of the three input channels. |
 | per-channel table | dashed | A 1D curve for each channel, looked up with interpolation; its size given. |
-| one table | dashed | One 1D curve, applied to all three channels together. |
-| 3D LUT | thick | A cube of colours indexed by all three channels at once (45 nodes a side), interpolated. |
+| one table | dashed | The tone curve: one 1D table of 8193 entries looked up on the pixel's luminance (by its square root), with the colour difference added back by a formula. |
+| 3D LUT | thick | A cube of colours indexed by all three channels at once, interpolated. |
 | formula | dotted | Computed per pixel from a closed-form expression. |
 
-The flat field is a coarse grid of gains over the sensor, interpolated at each pixel. The crosstalk correction, the film
-base scaling and the exposure and balance are multiplied into one 3×3 matrix, applied once.
+A chart profile's sizes (4096 entries per curve, 45 nodes a side) are read from the profile file; all the shipped
+profiles hold these. A print profile's are constants of the code, the same numbers. The GPU path computes every step the
+same way; the density file and an ICC output run on the CPU.
+
+**The two lights differ in the front.** The flat field is a coarse grid of gains over the sensor, interpolated at each
+pixel. Under the RGB LED, the crosstalk correction, the film base scaling and the exposure and balance are multiplied
+into one 3×3 matrix, applied once.
+
+Under white light, per-channel gains (the daylight white balance and the film base balance) act on the mosaic, the
+camera's own 3×3 matrix is applied while LibRaw decodes, and the merged 3×3 then holds only the base scaling, exposure
+and balance.
 
 The other outputs: `-P prophoto` adds a 3×3 matrix to ProPhoto before a power curve (formula); `-P srgb-g10` writes
 linear values with no shoulder, tone curve or output curve; an ICC output goes from the colour table's PCS colour
 through Little-CMS, with no shoulder or tone curve.
 
-| Output | Encodings a pixel passes through, in order |
+| Output | Encodings a pixel passes through, in order (RGB LED) |
 |---|---|
-| Scene picture (`-P srgb`) | gain grid → 3×3 matrix → formula (knee) → per-channel table (4096) → 3D LUT (45³) → 3×3 matrix → formula (shoulder) → one table (8192) → formula (sRGB curve) |
+| Scene picture (`-P srgb`) | gain grid → 3×3 matrix → formula (knee) → per-channel table (4096) → 3D LUT (45³) → 3×3 matrix → formula (shoulder, per channel) → one table (8193) with a formula → formula (sRGB curve) |
 | Print (`-P srgb`) | gain grid → 3×3 matrix → formula (knee) → per-channel table (4096) → 3D LUT (45³) → 3×3 matrix → formula (sRGB curve) |
-| Density file, then its CLF | gain grid → 3×3 matrix → formula (log) → 3×3 matrix → formula (code); the CLF: 3×3 matrix → per-channel table (4096) → 3D LUT (45³) → 3×3 matrix → 3×3 matrix → per-channel table (4096) → 3×3 matrix (scale) → 3D LUT (45³) → formula (sRGB curve); the CLF's matrices carry offsets, and the first 3D LUT (neutral greys) is left out on an SP-3000 look |
+| Density file | gain grid → 3×3 matrix → formula (log) → 3×3 matrix → formula (code) |
+| Its CLF | 3×3 matrix → per-channel table (4096) → formula (range) → 3D LUT (45³, neutral greys) → 3×3 matrix → 3×3 matrix → formula (range) → per-channel table (4096) → 3×3 matrix (scale) → 3D LUT (45³) → formula (sRGB curve) |
+
+Under white light, each row starts instead with: gain grid and per-channel gains (on the mosaic) → the camera's 3×3
+matrix (at decode) → the merged 3×3 matrix. In the CLF the matrices carry offsets; the first three nodes (light density,
+grey balance, neutral greys) are written only when the print's own search ran, and the neutral-greys LUT is left out on
+an SP-3000 look.
 
 Step by step:
 
@@ -483,7 +498,7 @@ flowchart TB
   curves --> table["Colour table<br/>3D LUT, 45³"]
   table --> srgb["To linear sRGB<br/>3×3 matrix"]
   srgb --> sh["Highlight shoulder<br/>formula, per channel"]
-  sh --> tone["Tone curve<br/>one table, 8192"]
+  sh --> tone["Tone curve<br/>one table, 8193"]
   tone --> enc["Output curve<br/>formula"]
   enc --> file[("Picture file")]
   auto(["Auto search"]) -.->|"E, g, b"| mat
@@ -710,7 +725,7 @@ flowchart TB
   neg --> lamp
   lamp --> pd["What each paper layer sees:<br/>printing density<br/>(in the 3D LUT)"]
   paper[/"Paper data: sensitivities,<br/>curves, dyes"/] -.-> pd
-  pd --> exp["Each layer's exposure<br/>(print exposure, colour balance,<br/>pre-flash; in the curves)"]
+  pd --> exp["Each layer's exposure<br/>(print exposure and balance in<br/>the curves; pre-flash in both)"]
   exp --> curves["Paper's characteristic curves<br/>(in the curves and the 3D LUT)"]
   paper -.-> curves
   curves --> dyes["Amounts of the three dyes<br/>(in the 3D LUT)"]
