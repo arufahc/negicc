@@ -810,7 +810,6 @@ static int prepare_replay(const Options& o, Setup& s) {
     // tables kept for the knobs).
     s.curves_base_idx = s.manual_target_idx;
     s.curves_base_prof = bundle.targets[s.manual_target_idx].film_prof;
-    s.curves_base_prof.rebind_pointers();
     apply_input_curves(bundle.targets[s.manual_target_idx].film_prof, o.input_curves);
     s.input_curves = o.input_curves;
     s.input_curves_source = "cli";
@@ -860,7 +859,6 @@ static int load_search_networks(const Options& o, Setup& s) {
     if (s.cached_sidecar.has_curves && s.input_curves_source.empty()) {
       s.curves_base_idx = s.cached_sidecar.target_idx;
       s.curves_base_prof = bundle.targets[s.cached_sidecar.target_idx].film_prof;
-      s.curves_base_prof.rebind_pointers();
       apply_input_curves(bundle.targets[s.cached_sidecar.target_idx].film_prof, s.cached_sidecar.curves);
       s.input_curves = s.cached_sidecar.curves;
       s.input_curves_source = s.cached_sidecar.curves_source;
@@ -1310,22 +1308,17 @@ static void load_sidecar_film_base(const Options& o, Setup& s, Scan& scan) {
 static void capture_candidate(const Setup& s, const Scan& scan, ShadowCandidate& k) {
   static_cast<CandidateState&>(k) = scan.cand;
   k.auto_res.shadow = ShadowAlternative{};
-  k.rebind_pointers();
   k.prof_idx = scan.cand.auto_res.target_idx;
   k.prof = s.bundle.targets[k.prof_idx].film_prof;
-  k.prof.rebind_pointers();
 }
 static void restore_candidate(Setup& s, Scan& scan, const ShadowCandidate& k) {
   scan.cand = static_cast<const CandidateState&>(k);
-  scan.cand.rebind_pointers();
   s.bundle.targets[k.prof_idx].film_prof = k.prof;
-  s.bundle.targets[k.prof_idx].film_prof.rebind_pointers();
 }
 // Switches the pipeline's state from candidate from to candidate to: from's bracket back to its profile before the
 // stages (the curve fit composes its curves into the bracket's tables), then to's state.
 static void switch_candidate(Setup& s, Scan& scan, const ShadowCandidate& from, const ShadowCandidate& to) {
   s.bundle.targets[from.prof_idx].film_prof = from.prof0;
-  s.bundle.targets[from.prof_idx].film_prof.rebind_pointers();
   restore_candidate(s, scan, to);
 }
 
@@ -1561,7 +1554,6 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       scan.cand.has_plain_prof = target_idx == scan.cand.curves_base_idx && scan.cand.input_curves.active();
       if (scan.cand.has_plain_prof) {
         scan.cand.plain_prof = bundle.targets[target_idx].film_prof;
-        scan.cand.plain_prof.rebind_pointers();
       }
       scan.cand.has_plain = true;
     }
@@ -1593,7 +1585,6 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       constexpr float kKnobTol = 1e-4f;
       ParsedFilmProfile& prof = bundle.targets[target_idx].film_prof;
       ParsedFilmProfile grey_prof = prof;  // at the base's anchor: its neutral L* 50 is the grey
-      grey_prof.rebind_pointers();
       ParamSearchOptions ro;
       ro.film_base_rgb_d = scan.film_base_rgb();
       ro.film_base_from_scan = ro.film_base_rgb_d != nullptr;
@@ -1960,7 +1951,6 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
     const int export_encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
     scan.cand.curves_base_idx = scan.cand.auto_res.target_idx;  // the fit composes the curves into it in place
     scan.cand.curves_base_prof = bundle.targets[scan.cand.curves_base_idx].film_prof;
-    scan.cand.curves_base_prof.rebind_pointers();
     ParamSearchOptions fit_search_opts = opts;
     set_fit_frame(o, s, scan, fit_search_opts);
     if (!run_white_light_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
@@ -2006,7 +1996,6 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   const double t0 = omp_get_wtime();
   auto prof_of = [&](int idx) {
     ParsedFilmProfile p = bundle.targets[idx].film_prof;
-    p.rebind_pointers();
     return p;
   };
   const int ia = scan.cand.auto_res.target_idx, ib = alt->target_idx;
@@ -2016,7 +2005,6 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   if (!stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
   capture_candidate(s, scan, a);
   bundle.targets[ia].film_prof = a.prof0;
-  bundle.targets[ia].film_prof.rebind_pointers();
   scan.cand.curve_fit = WhiteLightFitResult{};
   scan.cand.tone_stage = ToneStagePlan{};
   scan.cand.tone_stage_ran = false;
@@ -2041,12 +2029,10 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   if (ok) {
     capture_candidate(s, scan, b);
     b.result_prof0 = a.prof0;
-    b.result_prof0.rebind_pointers();
   } else {
     log_warn("the shadow alternative's stages after the search failed; the search's result stands\n");
   }
   bundle.targets[ib].film_prof = b.prof0;  // the alternative's bracket as it was, then the result's state
-  bundle.targets[ib].film_prof.rebind_pointers();
   restore_candidate(s, scan, a);
   scan.cand.has_rolloff = false;  // the result's, measured by the caller
   if (ok) scan.shadow_candidate = std::make_shared<ShadowCandidate>(std::move(b));
@@ -2214,7 +2200,6 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   scan.cand.input_curves = s.input_curves;
   scan.cand.curves_base_idx = s.curves_base_idx;
   scan.cand.curves_base_prof = s.curves_base_prof;
-  scan.cand.curves_base_prof.rebind_pointers();
   std::copy(o.roi, o.roi + 4, scan.roi);
   scan.has_roi = o.has_roi;
   scan.rot_cw = o.rot_cw;
@@ -2858,7 +2843,6 @@ static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& 
   c.bundle_target_idx = res.target_idx;
   c.bundle_target_name = res.target_name;
   c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
-  c.film_prof.rebind_pointers();
   // The search's E, g and b (after the curve fit's re-meter where the fit runs), moved by the knobs when
   // given, converted as the station converts them (the sidecar's cli_equivalent reproduces it).
   const ConversionParams& p = scan.cand.params();
@@ -3031,7 +3015,6 @@ static void solve_given_bundle(const Options& o, Setup& s, Scan& scan, Conversio
   log_info("Selected target: %s\n", bundle.targets[c.bundle_target_idx].display_name.c_str());
   c.bundle_target_name = bundle.targets[c.bundle_target_idx].name;
   c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
-  c.film_prof.rebind_pointers();
   // The given values are the station's.
   double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
   scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
@@ -3074,7 +3057,6 @@ static bool solve_given_knobs(const Options& o, Setup& s, Scan& scan, Conversion
 // print has no search's A, g and b (an internal error).
 static bool apply_print_conversion(Setup& s, Conversion& c, const float station_base[9]) {
   c.film_prof = s.print.prof;
-  c.film_prof.rebind_pointers();
   c.embedded_icc = s.print.icc;
   if (!std::isfinite(s.print_a) || !c.station_params) {
     log_error("Internal error: a print without its search's A, g and b\n");
@@ -3201,7 +3183,6 @@ static bool knob_free_tone_check(const Options& o, Setup& s, Scan& scan, const C
   if (scan.cand.has_plain_prof) {
     knob_prof = prof;
     prof = scan.cand.plain_prof;
-    prof.rebind_pointers();
   }
   const float x_hi = scan.cand.rolloff_x_hi, q995 = scan.cand.rolloff_q995;
   const double print_a = s.print_a;
@@ -3210,7 +3191,6 @@ static bool knob_free_tone_check(const Options& o, Setup& s, Scan& scan, const C
   if (!s.print_id.empty()) s.print_a = scan.cand.knob_base_a;
   scan.cand.has_knob_res = false;
   Conversion cp = c0;
-  cp.film_prof.rebind_pointers();
   const bool ok = solve_one(o, s, scan, cp, true) == 0;
   if (ok) {
     candidate_tone_check(o, scan, cp, t, shares);
@@ -3226,7 +3206,6 @@ static bool knob_free_tone_check(const Options& o, Setup& s, Scan& scan, const C
   scan.cand.rolloff_q995 = q995;
   if (scan.cand.has_plain_prof) {
     prof = knob_prof;
-    prof.rebind_pointers();
   }
   return ok;
 }
@@ -3261,10 +3240,8 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   ShadowCandidate a;
   capture_candidate(s, scan, a);
   a.prof0 = bp->result_prof0;
-  a.prof0.rebind_pointers();
   switch_candidate(s, scan, a, *bp);
   Conversion cb = c0;
-  cb.film_prof.rebind_pointers();
   log_info("The shadow alternative (%s), converted to compare:\n", bp->auto_res.target_name.c_str());
   const bool b_ok = solve_one(o, s, scan, cb) == 0 && knob_free_tone_check(o, s, scan, c0, cb, tb, ch.alternative);
   bool no_higher = b_ok, lower = false;
@@ -3276,7 +3253,6 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   ch.kept_alternative = no_higher && lower;
   if (ch.kept_alternative) {
     c = cb;
-    c.film_prof.rebind_pointers();
     scan.tone_check = tb;
   } else {
     switch_candidate(s, scan, *bp, a);

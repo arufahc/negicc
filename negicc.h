@@ -438,14 +438,44 @@ struct ProfileData : negicc::ProfileData {
                             {1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, 0}, nullptr, {0, 0, 0}} {}
 };
 
-// A parsed film profile: the tables ProfileData points into.
+// A parsed film profile: the tables ProfileData points into. data always points at this object's own tables: every copy
+// and move points it at the copy's, so a profile (and a BundleTarget, ProfileBundle or anything else holding one) can
+// be copied, moved, assigned, returned and kept in a container like any value, and read through data wherever it is.
 struct ParsedFilmProfile {
   ProfileData data;
   std::vector<float> in_trc[3];
   std::vector<float> out_trc[3];
   std::vector<float> clut;
 
-  // Points data at this object's tables (after a copy or a move).
+  ParsedFilmProfile() = default;
+  ParsedFilmProfile(const ParsedFilmProfile& o) { *this = o; }
+  ParsedFilmProfile(ParsedFilmProfile&& o) noexcept { *this = std::move(o); }
+  ParsedFilmProfile& operator=(const ParsedFilmProfile& o) {
+    if (this == &o) return *this;
+    data = o.data;
+    for (int c = 0; c < 3; ++c) {
+      in_trc[c] = o.in_trc[c];
+      out_trc[c] = o.out_trc[c];
+    }
+    clut = o.clut;
+    rebind_pointers();
+    return *this;
+  }
+  ParsedFilmProfile& operator=(ParsedFilmProfile&& o) noexcept {
+    if (this == &o) return *this;
+    data = o.data;
+    for (int c = 0; c < 3; ++c) {
+      in_trc[c] = std::move(o.in_trc[c]);
+      out_trc[c] = std::move(o.out_trc[c]);
+    }
+    clut = std::move(o.clut);
+    rebind_pointers();
+    o.rebind_pointers();
+    return *this;
+  }
+
+  // Points data at this object's tables: after a table is replaced or resized in place (a copy or a move does this
+  // itself).
   void rebind_pointers() {
     for (int c = 0; c < 3; ++c) {
       data.in_trc[c] = in_trc[c].empty() ? nullptr : in_trc[c].data();
@@ -2626,32 +2656,9 @@ struct PrintContinuum {
 // between them.
 struct PrintProfile {
   PrintContinuum continuum;                    // the print at a continuous A
-  // A ParsedFilmProfile whose pointers (data) follow it: every copy and move points them at its own tables, so a
-  // PrintProfile can be copied, moved, assigned, returned and kept in a container like any value, and its prof read
-  // through prof.data wherever it is.
-  struct Profile : ParsedFilmProfile {
-    Profile() = default;
-    Profile(const Profile& o) : ParsedFilmProfile(o) { rebind_pointers(); }
-    Profile(Profile&& o) noexcept : ParsedFilmProfile(std::move(o)) {
-      rebind_pointers();
-      o.rebind_pointers();
-    }
-    Profile& operator=(const Profile& o) {
-      ParsedFilmProfile::operator=(o);
-      rebind_pointers();
-      return *this;
-    }
-    Profile& operator=(Profile&& o) noexcept {
-      if (this == &o) return *this;
-      ParsedFilmProfile::operator=(std::move(o));
-      rebind_pointers();
-      o.rebind_pointers();
-      return *this;
-    }
-  };
   // The print profile: the table relative to the paper's white (to_paper_white) and identity output curves; its input
   // curves are the middle bracket's until a use rewrites them.
-  Profile prof;
+  ParsedFilmProfile prof;
   // The same profile as an ICC, its table relative to the paper's white and its wtpt the paper's XYZ: what an output
   // embeds, its input curves rewritten at the print's A (set_print_icc_curves).
   std::vector<uint8_t> icc;
@@ -3336,7 +3343,7 @@ using LibRawPtr = std::unique_ptr<LibRaw, LibRawDeleter>;
 
 // One candidate conversion's state, from the search's result through the stages after it (the curve fit, the tone
 // plan), the knobs and the roll-off: Scan::cand holds the conversion's; the shadow alternative's is kept apart
-// (ShadowCandidate) until solve chooses. A copy shares its profiles' tables until rebind_pointers.
+// (ShadowCandidate) until solve chooses.
 struct CandidateState {
   ParamSearchResult auto_res;
   // Where the fit runs: the curve fit's re-metered E and fitted g and b on the combined profile, which the
@@ -3385,11 +3392,6 @@ struct CandidateState {
   float plain_x_hi = 1.0f, plain_q995 = 0.0f;
   bool has_plain_prof = false;
   ParsedFilmProfile plain_prof;
-  // After a copy: its profiles read their own tables (ParsedFilmProfile::rebind_pointers).
-  void rebind_pointers() {
-    curves_base_prof.rebind_pointers();
-    plain_prof.rebind_pointers();
-  }
 };
 
 // The search's shadow alternative (ParamSearchResult::shadow) through the stages after the search: one candidate's
