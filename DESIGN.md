@@ -1144,15 +1144,16 @@ colour table is used, not the blend.
 
 ## 6.3 Standard and soft
 
-The two files share their density axis and their output stage, and differ in everything else: the tone curves (by up to
-0.08 of the coordinate), the tones (by up to 29), and the colour, start and target tables (by about 40 to 48 output
-codes on average, up to 290). Through the mid-tones the two tone curves are close; the soft look's darkest tones sit
-higher.
+The two looks share their density axis and their output stage, and differ in everything else: the tone curves (by up to
+0.08 of the coordinate), the tones (by up to 29), and the colour, start and target tables (by 40 to 48 output codes on
+average, up to 290).
 
-What "soft" is, printed through each look's whole table on a grey ramp: about 14 % less contrast at mid grey (`L*`
-rising 156 per unit of printing density against 182), blacks that stop at `L*` 1 rather than 0.1, and table colours with
-about 7 % less chroma on average. Most of it is carried by the colour table, since the tones at mid grey are nearly the
-same.
+On a grey ramp, the soft look has about 14 % less contrast at mid grey (`L*` rising 156 per unit of printing density
+against 182), blacks at `L*` 1 rather than 0.1, and about 7 % less chroma in its table's colours.
+
+Swapping parts between the looks shows where this lives: the soft colour tables alone lower the mid-grey contrast to 151
+and the mean chroma by 2.8 of the 3.5, while the soft curves and tones alone raise the contrast to 191; the lifted
+blacks come about equally from both.
 
 **Search, knobs and outputs** are those of a paper (5.6), with the search run again for each setting.
 
