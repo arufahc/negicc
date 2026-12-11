@@ -569,42 +569,24 @@ endif
 # bundle whose film_model block names a licence. It fails, copying nothing, when one of them has no row in NOTICES, a
 # row names an item that is not there or a notice file that is missing, two rows give one name in the archive to two
 # files, or a bundle's film_model name, source, licence or modification is not quoted in its notice.
-define RELEASE_NOTICES_PY
-import glob, json, os, shutil, sys
-out, manifest = sys.argv[1], "3rd_party/NOTICES"
-rows = [l.rstrip("\n").split("\t") for l in open(manifest) if l.strip() and not l.startswith("#")]
-errors = [f"{manifest}: not three tab-separated fields: {r}" for r in rows if len(r) != 3]
-rows = [r for r in rows if len(r) == 3]
-bundles = {f: json.load(open(f)).get("film_model") or {} for f in sorted(glob.glob("profiles/*/bundle.json"))}
-items = sorted(set(glob.glob("3rd_party/*")) - {"3rd_party/README.md", manifest})
-items += [d for d in sorted(glob.glob("models/*")) if glob.glob(d + "/LICENSE*")]
-items += [f for f, fm in bundles.items() if fm.get("licence")]
-listed = {r[0] for r in rows}
-errors += [f"{i}: shipped in neg_process, but {manifest} gives it no notice" for i in items if i not in listed]
-errors += [f"{i}: listed in {manifest}, but not a shipped third-party item" for i in sorted(listed - set(items))]
-names = {}
-for item, src, dst in rows:
-    if names.setdefault(dst, src) != src:
-        errors.append(f"{dst}: two notice files take this name ({names[dst]}, {src})")
-    if not os.path.isfile(src):
-        errors.append(f"{item}: its notice {src} is missing")
-    elif item in bundles:
-        text = open(src).read()
-        errors += [f"{item}: the film_model {k} is not quoted in {src}"
-                   for k in ("name", "source", "licence", "modified")
-                   if bundles[item].get(k) and bundles[item][k] not in text]
-if errors:
-    sys.exit("\n".join(errors))
-os.makedirs(out, exist_ok=True)
-for dst, src in sorted(names.items()):
-    shutil.copyfile(src, os.path.join(out, dst))
-    print(f"{dst} <- {src}")
-endef
-export RELEASE_NOTICES_PY
-
 release_notices:
 	@test -n "$(NOTICES_DIR)" || { echo "make release_notices NOTICES_DIR=<dir>" >&2; exit 1; }
-	@$(PYTHON) -c "$$RELEASE_NOTICES_PY" "$(NOTICES_DIR)"
+	@m=3rd_party/NOTICES; t=$$(printf '\t'); rows=$$(grep -v '^#' $$m | grep .); \
+	film() { sed -n '/^ "film_model": {/,/^  "wavelength_nm"/s/^  "\(name\|source\|licence\|modified\)": "\(.*\)",\{0,1\}$$/\1\t\2/p' "$$1"; }; \
+	shipped=$$( { ls -d 3rd_party/* | grep -vx '3rd_party/README.md\|3rd_party/NOTICES'; \
+	              ls -d models/*/LICENSE* | xargs -n1 dirname; \
+	              for b in profiles/*/bundle.json; do film $$b | grep -q '^licence' && echo $$b; done; } | sort -u); \
+	listed=$$(printf '%s\n' "$$rows" | cut -f1 | sort -u); \
+	errors=$$(printf '%s\n' "$$shipped" | grep -vxF "$$listed" | sed "s|$$|: shipped in neg_process, but $$m gives it no notice|"; \
+	    printf '%s\n' "$$listed" | grep -vxF "$$shipped" | sed "s|$$|: listed in $$m, but not a shipped third-party item|"; \
+	    printf '%s\n' "$$rows" | cut -f2,3 | sort -u | cut -f2 | sort | uniq -d | sed 's|$$|: two notice files take this name|'; \
+	    printf '%s\n' "$$rows" | while IFS="$$t" read -r item src dst; do \
+	        if [ ! -f "$$src" ]; then echo "$$item: its notice $$src is missing"; \
+	        else case $$item in profiles/*) film $$item | while IFS="$$t" read -r k v; do grep -qF -- "$$v" "$$src" || \
+	            echo "$$item: the film_model $$k is not quoted in $$src"; done;; esac; fi; done); \
+	if [ -n "$$errors" ]; then echo "$$errors" >&2; exit 1; fi; mkdir -p "$(NOTICES_DIR)"; \
+	printf '%s\n' "$$rows" | cut -f2,3 | sort -u | while IFS="$$t" read -r src dst; do \
+	    cp "$$src" "$(NOTICES_DIR)/$$dst" && echo "$$dst <- $$src"; done
 
 clean: clean_lib
 
