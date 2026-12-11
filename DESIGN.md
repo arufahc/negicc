@@ -38,6 +38,9 @@ The stages, and which run for each output:
 Every pixel is converted once, by one chain of per-pixel stages (the colour pipeline part of `negicc_core.h`). The
 searches decide only the numbers that chain uses; they render small previews and never touch the output's pixels.
 
+A longer write-up of the method is in this
+[guide](https://docs.google.com/document/d/1NsfFPx5c7kxNRUhuGQBKRNnaN0c52SjLsZsyhLCj3OE/edit?usp=sharing).
+
 ## Notation
 
 | Symbol | Meaning |
@@ -87,6 +90,21 @@ edge pixels are interpolated from their neighbours (`load_raw`).
 Under the RGB LED the bands are narrow and the three layers of the film are seen almost separately; the ratio
 debayer exists because film grain is independent in the three layers, so the gradients an edge-directed demosaic
 follows are mostly grain.
+
+**The demosaic against a pixel-shift capture.** Single-shot RGB-LED scans on a Sony RGGB sensor, each compared with a
+4-shot pixel-shift capture of the same frame:
+
+| Algorithm | Raw MAE ↓ | Positive PSNR (dB) ↑ | Positive ΔE₀₀ mean / p95 ↓ | R−G zipper ↓ |
+| :--- | :---: | :---: | :---: | :---: |
+| 4-shot pixel shift (ground truth) | 0.00 | ∞ | 0.00 / 0.00 | 142.4 |
+| **Grain-aware colour-ratio** (RGB-LED default) | **80.81** | **40.38** | **1.69 / 6.86** | 56.5 |
+| LibRaw DCB (`-q 4`) | 79.60 | 39.85 | 1.76 / 7.21 | 71.7 |
+| LibRaw VNG (`-q 1`) | 80.19 | 39.96 | 1.75 / 7.12 | 58.6 |
+| PPG / AHD (`-q 2` / `-q 3`) | 80.61 | 40.03 | 1.73 / 6.97 | 55.3 (grain maze) |
+| Bilinear (`-q 0`) | 89.15 | 39.16 | 1.90 / 7.87 | 115.0 |
+
+Raw MAE is in 14-bit LSB; PSNR and ΔE₀₀ are measured on the inverted positive. The grain-aware debayer is about 1.2 dB
+better than bilinear and 0.5 dB better than LibRaw's DCB.
 
 Under the white light the scan goes through LibRaw (`np_input.cc`: `prepare_white_light_mosaic`,
 `decode_white_light`): the camera's daylight white balance and the flat field are applied on the mosaic, the
@@ -209,6 +227,11 @@ LibRaw reads a RAW's model). A scan that states a model not on the list takes th
 rows (the rows `-r`, `-g` and `-b` give are kept), and the conversion says so. A scan that states no model, or a bundle
 without the list, is not compared and takes `X`. A white-light bundle has no `X`, lists no models and is not compared.
 
+Rows given with `-r`, `-g` and `-b` are in the units of the profile set's own correction matrix. The set stores its
+film base as read through that matrix, and the automatic exposure compares the scan's film base with the stored one,
+so rows of another overall scale move the automatic exposure, by log2 of the scale in stops. Rows that leave the
+matrix not invertible are refused.
+
 The measured matrix is used rather than one computed from the camera's published response curves and the LEDs'
 spectra: it is of this camera and this light and needs no spectral data of the camera. The two agree within 8 % on
 four of the six terms; the red pixel's two terms differ more.
@@ -291,6 +314,9 @@ together, the usable range is inverted: no `E` keeps both ends within tolerance,
 between them.
 
 ## 3.4 The profiles' prediction errors
+
+In short: under the RGB LED the chart profiles reproduce the chart to a mean of 0.5 to 1.1 ΔE₀₀ on the patches they
+were fitted to, and 2 to 4 on patches held out of the fit.
 
 CIEDE2000 between each profile's prediction and the chart's reference, per bracket, mean / maximum. **In-sample**
 is ArgyllCMS `profcheck` on all 288 patches the table was fitted to, as stored in `bundle.json`
@@ -1231,6 +1257,17 @@ undo.
 printed through its own light's print ICC at the RGB-LED bracket's `A_mid` with gains 1 and relative to the paper's
 white, differ by 4.1 to 4.6 ΔE00 on average per print material over the three stocks (3.7 to 5.2 per stock), and by 2.9
 to 3.3 on the grey steps alone; the largest, up to 30 on a patch, are in the two densest brackets.
+
+**Scans from other cameras.** Two scans posted on the pixls.us forum, each made with a camera and lamp the profiles
+were not made with, serve as white-light examples: [Fête du Travail](https://discuss.pixls.us/t/45538/1), posted by
+jonathanBieler (Canon EOS R), converted as a scene with `--film_stock portra400 --light_source d65 --roi auto -P srgb`;
+and [Negative inversion challenge! Skin tones and greens](https://discuss.pixls.us/t/59155/1), posted by DanielE
+(Nikon D810), printed on Kodak Portra Endura (`--print kodak_portra_endura -P srgb`) and, through a density file and its
+CLF, on Kodak Vision 2383 (`-P apd --print kodak_2383`, then `oiiotool scan.tif --ociofiletransform scan.tif.clf`). On
+the second scan the CLF print and `--print kodak_2383 -P srgb` differ by 0.23 ΔE00 on average (0.54 at the 95th
+percentile). They differ most at black: 1.2 % of the picture has a channel at black through the print ICC and 0.8 %
+through the CLF, all of the difference in the thinnest film, at or near its base, which the two handle differently
+(5.9).
 
 ## 5.11 Derivations
 

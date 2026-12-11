@@ -18,9 +18,9 @@ JPEG.
 
 *Left: a Kodak Ektar 100 negative as a camera recorded it under a narrow-band light. Right: the picture negicc made from it.*
 
-You give `neg_process` the RAW file and the film stock. It finds the frame and the film base, and chooses the
-exposure, the colour balance and the contrast on its own. Next to the picture it writes a small JSON file with
-everything it decided, so a conversion can be repeated or adjusted.
+You give `neg_process` the RAW file and the film stock. It reads the film base from the scan and chooses the exposure,
+the colour balance and the contrast on its own; with `--roi auto` it also finds the frame. Next to the picture it writes
+a small JSON file with everything it decided, so a conversion can be repeated or adjusted.
 
 ## Print emulation
 
@@ -54,11 +54,12 @@ oiiotool scan.tif --ociofiletransform scan.tif.clf -o print.tif
 *Left to right: `sp3000_nega_standard`; `sp3000_nega_soft`; `sp3000_nega_standard,saturation=4,vividness=20`;
 `sp3000_nega_soft,saturation=4,vividness=20`.*
 
-Two print materials mimic the SP-3000 look: `sp3000_nega_standard` and `sp3000_nega_soft`. Each takes two settings in
+Two print materials mimic the SP-3000 look: `sp3000_nega_standard` and `sp3000_nega_soft`. Each takes three settings in
 the `--print` value:
 
 - `saturation` (−9 to 9, default 0) strengthens or weakens the colour, keeping greys grey.
 - `vividness` (−50 to 50, default 0) moves the look's colours towards a more vivid rendering, or away from it.
+- `pre_flash` (0 to 0.1, default 0) is a uniform exposure before the picture, which softens the highlights.
 
 ```sh
 bin_out/neg_process --film_stock portra400 --light_source tri --print sp3000_nega_standard -P srgb -o look.tif scan.ARW
@@ -75,11 +76,12 @@ make dinov3_model && make -j$(nproc) neg_process                    # add USE_CU
 ```
 
 LibRaw, Little-CMS 2, zlib, libtiff and libjpeg-turbo are built from the submodules in `3rd_party/`
-([3rd_party/README.md](3rd_party/README.md)). ONNX Runtime is linked as a shared library that `make` downloads the
-first time ([details](3rd_party/onnxruntime_prebuilt/README.md)); `make ORT_DIR=<folder>` uses one you already have,
-and `make STATIC=1 neg_process` links it into the binary. With `USE_CUDA=1`, set `CUDA_ARCH` to your GPU's compute
-capability without the dot (87, the default, for a Jetson Orin; 86 for an RTX 30 card; 89 for an RTX 40).
-`neg_process` makes no network connection: it turns ONNX Runtime's telemetry off before the library starts.
+([3rd_party/README.md](3rd_party/README.md)). ONNX Runtime is linked as a shared library that `make` downloads the first
+time ([details](3rd_party/onnxruntime_prebuilt/README.md)); `make ORT_DIR=<folder>` uses one you already have, and `make
+STATIC=1 neg_process` links it into the binary, which then needs only the C library (glibc 2.38 or later when built on
+Ubuntu 24.04). With `USE_CUDA=1`, set `CUDA_ARCH` to your GPU's compute capability without the dot (87, the default, for
+a Jetson Orin; 86 for an RTX 30 card; 89 for an RTX 40). `neg_process` makes no network connection: it turns ONNX
+Runtime's telemetry off before the library starts.
 
 ## Use
 
@@ -140,10 +142,13 @@ The three dye layers of a negative do not respond to light in step with each oth
 stretching the histogram gets the colours wrong, and differently at every exposure. negicc measures each film stock
 once, as ICC profiles made from an IT8 chart photographed at seven exposures, and judges each frame with Meta's DINOv3
 vision model, which predicts the colours, the neutral surfaces and the tones the picture should have. A search then
-picks the profile, exposure and colour balance. [DESIGN.md](DESIGN.md) has the whole pipeline.
+picks the profile, exposure and colour balance. [DESIGN.md](DESIGN.md) has the whole pipeline, its measurements and its
+limits.
 
 ## Licences
 
 negicc is GPL-3.0 ([COPYING](COPYING)). The DINOv3 backbone built into `neg_process` is under the
 [DINOv3 License](models/dinov3-small/LICENSE.md); other bundled data and code keep their own terms, listed in
 [3rd_party/README.md](3rd_party/README.md) and [3rd_party/spektrafilm/README.md](3rd_party/spektrafilm/README.md).
+
+Product names mentioned here are trademarks of their owners; negicc is not affiliated with or endorsed by them.
