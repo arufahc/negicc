@@ -17,7 +17,7 @@ PYTHON ?= python3
 CMAKE ?= cmake
 
 .PHONY: all lib libraw deps onnxruntime onnxruntime_prebuilt neg_process dinov3_model dinov3_engine clean clean_lib \
-        clean_all
+        clean_all release_notices
 all: neg_process
 
 # ----------------------------------------------------------------------
@@ -562,6 +562,49 @@ models/dinov3-small_%/adapter.engine: models/dinov3-small_%/adapter.onnx
 models/dinov3-small/backbone.engine: models/dinov3-small/backbone.onnx
 	@echo "$@ is missing or older than $<: run make dinov3_engine on this machine" >&2; exit 1
 endif
+
+# The licence notices of the third-party items shipped in neg_process, copied into NOTICES_DIR for the release archive
+# (make release_notices NOTICES_DIR=<dir>) as 3rd_party/NOTICES lists them. The shipped third-party items are every
+# entry of 3rd_party/ (but README.md and NOTICES), every directory in models/ with a LICENSE file, and every profile
+# bundle whose film_model block names a licence. It fails, copying nothing, when one of them has no row in NOTICES, a
+# row names an item that is not there or a notice file that is missing, two rows give one name in the archive to two
+# files, or a bundle's film_model name, source, licence or modification is not quoted in its notice.
+define RELEASE_NOTICES_PY
+import glob, json, os, shutil, sys
+out, manifest = sys.argv[1], "3rd_party/NOTICES"
+rows = [l.rstrip("\n").split("\t") for l in open(manifest) if l.strip() and not l.startswith("#")]
+errors = [f"{manifest}: not three tab-separated fields: {r}" for r in rows if len(r) != 3]
+rows = [r for r in rows if len(r) == 3]
+bundles = {f: json.load(open(f)).get("film_model") or {} for f in sorted(glob.glob("profiles/*/bundle.json"))}
+items = sorted(set(glob.glob("3rd_party/*")) - {"3rd_party/README.md", manifest})
+items += [d for d in sorted(glob.glob("models/*")) if glob.glob(d + "/LICENSE*")]
+items += [f for f, fm in bundles.items() if fm.get("licence")]
+listed = {r[0] for r in rows}
+errors += [f"{i}: shipped in neg_process, but {manifest} gives it no notice" for i in items if i not in listed]
+errors += [f"{i}: listed in {manifest}, but not a shipped third-party item" for i in sorted(listed - set(items))]
+names = {}
+for item, src, dst in rows:
+    if names.setdefault(dst, src) != src:
+        errors.append(f"{dst}: two notice files take this name ({names[dst]}, {src})")
+    if not os.path.isfile(src):
+        errors.append(f"{item}: its notice {src} is missing")
+    elif item in bundles:
+        text = open(src).read()
+        errors += [f"{item}: the film_model {k} is not quoted in {src}"
+                   for k in ("name", "source", "licence", "modified")
+                   if bundles[item].get(k) and bundles[item][k] not in text]
+if errors:
+    sys.exit("\n".join(errors))
+os.makedirs(out, exist_ok=True)
+for dst, src in sorted(names.items()):
+    shutil.copyfile(src, os.path.join(out, dst))
+    print(f"{dst} <- {src}")
+endef
+export RELEASE_NOTICES_PY
+
+release_notices:
+	@test -n "$(NOTICES_DIR)" || { echo "make release_notices NOTICES_DIR=<dir>" >&2; exit 1; }
+	@$(PYTHON) -c "$$RELEASE_NOTICES_PY" "$(NOTICES_DIR)"
 
 clean: clean_lib
 
