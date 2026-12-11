@@ -129,7 +129,7 @@ std::string OutputSet::stage(const std::string& final_path) {
   std::error_code ec;
   const fs::file_status st = fs::status(final_path, ec);
   if (fs::is_directory(st)) {
-    log_error("Cannot write %s: it is a folder; nothing was written\n", final_path.c_str());
+    log_error("Cannot write %s: it is a folder; nothing was written\n", control_escaped(final_path).c_str());
     return "";
   }
   if (fs::exists(st) && !fs::is_regular_file(st)) {
@@ -148,10 +148,10 @@ std::string OutputSet::stage(const std::string& final_path) {
     const int err = errno;
     const fs::path folder = fs::path(real).has_parent_path() ? fs::path(real).parent_path() : fs::path(".");
     if (err == EACCES || err == EROFS || err == EPERM) {
-      log_error("Cannot write in %s: the folder is not writable (%s); nothing was written\n", folder.string().c_str(),
-                strerror(err));
+      log_error("Cannot write in %s: the folder is not writable (%s); nothing was written\n",
+                control_escaped(folder.string()).c_str(), strerror(err));
     } else {
-      log_error("Cannot create %s (%s); nothing was written\n", tmp.c_str(), strerror(err));
+      log_error("Cannot create %s (%s); nothing was written\n", control_escaped(tmp).c_str(), strerror(err));
     }
     return "";
   }
@@ -169,7 +169,8 @@ bool OutputSet::commit() {
     std::error_code ec;
     const fs::file_status st = fs::symlink_status(f.real, ec);
     if (fs::exists(st) && !fs::is_regular_file(st)) {
-      log_error("Cannot write %s: something other than a file is there; nothing was replaced\n", f.real.c_str());
+      log_error("Cannot write %s: something other than a file is there; nothing was replaced\n",
+                control_escaped(f.real).c_str());
       discard();
       return false;
     }
@@ -181,7 +182,8 @@ bool OutputSet::commit() {
     struct stat old_st;
     if (stat(f.real.c_str(), &old_st) == 0 && S_ISREG(old_st.st_mode)) chmod(f.tmp.c_str(), old_st.st_mode & 07777);
     if (rename(f.tmp.c_str(), f.real.c_str()) != 0) {
-      log_error("Cannot rename %s to %s (%s)\n", f.tmp.c_str(), f.real.c_str(), strerror(errno));
+      log_error("Cannot rename %s to %s (%s)\n", control_escaped(f.tmp).c_str(), control_escaped(f.real).c_str(),
+                strerror(errno));
       discard();
       return false;
     }
@@ -216,7 +218,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   if (!attach_profile.empty()) {
     // If the profile to attach is not the psuedo "srgb" profile, the profile will be attached to the TIFF.
     // This is a hack to force LibRaw write the ICC profile in the TIFF without conversion.
-    log_info("Attaching profile: %s\n", attach_profile.c_str());
+    log_info("Attaching profile: %s\n", control_escaped(attach_profile).c_str());
     if (attach_profile == "srgb") {
       output_profile = reinterpret_cast<unsigned int*>(sRGB_elle_V2_srgbtrc_icc);
       profile_size = sRGB_elle_V2_srgbtrc_icc_len;
@@ -251,7 +253,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   tiff_head(proc, &header, profile_size);
   auto* fp = fopen(output.c_str(), "wb+");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", output.c_str());
+    log_error("Cannot open %s for writing\n", control_escaped(output).c_str());
     if (dynamically_allocated && output_profile) free(output_profile);
     return -1;
   }
@@ -280,7 +282,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   ok = (fclose(fp) == 0) && ok;
   if (!ok) {
     // A full disk or another write error: the truncated file is removed (not a device or pipe given as the output).
-    log_error("Failed to write %s\n", output.c_str());
+    log_error("Failed to write %s\n", control_escaped(output).c_str());
     std::error_code ec;
     if (std::filesystem::is_regular_file(output, ec)) unlink(output.c_str());
     return -1;
@@ -311,7 +313,7 @@ std::string date_time(long long timestamp, char sep) {
 // that nothing is left half written.
 int finish_write(const std::string& path, bool ok) {
   if (ok) return 0;
-  log_error("Failed to write %s\n", path.c_str());
+  log_error("Failed to write %s\n", control_escaped(path).c_str());
   std::error_code ec;
   if (std::filesystem::is_regular_file(path, ec)) remove(path.c_str());
   return -1;
@@ -453,7 +455,7 @@ int write_density_tiff(const std::string& path, const uint16_t* pixels, int widt
 
   FILE* fp = fopen(path.c_str(), "wb");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", path.c_str());
+    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
     return -1;
   }
   if (opened) *opened = true;
@@ -572,7 +574,7 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
 
   FILE* fp = fopen(path.c_str(), "wb");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", path.c_str());
+    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
     return -1;
   }
   if (opened) *opened = true;
@@ -599,24 +601,25 @@ int write_print_clf(const DensityRecord& rec, const DensityPrints& prints, const
   const std::string nodes = print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube);
   if (nodes.empty()) {
     log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
-              m.id.c_str());
+              control_escaped(m.id).c_str());
     return 1;
   }
   const FramePrint& print = prints.frame;
   const std::string clf = frame_print_clf(rec, print, nodes);
   if (clf.empty()) {
-    log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n", print.id.c_str());
+    log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n",
+              control_escaped(print.id).c_str());
     return 1;
   }
   FILE* f = fopen(write_path.c_str(), "wb");
   const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
   if ((f && fclose(f) != 0) || !ok) {
-    log_error("Cannot write '%s'\n", prints.path.c_str());
+    log_error("Cannot write '%s'\n", control_escaped(prints.path).c_str());
     return 1;
   }
   log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
-           prints.path.c_str(), print.name.c_str(), print.bracket.c_str(), print.exposure, print.slopes[0],
-           print.slopes[1], print.slopes[2]);
+           control_escaped(prints.path).c_str(), control_escaped(print.name).c_str(),
+           control_escaped(print.bracket).c_str(), print.exposure, print.slopes[0], print.slopes[1], print.slopes[2]);
   return 0;
 }
 
@@ -1092,13 +1095,15 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
                            {"built_in", built_in},
                            {"camera_models", bundle.has_camera_models ? ordered_json(bundle.camera_models)
                                                                       : ordered_json(nullptr)}};
-    log_info("  Profile bundle: %s, %s\n", bundle_key.c_str(), built_in ? "built in" : ("from " + bundle_path).c_str());
+    log_info("  Profile bundle: %s, %s\n", control_escaped(bundle_key).c_str(),
+             built_in ? "built in" : ("from " + control_escaped(bundle_path)).c_str());
   } else {
     u["profile_bundle"] = nullptr;
     log_info("  Profile bundle: none%s\n", s.film_prof_arg.empty() ? "" : " (an ICC profile)");
   }
-  log_info("  Camera: %s%s\n", scan_camera.empty() ? "the scan states none" : ("this scan's " + scan_camera).c_str(),
-           s.is_bundle ? ("; the bundle records " + bundle.camera_name).c_str() : "");
+  log_info("  Camera: %s%s\n",
+           scan_camera.empty() ? "the scan states none" : ("this scan's " + control_escaped(scan_camera)).c_str(),
+           s.is_bundle ? ("; the bundle records " + control_escaped(bundle.camera_name)).c_str() : "");
   if (s.is_bundle && !s.white_light) {
     std::string models;
     for (const std::string& m : bundle.camera_models) models += (models.empty() ? "" : ", ") + m;
@@ -1107,12 +1112,13 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
     log_info("  Camera models the crosstalk matrix holds for: %s; %s\n",
              !bundle.has_camera_models ? "no list (a bundle from before camera_models)"
              : models.empty()          ? "none"
-                                       : models.c_str(),
+                                       : control_escaped(models).c_str(),
              !bundle.has_camera_models    ? "not compared, the bundle's correction applies"
              : camera_model.empty()       ? "the camera is not stated by the input: not compared, the bundle's "
                                             "correction applies"
-             : scan.camera_listed         ? ("this scan's model " + camera_model + " is on the list").c_str()
-                                          : ("this scan's model " + camera_model + " is not on the list").c_str());
+             : scan.camera_listed
+                 ? ("this scan's model " + control_escaped(camera_model) + " is on the list").c_str()
+                 : ("this scan's model " + control_escaped(camera_model) + " is not on the list").c_str());
   } else {
     u["camera"]["compared"] = false;
     u["camera"]["listed"] = nullptr;
@@ -1152,7 +1158,8 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
     // The id is the flat field's record's, else its folder's name.
     const std::string flat = utf8_replaced(o.flat), id = utf8_replaced(s.flat_field ? s.flat_field->id() : "");
     u["flat_field"] = {{"path", flat}, {"id", id}};
-    log_info("  Flat field: %s (id %s)\n", flat.c_str(), id.empty() ? "none recorded" : id.c_str());
+    log_info("  Flat field: %s (id %s)\n", control_escaped(flat).c_str(),
+             id.empty() ? "none recorded" : control_escaped(id).c_str());
   }
 
   // The crop in sensor pixels: --roi (given, or --roi auto's), else a single RAW's or three captures' inset crop
@@ -1201,7 +1208,8 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
       from = "R " + src[0] + ", G " + src[1] + ", B " + src[2];
     }
     if (!off.empty()) from += (s.crosstalk_off.empty() ? ": " : "; the bundle's is off: ") + off;
-    log_info("  Crosstalk correction: %s\n    [%.9g %.9g %.9g; %.9g %.9g %.9g; %.9g %.9g %.9g]\n", from.c_str(), m[0],
+    log_info("  Crosstalk correction: %s\n    [%.9g %.9g %.9g; %.9g %.9g %.9g; %.9g %.9g %.9g]\n",
+             control_escaped(from).c_str(), m[0],
              m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
   }
 
@@ -1224,24 +1232,25 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
   } else if (!s.is_bundle) {
     const std::string icc = utf8_replaced(s.film_prof_arg);
     bracket = {{"icc", icc}};
-    log_info("  ICC profile: %s\n", icc.c_str());
+    log_info("  ICC profile: %s\n", control_escaped(icc).c_str());
   } else if (s.density) {
     log_info("  Bracket ICC: none (a density output, -P %s, through the bundle's density matrix)\n",
-             utf8_replaced(o.colorspace).c_str());
+             control_escaped(utf8_replaced(o.colorspace)).c_str());
     if (!o.print.material.empty()) {
       const std::string material = utf8_replaced(o.print.material);
       print = {{"clf", material}};
-      log_info("  Print: a CLF for %s\n", material.c_str());
+      log_info("  Print: a CLF for %s\n", control_escaped(material).c_str());
     }
   } else if (has_target) {
     const BundleTarget& t = bundle.targets[c.bundle_target_idx];
     const std::string file = t.icc_file.empty() ? "inline in the bundle" : t.icc_file;
     if (s.print_id.empty()) {
       bracket = {{"target", t.name}, {"icc", file}};
-      log_info("  Bracket: %s, ICC %s\n", t.name.c_str(), file.c_str());
+      log_info("  Bracket: %s, ICC %s\n", control_escaped(t.name).c_str(), control_escaped(file).c_str());
     } else {
       bracket = {{"target", t.name}, {"icc", nullptr}};
-      log_info("  Bracket: %s (the print's; its chart ICC %s is not used)\n", t.name.c_str(), file.c_str());
+      log_info("  Bracket: %s (the print's; its chart ICC %s is not used)\n", control_escaped(t.name).c_str(),
+               control_escaped(file).c_str());
     }
   }
   if (!s.print_id.empty() && !s.density) {
@@ -1250,8 +1259,8 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
     const std::string id = utf8_replaced(s.print_id);
     const std::string file = utf8_replaced(s.print.computed_from);
     print = {{"id", id}, {"computed_from", file}};
-    log_info("  Print ICC: %s (%s), computed by neg_process from %s\n", id.c_str(), utf8_replaced(s.print_name).c_str(),
-             file.c_str());
+    log_info("  Print ICC: %s (%s), computed by neg_process from %s\n", control_escaped(id).c_str(),
+             control_escaped(utf8_replaced(s.print_name)).c_str(), control_escaped(file).c_str());
   }
   u["bracket"] = bracket;
   u["print"] = print;
@@ -1805,7 +1814,7 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   // partial sidecar.
   FILE* fp = fopen(path.c_str(), "w");
   if (!fp) {
-    log_error("Cannot open sidecar file %s for writing\n", path.c_str());
+    log_error("Cannot open sidecar file %s for writing\n", control_escaped(path).c_str());
     return false;
   }
   // Paths and arguments need not be UTF-8; invalid bytes are written as U+FFFD rather than failing.
@@ -1813,7 +1822,7 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   const bool write_ok = fwrite(text.data(), 1, text.size(), fp) == text.size();
   const bool close_ok = fclose(fp) == 0;
   if (!write_ok || !close_ok) {
-    log_error("Failed to flush/close sidecar %s\n", path.c_str());
+    log_error("Failed to flush/close sidecar %s\n", control_escaped(path).c_str());
     return false;
   }
   return true;
@@ -2315,7 +2324,8 @@ bool try_load_cached_sidecar(const Options& o, Setup& s) {
     s.bundle_search = had_search;
     s.cached_sidecar = had_cache;
     s.dino_path = had_dino_path;
-    log_info("Not reusing %s: %s; converting from scratch\n", sidecar_path.c_str(), why.c_str());
+    log_info("Not reusing %s: %s; converting from scratch\n", control_escaped(sidecar_path).c_str(),
+             control_escaped(why).c_str());
   }
   return ok;
 }

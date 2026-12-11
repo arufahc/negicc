@@ -78,7 +78,7 @@ void Scan::scan_exposure(const LibRaw& r, double& shutter_out, double& iso_out) 
   if ((!have_shutter || !have_iso) && !warned_default_exposure) {
     warned_default_exposure = true;
     log_warn("Missing EXIF exposure metadata in %s; falling back to %.4g s, ISO %.0f\n",
-            exposure_file.c_str(), shutter_out, iso_out);
+            control_escaped(exposure_file).c_str(), shutter_out, iso_out);
   }
 }
 
@@ -328,7 +328,7 @@ static bool decides_as_srgb(const std::string& colorspace) { return colorspace =
 static bool output_profile_ok(const std::string& arg) {
   cmsHPROFILE prof = cmsOpenProfileFromFile(resolve_profile_path(arg).c_str(), "r");
   if (!prof) {
-    log_error("Cannot read output ICC profile: %s\n", arg.c_str());
+    log_error("Cannot read output ICC profile: %s\n", control_escaped(arg).c_str());
     return false;
   }
   cmsHPROFILE xyz = cmsCreateXYZProfile();
@@ -340,7 +340,8 @@ static bool output_profile_ok(const std::string& arg) {
   cmsCloseProfile(xyz);
   cmsCloseProfile(prof);
   if (!probe) {
-    log_error("Output ICC profile %s is not an RGB profile that can be converted to from PCS XYZ\n", arg.c_str());
+    log_error("Output ICC profile %s is not an RGB profile that can be converted to from PCS XYZ\n",
+              control_escaped(arg).c_str());
   }
   return probe != nullptr;
 }
@@ -378,7 +379,7 @@ static int prepare_profile(const Options& o, Setup& s) {
   ProfileBundle& bundle = s.bundle;
   // The profile: -p, else the built-in bundle of --film_stock and --light_source (or the light the input implies).
   if (!o.light_source.empty() && o.implied_light && o.light_source != o.implied_light && !o.tiff_input) {
-    log_error("--light_source %s does not fit %s, which takes %s\n", o.light_source.c_str(),
+    log_error("--light_source %s does not fit %s, which takes %s\n", control_escaped(o.light_source).c_str(),
             o.input_mode == InputMode::kLinearDng ? "a linear DNG"
             : o.input_mode == InputMode::kThreeShot ? "three captures, one per light"
                                                     : "a JPEG, converted from sRGB to linear Rec.2020",
@@ -394,11 +395,11 @@ static int prepare_profile(const Options& o, Setup& s) {
     try {
       s.is_bundle = load_bundle_arg(s.film_prof_arg, bundle);
     } catch (const std::exception& e) {
-      log_error("%s\n", e.what());
+      log_error("%s\n", control_escaped(e.what()).c_str());
       return 1;
     }
     if (!s.is_bundle && !is_regular_file(resolve_profile_path(s.film_prof_arg))) {
-      log_error("No profile bundle JSON or ICC profile '%s'\n", s.film_prof_arg.c_str());
+      log_error("No profile bundle JSON or ICC profile '%s'\n", control_escaped(s.film_prof_arg).c_str());
       return 1;
     }
   } else if (!o.film_stock.empty()) {
@@ -420,13 +421,14 @@ static int prepare_profile(const Options& o, Setup& s) {
         return 1;
       }
     } catch (const std::exception& e) {
-      log_error("%s\n", e.what());
+      log_error("%s\n", control_escaped(e.what()).c_str());
       return 1;
     }
     s.is_bundle = true;
   }
   if (s.is_bundle) {
-    log_info("Profile bundle: %s (%s, %zu brackets)\n", bundle.key.c_str(), bundle.path.c_str(), bundle.targets.size());
+    log_info("Profile bundle: %s (%s, %zu brackets)\n", control_escaped(bundle.key).c_str(),
+             control_escaped(bundle.path).c_str(), bundle.targets.size());
   }
   s.has_profile = s.is_bundle || !s.film_prof_arg.empty();
   if (o.knobs_given && !s.has_profile) {
@@ -454,7 +456,7 @@ static int prepare_profile(const Options& o, Setup& s) {
       }
     }
     if (s.manual_target_idx < 0) {
-      log_error("Target '%s' not found in bundle\n", tgt_str.c_str());
+      log_error("Target '%s' not found in bundle\n", control_escaped(tgt_str).c_str());
       return 1;
     }
   }
@@ -496,7 +498,7 @@ static int prepare_density(const Options& o, Setup& s) {
     if (!bundle.density_matrix[o.density_measure].present) {
       log_error("The profile bundle %s has no density_matrices.%s: rebuild the bundle with the companion application, "
                 "which fits the matrix from the light's spectrum\n",
-                bundle.path.c_str(), density_measure_key(o.density_measure));
+                control_escaped(bundle.path).c_str(), density_measure_key(o.density_measure));
       return 1;
     }
     // The curve fit is white light's: on a TriLED bundle the curves are the measured ones, and an explicit
@@ -541,7 +543,7 @@ static int prepare_print(const Options& o, Setup& s) {
       const std::string& print = o.print.material;
       std::string why;
       if (!print_profile(bundle, o.print, s.print, why)) {
-        log_error("--print %s: %s\n", print.c_str(), why.c_str());
+        log_error("--print %s: %s\n", control_escaped(print).c_str(), why.c_str());
         return 1;
       }
       s.print_a = NAN;   // the print's search sets it (or a reused run's)
@@ -556,7 +558,7 @@ static int prepare_print(const Options& o, Setup& s) {
       s.print_greys_own = s.print.own_greys;
       log_info("Print: %s (%s), the print ICC computed for the bundle: with a picture output the print's own search "
                "runs on the print profile (no chart profile) and the conversion renders the print\n",
-               s.print.name.c_str(), s.print.id.c_str());
+               control_escaped(s.print.name).c_str(), control_escaped(s.print.id).c_str());
     }
   }
   return 0;
@@ -571,17 +573,17 @@ static int prepare_crosstalk(const Options& o, Setup& s) {
   if (s.white_light) {
     if (row_given[0] || row_given[1] || row_given[2]) {
       log_error("-r, -g and -b cannot be used with the rec2020_linear profile bundle %s: its white-light "
-                      "decode has no crosstalk to correct\n", bundle.key.c_str());
+                      "decode has no crosstalk to correct\n", control_escaped(bundle.key).c_str());
       return 1;
     }
     if (o.files.size() == 4) {
       log_error("The rec2020_linear profile bundle %s converts single-shot captures only, not pixel "
-                      "shift\n", bundle.key.c_str());
+                      "shift\n", control_escaped(bundle.key).c_str());
       return 1;
     }
     if (o.input_mode == InputMode::kThreeShot) {
       log_error("The rec2020_linear profile bundle %s is for white light; three captures, one per "
-                      "light, take a camera_raw_rgb (tri) bundle\n", bundle.key.c_str());
+                      "light, take a camera_raw_rgb (tri) bundle\n", control_escaped(bundle.key).c_str());
       return 1;
     }
   }
@@ -633,7 +635,7 @@ static int prepare_crosstalk(const Options& o, Setup& s) {
   if (o.input_mode == InputMode::kRgbFile && !s.camera_rgb_input && s.has_crosstalk) {
     log_error("%s is an RGB TIFF or JPEG, converted to linear Rec.2020: give a rec2020_linear (d65) "
                     "profile bundle, not one with a crosstalk correction (a TIFF of linear camera RGB takes "
-                    "--light_source tri)\n", o.files[0].c_str());
+                    "--light_source tri)\n", control_escaped(o.files[0]).c_str());
     return 1;
   }
   if (o.input_mode == InputMode::kLinearDng && s.is_bundle && !s.white_light) {
@@ -852,9 +854,10 @@ static int load_search_networks(const Options& o, Setup& s) {
   // bracket.
   // Not with --probe_intent, which needs the search to run.
   if (o.knobs_given && s.use_dino && o.probe_intent.empty() && try_load_cached_sidecar(o, s)) {
-    log_info("Reusing cached metadata from %s (base E %.4f g %.4f b %.4f%s%s%s)\n", (o.output + ".json").c_str(),
+    log_info("Reusing cached metadata from %s (base E %.4f g %.4f b %.4f%s%s%s)\n",
+             control_escaped(o.output + ".json").c_str(),
              s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b,
-             s.is_bundle ? ", target " : "", s.is_bundle ? s.cached_sidecar.target_name.c_str() : "",
+             s.is_bundle ? ", target " : "", s.is_bundle ? control_escaped(s.cached_sidecar.target_name).c_str() : "",
              s.cached_sidecar.has_curves ? ", fitted curves replayed" : "");
     if (s.cached_sidecar.has_curves && s.input_curves_source.empty()) {
       s.curves_base_idx = s.cached_sidecar.target_idx;
@@ -890,7 +893,8 @@ static int load_search_networks(const Options& o, Setup& s) {
       return 1;
     }
     s.dino_path = std::string("[built-in] ") + backbone->name;
-    log_info("Loading DINOv3 backbone %s (backend: %s)...\n", s.dino_path.c_str(), o.dino_backend.c_str());
+    log_info("Loading DINOv3 backbone %s (backend: %s)...\n", control_escaped(s.dino_path).c_str(),
+             control_escaped(o.dino_backend).c_str());
     try {
       s.engine.load_memory(trt ? trt->data : nullptr, trt ? trt->size : 0, onnx ? onnx->data : nullptr,
                            onnx ? onnx->size : 0, o.dino_backend);
@@ -901,11 +905,13 @@ static int load_search_networks(const Options& o, Setup& s) {
       // A model's file named by --dino, read whole (an error names the head).
       // A model's file named by --dino, read whole (an error names the head): a regular file read to its end.
       auto read_file = [](const std::string& path, const char* head) {
-        if (!is_regular_file(path)) throw std::runtime_error(std::string("--dino ") + head + ": " + path + " is not a file");
+        if (!is_regular_file(path))
+          throw std::runtime_error(std::string("--dino ") + head + ": " + control_escaped(path) + " is not a file");
         std::ifstream in(path, std::ios::binary);
-        if (!in) throw std::runtime_error(std::string("--dino ") + head + ": cannot read " + path);
+        if (!in) throw std::runtime_error(std::string("--dino ") + head + ": cannot read " + control_escaped(path));
         std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (in.bad()) throw std::runtime_error(std::string("--dino ") + head + ": cannot read all of " + path);
+        if (in.bad())
+          throw std::runtime_error(std::string("--dino ") + head + ": cannot read all of " + control_escaped(path));
         return bytes;
       };
       if (!o.dino_adapter.empty()) {
@@ -920,12 +926,12 @@ static int load_search_networks(const Options& o, Setup& s) {
         bool fell_back = false;
         const EmbeddedFile* a = find_embedded_adapter(profile_name, adapter_dir, &fell_back);
         if (!a) {
-          log_error("No intent adapter for profile '%s'\n", profile_name.c_str());
+          log_error("No intent adapter for profile '%s'\n", control_escaped(profile_name).c_str());
           return 1;
         }
         if (fell_back) {
           log_warn("no intent adapter matches profile '%s'; using %s (--dino gives another)\n",
-                   profile_name.c_str(), adapter_dir.c_str());
+                   control_escaped(profile_name).c_str(), adapter_dir.c_str());
         }
         // USE_CUDA=1 builds carry the adapter's TensorRT engine beside it (make dinov3_engine).
         const EmbeddedFile* ae = find_embedded_file(adapter_dir + "/adapter.engine");
@@ -960,12 +966,12 @@ static int load_search_networks(const Options& o, Setup& s) {
             s.engine.set_neutral_head(data, size);
           } catch (const std::exception& e) {  // not a neutral head file: say which file
             if (o.neutral_head_file.empty()) throw;
-            throw std::runtime_error("--dino neutral: " + o.neutral_head_file + ": " + e.what());
+            throw std::runtime_error("--dino neutral: " + control_escaped(o.neutral_head_file) + ": " + e.what());
           }
           s.neutral_head = name;
           s.head_path[1] = name;
           s.head_fp[1] = memory_fingerprint(data, size);
-          log_info("Neutral head %s\n", name.c_str());
+          log_info("Neutral head %s\n", control_escaped(name).c_str());
         }
       }
       // The tone heads read the pooled features and the tokens' spread of one inference (only where the tone stage
@@ -983,19 +989,19 @@ static int load_search_networks(const Options& o, Setup& s) {
         } else {
           const std::vector<char> file = read_file(o.tone_head_file, "tone");
           if (!s.tone_head.load(file.data(), file.size(), err))
-            throw std::runtime_error("--dino tone: " + o.tone_head_file + ": " + err);
+            throw std::runtime_error("--dino tone: " + control_escaped(o.tone_head_file) + ": " + err);
           s.head_path[2] = o.tone_head_file;
           s.head_fp[2] = memory_fingerprint(file.data(), file.size());
         }
         s.engine.set_token_spread(true);
-        log_info("Tone heads %s\n", s.head_path[2].c_str());
+        log_info("Tone heads %s\n", control_escaped(s.head_path[2]).c_str());
       }
     } catch (const std::exception& e) {
-      log_error("%s\n", e.what());
+      log_error("%s\n", control_escaped(e.what()).c_str());
       return 1;
     }
     log_info("DINOv3 engine loaded [%s] adapter %s (memory: %.1f MB)\n", s.engine.backend_name(),
-           s.engine.adapter_name().c_str(), (double)s.engine.memory_bytes() / (1024.0 * 1024.0));
+           control_escaped(s.engine.adapter_name()).c_str(), (double)s.engine.memory_bytes() / (1024.0 * 1024.0));
   }
   return 0;
 }
@@ -1027,7 +1033,7 @@ int prepare(const Options& o, Setup& s) {
     try {
       s.flat_field = negicc::load_flat_field_file(o.flat);
     } catch (const std::exception& e) {
-      log_error("%s\n", e.what());
+      log_error("%s\n", control_escaped(e.what()).c_str());
       return 1;
     }
   }
@@ -1232,18 +1238,20 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
     const auto was = cap.at("read_with");
     if (!space.is_string() || space.get<std::string>() != now_space) {
       mismatch = "it was read under another light (input space " +
-                 (space.is_string() ? space.get<std::string>() : std::string("not recorded")) + ", this run " +
-                 now_space + ")";
+                 (space.is_string() ? control_escaped(space.get<std::string>()) : std::string("not recorded")) +
+                 ", this run " + now_space + ")";
     } else if (s.white_light && (!was.contains("bundle") || !was["bundle"].is_string() ||
                                  was["bundle"].get<std::string>() != s.bundle.key)) {
       mismatch = "it was read with another white-light bundle (" +
-                 (was.contains("bundle") && was["bundle"].is_string() ? was["bundle"].get<std::string>()
-                                                                       : std::string("not recorded")) +
-                 ", this run " + s.bundle.key + "), whose film base it was balanced to";
+                 (was.contains("bundle") && was["bundle"].is_string()
+                      ? control_escaped(was["bundle"].get<std::string>())
+                      : std::string("not recorded")) +
+                 ", this run " + control_escaped(s.bundle.key) + "), whose film base it was balanced to";
     }
   }
   if (!mismatch.empty()) {
-    log_warn("not taking the film base of %s: %s; reading it from the scan\n", sidecar_path.c_str(), mismatch.c_str());
+    log_warn("not taking the film base of %s: %s; reading it from the scan\n", control_escaped(sidecar_path).c_str(),
+             mismatch.c_str());
     return;
   }
   if (why.empty()) {
@@ -1254,7 +1262,8 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
     }
   }
   if (!why.empty()) {
-    log_info("Not taking the film base of %s: %s; reading it from the scan\n", sidecar_path.c_str(), why.c_str());
+    log_info("Not taking the film base of %s: %s; reading it from the scan\n", control_escaped(sidecar_path).c_str(),
+             control_escaped(why).c_str());
     return;
   }
   scan.has_given_base = true;
@@ -1282,7 +1291,8 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
   }
   scan.base_capture_json = cap.dump();
   log_info("Film base (a previous run's capture, from %s; --film_base scan reads the scan's own): R=%.1f G=%.1f "
-           "B=%.1f\n", sidecar_path.c_str(), scan.given_base.rgb[0], scan.given_base.rgb[1], scan.given_base.rgb[2]);
+           "B=%.1f\n", control_escaped(sidecar_path).c_str(), scan.given_base.rgb[0], scan.given_base.rgb[1],
+           scan.given_base.rgb[2]);
 }
 
 static void load_sidecar_film_base(const Options& o, Setup& s, Scan& scan) {
@@ -1298,7 +1308,7 @@ static void load_sidecar_film_base(const Options& o, Setup& s, Scan& scan) {
     scan.has_detector_base = false;
     scan.base_capture_json.clear();
     log_info("Not taking the film base of %s: it cannot be read (%s); reading it from the scan\n",
-             sidecar_path.c_str(), e.what());
+             control_escaped(sidecar_path).c_str(), control_escaped(e.what()).c_str());
   }
 }
 
@@ -1669,7 +1679,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   PrintProfile prints;
   std::string why;
   if (!print_profile(bundle, o.print, prints, why)) {
-    log_error("--print %s: %s\n", id.c_str(), why.c_str());
+    log_error("--print %s: %s\n", control_escaped(id).c_str(), why.c_str());
     return false;
   }
   const ParsedFilmProfile& prof = prints.prof;
@@ -1702,7 +1712,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
     // The knobs on this print as on the picture (solve_knobs_and_rolloff): A, g and b moved on its profile, E held.
     PrintKnobResult pk;
     if (!solve_print_knobs(prints, cr.a, res.params.g, res.params.b, o.brightness, o.tint, o.warmth, pk)) {
-      log_error("Failed to solve the knobs on the print %s\n", prints.id.c_str());
+      log_error("Failed to solve the knobs on the print %s\n", control_escaped(prints.id).c_str());
       return false;
     }
     ps.knobs = true;
@@ -1722,12 +1732,12 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
     ps.bracket = bundle.targets[nearest_bracket(pc.a_mid, ps.a)].name;
     log_info("Knobs on %s's CLF: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f; the grey L* %.3f a* %.3f "
              "b* %.3f%s\n",
-             prints.id.c_str(), ps.knob_base_a, ps.a, ps.knob_base_g, ps.g, ps.knob_base_b, ps.b, pk.grey_lab[0],
-             pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
+             control_escaped(prints.id).c_str(), ps.knob_base_a, ps.a, ps.knob_base_g, ps.g, ps.knob_base_b, ps.b,
+             pk.grey_lab[0], pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
   }
   s.density_print_search = ps;
-  log_info("Print for %s's CLF: A %.4f (nearest %s), g %.4f, b %.4f%s\n", prints.id.c_str(), ps.a,
-           ps.bracket.c_str(), ps.g, ps.b, ps.knobs ? ", the search's moved by the knobs" : "");
+  log_info("Print for %s's CLF: A %.4f (nearest %s), g %.4f, b %.4f%s\n", control_escaped(prints.id).c_str(), ps.a,
+           control_escaped(ps.bracket).c_str(), ps.g, ps.b, ps.knobs ? ", the search's moved by the knobs" : "");
   return true;
 }
 
@@ -1813,9 +1823,9 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
   }
   log_info("Print search: A0 %.4f -> A %.4f (nearest %s), g %.4f, b %.4f, %d steps%s; lightness target L* %.2f; "
            "%.2f %% of the crop above the knee at E = 1\n", s.print_res.a0, s.print_res.a,
-           scan.cand.auto_res.target_name.c_str(), scan.cand.auto_res.params.g, scan.cand.auto_res.params.b,
-           s.print_res.steps, s.print_res.converged ? "" : ", not converged", s.print_res.target_mean_l,
-           100.0 * s.print_res.above_knee);
+           control_escaped(scan.cand.auto_res.target_name).c_str(), scan.cand.auto_res.params.g,
+           scan.cand.auto_res.params.b, s.print_res.steps, s.print_res.converged ? "" : ", not converged",
+           s.print_res.target_mean_l, 100.0 * s.print_res.above_knee);
   return true;
 }
 
@@ -2023,7 +2033,7 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   scan.cand.has_plain_prof = false;
   scan.cand.auto_res = *alt;
   log_info("The shadow alternative (%s): its stages after the search, the knobs and the roll-off:\n",
-           alt->target_name.c_str());
+           control_escaped(alt->target_name).c_str());
   const bool ok = stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts) &&
                   solve_knobs_and_rolloff(o, s, scan, frame, scan_shutter_s, scan_iso);
   if (ok) {
@@ -2237,7 +2247,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         s.crosstalk_row_source[r] = "identity";
       }
       log_warn("the crosstalk correction of the profile bundle %s is off: %s%s; -r, -g and -b give rows measured on "
-               "this camera\n", bundle.key.c_str(), s.crosstalk_off.c_str(),
+               "this camera\n", control_escaped(bundle.key).c_str(), control_escaped(s.crosstalk_off).c_str(),
                o.row_given[0] || o.row_given[1] || o.row_given[2] ? " (the rows given are applied)" : "");
     }
   }
@@ -2266,12 +2276,12 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     }
     if (!(scan_shutter_s > 0.0) || !(scan_iso > 0.0)) {
       log_error("%s records no shutter speed or ISO, which --film_base needs to scale the capture to the scan's "
-                "exposure\n", o.files[0].c_str());
+                "exposure\n", control_escaped(o.files[0]).c_str());
       return 1;
     }
     const double* xt = s.bundle.has_crosstalk ? s.bundle.crosstalk_matrix_d : nullptr;
     std::string err;
-    log_info("Loading film base capture %s\n", o.film_base_file.c_str());
+    log_info("Loading film base capture %s\n", control_escaped(o.film_base_file).c_str());
     const double* expected = s.bundle.has_film_base ? s.bundle.film_base_avg_d : nullptr;
     const int* region = o.film_base_roi_given ? o.film_base_roi : nullptr;
     // On white light the base is read twice, before and after the camera channels are balanced, as the scan's is.
@@ -2352,7 +2362,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       if (worst > 2.0) {
         log_warn("the film base read from %s is %.1f stops from the profile bundle's own at this exposure: check that "
                  "it is a capture of this film's unexposed base under the same light\n",
-                 o.film_base_file.c_str(), worst);
+                 control_escaped(o.film_base_file).c_str(), worst);
       }
     }
     log_info("Film base (capture, %s, region %d,%d,%d,%d%s): R=%.1f G=%.1f B=%.1f (exposure scale %.4f)\n",
@@ -2429,10 +2439,10 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   if ((o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng) &&
       (o.files.size() == 4 || (s.raw_decode == RawDecode::kCameraRgb && o.quality < 0))) {
     LibRaw* probe = new LibRaw();
-    log_info("Loading RAW file %s\n", o.files[0].c_str());
+    log_info("Loading RAW file %s\n", control_escaped(o.files[0]).c_str());
     int ret = open_and_unpack_raw_file(probe, o.files[0]);
     if (ret != LIBRAW_SUCCESS) {
-      log_error("Cannot open/unpack %s: %s\n", o.files[0].c_str(), libraw_strerror(ret));
+      log_error("Cannot open/unpack %s: %s\n", control_escaped(o.files[0]).c_str(), libraw_strerror(ret));
       delete probe;
       return 1;
     }
@@ -2471,7 +2481,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
 
     // Step 1: Per-channel black subtraction in-place on the unpacked CFA mosaic.
     if (!subtract_cfa_black_in_place(proc, cfa_white_level)) {
-      log_error("Invalid CFA mosaic geometry in %s\n", o.files[0].c_str());
+      log_error("Invalid CFA mosaic geometry in %s\n", control_escaped(o.files[0]).c_str());
       delete proc;
       return 1;
     }
@@ -2488,10 +2498,10 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       for (int mi = 1; mi < 4; ++mi) {
         scan.ps_extra[mi - 1].reset(new LibRaw());
         LibRaw* fp = scan.ps_extra[mi - 1].get();
-        log_info("Loading RAW file %s\n", o.files[mi].c_str());
+        log_info("Loading RAW file %s\n", control_escaped(o.files[mi]).c_str());
         int fret = fp->open_file(o.files[mi].c_str());
         if (fret != LIBRAW_SUCCESS || (fret = fp->unpack()) != LIBRAW_SUCCESS) {
-          log_error("Cannot open/unpack %s: %s\n", o.files[mi].c_str(), libraw_strerror(fret));
+          log_error("Cannot open/unpack %s: %s\n", control_escaped(o.files[mi]).c_str(), libraw_strerror(fret));
           delete proc;
           return 1;
         }
@@ -2512,7 +2522,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         }
         float fw_white = 0.0f;
         if (!subtract_cfa_black_in_place(fp, fw_white)) {
-          log_error("Invalid CFA mosaic geometry in %s\n", o.files[mi].c_str());
+          log_error("Invalid CFA mosaic geometry in %s\n", control_escaped(o.files[mi]).c_str());
           delete proc;
           return 1;
         }
@@ -2531,7 +2541,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
         scan.flat_full_tables = s.flat_field->tables(src_w, src_h, false);
         flat_full = scan.flat_full_tables->host();
       } catch (const std::exception& e) {
-        log_error("%s\n", e.what());
+        log_error("%s\n", control_escaped(e.what()).c_str());
         delete proc;
         return 1;
       }
@@ -2652,7 +2662,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     }
     unpacked_probe = nullptr;
     if (!proc) {
-      if (!analysis_failed) log_error("Cannot open %s\n", o.files[0].c_str());
+      if (!analysis_failed) log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
       return 1;
     }
     if (o.roi_auto) {
@@ -2817,7 +2827,7 @@ static bool check_solve_inputs(Setup& s, Conversion& c) {
     }
   } else if (!s.is_bundle) {
     if (!s.film_prof_arg.empty() && !load_film_profile(s.film_prof_arg, c.film_prof)) {
-      log_error("Cannot load film profile %s\n", s.film_prof_arg.c_str());
+      log_error("Cannot load film profile %s\n", control_escaped(s.film_prof_arg).c_str());
       return false;
     }
   }
@@ -2851,9 +2861,9 @@ static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& 
   const float fb = scan.cand.has_knob_res ? scan.cand.knob_res.b : p.b;
   apply_station(c, station_base, row_scale, fe, fg, fb);
   if (!quiet && !(s.has_cached_sidecar && s.cached_sidecar.is_auto)) {
-    log_info("Auto: %s E %.4f g %.4f b %.4f (resid %.4f, %s), %d inferences\n", res.target_name.c_str(),
-           res.params.e, res.params.g, res.params.b, res.residual, to_string(res.status),
-           res.inferences);
+    log_info("Auto: %s E %.4f g %.4f b %.4f (resid %.4f, %s), %d inferences\n",
+             control_escaped(res.target_name).c_str(), res.params.e, res.params.g, res.params.b, res.residual,
+             to_string(res.status), res.inferences);
     auto ms = [](std::chrono::steady_clock::duration d) {
       return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
     };
@@ -2875,7 +2885,7 @@ static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& 
       // A print is made by its own search, which takes no -E, gains or --target: its A, g and b.
       // The bracket nearest the print's final A (after the knobs, their moved A), as the sidecar records it.
       log_info("Print: A %.6g g %.9g b %.9g (E held; nearest %s)%s\n\n", s.print_a, fg, fb,
-               bundle.targets[nearest_bracket(s.print.continuum.a_mid, s.print_a)].name.c_str(),
+               control_escaped(bundle.targets[nearest_bracket(s.print.continuum.a_mid, s.print_a)].name).c_str(),
                scan.cand.has_knob_res ? ", moved by the knobs" : "");
     } else {
       log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g --target %d\n\n", fe, fg, fb, c.bundle_target_idx);
@@ -3012,7 +3022,7 @@ static void solve_given_bundle(const Options& o, Setup& s, Scan& scan, Conversio
   ProfileBundle& bundle = s.bundle;
   LibRaw* proc = scan.proc.get();
   c.bundle_target_idx = s.manual_target_idx;
-  log_info("Selected target: %s\n", bundle.targets[c.bundle_target_idx].display_name.c_str());
+  log_info("Selected target: %s\n", control_escaped(bundle.targets[c.bundle_target_idx].display_name).c_str());
   c.bundle_target_name = bundle.targets[c.bundle_target_idx].name;
   c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
   // The given values are the station's.
@@ -3242,7 +3252,7 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   a.prof0 = bp->result_prof0;
   switch_candidate(s, scan, a, *bp);
   Conversion cb = c0;
-  log_info("The shadow alternative (%s), converted to compare:\n", bp->auto_res.target_name.c_str());
+  log_info("The shadow alternative (%s), converted to compare:\n", control_escaped(bp->auto_res.target_name).c_str());
   const bool b_ok = solve_one(o, s, scan, cb) == 0 && knob_free_tone_check(o, s, scan, c0, cb, tb, ch.alternative);
   bool no_higher = b_ok, lower = false;
   for (int i = 0; b_ok && i < 4; ++i) {
@@ -3265,9 +3275,10 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   ch.check_ms = (omp_get_wtime() - t0) * 1000.0;
   log_info("Shadow alternative %s: %s; at white %.4f%% -> %.4f%% and at black %.4f%% -> %.4f%% (the result), "
            "%.4f%% -> %.4f%% and %.4f%% -> %.4f%% (the alternative) on the clip check's sample; %.0f ms\n",
-           bp->auto_res.target_name.c_str(), ch.kept_alternative ? "taken" : "not taken", 100.0 * ch.result[0],
-           100.0 * ch.result[2], 100.0 * ch.result[1], 100.0 * ch.result[3], 100.0 * ch.alternative[0],
-           100.0 * ch.alternative[2], 100.0 * ch.alternative[1], 100.0 * ch.alternative[3], ch.check_ms);
+           control_escaped(bp->auto_res.target_name).c_str(), ch.kept_alternative ? "taken" : "not taken",
+           100.0 * ch.result[0], 100.0 * ch.result[2], 100.0 * ch.result[1], 100.0 * ch.result[3],
+           100.0 * ch.alternative[0], 100.0 * ch.alternative[2], 100.0 * ch.alternative[1], 100.0 * ch.alternative[3],
+           ch.check_ms);
   return 0;
 }
 
@@ -3371,13 +3382,13 @@ static bool choose_output_space(const Options& o, const Setup& s, OutputSpec& ou
       std::string resolved_custom = resolve_profile_path(colorspace_str);
       out.custom = cmsOpenProfileFromFile(resolved_custom.c_str(), "r");
       if (!out.custom) {
-        log_error("Cannot read output ICC profile: %s\n", colorspace_str.c_str());
+        log_error("Cannot read output ICC profile: %s\n", control_escaped(colorspace_str).c_str());
         return false;
       }
       out.xyz = cmsCreateXYZProfile();   // an RGB profile with a transform from PCS XYZ (prepare checked it)
       out.encoding = ENCODE_CUSTOM;
       out.attach_profile = resolved_custom;
-      log_info("Reading output ICC profile: %s\n", resolved_custom.c_str());
+      log_info("Reading output ICC profile: %s\n", control_escaped(resolved_custom).c_str());
     }
   } else if (s.has_profile) {
     out.encoding = ENCODE_NONE;
@@ -3577,7 +3588,7 @@ static int write_density(const Options& o, const Setup& s, Scan& scan, Conversio
   if (out_tmp.empty()) return 1;
   ret = write_print_clf(rec, prints, clf_tmp);
   if (ret == 0) {
-    log_info("Writing %s '%s'\n", o.output_dpx ? "DPX" : "TIFF", o.output.c_str());
+    log_info("Writing %s '%s'\n", o.output_dpx ? "DPX" : "TIFF", control_escaped(o.output).c_str());
     ret = o.output_dpx ? write_density_dpx(out_tmp, img.pixels, img.width, img.height, img.channels, density_json,
                                            c.density.encoding, o.density_measure, info, &opened)
                        : write_density_tiff(out_tmp, img.pixels, img.width, img.height, img.channels, density_json,
@@ -3828,7 +3839,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
     if (out_tmp.empty()) {
       ret = 1;
     } else {
-      log_info("Writing TIFF '%s'\n", o.output.c_str());
+      log_info("Writing TIFF '%s'\n", control_escaped(o.output).c_str());
       ret = write_tiff(proc, attach_profile, out_tmp, s.is_bundle ? c.embedded_icc : std::vector<uint8_t>{},
                        scan.rgb3.empty() ? nullptr : scan.rgb3.data(), &opened);
     }

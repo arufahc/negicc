@@ -388,14 +388,15 @@ void DinoV3Engine::set_adapter(const void* onnx_data, size_t onnx_size, const st
     std::unique_ptr<DinoV3AdapterRunner> a;
     if (gpu) {
         if (!engine_data || engine_size == 0) {
-            throw std::runtime_error("DinoV3Engine: the backbone runs on TensorRT but intent adapter " + name +
+            throw std::runtime_error("DinoV3Engine: the backbone runs on TensorRT but intent adapter " +
+                                     control_escaped(name) +
                                      " has no TensorRT engine (run `make dinov3_engine` on this device); the adapter "
                                      "does not run on the CPU behind a GPU backbone");
         }
         a = make_trt_adapter(engine_data, engine_size);
     } else {
         if (!onnx_data || onnx_size == 0) {
-            throw std::runtime_error("DinoV3Engine: intent adapter " + name +
+            throw std::runtime_error("DinoV3Engine: intent adapter " + control_escaped(name) +
                                      " has no adapter.onnx for the CPU backbone");
         }
         a = make_ort_adapter(onnx_data, onnx_size, num_threads);
@@ -411,15 +412,16 @@ namespace {
 std::vector<uint8_t> read_file(const std::string& path, const char* what) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec))
-        throw std::runtime_error(std::string("DinoV3Engine: ") + what + " " + path + " is not a file");
+        throw std::runtime_error(std::string("DinoV3Engine: ") + what + " " + control_escaped(path) + " is not a file");
     std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) throw std::runtime_error(std::string("DinoV3Engine: cannot open ") + what + " " + path);
+    if (!f) throw std::runtime_error(std::string("DinoV3Engine: cannot open ") + what + " " + control_escaped(path));
     const std::streamoff size = f.tellg();
-    if (size <= 0) throw std::runtime_error(std::string("DinoV3Engine: ") + what + " " + path + " is empty");
+    if (size <= 0)
+        throw std::runtime_error(std::string("DinoV3Engine: ") + what + " " + control_escaped(path) + " is empty");
     std::vector<uint8_t> bytes((size_t)size);
     f.seekg(0);
     if (!f.read(reinterpret_cast<char*>(bytes.data()), (std::streamsize)bytes.size()))
-        throw std::runtime_error(std::string("DinoV3Engine: cannot read all of ") + what + " " + path);
+        throw std::runtime_error(std::string("DinoV3Engine: cannot read all of ") + what + " " + control_escaped(path));
     return bytes;
 }
 
@@ -449,16 +451,18 @@ void DinoV3Engine::load_adapter_file(const std::string& path, int num_threads) {
         // An engine older than its .onnx holds the earlier weights.
         if (file_exists(onnx_p.string()) &&
             std::filesystem::last_write_time(engine_p) < std::filesystem::last_write_time(onnx_p)) {
-            throw std::runtime_error("DinoV3Engine: intent adapter engine " + engine_p.string() + " is older than " +
-                                     onnx_p.string() + ", so it holds earlier weights (run `make dinov3_engine` on "
-                                     "this device to rebuild it)");
+            throw std::runtime_error("DinoV3Engine: intent adapter engine " + control_escaped(engine_p.string()) +
+                                     " is older than " + control_escaped(onnx_p.string()) +
+                                     ", so it holds earlier weights (run `make dinov3_engine` on this device to "
+                                     "rebuild it)");
         }
         const std::vector<uint8_t> engine = read_file(engine_p.string(), "intent adapter engine");
         set_adapter(nullptr, 0, path, num_threads, engine.data(), engine.size());
         adapter_path_ = engine_p.string();
     } else {
         if (!file_exists(onnx_p.string()))
-            throw std::runtime_error("DinoV3Engine: intent adapter " + path + " has no adapter.onnx for the CPU backbone");
+            throw std::runtime_error("DinoV3Engine: intent adapter " + control_escaped(path) +
+                                     " has no adapter.onnx for the CPU backbone");
         // ONNX Runtime copies what it needs while building the session, but keep the bytes alive with the session.
         adapter_file_ = read_file(onnx_p.string(), "intent adapter");
         set_adapter(adapter_file_.data(), adapter_file_.size(), path, num_threads);
@@ -491,7 +495,8 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
     max_size_ = max_size;
     patch_size_ = patch_size;
     if (backend != "auto" && backend != "cpu" && backend != "gpu") {
-        throw std::invalid_argument("DinoV3Engine: backend must be 'auto', 'cpu' or 'gpu', got '" + backend + "'");
+        throw std::invalid_argument("DinoV3Engine: backend must be 'auto', 'cpu' or 'gpu', got '" +
+                                    control_escaped(backend) + "'");
     }
 
     // Resolve the ONNX model and the TensorRT engine of the model spec
@@ -505,7 +510,8 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
         if (file_exists(join_path(model_spec, stem + ".onnx"))) onnx_path = join_path(model_spec, stem + ".onnx");
         if (file_exists(join_path(model_spec, stem + ".engine"))) engine_path = join_path(model_spec, stem + ".engine");
     } else if (ends_with(model_spec, ".engine")) {
-        if (!file_exists(model_spec)) throw std::runtime_error("DinoV3Engine: TensorRT engine " + model_spec + " is not a file");
+        if (!file_exists(model_spec))
+            throw std::runtime_error("DinoV3Engine: TensorRT engine " + control_escaped(model_spec) + " is not a file");
         engine_path = model_spec;
     } else {
         onnx_path = model_spec;
@@ -521,7 +527,7 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
                 return;
             } catch (const std::exception& e) {
                 if (backend == "gpu") throw;
-                std::cerr << "DinoV3Engine: TensorRT runner failed to load (" << e.what()
+                std::cerr << "DinoV3Engine: TensorRT runner failed to load (" << control_escaped(e.what())
                           << "), falling back to CPU ONNX Runtime" << std::endl;
                 runner_.reset();
             }
@@ -534,7 +540,7 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
     }
 
     if (onnx_path.empty() || !file_exists(onnx_path)) {
-        throw std::runtime_error("DinoV3Engine: no ONNX model found at " + model_spec +
+        throw std::runtime_error("DinoV3Engine: no ONNX model found at " + control_escaped(model_spec) +
                                  " (expected backbone.onnx or model.onnx; run `make dinov3_model`)");
     }
     runner_ = make_ort_runner(onnx_path, num_threads);
@@ -553,7 +559,8 @@ void DinoV3Engine::load_memory(const void* engine_data, size_t engine_size, cons
     max_size_ = max_size;
     patch_size_ = patch_size;
     if (backend != "auto" && backend != "cpu" && backend != "gpu") {
-        throw std::invalid_argument("DinoV3Engine: backend must be 'auto', 'cpu' or 'gpu', got '" + backend + "'");
+        throw std::invalid_argument("DinoV3Engine: backend must be 'auto', 'cpu' or 'gpu', got '" +
+                                    control_escaped(backend) + "'");
     }
 
     if (backend != "cpu") {
@@ -564,7 +571,7 @@ void DinoV3Engine::load_memory(const void* engine_data, size_t engine_size, cons
                 return;
             } catch (const std::exception& e) {
                 if (backend == "gpu" || !onnx_data) throw;
-                std::cerr << "DinoV3Engine: TensorRT runner failed to load (" << e.what()
+                std::cerr << "DinoV3Engine: TensorRT runner failed to load (" << control_escaped(e.what())
                           << "), falling back to CPU ONNX Runtime" << std::endl;
                 runner_.reset();
             }
@@ -1076,15 +1083,15 @@ public:
     explicit TrtRunner(const std::string& engine_path) {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(engine_path, ec))
-            throw std::runtime_error("TensorRT engine " + engine_path + " is not a file");
+            throw std::runtime_error("TensorRT engine " + control_escaped(engine_path) + " is not a file");
         std::ifstream f(engine_path, std::ios::binary | std::ios::ate);
-        if (!f) throw std::runtime_error("cannot open TensorRT engine " + engine_path);
+        if (!f) throw std::runtime_error("cannot open TensorRT engine " + control_escaped(engine_path));
         const std::streamoff size = f.tellg();
-        if (size <= 0) throw std::runtime_error("TensorRT engine " + engine_path + " is empty");
+        if (size <= 0) throw std::runtime_error("TensorRT engine " + control_escaped(engine_path) + " is empty");
         std::vector<char> blob((size_t)size);
         f.seekg(0);
         if (!f.read(blob.data(), (std::streamsize)blob.size()))
-            throw std::runtime_error("cannot read all of TensorRT engine " + engine_path);
+            throw std::runtime_error("cannot read all of TensorRT engine " + control_escaped(engine_path));
         init(blob.data(), blob.size(), engine_path);
     }
 
@@ -1096,7 +1103,7 @@ public:
         runtime_.reset(nvinfer1::createInferRuntime(g_logger));
         if (!runtime_) throw std::runtime_error("createInferRuntime failed");
         engine_.reset(runtime_->deserializeCudaEngine(engine_data, engine_size));
-        if (!engine_) throw std::runtime_error("cannot deserialise TensorRT engine " + name);
+        if (!engine_) throw std::runtime_error("cannot deserialise TensorRT engine " + control_escaped(name));
         context_.reset(engine_->createExecutionContext());
         if (!context_) throw std::runtime_error("createExecutionContext failed");
 
@@ -1863,7 +1870,7 @@ static bool infer_checked(DinoV3Engine& eng, const uint8_t* preview_u8, int w, i
   try {
     res = eng.infer(preview_u8, w, h, w * 3);
   } catch (const std::exception& e) {
-    fprintf(stderr, "ERROR! DINOv3 inference failed: %s\n", e.what());
+    fprintf(stderr, "ERROR! DINOv3 inference failed: %s\n", control_escaped(e.what()).c_str());
     return false;
   }
   out.timing_infer_ms += (omp_get_wtime() - t0) * 1000.0;

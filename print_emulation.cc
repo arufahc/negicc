@@ -937,13 +937,15 @@ bool check_spektrafilm_print(const nlohmann::json& j, std::string& err) {
   const std::string stage = info.contains("stage") && info["stage"].is_string() ? info["stage"].get<std::string>() : "";
   if (stage != "printing") {
     return err = stage.empty() ? "a spektrafilm profile that does not say it is a print material (info.stage)"
-                               : "a spektrafilm profile of a " + stage + " stock, not of a print material", false;
+                               : "a spektrafilm profile of a " + control_escaped(stage) +
+                                     " stock, not of a print material",
+           false;
   }
   // The viewing light comes from the support: D50 for a paper, D55 for a print film.
   const std::string support =
       info.contains("support") && info["support"].is_string() ? info["support"].get<std::string>() : "";
   if (support != "paper" && support != "film") {
-    return err = "a spektrafilm print profile whose info.support is '" + support +
+    return err = "a spektrafilm print profile whose info.support is '" + control_escaped(support) +
                  "', not paper or film: the viewing light is chosen by it", false;
   }
   // The exposure axis the curves are judged against: ascending, one value per row of density_curves.
@@ -1039,14 +1041,14 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
                         : m.viewing_illuminant == "K75P" ? kinoton_75p_light().data()
                                                          : nullptr;
   if (!light) {
-    err = "the spektrafilm print profile's info.viewing_illuminant is \"" + m.viewing_illuminant +
+    err = "the spektrafilm print profile's info.viewing_illuminant is \"" + control_escaped(m.viewing_illuminant) +
           "\": neg_process takes D50, D55, D65 or K75P";
     return false;
   }
   const bool lamp_named = info.contains("reference_illuminant") && info["reference_illuminant"].is_string();
   const std::string lamp_name = info_string(info, "reference_illuminant", "");
   if (lamp_named && lamp_name != "TH-KG3") {
-    err = "the spektrafilm print profile's info.reference_illuminant is \"" + lamp_name +
+    err = "the spektrafilm print profile's info.reference_illuminant is \"" + control_escaped(lamp_name) +
           "\": neg_process takes TH-KG3";
     return false;
   }
@@ -1166,15 +1168,16 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   std::string why;
   if (bundle.film_model.present && !film_to_print_density(bundle.film_model, response, q, why)) {
     for (std::string& no : m.no_print_matrix) {
-      no = "the profile bundle's film_model gives no print matrix on " + m.name + ": " + why;
+      no = "the profile bundle's film_model gives no print matrix on " + control_escaped(m.name) + ": " + why;
     }
   } else if (bundle.film_model.present) {
     for (int k = 0; k < kDensityMeasures; ++k) {
       PrintMaterial::ToPrint t;
       if (!print_matrix(q, bundle.density_matrix[k], t.m.data())) continue;
       if (!std::all_of(t.m.begin(), t.m.end(), [](double v) { return std::isfinite(v); })) {
-        m.no_print_matrix[k] = "the print matrix on " + m.name + " for " + density_measure_key((DensityMeasure)k) +
-                            " from the profile bundle's film_model and density matrix is not finite";
+        m.no_print_matrix[k] = "the print matrix on " + control_escaped(m.name) + " for " +
+                               density_measure_key((DensityMeasure)k) +
+                               " from the profile bundle's film_model and density matrix is not finite";
         continue;
       }
       t.film = bundle.film_model.name;
@@ -1411,17 +1414,17 @@ bool print_setting_values(const PrintChoice& choice, const PrintKind& kind, cons
     if (k == keys.size()) {
       std::string names;
       for (const PrintKey& key : keys) names += (names.empty() ? "" : ", ") + std::string(key.name);
-      return err = id + " takes no key \"" + control_escaped(kv.first) + "\" (its keys: " +
+      return err = control_escaped(id) + " takes no key \"" + control_escaped(kv.first) + "\" (its keys: " +
                    (names.empty() ? "none" : names) + ")", false;
     }
-    if (given[k]) return err = id + ": \"" + control_escaped(kv.first) + "\" is given twice", false;
+    if (given[k]) return err = control_escaped(id) + ": \"" + control_escaped(kv.first) + "\" is given twice", false;
     double v = 0.0;
     if (!print_number(kv.second, v)) {
-      return err = id + ": the value of " + kv.first + ", \"" + control_escaped(kv.second) + "\", is not a number",
-             false;
+      return err = control_escaped(id) + ": the value of " + kv.first + ", \"" + control_escaped(kv.second) +
+                   "\", is not a number", false;
     }
     if (!(v >= keys[k].lo && v <= keys[k].hi) || (keys[k].whole && v != std::floor(v))) {
-      return err = id + ": " + keys[k].name + " is " + key_range_text(keys[k]) + " (given " +
+      return err = control_escaped(id) + ": " + keys[k].name + " is " + key_range_text(keys[k]) + " (given " +
                    control_escaped(kv.second) + ")", false;
     }
     values[k] = v;
@@ -1454,23 +1457,6 @@ const PrintKind& paper_print_kind() {
 const std::vector<const PrintKind*>& print_kinds() {
   static const std::vector<const PrintKind*> kinds{&paper_print_kind(), &sp3000_print_kind()};
   return kinds;
-}
-
-std::string control_escaped(const std::string& text) {
-  std::string out;
-  for (unsigned char c : text) {
-    if (c == '\n') out += "\\n";
-    else if (c == '\r') out += "\\r";
-    else if (c == '\t') out += "\\t";
-    else if (c < 0x20 || c == 0x7f) {
-      char buf[8];
-      snprintf(buf, sizeof buf, "\\x%02x", c);
-      out += buf;
-    } else {
-      out += (char)c;
-    }
-  }
-  return out;
 }
 
 bool split_print_value(const std::string& value, PrintChoice& out, std::string& err) {
@@ -1518,7 +1504,7 @@ bool split_print_value(const std::string& value, PrintChoice& out, std::string& 
 }
 
 bool apply_print_settings(const PrintChoice& choice, PrintMaterial& m, std::string& err) {
-  if (!m.kind) return err = m.id + " has no kind of print material", false;
+  if (!m.kind) return err = control_escaped(m.id) + " has no kind of print material", false;
   const std::vector<PrintKey>& keys = m.kind->keys;
   std::vector<double> values;
   if (!print_setting_values(choice, *m.kind, m.id, values, err)) return false;
@@ -2325,7 +2311,7 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
   // finite entries whose sum passes the range of a double give none (inf times the alpha of 0).
   for (int c = 0; c < 3; ++c) {
     if (!std::isfinite(p[c * 3] + p[c * 3 + 1] + p[c * 3 + 2])) {
-      return err = "row " + std::to_string(c) + " of the print matrix on " + material.name + " for " +
+      return err = "row " + std::to_string(c) + " of the print matrix on " + control_escaped(material.name) + " for " +
                    density_measure_key(kDensityApd) + " sums to a number that is not finite", false;
     }
   }
@@ -2344,7 +2330,7 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
       material.table_n > 0 ? nullptr : print_neutral(material, p, m_apd);
   if (neutral && !neutral->not_held.empty()) {
     log_warn("The greys of %s are not held neutral (%s): it prints without that correction\n",
-             print.material.c_str(), neutral->not_held.c_str());
+             control_escaped(print.material).c_str(), neutral->not_held.c_str());
   }
   const double n0 = bundle.normalization_target / 65535.0;
   auto bracket_of = [&](const std::string& name) -> const DensityBracket* {
@@ -2394,7 +2380,8 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
   }
   for (const BundleTarget& t : bundle.targets) {
     const DensityBracket* b = bracket_of(t.name);
-    if (!b) return err = "the profile bundle has no density_matrices.brackets entry for " + t.name, false;
+    if (!b)
+      return err = "the profile bundle has no density_matrices.brackets entry for " + control_escaped(t.name), false;
     out.continuum.a_mid.push_back(bracket_mid_apd(bundle, *b));
     out.continuum.tilt.push_back({b->tilt[0], b->tilt[1], b->tilt[2]});
   }
@@ -2659,7 +2646,7 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
     if (b.name == p.bracket) bracket = &b;
   }
   if (!bracket) {
-    return err = "the bundle has no density_matrices.brackets entry for " + p.bracket +
+    return err = "the bundle has no density_matrices.brackets entry for " + control_escaped(p.bracket) +
                  ": rebuild it with the profile-building tools", false;
   }
   // The exposure E multiplies the light's channels before the bracket's profile reads them: the film that the
@@ -2691,7 +2678,7 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
     for (int c = 0; c < 3; ++c) p.slopes[c] *= 1.0 + bracket->tilt[c];
     p.from_curve = true;
   } else if (!bracket->has_slopes) {
-    return err = "the bundle has neither grey_balance_curves nor slopes for " + p.bracket +
+    return err = "the bundle has neither grey_balance_curves nor slopes for " + control_escaped(p.bracket) +
                  ": rebuild it with the profile-building tools", false;
   }
   for (int c = 0; c < 3; ++c) {
@@ -2941,13 +2928,13 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
   if (print.material.empty()) return out;
   // The material asked for, with its settings and its matrices for the bundle's film.
   if (!rec.bundle) {
-    out.error = "no print CLF for " + print.material + ": no profile bundle";
+    out.error = "no print CLF for " + control_escaped(print.material) + ": no profile bundle";
     return out;
   }
   PrintMaterial material;
   std::string err;
   if (!load_print_material(print, *rec.bundle, material, err)) {
-    out.error = "no print CLF for " + print.material + ": " + err;
+    out.error = "no print CLF for " + control_escaped(print.material) + ": " + err;
     return out;
   }
   if (!rec.bundle->film_model.present) {
@@ -2957,7 +2944,7 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
   }
   FramePrint p;
   if (!frame_print(rec, material, p, err)) {
-    out.error = "no print CLF for " + material.id + ": " + err;
+    out.error = "no print CLF for " + control_escaped(material.id) + ": " + err;
     return out;
   }
   // With its own print search the CLF carries the correction of the print's greys, as the picture's table does; a
@@ -2966,7 +2953,7 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
     const double* m = apd_print_matrix(*rec.bundle, material);
     if (m) p.neutral = print_neutral(material, m, rec.bundle->density_matrix[kDensityApd].m);
     if (!p.neutral) {
-      out.error = "no print CLF for " + material.id + ": it has no print matrix for APD";
+      out.error = "no print CLF for " + control_escaped(material.id) + ": it has no print matrix for APD";
       return out;
     }
   }

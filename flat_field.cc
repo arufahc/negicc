@@ -204,21 +204,22 @@ uint32_t rd_u32(const uint8_t* p) {
 // DEFLATE (RFC 1951), which zlib inflates with negative window bits.
 std::map<std::string, std::vector<uint8_t>> read_zip_entries(const std::string& path) {
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(path, ec)) throw std::runtime_error("flat field " + path + " is not a file");
+    if (!std::filesystem::is_regular_file(path, ec))
+        throw std::runtime_error("flat field " + control_escaped(path) + " is not a file");
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
-    if (!ifs) throw std::runtime_error("cannot open flat field file: " + path);
+    if (!ifs) throw std::runtime_error("cannot open flat field file: " + control_escaped(path));
     const std::streamsize sz = ifs.tellg();
-    if (sz < 22) throw std::runtime_error("invalid zip/npz file: " + path);
+    if (sz < 22) throw std::runtime_error("invalid zip/npz file: " + control_escaped(path));
     std::vector<uint8_t> buf((size_t)sz);
     ifs.seekg(0);
     if (!ifs.read(reinterpret_cast<char*>(buf.data()), sz))
-        throw std::runtime_error("failed reading flat field file: " + path);
+        throw std::runtime_error("failed reading flat field file: " + control_escaped(path));
 
     size_t eocd = (size_t)sz - 22;
     while (true) {
         if (rd_u32(&buf[eocd]) == 0x06054b50u) break;
         if (eocd == 0 || (size_t)sz - eocd > 65557)
-            throw std::runtime_error("zip EOCD not found in flat field file: " + path);
+            throw std::runtime_error("zip EOCD not found in flat field file: " + control_escaped(path));
         --eocd;
     }
     constexpr uint32_t kMaxFlatZipEntryBytes = 64u * 1024u * 1024u;
@@ -228,7 +229,7 @@ std::map<std::string, std::vector<uint8_t>> read_zip_entries(const std::string& 
     std::map<std::string, std::vector<uint8_t>> out;
     for (uint16_t i = 0; i < num_entries; ++i) {
         if (pos > buf.size() || buf.size() - pos < 46 || rd_u32(&buf[pos]) != 0x02014b50u)
-            throw std::runtime_error("corrupt zip central directory in: " + path);
+            throw std::runtime_error("corrupt zip central directory in: " + control_escaped(path));
         const uint16_t method = rd_u16(&buf[pos + 10]);
         const uint32_t comp_sz = rd_u32(&buf[pos + 20]);
         const uint32_t uncomp_sz = rd_u32(&buf[pos + 24]);
@@ -237,31 +238,35 @@ std::map<std::string, std::vector<uint8_t>> read_zip_entries(const std::string& 
         const uint16_t comment_len = rd_u16(&buf[pos + 32]);
         const uint32_t lhoff = rd_u32(&buf[pos + 42]);
         if (uncomp_sz > kMaxFlatZipEntryBytes || comp_sz > buf.size())
-            throw std::runtime_error("zip entry size exceeds limit in: " + path);
+            throw std::runtime_error("zip entry size exceeds limit in: " + control_escaped(path));
         const size_t entry_hdr_len = 46u + (size_t)name_len + (size_t)extra_len + (size_t)comment_len;
         if (buf.size() - pos < entry_hdr_len)
-            throw std::runtime_error("corrupt zip entry name in: " + path);
+            throw std::runtime_error("corrupt zip entry name in: " + control_escaped(path));
         std::string name(reinterpret_cast<const char*>(&buf[pos + 46]), name_len);
         pos += entry_hdr_len;
         // A flat field is two arrays. Nothing else in the file is inflated (a file may hold other arrays, which are
         // not read), and neither array may come twice.
         if (name != "gain.npy" && name != "info.npy") continue;
-        if (out.count(name)) throw std::runtime_error("flat field entry " + name + " comes twice in: " + path);
+        if (out.count(name)) {
+            throw std::runtime_error("flat field entry " + control_escaped(name) +
+                                     " comes twice in: " + control_escaped(path));
+        }
 
         if ((size_t)lhoff > buf.size() || buf.size() - (size_t)lhoff < 30 || rd_u32(&buf[lhoff]) != 0x04034b50u)
-            throw std::runtime_error("corrupt zip local header in: " + path);
+            throw std::runtime_error("corrupt zip local header in: " + control_escaped(path));
         const uint16_t lname_len = rd_u16(&buf[lhoff + 26]);
         const uint16_t lextra_len = rd_u16(&buf[lhoff + 28]);
         const size_t local_hdr_len = 30u + (size_t)lname_len + (size_t)lextra_len;
         if (buf.size() - (size_t)lhoff < local_hdr_len)
-            throw std::runtime_error("corrupt zip local header length in: " + path);
+            throw std::runtime_error("corrupt zip local header length in: " + control_escaped(path));
         const size_t data_off = (size_t)lhoff + local_hdr_len;
         if (buf.size() - data_off < (size_t)comp_sz)
-            throw std::runtime_error("corrupt zip entry payload in: " + path);
+            throw std::runtime_error("corrupt zip entry payload in: " + control_escaped(path));
 
         std::vector<uint8_t> data(uncomp_sz);
         if (method == 0) {
-            if (comp_sz != uncomp_sz) throw std::runtime_error("stored zip entry size mismatch in: " + path);
+            if (comp_sz != uncomp_sz)
+                throw std::runtime_error("stored zip entry size mismatch in: " + control_escaped(path));
             if (uncomp_sz) std::memcpy(data.data(), buf.data() + data_off, uncomp_sz);  // an empty entry has no bytes
         } else if (method == 8) {
             z_stream zs{};
@@ -270,13 +275,14 @@ std::map<std::string, std::vector<uint8_t>> read_zip_entries(const std::string& 
             zs.next_out = data.data();
             zs.avail_out = uncomp_sz;
             if (inflateInit2(&zs, -MAX_WBITS) != Z_OK)
-                throw std::runtime_error("zlib inflateInit2 failed for: " + path);
+                throw std::runtime_error("zlib inflateInit2 failed for: " + control_escaped(path));
             const int ret = inflate(&zs, Z_FINISH);
             inflateEnd(&zs);
             if (ret != Z_STREAM_END || zs.total_out != uncomp_sz)
-                throw std::runtime_error("zlib inflate failed for entry " + name + " in: " + path);
+                throw std::runtime_error("zlib inflate failed for entry " + control_escaped(name) +
+                                         " in: " + control_escaped(path));
         } else {
-            throw std::runtime_error("unsupported zip compression method in: " + path);
+            throw std::runtime_error("unsupported zip compression method in: " + control_escaped(path));
         }
         out[std::move(name)] = std::move(data);
     }
@@ -377,17 +383,17 @@ FlatFieldPtr load_flat_field_file(const std::string& path) {
     auto it_gain = entries.find("gain.npy");
     auto it_info = entries.find("info.npy");
     if (it_gain == entries.end() || it_info == entries.end())
-        throw std::runtime_error("flat field .npz missing gain.npy or info.npy: " + path);
+        throw std::runtime_error("flat field .npz missing gain.npy or info.npy: " + control_escaped(path));
 
     const NpyHeader ghdr = parse_npy_header(it_gain->second, "gain.npy");
     if ((ghdr.descr != "<f4" && ghdr.descr != "f4") || ghdr.shape.size() != 3 || ghdr.shape[2] != 3)
-        throw std::runtime_error("gain.npy must be float32 [grid_h, grid_w, 3] in: " + path);
+        throw std::runtime_error("gain.npy must be float32 [grid_h, grid_w, 3] in: " + control_escaped(path));
     const int gh = ghdr.shape[0], gw = ghdr.shape[1];
     // The grid checked against the entry's bytes before anything is allocated for it.
     const size_t payload = it_gain->second.size() > ghdr.data_offset ? it_gain->second.size() - ghdr.data_offset : 0;
     if (gh < 2 || gw < 2 || (size_t)gh > payload / ((size_t)gw * 3 * sizeof(float)))
         throw std::runtime_error("gain.npy shape [" + std::to_string(gh) + ", " + std::to_string(gw) +
-                                 ", 3] does not fit its payload in: " + path);
+                                 ", 3] does not fit its payload in: " + control_escaped(path));
     const size_t n_floats = (size_t)gh * gw * 3;
     std::vector<float> gain(n_floats);
     std::memcpy(gain.data(), it_gain->second.data() + ghdr.data_offset, n_floats * sizeof(float));
@@ -398,12 +404,14 @@ FlatFieldPtr load_flat_field_file(const std::string& path) {
     std::string info_str;
     if (ihdr.descr.find('U') != std::string::npos) {
         // A numpy unicode string: little-endian UTF-32 code points, written out as UTF-8 for the JSON parser.
-        if (ihdr.descr[0] == '>') throw std::runtime_error("info.npy is big-endian UTF-32 in: " + path);
+        if (ihdr.descr[0] == '>')
+            throw std::runtime_error("info.npy is big-endian UTF-32 in: " + control_escaped(path));
         for (size_t k = 0; k + 4 <= ibytes; k += 4) {
             const uint32_t cp = rd_u32(ip + k);
             if (cp == 0) break;
             if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
-                throw std::runtime_error("info.npy holds a code point that is not a Unicode scalar value in: " + path);
+                throw std::runtime_error("info.npy holds a code point that is not a Unicode scalar value in: " +
+                                         control_escaped(path));
             if (cp < 0x80) {
                 info_str.push_back((char)cp);
             } else if (cp < 0x800) {
@@ -432,8 +440,8 @@ FlatFieldPtr load_flat_field_file(const std::string& path) {
     int block = 0, half_h = 0, half_w = 0;
     std::string fid;
     const auto bad_field = [&path](const std::string& field, const std::string& why) {
-        return std::runtime_error("flat field " + path + ": info.npy does not hold a flat field's record (" + field +
-                                  " " + why + ")");
+        return std::runtime_error("flat field " + control_escaped(path) +
+                                  ": info.npy does not hold a flat field's record (" + field + " " + why + ")");
     };
     // A size of the record: a positive whole number within int's range, as a JSON integer or a number with no
     // fraction. Its value is checked before it is converted (a conversion out of range is undefined).
@@ -459,7 +467,7 @@ FlatFieldPtr load_flat_field_file(const std::string& path) {
         block = positive_int(j.at("block"), "block");
         const auto shape = j.at("shape");
         if (!shape.is_array() || shape.size() != 2)
-            throw std::runtime_error("info.npy shape must be [half_h, half_w] in: " + path);
+            throw std::runtime_error("info.npy shape must be [half_h, half_w] in: " + control_escaped(path));
         half_h = positive_int(shape[0], "shape[0] (half_h)");
         half_w = positive_int(shape[1], "shape[1] (half_w)");
         if (j.contains("id")) {
@@ -468,8 +476,8 @@ FlatFieldPtr load_flat_field_file(const std::string& path) {
             fid = id.get<std::string>();
         }
     } catch (const nlohmann::json::exception& e) {
-        throw std::runtime_error("flat field " + path + ": info.npy does not hold a flat field's record (" +
-                                 e.what() + ")");
+        throw std::runtime_error("flat field " + control_escaped(path) +
+                                 ": info.npy does not hold a flat field's record (" + e.what() + ")");
     }
     if (fid.empty()) {
         // Fallback to parent directory name if id is not embedded in info JSON

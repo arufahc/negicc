@@ -2201,6 +2201,26 @@ inline std::vector<double> akima_interpolate(const std::vector<double>& x, const
 // neg_process's messages: progress on stdout, warnings ("Warning: ...") and errors ("ERROR! ...") on stderr. The
 // format strings are printf's and end their own lines.
 
+// Text from the user or from an input file (a path, an option's value, a name read from a profile) as a message
+// quotes it: each control character written as \n, \r, \t or \xHH, so a value holding one cannot break the
+// message's line or send the terminal an escape sequence.
+inline std::string control_escaped(const std::string& text) {
+  std::string out;
+  for (unsigned char c : text) {
+    if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else if (c < 0x20 || c == 0x7f) {
+      char buf[8];
+      snprintf(buf, sizeof buf, "\\x%02x", c);
+      out += buf;
+    } else {
+      out += (char)c;
+    }
+  }
+  return out;
+}
+
 __attribute__((format(printf, 1, 2))) inline void log_info(const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);

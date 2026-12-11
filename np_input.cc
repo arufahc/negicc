@@ -382,8 +382,8 @@ bool raw_levels_valid(const LibRaw& proc, const std::string& fn) {
   const auto& C = proc.imgdata.color;
   const unsigned sample_max = std::numeric_limits<uint16_t>::max();
   if (C.maximum == 0 || C.maximum > sample_max) {
-    log_error("%s: white level %u is outside the 16-bit sample's range (1 to %u)\n", fn.c_str(), C.maximum,
-              sample_max);
+    log_error("%s: white level %u is outside the 16-bit sample's range (1 to %u)\n", control_escaped(fn).c_str(),
+              C.maximum, sample_max);
     return false;
   }
   // A DNG's black levels as the file gives them (BlackLevel, its deltas averaged in), each of which must round to a
@@ -402,8 +402,8 @@ bool raw_levels_valid(const LibRaw& proc, const std::string& fn) {
     if (i != 4 && i != 5 && !a_sample(D.dng_fcblack[i])) dng_ok = false, dng_black = D.dng_fcblack[i];
   }
   if (!dng_ok) {
-    log_error("%s: DNG black level %.0f is outside the 16-bit sample's range (0 to %u)\n", fn.c_str(), dng_black,
-              sample_max);
+    log_error("%s: DNG black level %.0f is outside the 16-bit sample's range (0 to %u)\n", control_escaped(fn).c_str(),
+              dng_black, sample_max);
     return false;
   }
   // The black of a photosite is black + cblack[colour] + its cblack[6..] pattern entry (as subtract_cfa_black_in_place
@@ -418,15 +418,15 @@ bool raw_levels_valid(const LibRaw& proc, const std::string& fn) {
       {"black level", C.black}, {"per-channel black level", cblack_max}, {"black level pattern entry", pattern_max}};
   for (const auto& p : parts) {
     if (p.value > sample_max) {
-      log_error("%s: %s %u is outside the 16-bit sample's range (0 to %u)\n", fn.c_str(), p.name, p.value,
-                sample_max);
+      log_error("%s: %s %u is outside the 16-bit sample's range (0 to %u)\n", control_escaped(fn).c_str(), p.name,
+                p.value, sample_max);
       return false;
     }
   }
   const uint64_t black_max = (uint64_t)C.black + cblack_max + pattern_max;
   if (black_max >= C.maximum) {
-    log_error("%s: black level %llu is not below the white level %u\n", fn.c_str(), (unsigned long long)black_max,
-              C.maximum);
+    log_error("%s: black level %llu is not below the white level %u\n", control_escaped(fn).c_str(),
+              (unsigned long long)black_max, C.maximum);
     return false;
   }
   return true;
@@ -441,12 +441,12 @@ int open_and_unpack_raw_file(LibRaw* proc, const std::string& fn) {
   // the picture off the sensor's pixel grid that crops, regions, the film base and flat fields are given in.
   if (proc->is_fuji_rotated()) {
     log_error("%s: the sensor's photosites are on a 45-degree grid (a Fuji Super CCD, or a DNG with CFALayout 2), "
-              "which is not supported\n", fn.c_str());
+              "which is not supported\n", control_escaped(fn).c_str());
     return LIBRAW_FILE_UNSUPPORTED;
   }
   if (proc->imgdata.sizes.pixel_aspect != 1) {
-    log_error("%s: the sensor's pixels are not square (pixel aspect %g), which is not supported\n", fn.c_str(),
-              proc->imgdata.sizes.pixel_aspect);
+    log_error("%s: the sensor's pixels are not square (pixel aspect %g), which is not supported\n",
+              control_escaped(fn).c_str(), proc->imgdata.sizes.pixel_aspect);
     return LIBRAW_FILE_UNSUPPORTED;
   }
   // An X-Trans pattern (filters 9) has three colours, 0 R, 1 G and 2 B, and COLOR() gives them as they are: LibRaw
@@ -726,7 +726,7 @@ static bool prepare_white_light_mosaic(LibRaw* proc, double& clip_fraction, cons
     try {
       flat->apply_cfa(raw + (size_t)top * pitch + left, pitch, w, h, col3);
     } catch (const std::exception& e) {
-      log_error("%s\n", e.what());
+      log_error("%s\n", control_escaped(e.what()).c_str());
       return false;
     }
   }
@@ -919,9 +919,9 @@ static LibRaw* open_raw_for_decode(const std::string& fn, LibRaw* unpacked_proc)
   LibRaw* proc = unpacked_proc;
   if (!proc) {
     proc = new LibRawRgb();
-    log_info("Loading RAW file %s\n", fn.c_str());
+    log_info("Loading RAW file %s\n", control_escaped(fn).c_str());
     if ((ret = open_and_unpack_raw_file(proc, fn)) != LIBRAW_SUCCESS) {
-      log_error("Cannot open/unpack %s: %s\n", fn.c_str(), libraw_strerror(ret));
+      log_error("Cannot open/unpack %s: %s\n", control_escaped(fn).c_str(), libraw_strerror(ret));
       delete proc;
       return NULL;
     }
@@ -1044,7 +1044,7 @@ static bool analyse_and_flat(LibRaw* proc, const HalfSizeAnalysis& analyse, cons
       flat->apply_cfa(proc->imgdata.rawdata.raw_image + (size_t)S.top_margin * pitch + S.left_margin,
                       pitch, S.width, S.height, col3_of(*proc).data());
     } catch (const std::exception& e) {
-      log_error("%s\n", e.what());
+      log_error("%s\n", control_escaped(e.what()).c_str());
       return false;
     }
     return true;
@@ -1139,7 +1139,7 @@ static bool decode_to_rgb(LibRaw* proc, const std::string& fn, bool debayer, int
         return false;
       }
     } else if ((ret = proc->dcraw_process()) != LIBRAW_SUCCESS) {
-      log_error("Cannot decode %s: %s\n", fn.c_str(), libraw_strerror(ret));
+      log_error("Cannot decode %s: %s\n", control_escaped(fn).c_str(), libraw_strerror(ret));
       return false;
     }
     if (roi &&
@@ -1197,7 +1197,7 @@ thread_local std::string tiff_message;
 void tiff_handler(const char* module, const char* fmt, va_list ap) {
   char buf[512];
   vsnprintf(buf, sizeof(buf), fmt, ap);
-  tiff_message = std::string(module ? module : "libtiff") + ": " + buf;
+  tiff_message = control_escaped(std::string(module ? module : "libtiff") + ": " + buf);
 }
 
 void tiff_warning(const char*, const char*, va_list) {}
@@ -1223,7 +1223,7 @@ bool read_tiff(const std::string& path, RgbImage& out, std::string& err) {
   tiff_message.clear();
   std::unique_ptr<TIFF, void (*)(TIFF*)> tif(TIFFOpen(path.c_str(), "r"), TIFFClose);
   if (!tif) {
-    err = "cannot open TIFF " + path + (tiff_message.empty() ? "" : " (" + tiff_message + ")");
+    err = "cannot open TIFF " + control_escaped(path) + (tiff_message.empty() ? "" : " (" + tiff_message + ")");
     return false;
   }
   uint32_t w = 0, h = 0;
@@ -1243,26 +1243,27 @@ bool read_tiff(const std::string& path, RgbImage& out, std::string& err) {
     photo = PHOTOMETRIC_RGB;
   }
   if (w == 0 || h == 0) {
-    err = path + ": TIFF without an image size";
+    err = control_escaped(path) + ": TIFF without an image size";
     return false;
   }
   if ((bps != 8 && bps != 16) || fmt != SAMPLEFORMAT_UINT) {
-    err = path + ": only 8- or 16-bit unsigned-integer TIFF samples are supported (" + std::to_string(bps) +
-          "-bit, sample format " + std::to_string(fmt) + ")";
+    err = control_escaped(path) + ": only 8- or 16-bit unsigned-integer TIFF samples are supported (" +
+          std::to_string(bps) + "-bit, sample format " + std::to_string(fmt) + ")";
     return false;
   }
   int channels = 0;
   if (photo == PHOTOMETRIC_RGB && spp >= 3) channels = 3;
   else if (photo == PHOTOMETRIC_MINISBLACK && spp >= 1) channels = 1;
   if (!channels) {
-    err = path + ": only RGB or min-is-black grey TIFFs are supported (photometric " + std::to_string(photo) + ")";
+    err = control_escaped(path) + ": only RGB or min-is-black grey TIFFs are supported (photometric " +
+          std::to_string(photo) + ")";
     return false;
   }
   // The image is held in a LibRaw image (new_image_proc), whose sizes are 16-bit: a larger size is refused before
   // the pixels are allocated.
   const uint32_t max_side = std::numeric_limits<decltype(libraw_image_sizes_t::width)>::max();
   if (w > max_side || h > max_side) {
-    err = path + ": a " + std::to_string(w) + "x" + std::to_string(h) + " TIFF is larger than " +
+    err = control_escaped(path) + ": a " + std::to_string(w) + "x" + std::to_string(h) + " TIFF is larger than " +
           std::to_string(max_side) + " pixels on a side";
     return false;
   }
@@ -1273,12 +1274,12 @@ bool read_tiff(const std::string& path, RgbImage& out, std::string& err) {
   std::error_code size_ec;
   const uint64_t file_bytes = std::filesystem::file_size(path, size_ec);
   if (size_ec) {
-    err = "cannot read the size of " + path;
+    err = "cannot read the size of " + control_escaped(path);
     return false;
   }
   const uint64_t image_bytes = (uint64_t)w * h * spp * (bps / 8);
   if (stored && image_bytes > file_bytes) {
-    err = path + ": an uncompressed " + std::to_string(w) + "x" + std::to_string(h) + " TIFF holds " +
+    err = control_escaped(path) + ": an uncompressed " + std::to_string(w) + "x" + std::to_string(h) + " TIFF holds " +
           std::to_string(image_bytes) + " bytes of samples, more than the file's " + std::to_string(file_bytes);
     return false;
   }
@@ -1310,33 +1311,33 @@ bool read_tiff(const std::string& path, RgbImage& out, std::string& err) {
     // the image (libtiff pads it), but not larger on a side than an image may be (max_side, above): the buffer is
     // sized from the tile, before libtiff reads a byte of it.
     if (tw > max_side || th > max_side) {
-      err = path + ": a " + std::to_string(tw) + "x" + std::to_string(th) + " tile is larger than " +
+      err = control_escaped(path) + ": a " + std::to_string(tw) + "x" + std::to_string(th) + " tile is larger than " +
             std::to_string(max_side) + " pixels on a side";
       return false;
     }
     const tmsize_t tile_size = TIFFTileSize(tif.get());
     if (tw == 0 || th == 0 || tile_size <= 0 || (uint64_t)tile_size < (uint64_t)tw * th * stride * (bps / 8)) {
-      err = path + ": a " + std::to_string(tw) + "x" + std::to_string(th) + " tile of " + std::to_string(tile_size) +
-            " bytes cannot be read";
+      err = control_escaped(path) + ": a " + std::to_string(tw) + "x" + std::to_string(th) + " tile of " +
+            std::to_string(tile_size) + " bytes cannot be read";
       return false;
     }
     // A tile's buffer is sized before libtiff reads a byte of it. An uncompressed tile is in the file. A compressed
     // one may be no larger than the image rounded up to the tile unit, 16 pixels (TIFF 6.0, section 15: TileWidth
     // and TileLength are multiples of 16): a larger tile is padding only.
     if (stored && (uint64_t)tile_size > file_bytes) {
-      err = path + ": an uncompressed " + std::to_string(tw) + "x" + std::to_string(th) + " tile holds " +
-            std::to_string(tile_size) + " bytes, more than the file's " + std::to_string(file_bytes);
+      err = control_escaped(path) + ": an uncompressed " + std::to_string(tw) + "x" + std::to_string(th) +
+            " tile holds " + std::to_string(tile_size) + " bytes, more than the file's " + std::to_string(file_bytes);
       return false;
     }
     if (!stored && (tw > (w + 15) / 16 * 16 || th > (h + 15) / 16 * 16)) {
-      err = path + ": a " + std::to_string(tw) + "x" + std::to_string(th) + " tile is larger than the " +
-            std::to_string(w) + "x" + std::to_string(h) + " image";
+      err = control_escaped(path) + ": a " + std::to_string(tw) + "x" + std::to_string(th) +
+            " tile is larger than the " + std::to_string(w) + "x" + std::to_string(h) + " image";
       return false;
     }
     // Not filled: its pages are written only as libtiff decodes into them.
     const std::unique_ptr<uint8_t[]> tile_buf(new (std::nothrow) uint8_t[(size_t)tile_size]);
     if (!tile_buf) {
-      err = path + ": no memory for a " + std::to_string(tw) + "x" + std::to_string(th) + " tile of " +
+      err = control_escaped(path) + ": no memory for a " + std::to_string(tw) + "x" + std::to_string(th) + " tile of " +
             std::to_string(tile_size) + " bytes";
       return false;
     }
@@ -1345,7 +1346,7 @@ bool read_tiff(const std::string& path, RgbImage& out, std::string& err) {
       for (uint32_t ty = 0; ty < h; ty += th) {
         for (uint32_t tx = 0; tx < w; tx += tw) {
           if (TIFFReadTile(tif.get(), tile, tx, ty, 0, (uint16_t)p) < 0) {
-            err = path + ": " + (tiff_message.empty() ? "cannot read a tile" : tiff_message);
+            err = control_escaped(path) + ": " + (tiff_message.empty() ? "cannot read a tile" : tiff_message);
             return false;
           }
           have_rows(std::min(h, ty + th));
@@ -1364,15 +1365,15 @@ bool read_tiff(const std::string& path, RgbImage& out, std::string& err) {
     // A scanline holds w pixels of stride samples.
     const tmsize_t line_size = TIFFScanlineSize(tif.get());
     if (line_size <= 0 || (uint64_t)line_size < (uint64_t)w * stride * (bps / 8)) {
-      err = path + ": a scanline of " + std::to_string(line_size) + " bytes cannot hold " + std::to_string(w) +
-            " pixels";
+      err = control_escaped(path) + ": a scanline of " + std::to_string(line_size) + " bytes cannot hold " +
+            std::to_string(w) + " pixels";
       return false;
     }
     std::vector<uint8_t> line(line_size);
     for (int p = 0; p < planes; ++p) {
       for (uint32_t y = 0; y < h; ++y) {
         if (TIFFReadScanline(tif.get(), line.data(), y, (uint16_t)p) < 0) {
-          err = path + ": " + (tiff_message.empty() ? "cannot read a scanline" : tiff_message);
+          err = control_escaped(path) + ": " + (tiff_message.empty() ? "cannot read a scanline" : tiff_message);
           return false;
         }
         have_rows(y + 1);
@@ -1416,7 +1417,7 @@ void jpeg_emit_message(j_common_ptr cinfo, int msg_level) {
 bool read_jpeg(const std::string& path, RgbImage& out, std::string& err) {
   FILE* f = fopen(path.c_str(), "rb");
   if (!f) {
-    err = "cannot open JPEG " + path;
+    err = "cannot open JPEG " + control_escaped(path);
     return false;
   }
   jpeg_decompress_struct cinfo;
@@ -1428,7 +1429,7 @@ bool read_jpeg(const std::string& path, RgbImage& out, std::string& err) {
   if (setjmp(jerr.jump)) {
     jpeg_destroy_decompress(&cinfo);
     fclose(f);
-    err = path + ": " + jerr.message;
+    err = control_escaped(path) + ": " + jerr.message;
     return false;
   }
   jpeg_create_decompress(&cinfo);
@@ -1465,8 +1466,8 @@ bool read_jpeg(const std::string& path, RgbImage& out, std::string& err) {
   } catch (const std::bad_alloc&) {
     jpeg_destroy_decompress(&cinfo);
     fclose(f);
-    err = path + ": not enough memory for its " + std::to_string(out.width) + "x" + std::to_string(out.height) +
-          " pixels";
+    err = control_escaped(path) + ": not enough memory for its " + std::to_string(out.width) + "x" +
+          std::to_string(out.height) + " pixels";
     out = RgbImage();
     return false;
   }
@@ -1580,7 +1581,7 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
   std::string err;
   negicc::RgbImage img;
   const bool jpeg = negicc::is_jpeg_file(files[0]);
-  log_info("Loading %s file %s\n", jpeg ? "JPEG" : "TIFF", files[0].c_str());
+  log_info("Loading %s file %s\n", jpeg ? "JPEG" : "TIFF", control_escaped(files[0]).c_str());
   if (!(jpeg ? negicc::read_jpeg(files[0], img, err) : negicc::read_tiff(files[0], img, err))) {
     log_error("%s\n", err.c_str());
     return nullptr;
@@ -1594,12 +1595,13 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
   // colour-managed RGB, converted to linear Rec.2020 (a d65 bundle).
   if (camera_rgb && (!img.icc.empty() || img.bits != 16)) {
     log_error("%s is colour-managed RGB (%s), not the linear camera RGB a tri bundle converts: give "
-              "--light_source d65\n", files[0].c_str(), !img.icc.empty() ? "it has an ICC profile" : "8 bits");
+              "--light_source d65\n", control_escaped(files[0]).c_str(),
+              !img.icc.empty() ? "it has an ICC profile" : "8 bits");
     return nullptr;
   }
   std::string how = "camera";
   if (!camera_rgb && !negicc::to_linear_rec2020(img, how, err)) {
-    log_error("%s: %s\n", files[0].c_str(), err.c_str());
+    log_error("%s: %s\n", control_escaped(files[0]).c_str(), err.c_str());
     return nullptr;
   }
   source = std::string(jpeg ? "jpeg" : "tiff") + ":" + how;
@@ -1609,7 +1611,7 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
   w = img.width;
   h = img.height;
   if (!(proc = new_image_proc(w, h))) {
-    log_error("%s: cannot hold a %dx%d image\n", files[0].c_str(), w, h);
+    log_error("%s: cannot hold a %dx%d image\n", control_escaped(files[0]).c_str(), w, h);
     return nullptr;
   }
   for (size_t i = 0; i < (size_t)w * h; ++i)
@@ -1658,7 +1660,7 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
       white = std::min(white, std::max(1.0f, (float)raw->imgdata.color.maximum - (float)raw->imgdata.color.black));
       if (k == 0) {  // the first capture's metadata (camera, exposure) describes the result
         if (!(proc = new_image_proc(cw, ch))) {
-          log_error("%s: cannot hold a %dx%d image\n", files[k].c_str(), cw, ch);
+          log_error("%s: cannot hold a %dx%d image\n", control_escaped(files[k]).c_str(), cw, ch);
           delete raw;
           return nullptr;
         }
@@ -1675,9 +1677,9 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
       kinds += k ? ",raw" : "raw";
     } else {
       negicc::RgbImage img;
-      log_info("Loading TIFF file %s\n", files[k].c_str());
+      log_info("Loading TIFF file %s\n", control_escaped(files[k]).c_str());
       if (negicc::is_jpeg_file(files[k]) || !negicc::read_tiff(files[k], img, err)) {
-        log_error("%s: %s\n", files[k].c_str(),
+        log_error("%s: %s\n", control_escaped(files[k]).c_str(),
                 err.empty() ? "three captures must be RAWs, DNGs or TIFFs" : err.c_str());
         return delete proc, nullptr;
       }
@@ -1685,7 +1687,7 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
       // 8-bit samples is colour-managed, which the single TIFF converts (a d65 bundle) and three captures cannot.
       if (!img.icc.empty() || img.bits != 16) {
         log_error("%s is colour-managed (%s), not the linear camera RGB three captures are read as: give 16-bit "
-                  "linear TIFFs without an ICC profile, or the RAWs\n", files[k].c_str(),
+                  "linear TIFFs without an ICC profile, or the RAWs\n", control_escaped(files[k]).c_str(),
                   !img.icc.empty() ? "it has an ICC profile" : "8 bits");
         return delete proc, nullptr;
       }
@@ -1706,7 +1708,7 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
           }
       }
       if (k == 0 && !(proc = new_image_proc(cw, ch))) {
-        log_error("%s: cannot hold a %dx%d image\n", files[k].c_str(), cw, ch);
+        log_error("%s: cannot hold a %dx%d image\n", control_escaped(files[k]).c_str(), cw, ch);
         return nullptr;
       }
       kinds += k ? ",tiff" : "tiff";
@@ -1715,8 +1717,8 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
       w = cw;
       h = ch;
     } else if (cw != w || ch != h) {
-      log_error("The three captures differ in size: %s is %dx%d, %s is %dx%d\n", files[0].c_str(), w,
-              h, files[k].c_str(), cw, ch);
+      log_error("The three captures differ in size: %s is %dx%d, %s is %dx%d\n", control_escaped(files[0]).c_str(), w,
+              h, control_escaped(files[k]).c_str(), cw, ch);
       return delete proc, nullptr;
     }
     for (size_t i = 0; i < channel.size(); ++i) proc->imgdata.image[i][k] = channel[i];
@@ -1824,7 +1826,8 @@ LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bo
 
   // The analysis reads the image at half size (below), which an image one pixel wide or high does not have.
   if (analyse && (w < 2 || h < 2)) {
-    log_error("%s is %dx%d: the analysis needs an image at least 2 pixels wide and high\n", files[0].c_str(), w, h);
+    log_error("%s is %dx%d: the analysis needs an image at least 2 pixels wide and high\n",
+              control_escaped(files[0]).c_str(), w, h);
     return delete proc, nullptr;
   }
   int region[4] = {0, 0, w, h};
@@ -1857,22 +1860,22 @@ bool read_film_base_capture(const std::string& path, const int* roi, const negic
                             double scan_iso, FilmBaseCapture& out, std::string& err) {
   out = FilmBaseCapture{};
   if (!is_regular_file(path)) {
-    err = "no such file: " + path;
+    err = "no such file: " + control_escaped(path);
     return false;
   }
   std::unique_ptr<LibRaw> raw(new LibRaw());
   const int ret = open_and_unpack_raw_file(raw.get(), path);
   if (ret != LIBRAW_SUCCESS) {
-    err = "cannot open or unpack " + path + ": " + libraw_strerror(ret);
+    err = "cannot open or unpack " + control_escaped(path) + ": " + libraw_strerror(ret);
     return false;
   }
   if (!is_sony_cfa_geometry(raw.get()) || !raw->imgdata.rawdata.raw_image) {
-    err = path + " is not a Sony CFA RAW (the film base capture is read as the scan's mosaic is)";
+    err = control_escaped(path) + " is not a Sony CFA RAW (the film base capture is read as the scan's mosaic is)";
     return false;
   }
   float white_level = 65535.0f;
   if (!subtract_cfa_black_in_place(raw.get(), white_level)) {
-    err = "invalid CFA mosaic geometry in " + path;
+    err = "invalid CFA mosaic geometry in " + control_escaped(path);
     return false;
   }
   const int src_w = raw->imgdata.sizes.width, src_h = raw->imgdata.sizes.height;
@@ -1888,7 +1891,7 @@ bool read_film_base_capture(const std::string& path, const int* roi, const negic
       flat_tables = flat->tables(half_w, half_h, true);
       flat_args = flat_tables->host();
     } catch (const std::exception& e) {
-      err = std::string("the flat field does not fit ") + path + ": " + e.what();
+      err = std::string("the flat field does not fit ") + control_escaped(path) + ": " + e.what();
       return false;
     }
   }
@@ -1943,11 +1946,12 @@ bool read_film_base_capture(const std::string& path, const int* roi, const negic
     out.rgb[r] = v * out.exposure_scale;
   }
   if (!(out.rgb[0] > 0.0) || !(out.rgb[1] > 0.0) || !(out.rgb[2] > 0.0)) {
-    err = "the film base of " + path + " is not positive after the crosstalk correction";
+    err = "the film base of " + control_escaped(path) + " is not positive after the crosstalk correction";
     return false;
   }
   if (!std::isfinite(out.rgb[0]) || !std::isfinite(out.rgb[1]) || !std::isfinite(out.rgb[2])) {
-    err = "the film base of " + path + " is not finite after the crosstalk correction and the exposure scale";
+    err = "the film base of " + control_escaped(path) +
+          " is not finite after the crosstalk correction and the exposure scale";
     return false;
   }
   return true;
@@ -1961,13 +1965,13 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
                                         double balanced_rgb[3], std::string& err) {
   out = FilmBaseCapture{};
   if (!is_regular_file(path)) {
-    err = "no such file: " + path;
+    err = "no such file: " + control_escaped(path);
     return false;
   }
   std::unique_ptr<LibRaw> raw(new LibRawRgb());
   const int ret = open_and_unpack_raw_file(raw.get(), path);
   if (ret != LIBRAW_SUCCESS) {
-    err = "cannot open or unpack " + path + ": " + libraw_strerror(ret);
+    err = "cannot open or unpack " + control_escaped(path) + ": " + libraw_strerror(ret);
     return false;
   }
   // The capture's exposure: EXIF, else LibRaw's. One that records none is refused: the base could not be scaled to
@@ -1980,7 +1984,8 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
     iso = raw->imgdata.other.iso_speed > 0 ? std::round((double)raw->imgdata.other.iso_speed) : 0.0;
   }
   if (!(shutter > 0.0) || !(iso > 0.0)) {
-    err = path + " records no shutter speed or ISO, which the capture needs to be scaled to the scan's exposure";
+    err = control_escaped(path) +
+          " records no shutter speed or ISO, which the capture needs to be scaled to the scan's exposure";
     return false;
   }
   const int src_w = raw->imgdata.sizes.width, src_h = raw->imgdata.sizes.height;
@@ -1997,7 +2002,7 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
     return true;
   };
   if (!read_half_size(raw.get(), keep)) {
-    err = path + " is not a 3-colour Bayer or X-Trans RAW whose half-size image can be read";
+    err = control_escaped(path) + " is not a 3-colour Bayer or X-Trans RAW whose half-size image can be read";
     return false;
   }
   const negicc::RgbView recorded_view = negicc::RgbView::from_interleaved_rgb(recorded.data(), rec_w, rec_h, 4,
@@ -2006,7 +2011,7 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
   //    sets the camera channels' gains is read.
   double clip_fraction = 0.0;
   if (!prepare_white_light_mosaic(raw.get(), clip_fraction, flat.get()) || !decode_white_light(raw.get(), true, 0)) {
-    err = "cannot decode " + path + " as the white-light scan is decoded";
+    err = "cannot decode " + control_escaped(path) + " as the white-light scan is decoded";
     return false;
   }
   auto decoded_view = [&]() {
@@ -2014,7 +2019,7 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
                                                  raw->imgdata.sizes.iheight, 4, (ptrdiff_t)raw->imgdata.sizes.iwidth * 4);
   };
   if (raw->imgdata.sizes.iwidth != rec_w || raw->imgdata.sizes.iheight != rec_h) {
-    err = "the white-light decode of " + path + " is not the size of its half-size readout";
+    err = "the white-light decode of " + control_escaped(path) + " is not the size of its half-size readout";
     return false;
   }
   if (!negicc::film_base_from_capture(decoded_view(), recorded_view, src_w, src_h, white, roi, nullptr, expected_base,
@@ -2032,7 +2037,7 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
     std::memset(raw->imgdata.color.cblack, 0, sizeof(raw->imgdata.color.cblack));
     negicc::scale_white_light_mosaic(raw.get(), k);
     if (!decode_white_light(raw.get(), true, 0)) {
-      err = "cannot decode " + path + " as the white-light scan is decoded";
+      err = "cannot decode " + control_escaped(path) + " as the white-light scan is decoded";
       return false;
     }
   }
@@ -2063,7 +2068,7 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
   for (int c = 0; c < 3; ++c) {
     if (!(out.rgb[c] > 0.0) || !(balanced_rgb[c] > 0.0) || !std::isfinite(out.rgb[c]) ||
         !std::isfinite(balanced_rgb[c])) {
-      err = "the film base of " + path + " is not positive and finite after the exposure scale";
+      err = "the film base of " + control_escaped(path) + " is not positive and finite after the exposure scale";
       return false;
     }
   }
