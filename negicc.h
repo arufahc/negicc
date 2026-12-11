@@ -573,6 +573,15 @@ struct GreyBalanceCurves {
   std::vector<double> apd[3];
 };
 
+// The print matrices of the looks that mimic the SP-3000 look on a white-light bundle (table_print_matrices), for each
+// measure: the matrix, or why there is none. Computed once, by the first look loaded for the bundle.
+struct TablePaperMatrices {
+  std::once_flag computed;
+  std::array<double, 9> m[kDensityMeasures];
+  bool present[kDensityMeasures] = {false, false, false};
+  std::string no_matrix[kDensityMeasures];
+};
+
 struct ProfileBundle {
   std::string path;
   std::string key;          // bundle key ("Portra400-A7R4-TriLED"): the export record's, else parsed from path
@@ -606,6 +615,9 @@ struct ProfileBundle {
   FilmModel film_model;                           // not present in a bundle from before the field
   std::string light_source_json;      // the "light_source" object, compact; empty when the bundle has none
   std::string density_fit_json;       // "density_matrices" without the matrices (the dye spectra and the fit's record)
+  // A white-light bundle's look print matrices (table_print_matrices), shared by the bundle's copies: they depend on
+  // the film model and density matrices, which do not change once the bundle is loaded.
+  std::shared_ptr<TablePaperMatrices> table_paper = std::make_shared<TablePaperMatrices>();
 };
 
 // Seconds of a shutter speed as the profiles record it, a string ("1/8s", "0.4s", "2"); throws
@@ -2351,8 +2363,9 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
 // LED (camera_raw_rgb) bundle P = diag(1 / psi) M^-1, psi = M_apd^-1 (1, 1, 1), so that a printing density is
 // pd = 0.70 + alpha with eta = P M psi = (1, 1, 1): no matrix mixes the channels (print_table: Q L (psi alpha)). On a
 // white-light (rec2020_linear) bundle, whose channels mix the dyes, P = diag(n) Q L M^-1: the print matrix of the
-// built-in paper kodak_portra_endura, each row scaled by n_r = 1 / (Q L psi)_r so that P M psi = (1, 1, 1) again. Without a film_model the material has no matrix, which a print refuses; a matrix that
-// cannot be computed leaves no_print_matrix saying why.
+// built-in paper kodak_portra_endura, each row scaled by n_r = 1 / (Q L psi)_r so that P M psi = (1, 1, 1) again,
+// computed once per bundle (ProfileBundle::table_paper). Without a film_model the material has no matrix, which a
+// print refuses; a matrix that cannot be computed leaves no_print_matrix saying why.
 // The SP-3000 looks take their matrices from it (sp3000_emulation.cc).
 void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m);
 // XYZ under a viewing light of this white to linear sRGB, adapted to D65 with Bradford, as the print ICC adapts a print
