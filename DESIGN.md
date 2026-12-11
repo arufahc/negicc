@@ -42,14 +42,112 @@ emulation needs.
 Every pixel is converted once, by one chain of per-pixel steps. Everything else in the program is a search that decides
 the numbers this chain uses. The searches work on small previews and never touch the output's pixels.
 
-| Stage | Section | Picture | Print | Density file |
-|---|---|---|---|---|
-| From the scan to film RGB | 2 | yes | yes | yes |
-| Auto search on the chart profiles | 4.2 | yes | no | recorded only |
-| White-light curve fit | 4.3 | white light | no | white light: suggested balance only |
-| Tone stage | 4.4 | `srgb`, `prophoto` | no | no |
-| The print's search | 5.6 | no | yes | with `--print` |
-| Conversion | 4.1, 5.4 | chart profile | print profile | density, then CLF |
+```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 25, "rankSpacing": 35, "padding": 8}}}%%
+flowchart TB
+  subgraph front ["Shared front"]
+    scan[/"Scan"/] --> flat["Flat field<br/>gain grid"]
+    flat --> xt["RGB LED: crosstalk, 3×3 matrix<br/>White: per-channel gains,<br/>then camera 3×3 at decode"]
+    xt --> base["Film base scaling<br/>3×3 matrix"]
+  end
+  subgraph scene ["Scene picture"]
+    m1["Exposure, balance<br/>3×3 matrix"] --> k1["Soft knee<br/>formula"]
+    k1 --> c1["Input curves<br/>per-channel table, 4096"]
+    c1 --> t1["Colour table<br/>3D LUT, 45³"]
+    t1 --> s1["To linear sRGB<br/>3×3 matrix"]
+    s1 --> sh["Shoulder<br/>formula, per channel"]
+    sh --> tone["Tone curve<br/>one table, 8193"]
+    tone --> o1["Output curve<br/>formula"]
+    o1 --> f1[("Picture")]
+  end
+  subgraph print ["Print"]
+    m2["Exposure<br/>3×3 matrix"] --> k2["Soft knee<br/>formula"]
+    k2 --> c2["Print curves<br/>per-channel table, 4096"]
+    c2 --> t2["Print table<br/>3D LUT, 45³"]
+    t2 --> s2["To linear sRGB<br/>3×3 matrix"]
+    s2 --> o2["Output curve<br/>formula"]
+    o2 --> f2[("Print")]
+  end
+  subgraph density ["Density file"]
+    ld["Light density<br/>formula"] --> dm["Measure<br/>3×3 matrix"]
+    dm --> code["Code values<br/>formula"]
+    code --> f3[("File")]
+    code -.-> clf[("CLF")]
+  end
+  base --> m1
+  base --> m2
+  base --> ld
+  auto(["Auto<br/>search"]) -.->|"E, g, b"| m1
+  auto -.->|"bracket"| c1
+  fit(["Curve<br/>fit"]) -.-> c1
+  ts(["Tone<br/>stage"]) -.-> tone
+  ps(["Print's<br/>search"]) -.->|"A, g, b"| c2
+  ps -.-> clf
+  classDef mat stroke-width:2px
+  classDef tab stroke-width:2px,stroke-dasharray:7 4
+  classDef lut stroke-width:5px
+  classDef fx stroke-width:2px,stroke-dasharray:2 3
+  class xt,base,m1,s1,m2,s2,dm mat
+  class c1,c2,tone tab
+  class t1,t2 lut
+  class k1,sh,o1,k2,o2,ld,code fx
+```
+
+*The program from the scan to the written file, with each step's encoding. Solid arrows carry pixels; dotted arrows
+carry the numbers the searches (rounded nodes) decide; the curve fit moves `g` and `b` as well as the input curves.
+Cylinders are the files written. The output curve shown is the sRGB one (below for other outputs).*
+
+| Encoding | Border | What it is |
+|---|---|---|
+| 3×3 matrix | solid | Each output channel a weighted sum of the three input channels. |
+| per-channel table | dashed | A 1D curve for each channel, looked up with interpolation; its size given. |
+| one table | dashed | The tone curve: one 1D table of 8193 entries looked up on the pixel's luminance (by its square root), with the colour difference added back by a formula. |
+| 3D LUT | thick | A cube of colours indexed by all three channels at once, interpolated. |
+| formula | dotted | Computed per pixel from a closed-form expression. |
+
+A chart profile's sizes (4096 entries per curve, 45 nodes a side) are read from the profile file; all the shipped
+profiles hold these. A print profile's are constants of the code, the same numbers. The GPU path computes every step the
+same way; the density file and an ICC output run on the CPU.
+
+**The two lights differ in the front.** The flat field is a coarse grid of gains over the sensor, interpolated at each
+pixel. Under the RGB LED, the crosstalk correction, the film base scaling and the exposure and balance are multiplied
+into one 3×3 matrix, applied once.
+
+Under white light, per-channel gains (the daylight white balance and the film base balance) act on the mosaic, the
+camera's own 3×3 matrix is applied while LibRaw decodes, and the merged 3×3 then holds only the base scaling, exposure
+and balance.
+
+The other outputs: `-P prophoto` adds a 3×3 matrix to ProPhoto before a power curve (formula); `-P srgb-g10` writes
+linear values with no shoulder, tone curve or output curve; an ICC output goes from the colour table's PCS colour
+through Little-CMS, with no shoulder or tone curve.
+
+| Output | Encodings a pixel passes through, in order (RGB LED) |
+|---|---|
+| Scene picture (`-P srgb`) | gain grid → 3×3 matrix → formula (knee) → per-channel table (4096) → 3D LUT (45³) → 3×3 matrix → formula (shoulder, per channel) → one table (8193) with a formula → formula (sRGB curve) |
+| Print (`-P srgb`) | gain grid → 3×3 matrix → formula (knee) → per-channel table (4096) → 3D LUT (45³) → 3×3 matrix → formula (sRGB curve) |
+| Density file | gain grid → 3×3 matrix → formula (log) → 3×3 matrix → formula (code) |
+| Its CLF | 3×3 matrix → per-channel table (4096) → formula (range) → 3D LUT (45³, neutral greys) → 3×3 matrix → 3×3 matrix → formula (range) → per-channel table (4096) → 3×3 matrix (scale) → 3D LUT (45³) → formula (sRGB curve) |
+
+Under white light, each row starts instead with: gain grid and per-channel gains (on the mosaic) → the camera's 3×3
+matrix (at decode) → the merged 3×3 matrix. In the CLF the matrices carry offsets; the first three nodes (light density,
+grey balance, neutral greys) are written only when the print's own search ran, and the neutral-greys LUT is left out on
+an SP-3000 look.
+
+Step by step:
+
+1. **The shared front** (section 2) runs for every output: the flat field, the crosstalk correction under the RGB LED
+   (under white light the camera's matrix is applied when the scan is decoded), and the film base scaling. The crosstalk
+   correction comes first and the base scaling after it, as one matrix.
+2. **The picture of the scene** adds the exposure, the colour balance and the knee, then the chart profile of the
+   bracket the Auto search chose (4.1). On white light the curve fit corrects the balance and reshapes the profile's
+   input curves (4.3); the tone stage adds a lightness curve for sRGB and ProPhoto outputs (4.4).
+3. **The print** takes only the exposure and the knee in the matrix, then the print profile: its curves carry the print
+   exposure `A` and the balance its own search found, and its table is already relative to the paper's white (section
+   5). The Auto search does not run, and there is no curve fit or tone stage.
+4. **The density file** branches off before the exposure and the knee: it is the film's density above its base, as
+   measured (5.9). The search still runs and its balance is recorded as a suggestion: the curve fit's on white light
+   without `--print`, the Auto search's otherwise. With `--print`, the print's search runs too, and its numbers go into
+   the CLF beside the file.
 
 **Symbols used throughout.** `E` is the exposure, a gain on all three channels; `g` and `b` are the green and blue gains
 against red, the colour balance. A **bracket** is one capture of the chart at one exposure, and the profile made from it
@@ -227,33 +325,93 @@ range holds the scene (4.2).
 
 ## 3.2 Building one profile
 
-The profile-building tools are not in this repository. Each bracket's profile is made in four steps.
+The profile-building tools are not in this repository; the profile sets they made are, each with a README and a
+`bundle.json` that records how it was made. The diagram shows what goes into a profile set and what it keeps.
 
-1. **Reading the patches.** The chart capture is decoded as a scan is (section 2): flat field, crosstalk correction, and
-   the film base scaling, with the base read on a separate capture of unexposed film. Each patch's mean is taken over a
-   box inside it.
+```mermaid
+flowchart TB
+  subgraph charts ["The seven chart profiles"]
+    chart[/"IT8 chart and its<br/>reference colours"/] --> shoot["Photographed on the<br/>film, seven exposures"]
+    shoot --> scan["Each negative<br/>scanned"]
+    scan --> front["Front steps: flat field,<br/>crosstalk (RGB LED),<br/>film base"]
+    front --> patches["Patch means"]
+    patches --> curves["Input curves"]
+    curves --> table["Colour table"]
+    chart -.-> table
+    table --> icc[("Seven ICC<br/>profiles")]
+  end
+  subgraph kept ["Also kept in the profile set"]
+    grey["Grey balance curve,<br/>mid greys, tilts"]
+    dyes[/"Film's dye spectra,<br/>light's channels"/] --> dm["Density matrices"]
+    bare[/"Bare light, one LED<br/>at a time (RGB LED)"/] --> xt["Crosstalk correction<br/>(RGB LED)"]
+    grey ~~~ dyes
+    dm ~~~ bare
+  end
+  patches --> grey
+  patches -.->|"grey steps,<br/>Status M"| dm
+```
+
+*How a profile set is made. Slanted boxes are data from outside: the chart maker's reference, the film's published
+spectra with the light's channels, and captures of the bare light.*
+
+Besides the seven profiles, the profile set (`bundle.json`) keeps the patch readings, the film base it was scaled to,
+and the density data the print emulation uses: the grey balance curve, each bracket's mid grey and tilt, and the density
+matrices (5.2).
+
+The density matrices are fitted on a model of the film from its dye spectra, seen through the light's channels; Status M
+is also calibrated on the chart's grey steps. An RGB-LED set also keeps its crosstalk correction; a white-light set has
+none, since its scans go through the camera's matrix. A bracket's calibrated range (3.3) is not stored; it is computed
+at each conversion from the kept patches.
+
+The steps of one profile:
+
+1. **Reading the patches.** The chart capture is decoded as a scan is (section 2): flat field, crosstalk correction on
+   the RGB LED, and the film base scaling, to the base the profile set records from a capture of unexposed film. Each
+   patch gives its mean.
 
    ![The patch boxes read on a chart capture](samples/it8.jpg)
 
    *Reading the chart: the box read in each patch, on a capture shown in colour and as its three channels.*
 
-2. **Input curves.** One curve per channel straightens the film's response. The film's curve is fitted jointly over all
-   seven brackets. Below the chart's white, each profile's curve passes through its own grey steps; above it, the film's
-   curve extends it and a roll-off compresses it, so the profile has some room above the chart's white.
+2. **Input curves.** One curve per channel straightens the film's response, fitted from the chart's patches. Below the
+   chart's white, a profile's curve passes through its own grey steps; above it, the curve continues, so the profile has
+   room above the chart's white, which sits at 0.75 of the curve's range.
 
    ![The three input curves of one bracket](samples/trc_curves.png)
 
    *The input curves of Portra 400's `Target_3.icc` (RGB LED). The stars are the bracket's grey steps, below the chart's
    white at 0.75; above it, points from the denser brackets lie along the curves' extension.*
 
-3. **The colour table.** ArgyllCMS fits a 45 × 45 × 45 table from the straightened values to colour (PCS XYZ), using the
-   chart maker's reference values for the patches.
+3. **The colour table.** A 45 × 45 × 45 table from the straightened values to colour (PCS XYZ), fitted to the chart
+   maker's reference values for the patches.
 
 4. **The file.** The pieces are stored as one ICC v2 input profile: three 4096-entry input curves, then the table.
 
    ![A chart profile in a profile inspector: its red input curve and its table's gamut](samples/icc.png)
 
    *A Portra 400 chart profile in a profile inspector: its red input curve (left) and the gamut of its table (right).*
+
+**How a profile is applied.** At conversion a profile is used as it was built, on film RGB scaled the same way. This
+diagram shows the profile alone; 4.1 shows the whole chain, where the shoulder and the tone curve sit between the PCS
+colour and the output profile.
+
+```mermaid
+flowchart TB
+  rgb["Film RGB at E, g, b<br/>3×3 matrix"] --> k["Soft knee<br/>formula"]
+  k --> c["Input curves<br/>per-channel table, 4096"]
+  c --> t["Colour table<br/>3D LUT, 45³"] --> pcs["PCS colour"]
+  classDef mat stroke-width:2px
+  classDef tab stroke-width:2px,stroke-dasharray:7 4
+  classDef lut stroke-width:5px
+  classDef fx stroke-width:2px,stroke-dasharray:2 3
+  class rgb mat
+  class c tab
+  class t lut
+  class k fx
+```
+
+*Applying a chart profile to one pixel, with each step's encoding (borders as in the overview's legend). The profile's
+own matrix and output curves are the identity. On white light the curve fit (4.3) reshapes the input curves first.*
 
 ## 3.3 A bracket's calibrated range
 
@@ -330,18 +488,45 @@ Code: the DINOv3 part of `negicc.h`; the models are in `models/`.
 
 ## 4.1 The per-pixel conversion
 
-This is the one chain every output pixel goes through. It takes the scan's value through the input matrix and the knee
-(2.5), the chosen bracket's input curves and colour table, to colour, and then to the output space:
+This is the one chain every pixel of a scene picture goes through. The searches before it only choose its numbers.
 
-1. the input matrix with `E`, `g`, `b`, and the soft knee;
-2. the bracket's three input curves;
-3. the bracket's colour table, giving XYZ;
-4. conversion to linear sRGB;
-5. the highlight shoulder (below);
-6. the tone curve of the tone stage (4.4);
-7. the sRGB encoding, written as 16 bits.
+```mermaid
+flowchart TB
+  rgb["Pixel after the shared front"] --> mat["Exposure, balance<br/>3×3 matrix"]
+  mat --> knee["Soft knee<br/>formula"]
+  knee --> curves["Input curves<br/>per-channel table, 4096"]
+  curves --> table["Colour table<br/>3D LUT, 45³"]
+  table --> srgb["To linear sRGB<br/>3×3 matrix"]
+  srgb --> sh["Highlight shoulder<br/>formula, per channel"]
+  sh --> tone["Tone curve<br/>one table, 8193"]
+  tone --> enc["Output curve<br/>formula"]
+  enc --> file[("Picture file")]
+  auto(["Auto search"]) -.->|"E, g, b"| mat
+  auto -.->|"bracket"| curves
+  fit(["Curve fit, white light"]) -.->|"g, b"| mat
+  fit -.->|"curves"| curves
+  ts(["Tone stage"]) -.-> tone
+  classDef mat stroke-width:2px
+  classDef tab stroke-width:2px,stroke-dasharray:7 4
+  classDef lut stroke-width:5px
+  classDef fx stroke-width:2px,stroke-dasharray:2 3
+  class mat,srgb mat
+  class curves,tone tab
+  class table lut
+  class knee,sh,enc fx
+```
 
-With another ICC profile as the output, steps 1–3 are followed by Little-CMS and there is no shoulder or tone curve.
+*The per-pixel chain of a scene picture, with each step's encoding (borders as in the overview's legend). Dotted arrows
+show where each decision acts. The tone curve is one table of luminance: each pixel's luminance is looked up, and its
+colour difference carried along (4.4).*
+
+Linear sRGB is a real intermediate: the shoulder and the tone curve are defined on it, so every decision is made on the
+sRGB render.
+
+The output profile comes last. With `-P srgb` it is the sRGB curve; with `-P prophoto` the colour goes from linear sRGB
+to ProPhoto, keeping what sRGB would clip; with `-P srgb-g10` the file is linear sRGB, with no shoulder or tone curve.
+With an ICC file as the output, the colour goes from the table straight to that profile through Little-CMS, with no
+shoulder or tone curve.
 
 **The highlight shoulder.** A profile holds colour up to about a third above the chart's white. Rather than clip that
 headroom at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code 252). Where it
@@ -396,6 +581,27 @@ prediction.
 
 ### The steps
 
+```mermaid
+flowchart TB
+  br["Brackets and their<br/>calibrated ranges"] --> meter["Meter each bracket"]
+  meter --> target["Predict, average:<br/>the lightness target"]
+  target --> screen["Optimise E, g, b<br/>for each bracket"]
+  screen --> best["Best two brackets"]
+  best --> render
+  subgraph loop ["Loop, for each of the two"]
+    render["Measure the shoulder,<br/>render a preview"] --> predict["Network predicts<br/>the colours"]
+    predict --> score["Score the preview"]
+    score --> opt["Optimise E, g, b,<br/>with the penalties"]
+    opt --> render
+  end
+  score --> keep["Keep the best step"]
+  keep --> win["Lower score wins"]
+  win --> checks["Checks: clipping,<br/>highlights, shadows"]
+  checks --> out(["Bracket, E, g, b"])
+```
+
+*The Auto search. Each loop keeps its best-scoring step; the checks after it may change the bracket.*
+
 1. **Brackets.** In a set of five or more, brackets whose grey scale is much shorter than the widest one's are left out.
    Each remaining bracket gets its ranges (3.3).
 2. **Metering and the lightness target.** Each admissible bracket is metered: the `E` at which the scene's average
@@ -403,9 +609,10 @@ prediction.
    average is the frame's lightness target for the rest of the search, so no single bracket sets it.
 3. **Screening.** Each metered bracket's `E`, `g`, `b` is optimised against that prediction, and the brackets are ranked
    by their score.
-4. **Tournament.** The best two each run a loop: render, update the gap, predict, score, optimise, until the settings
-   stop moving (at most 8 steps), with `E` kept within half a stop of where screening put it. The lower final score
-   wins.
+4. **Tournament.** The best two each run a loop: measure the shoulder, render, update the gap, predict, score, optimise,
+   with `E` kept within half a stop of where screening put it. A loop stops when the settings stop moving, when the
+   score holds still (RGB LED) or has passed its minimum (white light), when it diverges, or after 8 steps. Each loop
+   keeps its best-scoring step, and the lower of the two scores wins.
 5. **Clip fallback.** If the winner clips more than 0.03 % of the frame at white, the next denser bracket is tried, and
    taken if it at least halves the clipping without changing the lightness or the score much.
 6. **Highlight pullback.** If a bright frame still has many highlights crowding white, the picture is darkened a little
@@ -513,22 +720,25 @@ the colour an eye adapted to the paper would see.
 
 ```mermaid
 flowchart TB
-  neg[/"Negative's densities,<br/>measured from the scan"/] --> lamp["Printer lamp's light<br/>through the negative"]
-  lamp --> pd["What each paper layer sees:<br/>printing density"]
+  neg[/"Negative's densities,<br/>measured from the scan"/]
+  lamp["Printer lamp's light<br/>through the negative<br/>(in the 3D LUT)"]
+  neg --> lamp
+  lamp --> pd["What each paper layer sees:<br/>printing density<br/>(in the 3D LUT)"]
   paper[/"Paper data: sensitivities,<br/>curves, dyes"/] -.-> pd
-  pd --> exp["Each layer's exposure<br/>(print exposure, colour balance,<br/>pre-flash)"]
-  exp --> curves["Paper's characteristic curves"]
+  pd --> exp["Each layer's exposure<br/>(print exposure and balance in<br/>the curves; pre-flash in both)"]
+  exp --> curves["Paper's characteristic curves<br/>(in the curves and the 3D LUT)"]
   paper -.-> curves
-  curves --> dyes["Amounts of the three dyes"]
-  dyes --> refl["Print's reflectance<br/>(transmittance for a print film)"]
-  refl --> view["Viewing light and observer"]
+  curves --> dyes["Amounts of the three dyes<br/>(in the 3D LUT)"]
+  dyes --> refl["Print's reflectance<br/>(transmittance for a print film)<br/>(in the 3D LUT)"]
+  refl --> view["Viewing light and observer<br/>(in the 3D LUT)"]
   light[/"Viewing light"/] -.-> view
-  view --> colour["Colour, relative to<br/>the paper's white"]
-  colour --> out["Output picture"]
+  view --> colour["Colour, relative to<br/>the paper's white<br/>(in the 3D LUT)"]
+  colour --> out["Output picture<br/>(3×3 matrix, formula)"]
 ```
 
 *How the emulation transfers the negative's density to a print seen under a viewing light. The slanted boxes are the
-data it starts from: the film's measured densities, the paper's published data, and the viewing light.*
+data it starts from: the film's measured densities, the paper's published data, and the viewing light. None of the steps
+runs on its own: each line in brackets names where it is encoded, as the next diagram shows.*
 
 Step by step:
 
@@ -559,23 +769,35 @@ and a 45 × 45 × 45 colour table. The conversion then runs a print exactly as i
 ```mermaid
 flowchart TB
   e(["E"]) -.-> scan
-  scan["Scan, input matrix"] --> c1
-  subgraph curves ["Input curves, one per channel"]
+  scan["Input matrix<br/>3×3 matrix"] --> knee["Soft knee<br/>formula"]
+  knee --> c1
+  subgraph curves ["Input curves: one per-channel table, 4096"]
     direction LR
     c1["Film density"] --> c2["Grey balance"] --> c3["Paper's curve"]
   end
   gb(["g, b"]) -.-> c1
   a(["A"]) -.-> c2
   c3 --> t1
-  subgraph table ["Colour table, 45 a side"]
+  subgraph table ["Colour table: one 3D LUT, 45³"]
     direction LR
     t1["Undo paper's curve,<br/>keep greys grey"] --> t2["Printing density"] --> t3["Dyes, spectrum,<br/>viewing light"]
+    t3 --> pw["Paper's white"]
   end
-  t3 --> w["Paper white, output"]
+  pw --> srgb["To linear sRGB<br/>3×3 matrix"]
+  srgb --> out["Output curve<br/>formula"]
+  classDef mat stroke-width:2px
+  classDef tab stroke-width:2px,stroke-dasharray:7 4
+  classDef lut stroke-width:5px
+  classDef fx stroke-width:2px,stroke-dasharray:2 3
+  class scan,srgb mat
+  class c1,c2,c3 tab
+  class t1,t2,t3,pw lut
+  class knee,out fx
 ```
 
-*The same chain as the computer runs it. The rounded nodes are where the print's settings act: the print's search moves
-the colour balance `g` and `b` on the film's density and the print exposure `A` on the grey balance, and holds the
+*The same chain as the computer runs it, with each step's encoding (borders as in the overview's legend): the three
+steps in a frame are folded into one table. The rounded nodes are where the print's settings act: the print's search
+moves the colour balance `g` and `b` on the film's density and the print exposure `A` on the grey balance, and holds the
 scan's exposure `E` where the film base reads its normal level.*
 
 The split is chosen for speed and accuracy. The paper's S-shaped curve would be sampled badly by a table of 45 points,
@@ -862,16 +1084,22 @@ already sees mostly one dye. Under white light, whose channels mix the dyes, it 
 Kodak Portra Endura paper would read, scaled so that greys stay grey.
 
 ```mermaid
-flowchart LR
-  pd["Printing density"] --> curve["Tone curve<br/>per channel"]
-  curve --> sat["Saturation"]
-  sat --> col["Colour<br/>(vividness)"]
-  col --> out["Output colour,<br/>relative to its white"]
+flowchart TB
+  in["Input matrix, knee<br/>3×3 matrix, formula"] --> pc["Print curves<br/>per-channel table, 4096"]
+  pc --> pt["Print table<br/>3D LUT, 45³"]
+  pt --> out["Output<br/>3×3 matrix, formula"]
+  classDef mat stroke-width:2px
+  classDef tab stroke-width:2px,stroke-dasharray:7 4
+  classDef lut stroke-width:5px
+  classDef fx stroke-width:2px,stroke-dasharray:2 3
+  class pc tab
+  class pt lut
 ```
 
-*A look's stages, in the order they act.*
+*What a pixel passes through when printed on a look, with each step's encoding: the same as a paper. The look's own
+stages (below) are folded into the print table's 3D LUT; none runs on its own at conversion.*
 
-**The stages:**
+**The stages that fill the table,** in the order they act on a printing density:
 
 1. **A tone curve per channel** turns the printing density into a tone. `pre_flash` acts here.
 2. **Saturation** mixes the three tones (below).

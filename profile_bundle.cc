@@ -1249,7 +1249,6 @@ static void read_target(const nlohmann::json& tj, size_t ti, const std::string& 
                                control_escaped(tgt.name) +
                                (tgt.icc_bytes.empty() ? " is empty" : " cannot be read as a film profile"));
     }
-    tgt.film_prof.rebind_pointers();
   }
 
   if (tgt.film_prof.data.has_profile == 0) {

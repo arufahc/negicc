@@ -2392,7 +2392,6 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
   const bool parsed = h && parse_film_profile_pipeline(h, out.prof);
   if (h) cmsCloseProfile(h);
   if (!parsed) return err = "the print ICC cannot be read", false;
-  out.prof.rebind_pointers();
   if (!to_paper_white(out.prof, out.paper_xyz)) {
     return err = "the print ICC has no paper white (its brightest node has an X, Y or Z of 0)", false;
   }
@@ -2436,7 +2435,6 @@ bool solve_print_knobs(const PrintProfile& print, double a0, float g0, float b0,
   if (print.continuum.g.apd[1].empty() || !print.prof.data.has_profile) return false;   // no print
   auto print_at = [&print](double a, double g, double b, ParsedFilmProfile& prof) {
     prof = print.prof;
-    prof.rebind_pointers();
     const double gains[3] = {1.0, g, b};
     print.continuum.set_curves_at(a, prof, gains);
   };

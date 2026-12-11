@@ -4119,7 +4119,6 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   constexpr double kContinuousStep = 0.1, kContinuousTol = 0.001;
   ProfileBundle& pb = pf.pb;
   pb.targets[0].film_prof = print_base;
-  pb.targets[0].film_prof.rebind_pointers();
   ParsedFilmProfile& prof = pb.targets[0].film_prof;
   // The print at A: its input tables at A (cur_a), without gains, in prof. Every render and optimiser pass at (A, g, b)
   // puts g and b into the tables at cur_a, after the knee, with the matrix at E alone (gain_curves), as the conversion
