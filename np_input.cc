@@ -726,7 +726,7 @@ static bool prepare_white_light_mosaic(LibRaw* proc, double& clip_fraction, cons
     try {
       flat->apply_cfa(raw + (size_t)top * pitch + left, pitch, w, h, col3);
     } catch (const std::exception& e) {
-      log_error("%s\n", e.what());
+      log_error("%s\n", control_escaped(e.what()).c_str());
       return false;
     }
   }
@@ -919,7 +919,7 @@ static LibRaw* open_raw_for_decode(const std::string& fn, LibRaw* unpacked_proc)
   LibRaw* proc = unpacked_proc;
   if (!proc) {
     proc = new LibRawRgb();
-    log_info("Loading RAW file %s\n", fn.c_str());
+    log_info("Loading RAW file %s\n", control_escaped(fn).c_str());
     if ((ret = open_and_unpack_raw_file(proc, fn)) != LIBRAW_SUCCESS) {
       log_error("Cannot open/unpack %s: %s\n", control_escaped(fn).c_str(), libraw_strerror(ret));
       delete proc;
@@ -1044,7 +1044,7 @@ static bool analyse_and_flat(LibRaw* proc, const HalfSizeAnalysis& analyse, cons
       flat->apply_cfa(proc->imgdata.rawdata.raw_image + (size_t)S.top_margin * pitch + S.left_margin,
                       pitch, S.width, S.height, col3_of(*proc).data());
     } catch (const std::exception& e) {
-      log_error("%s\n", e.what());
+      log_error("%s\n", control_escaped(e.what()).c_str());
       return false;
     }
     return true;
@@ -1581,7 +1581,7 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
   std::string err;
   negicc::RgbImage img;
   const bool jpeg = negicc::is_jpeg_file(files[0]);
-  log_info("Loading %s file %s\n", jpeg ? "JPEG" : "TIFF", files[0].c_str());
+  log_info("Loading %s file %s\n", jpeg ? "JPEG" : "TIFF", control_escaped(files[0]).c_str());
   if (!(jpeg ? negicc::read_jpeg(files[0], img, err) : negicc::read_tiff(files[0], img, err))) {
     log_error("%s\n", err.c_str());
     return nullptr;
@@ -1677,7 +1677,7 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
       kinds += k ? ",raw" : "raw";
     } else {
       negicc::RgbImage img;
-      log_info("Loading TIFF file %s\n", files[k].c_str());
+      log_info("Loading TIFF file %s\n", control_escaped(files[k]).c_str());
       if (negicc::is_jpeg_file(files[k]) || !negicc::read_tiff(files[k], img, err)) {
         log_error("%s: %s\n", control_escaped(files[k]).c_str(),
                 err.empty() ? "three captures must be RAWs, DNGs or TIFFs" : err.c_str());

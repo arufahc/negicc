@@ -611,7 +611,7 @@ bool load_film_profile(const std::string& raw_path, ParsedFilmProfile& prof) {
     return false;
   }
   cmsCloseProfile(hprof);
-  log_info("Reading input ICC profile: %s\n", resolved_path.c_str());
+  log_info("Reading input ICC profile: %s\n", control_escaped(resolved_path).c_str());
   return true;
 }
 
@@ -1253,7 +1253,8 @@ static void read_target(const nlohmann::json& tj, size_t ti, const std::string& 
   }
 
   if (tgt.film_prof.data.has_profile == 0) {
-    std::cerr << "Warning: Target '" << tgt.name << "' has no valid ICC profile; skipping" << std::endl;
+    std::cerr << "Warning: Target '" << control_escaped(tgt.name) << "' has no valid ICC profile; skipping"
+              << std::endl;
     return;
   }
 

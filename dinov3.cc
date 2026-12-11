@@ -527,7 +527,7 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
                 return;
             } catch (const std::exception& e) {
                 if (backend == "gpu") throw;
-                std::cerr << "DinoV3Engine: TensorRT runner failed to load (" << e.what()
+                std::cerr << "DinoV3Engine: TensorRT runner failed to load (" << control_escaped(e.what())
                           << "), falling back to CPU ONNX Runtime" << std::endl;
                 runner_.reset();
             }
@@ -571,7 +571,7 @@ void DinoV3Engine::load_memory(const void* engine_data, size_t engine_size, cons
                 return;
             } catch (const std::exception& e) {
                 if (backend == "gpu" || !onnx_data) throw;
-                std::cerr << "DinoV3Engine: TensorRT runner failed to load (" << e.what()
+                std::cerr << "DinoV3Engine: TensorRT runner failed to load (" << control_escaped(e.what())
                           << "), falling back to CPU ONNX Runtime" << std::endl;
                 runner_.reset();
             }
@@ -1870,7 +1870,7 @@ static bool infer_checked(DinoV3Engine& eng, const uint8_t* preview_u8, int w, i
   try {
     res = eng.infer(preview_u8, w, h, w * 3);
   } catch (const std::exception& e) {
-    fprintf(stderr, "ERROR! DINOv3 inference failed: %s\n", e.what());
+    fprintf(stderr, "ERROR! DINOv3 inference failed: %s\n", control_escaped(e.what()).c_str());
     return false;
   }
   out.timing_infer_ms += (omp_get_wtime() - t0) * 1000.0;

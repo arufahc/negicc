@@ -886,7 +886,7 @@ class SearchFrame {
     try {
       r = engine_.infer(preview.data(), crop_.w, crop_.h, crop_.w * 3);
     } catch (const std::exception& e) {
-      std::cerr << "ERROR! DINOv3 inference failed: " << e.what() << std::endl;
+      std::cerr << "ERROR! DINOv3 inference failed: " << control_escaped(e.what()) << std::endl;
       return false;
     }
     infer_time_ += Clock::now() - t0;
@@ -970,7 +970,7 @@ class SearchFrame {
     try {
       r = engine_.infer(preview.data(), w, h, w * 3);
     } catch (const std::exception& e) {
-      std::cerr << "ERROR! DINOv3 inference failed: " << e.what() << std::endl;
+      std::cerr << "ERROR! DINOv3 inference failed: " << control_escaped(e.what()) << std::endl;
       return false;
     }
     infer_time_ += Clock::now() - t0;
@@ -1712,15 +1712,15 @@ static std::vector<double> probe_mean3(const std::vector<float>& v) {
 static bool write_probe_file(const std::string& path, const nlohmann::json& doc, size_t n_renders, bool verbose) {
   std::ofstream f(path);
   if (!f) {
-    std::cerr << "ERROR! Cannot write the probe file " << path << std::endl;
+    std::cerr << "ERROR! Cannot write the probe file " << control_escaped(path) << std::endl;
     return false;
   }
   f << doc.dump() << "\n";
   if (!f) {
-    std::cerr << "ERROR! Cannot write the probe file " << path << std::endl;
+    std::cerr << "ERROR! Cannot write the probe file " << control_escaped(path) << std::endl;
     return false;
   }
-  if (verbose) std::cout << "Auto: probe: " << n_renders << " renders written to " << path << "\n";
+  if (verbose) std::cout << "Auto: probe: " << n_renders << " renders written to " << control_escaped(path) << "\n";
   return true;
 }
 
@@ -1842,12 +1842,14 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
          << general(given[2], 6) << "," << general(given[3], 6) << "): E "
          << general(given[1] * std::pow(2.0f, stop), 6) << " at stop " << general(stop, 4);
       if (white_light) {
-        os << " is outside bracket " << name_of(t) << "'s E range " << general(lo, 6) << " to " << general(hi, 6)
+        os << " is outside bracket " << control_escaped(name_of(t)) << "'s E range " << general(lo, 6) << " to "
+           << general(hi, 6)
            << " (on white light the conversion's E is the search's; e_norm " << general(e_norm, 6)
            << " does not enter)";
       } else {
         os << " is E " << general(e, 6) << " in the search's units (times e_norm " << general(e_norm, 6)
-           << "), outside bracket " << name_of(t) << "'s E range " << general(lo, 6) << " to " << general(hi, 6)
+           << "), outside bracket " << control_escaped(name_of(t)) << "'s E range " << general(lo, 6) << " to "
+           << general(hi, 6)
            << " in the search's units, " << general(lo / e_norm, 6) << " to " << general(hi / e_norm, 6)
            << " in the conversion's";
       }
@@ -1858,7 +1860,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   if (verbose && (pin_target || opts.pin_mask)) {
     std::ostringstream os;
     os << "Auto: pinned:";
-    if (pin_target) os << " " << name_of(opts.pin_target);
+    if (pin_target) os << " " << control_escaped(name_of(opts.pin_target));
     if (pin_e) os << " E " << general(opts.pin_e, 6);
     if (opts.pin_mask & PIN_G) os << " g " << general(opts.pin_g, 6);
     if (opts.pin_mask & PIN_B) os << " b " << general(opts.pin_b, 6);
@@ -1875,7 +1877,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
        << general(e_norm, 6) << "\n";
     os << "  bracket            E_min     E_max  slack_EV   fill  feasible admissible\n";
     for (const auto& r : enclosure) {
-      os << "  " << std::left << std::setw(14) << name_of(r.target_idx) << std::right << "  " << std::setw(8)
+      os << "  " << std::left << std::setw(14) << control_escaped(name_of(r.target_idx)) << std::right << "  "
+         << std::setw(8)
          << fixed(r.e_min, 4) << "  " << std::setw(8) << fixed(r.e_max, 4) << "  " << std::setw(8)
          << fixed(r.slack_ev, 3, true) << "  " << std::setw(5) << fixed(r.fill_ratio, 3) << "  " << std::setw(8)
          << (r.feasible ? "yes" : "no") << " " << std::setw(10) << (r.admissible ? "yes" : "no") << "\n";
@@ -1926,11 +1929,12 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     const GreyPoint gp(bundle.targets[c.target_idx].film_prof.data);
     float e_met = 0.0f;
     if (!gp.reference_grey()) {
-      if (verbose) std::cout << "  " << name_of(c.target_idx) << ": no neutral L* 50 in this bracket, not metered\n";
+      if (verbose) std::cout << "  " << control_escaped(name_of(c.target_idx))
+                             << ": no neutral L* 50 in this bracket, not metered\n";
       continue;
     }
     if (!exposure_for_lightness(gp, p_scene, boot_g, boot_b, e_met)) {
-      if (verbose) std::cout << "  " << name_of(c.target_idx) << ": metering did not converge\n";
+      if (verbose) std::cout << "  " << control_escaped(name_of(c.target_idx)) << ": metering did not converge\n";
       continue;
     }
     depths.push_back(metered(c, e_met, c.search_lo, c.search_hi));
@@ -1949,10 +1953,10 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   if (verbose) {
     std::ostringstream os;
     for (const auto& d : depths) {
-      os << "  metered " << name_of(d.cand.target_idx) << ": E " << fixed(d.e_met, 4) << " depth "
+      os << "  metered " << control_escaped(name_of(d.cand.target_idx)) << ": E " << fixed(d.e_met, 4) << " depth "
          << fixed(d.depth, 3, true) << "\n";
     }
-    os << "Auto: bootstrap from " << name_of(cand1.target_idx) << " at E " << fixed(e1_init, 4)
+    os << "Auto: bootstrap from " << control_escaped(name_of(cand1.target_idx)) << " at E " << fixed(e1_init, 4)
        << (depths.empty() || pin_e
                ? " (the field is this render's)"
                : " (the deepest metered bracket; the field is the mean over every metered bracket's render)")
@@ -2092,7 +2096,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     os << "Auto: screening\n";
     for (const auto& s : screening) {
       const ConversionParams& p = s.result.params;
-      os << "  " << std::left << std::setw(14) << name_of(s.result.target_idx) << std::right << " E " << fixed(p.e, 4)
+      os << "  " << std::left << std::setw(14) << control_escaped(name_of(s.result.target_idx)) << std::right
+         << " E " << fixed(p.e, 4)
          << " g " << fixed(p.g, 4) << " b " << fixed(p.b, 4) << " loss " << fixed(s.result.intent_loss, 4) << "\n";
     }
     std::cout << os.str();
@@ -2113,7 +2118,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       float eb[3];
       trust_bounds(c, eb);
       FixedPointResult fp;
-      if (verbose && !pullback_search) std::cout << "Auto: fixed point on " << name_of(c.result.target_idx) << "\n";
+      if (verbose && !pullback_search) std::cout << "Auto: fixed point on "
+                                                 << control_escaped(name_of(c.result.target_idx)) << "\n";
       if (!fr.fixed_point(c.result.target_idx, c.result.params, eb, fp, pullback_search)) return false;
       runs.push_back(fp);
     }
@@ -2161,7 +2167,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     return bracket_enclosure(bundle.targets[target_idx], target_idx, g_lo_ref, g_hi_ref, r);
   };
   if (verbose) {
-    std::cout << "Auto: winner " << name_of(chosen.target_idx) << " (resid " << fixed(chosen.residual, 4) << ", "
+    std::cout << "Auto: winner " << control_escaped(name_of(chosen.target_idx)) << " (resid "
+              << fixed(chosen.residual, 4) << ", "
               << to_string(chosen.status) << ")\n";
   }
 
@@ -2193,7 +2200,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       } else {
         float eb[3];
         trust_bounds(*s_adj, eb);
-        if (verbose) std::cout << "Auto: fixed point on " << name_of(t_adj) << " (clip fallback)\n";
+        if (verbose) std::cout << "Auto: fixed point on " << control_escaped(name_of(t_adj)) << " (clip fallback)\n";
         if (!fr.fixed_point(t_adj, s_adj->result.params, eb, fp_adj)) return false;
       }
       ConversionParams p_adj = fp_adj.params;
@@ -2207,7 +2214,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
         out.clip_fallback = ClipFallbackOutcome::kWorseResidual;
       else out.clip_fallback = ClipFallbackOutcome::kTaken;
       if (verbose) {
-        std::cout << "Auto: clip fallback: " << name_of(t_adj) << " clips " << fixed(clip_adj * 100.0f, 4)
+        std::cout << "Auto: clip fallback: " << control_escaped(name_of(t_adj)) << " clips "
+                  << fixed(clip_adj * 100.0f, 4)
                   << "% vs " << fixed(clip_0 * 100.0f, 4) << "%, dL* " << fixed(dl, 2, true) << ", resid "
                   << fixed(fp_adj.residual, 4) << ": " << to_string(out.clip_fallback) << "\n";
       }
@@ -2414,7 +2422,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       } else {
         float eb[3];
         trust_bounds(sc, eb);
-        if (verbose) std::cout << "Auto: fixed point on " << name_of(t) << " (the shadow alternative)\n";
+        if (verbose) std::cout << "Auto: fixed point on " << control_escaped(name_of(t))
+                               << " (the shadow alternative)\n";
         ok = fr.fixed_point(t, sc.result.params, eb, fp_alt);
       }
       if (ok) {
@@ -2442,7 +2451,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     if (verbose) {
       std::cout << "Auto: shadow alternative: ";
       if (sh.result) {
-        std::cout << name_of(sh.picked) << " (black " << fixed(sh.rows[best].black, 3)
+        std::cout << control_escaped(name_of(sh.picked)) << " (black " << fixed(sh.rows[best].black, 3)
                   << "% at its screened parameters), " << sh.inferences << " inferences\n";
       } else {
         std::cout << "none (" << sh.none << ")\n";
