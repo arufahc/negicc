@@ -66,6 +66,20 @@ bin_out/neg_process --film_stock portra400 --light_source tri --print sp3000_neg
 bin_out/neg_process --film_stock portra400 --light_source tri --print sp3000_nega_soft,saturation=4,vividness=20 -P srgb -o look.tif scan.ARW
 ```
 
+## White light
+
+![A colour negative scanned with a camera under white light, as the scene and through four prints](samples/camera_scan_prints.jpg)
+
+*Left to right: the scene; Kodak Portra Endura; Kodak Vision 2383; `sp3000_nega_standard`; `sp3000_nega_soft`.*
+
+This is negicc's conversion of a colour negative scanned with a camera under white light, shown as the scene and
+through each print. The last two are the print materials that mimic the SP-3000 look.
+
+The negative scan is by the forum user jjbraun, from the discuss.pixls.us Play Raw thread
+["Negadoctor color negative"](https://discuss.pixls.us/t/43472), licensed
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The strip is negicc's conversion of that file, shared
+under the same licence (CC BY-SA 4.0).
+
 ## Build
 
 ```bash
