@@ -209,13 +209,18 @@ else
     $(error STATIC must be 0 or 1, got '$(STATIC)')
 endif
 
-# ONNX Runtime's static archives, built with CMake from the submodule and joined into one archive. The submodule is
-# fetched first when it is not checked out (.gitmodules leaves it out of a plain git submodule update). CMake fetches
-# the libraries ONNX Runtime builds on into bin_out/onnxruntime/_deps (onnx, protobuf, abseil, re2, flatbuffers,
-# cpuinfo and header-only ones); the release archive carries their licence notices (3rd_party/NOTICES). Telemetry is
-# off, as by default: the build then has no telemetry code.
-$(ORT_STATIC_LIB):
-	test -f $(ORT_SRC_DIR)/cmake/CMakeLists.txt || git submodule update --init --checkout --depth 1 $(ORT_SRC_DIR)
+# The submodule's source, fetched when it is not checked out (.gitmodules leaves it out of a plain git submodule
+# update). One rule fetches it, so a parallel make runs one fetch: the build stamp (for the headers) and the static
+# library below wait for it.
+ORT_SRC = $(ORT_SRC_DIR)/cmake/CMakeLists.txt
+$(ORT_SRC):
+	git submodule update --init --checkout --depth 1 $(ORT_SRC_DIR)
+
+# ONNX Runtime's static archives, built with CMake from the submodule and joined into one archive. CMake fetches the
+# libraries ONNX Runtime builds on into bin_out/onnxruntime/_deps (onnx, protobuf, abseil, re2, flatbuffers, cpuinfo
+# and header-only ones); the release archive carries their licence notices (3rd_party/NOTICES). Telemetry is off, as
+# by default: the build then has no telemetry code.
+$(ORT_STATIC_LIB): | $(ORT_SRC)
 	$(CMAKE) -S $(ORT_SRC_DIR)/cmake -B $(ORT_BUILD_DIR) \
 	    -DCMAKE_BUILD_TYPE=Release \
 	    -Donnxruntime_BUILD_SHARED_LIB=OFF \
@@ -278,11 +283,8 @@ endif
 BUILD_STAMP = bin_out/.use_cuda_$(USE_CUDA)$(if $(filter 1,$(USE_CUDA)),_arch_$(CUDA_ARCH))_static_$(if $(ORT_DIR),0,1)$(if \
               $(filter 1,$(STATIC)),_runtime)
 
-$(BUILD_STAMP):
+$(BUILD_STAMP): | $(if $(ORT_DIR),,$(ORT_SRC))
 	mkdir -p bin_out
-	@if [ -z "$(ORT_DIR)" ] && [ ! -f "$(ORT_SRC_DIR)/cmake/CMakeLists.txt" ]; then \
-	    git submodule update --init --checkout --depth 1 $(ORT_SRC_DIR); \
-	fi
 	rm -f bin_out/.use_cuda_*
 	touch $@
 
