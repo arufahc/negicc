@@ -1510,15 +1510,15 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
   float e = base_e, g = base_g, b = base_b;
   // Why solve_grey_knobs failed on bracket target_idx's profile (combined: with the fitted input curves).
   auto knob_failure = [&](const KnobSolveResult& r, bool combined) {
-    const char* name = bundle.targets[target_idx].name.c_str();
+    const std::string name = control_escaped(bundle.targets[target_idx].name);
     if (!(base_e > 0.0f) || !(base_g > 0.0f) || !(base_b > 0.0f)) {
       log_error("--brightness, --tint and --warmth move E, g and b from the bracket's, and %s's are not all positive "
-                "(E %g g %g b %g)\n", name, base_e, base_g, base_b);
+                "(E %g g %g b %g)\n", name.c_str(), base_e, base_g, base_b);
       return;
     }
     log_error("--brightness, --tint and --warmth move the grey that %s renders as neutral L* 50, and none was found "
               "on its profile%s: the grey-point solve ended %.2f dE76 from L* 50 a* 0 b* 0. Convert without the "
-              "knobs%s\n", name, combined ? " combined with the fitted input curves" : "", r.grey_miss,
+              "knobs%s\n", name.c_str(), combined ? " combined with the fitted input curves" : "", r.grey_miss,
               combined ? ", or with --fit_curves off" : "");
   };
   // On a print the knobs act on the print's own A, g and b, solved on its profile; E held.
@@ -2449,7 +2449,8 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     if (o.files.size() == 4) {
       if (!is_sony_a7rm4(probe)) {
         log_error("4-shot pixel shift merge is only available with Sony A7RM4 camera (got %s %s)\n",
-                probe->imgdata.idata.make, probe->imgdata.idata.model);
+                control_escaped(probe->imgdata.idata.make).c_str(),
+                control_escaped(probe->imgdata.idata.model).c_str());
         delete probe;
         return 1;
       }

@@ -1051,7 +1051,7 @@ namespace {
 class TrtLogger : public nvinfer1::ILogger {
 public:
     void log(Severity severity, const char* msg) noexcept override {
-        if (severity <= Severity::kERROR) std::cerr << "[TensorRT] " << msg << std::endl;
+        if (severity <= Severity::kERROR) std::cerr << "[TensorRT] " << control_escaped(msg) << std::endl;
     }
 };
 

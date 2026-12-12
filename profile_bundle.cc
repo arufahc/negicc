@@ -938,7 +938,7 @@ static void read_grey_balance_curves(const nlohmann::json& j, const std::string&
       log_warn("Profile bundle %s: density_matrices.grey_balance_curves is not whole (a start and a positive step that "
                "put every node at its own finite light density, and three rising columns of one length; "
                "light_density_start %s, light_density_step %s): left out\n", control_escaped(raw_path).c_str(),
-               start.c_str(), step.c_str());
+               control_escaped(start).c_str(), control_escaped(step).c_str());
     }
   }
 }
