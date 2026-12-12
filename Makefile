@@ -566,9 +566,10 @@ endif
 # The licence notices of the third-party items shipped in neg_process, copied into NOTICES_DIR for the release archive
 # (make release_notices NOTICES_DIR=<dir>) as 3rd_party/NOTICES lists them. The shipped third-party items are every
 # entry of 3rd_party/ (but README.md and NOTICES), every directory in models/ with a LICENSE file, and every profile
-# bundle whose film_model block names a licence. It fails, copying nothing, when one of them has no row in NOTICES, a
-# row names an item that is not there or a notice file that is missing, two rows give one name in the archive to two
-# files, or a bundle's film_model name, source, licence or modification is not quoted in its notice.
+# bundle whose film_model block names a licence. It fails, copying nothing, when a row of NOTICES is not three
+# non-empty tab-separated fields, one of the items has no row in NOTICES, a row names an item that is not there or a
+# notice file that is missing, two rows give one name in the archive to two files, or a bundle's film_model name,
+# source, licence or modification is not quoted in its notice; and it fails when a notice file cannot be copied.
 release_notices:
 	@test -n "$(NOTICES_DIR)" || { echo "make release_notices NOTICES_DIR=<dir>" >&2; exit 1; }
 	@m=3rd_party/NOTICES; t=$$(printf '\t'); rows=$$(grep -v '^#' $$m | grep .); \
@@ -577,7 +578,9 @@ release_notices:
 	              ls -d models/*/LICENSE* | xargs -n1 dirname; \
 	              for b in profiles/*/bundle.json; do film $$b | grep -q '^licence' && echo $$b; done; } | sort -u); \
 	listed=$$(printf '%s\n' "$$rows" | cut -f1 | sort -u); \
-	errors=$$(printf '%s\n' "$$shipped" | grep -vxF "$$listed" | sed "s|$$|: shipped in neg_process, but $$m gives it no notice|"; \
+	errors=$$(printf '%s\n' "$$rows" | grep -v "^[^$$t][^$$t]*$$t[^$$t][^$$t]*$$t[^$$t][^$$t]*\$$" | \
+	        sed "s|^|$$m: not three non-empty tab-separated fields: |"; \
+	    printf '%s\n' "$$shipped" | grep -vxF "$$listed" | sed "s|$$|: shipped in neg_process, but $$m gives it no notice|"; \
 	    printf '%s\n' "$$listed" | grep -vxF "$$shipped" | sed "s|$$|: listed in $$m, but not a shipped third-party item|"; \
 	    printf '%s\n' "$$rows" | cut -f2,3 | sort -u | cut -f2 | sort | uniq -d | sed 's|$$|: two notice files take this name|'; \
 	    printf '%s\n' "$$rows" | while IFS="$$t" read -r item src dst; do \
@@ -586,7 +589,7 @@ release_notices:
 	            echo "$$item: the film_model $$k is not quoted in $$src"; done;; esac; fi; done); \
 	if [ -n "$$errors" ]; then echo "$$errors" >&2; exit 1; fi; mkdir -p "$(NOTICES_DIR)"; \
 	printf '%s\n' "$$rows" | cut -f2,3 | sort -u | while IFS="$$t" read -r src dst; do \
-	    cp "$$src" "$(NOTICES_DIR)/$$dst" && echo "$$dst <- $$src"; done
+	    cp "$$src" "$(NOTICES_DIR)/$$dst" || exit 1; echo "$$dst <- $$src"; done
 
 clean: clean_lib
 
