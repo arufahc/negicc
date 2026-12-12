@@ -169,6 +169,8 @@ ORT_DIR ?=
 ORT_SRC_DIR = 3rd_party/onnxruntime
 ORT_BUILD_DIR = bin_out/onnxruntime
 ORT_STATIC_LIB = bin_out/libonnxruntime.a
+# n when make runs with -n (make's one-letter options are MAKEFLAGS' first word, which then has no leading dash).
+ORT_DRY_RUN = $(findstring n,$(filter-out -%,$(firstword $(MAKEFLAGS))))
 ORT_CMAKE_TARGETS = onnxruntime_session onnxruntime_optimizer onnxruntime_providers onnxruntime_lora \
                     onnxruntime_framework onnxruntime_graph onnxruntime_util onnxruntime_mlas \
                     onnxruntime_common onnxruntime_flatbuffers model_package \
@@ -228,11 +230,11 @@ $(ORT_STATIC_LIB): | $(ORT_SRC)
 	    -Donnxruntime_ENABLE_PYTHON=OFF \
 	    -Donnxruntime_USE_TELEMETRY=OFF \
 	    -Wno-dev
-	# --parallel needs a number: without one CMake's make runs with unlimited jobs and leaves the outer make's
-	# jobserver ("-j0 forced in submake"), which ran the CI runner out of memory (exit 143). One job per core (nproc,
-	# else sysctl on macOS, else 4), or CMAKE_BUILD_PARALLEL_LEVEL.
-	$(CMAKE) --build $(ORT_BUILD_DIR) --config Release --target $(ORT_CMAKE_TARGETS) \
-	    --parallel $${CMAKE_BUILD_PARALLEL_LEVEL:-$$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+	# The jobs make was given: the line runs as a recursive make (+), so CMake's make joins this make's jobserver and
+	# the whole build, ONNX Runtime included, runs at most the -j given; without -j, one job. Each job can take about
+	# 0.6 GB (README.md, Build). CMAKE_BUILD_PARALLEL_LEVEL, CMake's own variable, sets the count instead. A + line runs
+	# even under make -n, so there it only prints (ORT_DRY_RUN: n among make's one-letter options).
+	+[ -n "$(ORT_DRY_RUN)" ] || $(CMAKE) --build $(ORT_BUILD_DIR) --config Release --target $(ORT_CMAKE_TARGETS)
 	rm -f $@
 	{ echo "CREATE $@"; \
 	  find $(ORT_BUILD_DIR) -name '*.a' ! -name 'libprotobuf.a' ! -name 'libprotoc.a' | sort | \
