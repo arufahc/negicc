@@ -441,6 +441,9 @@ struct ProfileData : negicc::ProfileData {
 // A parsed film profile: the tables ProfileData points into. data always points at this object's own tables: every copy
 // and move points it at the copy's, so a profile (and a BundleTarget, ProfileBundle or anything else holding one) can
 // be copied, moved, assigned, returned and kept in a container like any value, and read through data wherever it is.
+// A moved-from profile is the empty profile (no tables, data as ProfileData{}), so a use of it sees no profile. A copy
+// assignment makes the copy's tables before it changes this object: if one cannot be made (std::bad_alloc), this
+// object is as it was.
 struct ParsedFilmProfile {
   ProfileData data;
   std::vector<float> in_trc[3];
@@ -448,17 +451,14 @@ struct ParsedFilmProfile {
   std::vector<float> clut;
 
   ParsedFilmProfile() = default;
-  ParsedFilmProfile(const ParsedFilmProfile& o) { *this = o; }
+  ParsedFilmProfile(const ParsedFilmProfile& o)
+      : data(o.data), in_trc{o.in_trc[0], o.in_trc[1], o.in_trc[2]}, out_trc{o.out_trc[0], o.out_trc[1], o.out_trc[2]},
+        clut(o.clut) {
+    rebind_pointers();
+  }
   ParsedFilmProfile(ParsedFilmProfile&& o) noexcept { *this = std::move(o); }
   ParsedFilmProfile& operator=(const ParsedFilmProfile& o) {
-    if (this == &o) return *this;
-    data = o.data;
-    for (int c = 0; c < 3; ++c) {
-      in_trc[c] = o.in_trc[c];
-      out_trc[c] = o.out_trc[c];
-    }
-    clut = o.clut;
-    rebind_pointers();
+    if (this != &o) *this = ParsedFilmProfile(o);
     return *this;
   }
   ParsedFilmProfile& operator=(ParsedFilmProfile&& o) noexcept {
@@ -467,10 +467,13 @@ struct ParsedFilmProfile {
     for (int c = 0; c < 3; ++c) {
       in_trc[c] = std::move(o.in_trc[c]);
       out_trc[c] = std::move(o.out_trc[c]);
+      o.in_trc[c].clear();
+      o.out_trc[c].clear();
     }
     clut = std::move(o.clut);
+    o.clut.clear();
     rebind_pointers();
-    o.rebind_pointers();
+    o.data = ProfileData{};
     return *this;
   }
 
