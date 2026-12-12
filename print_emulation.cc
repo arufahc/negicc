@@ -1202,98 +1202,58 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
 // The paper whose printing density a table material reads on a white-light bundle (negicc.h: table_print_matrices).
 constexpr const char* kTablePaperOnWhiteLight = "kodak_portra_endura";
 
-namespace {
-
-// Whether the white-light look matrices in w were computed from this bundle's film model and density matrices.
-bool table_paper_inputs_equal(const TablePaperMatrices& w, const ProfileBundle& bundle) {
-  const FilmModel& a = w.film_model;
-  const FilmModel& b = bundle.film_model;
-  if (a.present != b.present || a.name != b.name || a.base != b.base || a.log_exposure != b.log_exposure ||
-      a.measured_to_nm != b.measured_to_nm) {
-    return false;
-  }
-  for (int c = 0; c < 3; ++c) {
-    if (a.dye[c] != b.dye[c] || a.neutral[c] != b.neutral[c]) return false;
-  }
-  for (int k = 0; k < kDensityMeasures; ++k) {
-    const DensityMatrix& x = w.density_matrix[k];
-    const DensityMatrix& y = bundle.density_matrix[k];
-    if (x.present != y.present || !std::equal(x.m, x.m + 9, y.m) ||
-        !std::equal(x.film_to_measure, x.film_to_measure + 9, y.film_to_measure) ||
-        !std::equal(x.light_to_film, x.light_to_film + 9, y.light_to_film) ||
-        !std::equal(x.light_density_factors, x.light_density_factors + 3, y.light_density_factors) ||
-        x.target_curves != y.target_curves) {
-      return false;
-    }
-  }
-  return true;
-}
-
-// White light: the paper's print matrix Q L M^-1 for each measure, each row scaled by n_r = 1 / (Q L psi)_r so that
-// P M psi = (1, 1, 1). Q L psi is the row sum of the paper's APD matrix (M_apd psi = (1, 1, 1)). Into w, with the film
-// model and density matrices they are computed from.
-void compute_table_paper(const ProfileBundle& bundle, TablePaperMatrices& w) {
-  for (int k = 0; k < kDensityMeasures; ++k) {
-    w.present[k] = false;
-    w.no_matrix[k].clear();
-  }
-  std::vector<PrintMaterial> papers = builtin_print_materials(&bundle, kTablePaperOnWhiteLight);
-  const PrintMaterial* paper = papers.empty() ? nullptr : &papers.front();
-  const PrintMaterial::ToPrint* p_apd = paper ? paper->to_print_for(kDensityApd, bundle.film_model.name) : nullptr;
-  double n[3] = {0, 0, 0};
-  std::string why;
-  if (!paper) {
-    why = std::string("the built-in print material ") + kTablePaperOnWhiteLight +
-          ", whose printing density a table material reads on white light, cannot be read";
-  } else if (!p_apd) {
-    const std::string& no = paper->no_print_matrix[kDensityApd];
-    why = std::string("the built-in print material ") + kTablePaperOnWhiteLight + " has no APD print matrix" +
-          (no.empty() ? std::string() : ": " + no);
-  } else {
-    for (int r = 0; r < 3; ++r) n[r] = 1.0 / (p_apd->m[r * 3] + p_apd->m[r * 3 + 1] + p_apd->m[r * 3 + 2]);
-    if (!std::all_of(n, n + 3, [](double v) { return std::isfinite(v) && v > 0.0; })) {
-      why = std::string("a row of the APD print matrix of ") + kTablePaperOnWhiteLight +
-            " does not sum to a finite number above 0";
-    }
-  }
-  for (int k = 0; k < kDensityMeasures; ++k) {
-    if (!why.empty()) {
-      w.no_matrix[k] = why;
-      continue;
-    }
-    const PrintMaterial::ToPrint* p = paper->to_print_for(k, bundle.film_model.name);
-    if (!p) {
-      w.no_matrix[k] = paper->no_print_matrix[k];
-      continue;
-    }
-    for (int r = 0; r < 3; ++r)
-      for (int c = 0; c < 3; ++c) w.m[k][r * 3 + c] = n[r] * p->m[r * 3 + c];
-    // A row scaled past what a double holds: the measure has no matrix.
-    if (!std::all_of(w.m[k].begin(), w.m[k].end(), [](double v) { return std::isfinite(v); })) {
-      w.no_matrix[k] = std::string("the print matrix of ") + kTablePaperOnWhiteLight + " for " +
-                       density_measure_key((DensityMeasure)k) +
-                       ", each row scaled so that a grey prints grey, is not finite";
-      continue;
-    }
-    w.present[k] = true;
-  }
-  w.film_model = bundle.film_model;
-  std::copy(bundle.density_matrix, bundle.density_matrix + kDensityMeasures, w.density_matrix);
-  w.computed = true;
-}
-
-}  // namespace
-
 // The SP-3000 looks' print matrices (negicc.h; sp3000_emulation.cc).
 void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m) {
   if (bundle.film_model.present && bundle.input_space == InputSpace::kRec2020Linear) {
-    // They depend on the bundle's film model and density matrices alone: the first look loaded for the bundle computes
-    // them (ProfileBundle::table_paper), again when those are not the ones they were computed from; a bundle moved
-    // from, which has no table_paper, computes them for this look alone.
+    // White light: the paper's print matrix Q L M^-1 for each measure, each row scaled by n_r = 1 / (Q L psi)_r so
+    // that P M psi = (1, 1, 1). Q L psi is the row sum of the paper's APD matrix (M_apd psi = (1, 1, 1)). They depend
+    // on the bundle alone: the first look loaded for the bundle computes them (ProfileBundle::table_paper); a bundle
+    // moved from, which has none, computes them for this look alone.
     TablePaperMatrices own;
     TablePaperMatrices& w = bundle.table_paper ? *bundle.table_paper : own;
-    std::lock_guard<std::mutex> lock(w.mutex);
-    if (!w.computed || !table_paper_inputs_equal(w, bundle)) compute_table_paper(bundle, w);
+    std::call_once(w.computed, [&bundle, &w] {
+      std::vector<PrintMaterial> papers = builtin_print_materials(&bundle, kTablePaperOnWhiteLight);
+      const PrintMaterial* paper = papers.empty() ? nullptr : &papers.front();
+      const PrintMaterial::ToPrint* p_apd =
+          paper ? paper->to_print_for(kDensityApd, bundle.film_model.name) : nullptr;
+      double n[3] = {0, 0, 0};
+      std::string why;
+      if (!paper) {
+        why = std::string("the built-in print material ") + kTablePaperOnWhiteLight +
+              ", whose printing density a table material reads on white light, cannot be read";
+      } else if (!p_apd) {
+        const std::string& no = paper->no_print_matrix[kDensityApd];
+        why = std::string("the built-in print material ") + kTablePaperOnWhiteLight + " has no APD print matrix" +
+              (no.empty() ? std::string() : ": " + no);
+      } else {
+        for (int r = 0; r < 3; ++r) n[r] = 1.0 / (p_apd->m[r * 3] + p_apd->m[r * 3 + 1] + p_apd->m[r * 3 + 2]);
+        if (!std::all_of(n, n + 3, [](double v) { return std::isfinite(v) && v > 0.0; })) {
+          why = std::string("a row of the APD print matrix of ") + kTablePaperOnWhiteLight +
+                " does not sum to a finite number above 0";
+        }
+      }
+      for (int k = 0; k < kDensityMeasures; ++k) {
+        if (!why.empty()) {
+          w.no_matrix[k] = why;
+          continue;
+        }
+        const PrintMaterial::ToPrint* p = paper->to_print_for(k, bundle.film_model.name);
+        if (!p) {
+          w.no_matrix[k] = paper->no_print_matrix[k];
+          continue;
+        }
+        for (int r = 0; r < 3; ++r)
+          for (int c = 0; c < 3; ++c) w.m[k][r * 3 + c] = n[r] * p->m[r * 3 + c];
+        // A row scaled past what a double holds: the measure has no matrix.
+        if (!std::all_of(w.m[k].begin(), w.m[k].end(), [](double v) { return std::isfinite(v); })) {
+          w.no_matrix[k] = std::string("the print matrix of ") + kTablePaperOnWhiteLight + " for " +
+                           density_measure_key((DensityMeasure)k) +
+                           ", each row scaled so that a grey prints grey, is not finite";
+          continue;
+        }
+        w.present[k] = true;
+      }
+    });
     for (int k = 0; k < kDensityMeasures; ++k) {
       if (!w.present[k]) {
         if (!w.no_matrix[k].empty()) m.no_print_matrix[k] = w.no_matrix[k];

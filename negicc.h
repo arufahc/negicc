@@ -604,17 +604,25 @@ struct GreyBalanceCurves {
 };
 
 // The print matrices of the looks that mimic the SP-3000 look on a white-light bundle (table_print_matrices), for each
-// measure: the matrix, or why there is none, and the film model and density matrices they were computed from. The
-// first look loaded for the bundle computes them, and a look loaded for a bundle whose film model or density matrices
-// are not those computes them again.
+// measure: the matrix, or why there is none. Computed once, by the first look loaded for the bundle.
 struct TablePaperMatrices {
-  std::mutex mutex;
-  bool computed = false;
-  FilmModel film_model;
-  DensityMatrix density_matrix[kDensityMeasures];
+  std::once_flag computed;
   std::array<double, 9> m[kDensityMeasures];
   bool present[kDensityMeasures] = {false, false, false};
   std::string no_matrix[kDensityMeasures];
+};
+
+// A bundle's TablePaperMatrices (ProfileBundle::table_paper), not yet computed. A copy of a bundle gets a new one of
+// its own, so copies never share matrices; a move keeps it, and leaves the bundle moved from without one (null).
+struct TablePaperSlot : std::shared_ptr<TablePaperMatrices> {
+  TablePaperSlot() : std::shared_ptr<TablePaperMatrices>(std::make_shared<TablePaperMatrices>()) {}
+  TablePaperSlot(const TablePaperSlot&) : TablePaperSlot() {}
+  TablePaperSlot(TablePaperSlot&&) noexcept = default;
+  TablePaperSlot& operator=(const TablePaperSlot&) {
+    std::shared_ptr<TablePaperMatrices>::operator=(std::make_shared<TablePaperMatrices>());
+    return *this;
+  }
+  TablePaperSlot& operator=(TablePaperSlot&&) noexcept = default;
 };
 
 struct ProfileBundle {
@@ -650,10 +658,10 @@ struct ProfileBundle {
   FilmModel film_model;                           // not present in a bundle from before the field
   std::string light_source_json;      // the "light_source" object, compact; empty when the bundle has none
   std::string density_fit_json;       // "density_matrices" without the matrices (the dye spectra and the fit's record)
-  // A white-light bundle's look print matrices (table_print_matrices), shared by the bundle's copies, with the film
-  // model and density matrices they were computed from: a copy whose film model or density matrices differ computes
-  // its own again. A bundle moved from has none (null) and computes them for each look.
-  std::shared_ptr<TablePaperMatrices> table_paper = std::make_shared<TablePaperMatrices>();
+  // A white-light bundle's look print matrices (table_print_matrices): a constant of the bundle, filled on first need
+  // from its film model and density matrices. It assumes the bundle is not edited in place once they are computed (a
+  // load fills a new bundle); a copy has a slot of its own, filled from the copy's on its first need.
+  TablePaperSlot table_paper;
 };
 
 // Seconds of a shutter speed as the profiles record it, a string ("1/8s", "0.4s", "2"); throws
