@@ -23,28 +23,43 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Build neg_process
-        # ONNX Runtime is the shared library of Microsoft's PyPI wheel, fetched and checked by
-        # 3rd_party/onnxruntime_prebuilt/fetch.sh (make runs it); the static build needs the onnxruntime source.
-        # STATIC=1 with ORT_STATIC=0 links the compiler's runtime libraries in (libstdc++, libgcc, libgomp; a base
-        # Ubuntu has no libgomp) and keeps ONNX Runtime's shared library.
+      - name: ONNX Runtime cache key
+        # ONNX Runtime is built from its submodule (make builds it) and linked into neg_process. Its build is cached,
+        # keyed on the submodule's commit and on the commands make runs to build it (its CMake flags), the compiler and
+        # CMake. The cache holds the static library and the sources of the libraries its build fetched, whose licence
+        # notices go into the archive.
+        id: ort
         run: |
-          make neg_process USE_CUDA=0 STATIC=1 ORT_STATIC=0 GIT_VERSION="${GITHUB_SHA::7}" -j"$(nproc)"
+          commit="$(git rev-parse HEAD:3rd_party/onnxruntime)"
+          flags="$( { make -n -B bin_out/libonnxruntime.a USE_CUDA=0; c++ --version; cmake --version; } | sha256sum)"
+          flags="${flags::16}"
+          echo "key=onnxruntime-${{ runner.os }}-${{ runner.arch }}-${commit}-${flags}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache ONNX Runtime's build
+        uses: actions/cache@v4
+        with:
+          path: |
+            bin_out/libonnxruntime.a
+            bin_out/onnxruntime/_deps/*-src
+          key: ${{ steps.ort.outputs.key }}
+
+      - name: Build neg_process
+        # STATIC=1 links ONNX Runtime and the compiler's runtime libraries (libstdc++, libgcc, libgomp; a base Ubuntu
+        # has no libgomp) into the binary: it needs only the C library.
+        run: |
+          time make neg_process USE_CUDA=0 STATIC=1 GIT_VERSION="${GITHUB_SHA::7}" -j"$(nproc)"
           strip bin_out/neg_process
-          readelf -d bin_out/neg_process | grep -q 'NEEDED.*libonnxruntime.so.1'
-          if readelf -d bin_out/neg_process | grep -E 'NEEDED.*(libgomp|libstdc\+\+|libgcc_s)'; then exit 1; fi
+          if readelf -d bin_out/neg_process | grep -E 'NEEDED.*(libonnxruntime|libgomp|libstdc\+\+|libgcc_s)'; then exit 1; fi
           ./bin_out/neg_process --version
           ./bin_out/neg_process --list_profiles
 
       - name: Package release archive
-        # The library goes beside the binary as libonnxruntime.so.1 (its SONAME): the binary's run path has $ORIGIN.
         run: |
           mkdir -p dist/neg_process-linux-x86_64
           cp bin_out/neg_process dist/neg_process-linux-x86_64/neg_process
-          cp -L 3rd_party/onnxruntime_prebuilt/lib/x86_64/libonnxruntime.so.1 dist/neg_process-linux-x86_64/libonnxruntime.so.1
           cp COPYING dist/neg_process-linux-x86_64/COPYING
-          # The licence notices of the third-party code and data shipped in it (3rd_party/NOTICES): this fails when a
-          # shipped third-party item has no notice.
+          # The licence notices of the third-party code and data shipped in it (3rd_party/NOTICES), ONNX Runtime's and
+          # the libraries it links among them: this fails when a shipped third-party item has no notice.
           make release_notices NOTICES_DIR=dist/neg_process-linux-x86_64
           dist/neg_process-linux-x86_64/neg_process --list_profiles > /dev/null
           tar -C dist -czf dist/neg_process-linux-x86_64.tar.gz neg_process-linux-x86_64
@@ -75,7 +90,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             TITLE="neg_process ${TAG}"
-            NOTES="Linux x86_64 build of \`neg_process\` (${GITHUB_SHA::7}) with LibRaw, Little-CMS 2, libtiff, libjpeg-turbo, zlib, profile bundles, DINOv3 models and the compiler's runtime libraries (libstdc++, libgcc, libgomp) statically linked in, and ONNX Runtime 1.30.0 beside it as libonnxruntime.so.1."
+            NOTES="Linux x86_64 build of \`neg_process\` (${GITHUB_SHA::7}) with LibRaw, Little-CMS 2, libtiff, libjpeg-turbo, zlib, ONNX Runtime 1.30.0, profile bundles, DINOv3 models and the compiler's runtime libraries (libstdc++, libgcc, libgomp) statically linked in."
             # A versioned release that already exists was made by hand, with its own archive and notes (a build
             # with ONNX Runtime linked in, make STATIC=1): they are left as they are.
             if gh release view "${TAG}" >/dev/null 2>&1; then
@@ -87,7 +102,7 @@ jobs:
           elif [[ "${GITHUB_REF}" == "refs/heads/master" ]]; then
             TAG="latest"
             TITLE="neg_process (${GITHUB_SHA::7})"
-            NOTES="Linux x86_64 build of \`neg_process\` from \`master\` (${GITHUB_SHA::7}) with LibRaw, Little-CMS 2, libtiff, libjpeg-turbo, zlib, profile bundles, DINOv3 models and the compiler's runtime libraries (libstdc++, libgcc, libgomp) statically linked in, and ONNX Runtime 1.30.0 beside it as libonnxruntime.so.1."
+            NOTES="Linux x86_64 build of \`neg_process\` from \`master\` (${GITHUB_SHA::7}) with LibRaw, Little-CMS 2, libtiff, libjpeg-turbo, zlib, ONNX Runtime 1.30.0, profile bundles, DINOv3 models and the compiler's runtime libraries (libstdc++, libgcc, libgomp) statically linked in."
             git tag -f "${TAG}" "${GITHUB_SHA}"
             git push -f origin "refs/tags/${TAG}"
             if gh release view "${TAG}" >/dev/null 2>&1; then

@@ -11,4 +11,3 @@ __pycache__
 \#*
 models/dinov3-small/backbone.engine
 models/dinov3-small_*/adapter.engine
-3rd_party/onnxruntime_prebuilt/lib/

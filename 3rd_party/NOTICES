@@ -1,6 +1,9 @@
 # The licence notices the release archive of neg_process carries, read by make release_notices (Makefile). One row per
 # notice file: the third-party item shipped in neg_process, the file holding its notice, and the file's name in the
 # archive, separated by tabs. An item may have several rows; a notice file may serve several items.
+# ONNX Runtime's build fetches the libraries it links into bin_out/onnxruntime/_deps. Each one's source folder there
+# (<name>-src) is an item, with the notice files its source carries. mp11 (Boost) has none; ONNX Runtime's
+# ThirdPartyNotices.txt holds the Boost Software License for it.
 3rd_party/argparse	3rd_party/argparse/LICENSE	LICENSE.argparse
 3rd_party/colour	3rd_party/colour/LICENSE	LICENSE.colour
 3rd_party/config	3rd_party/libjpeg-turbo/LICENSE.md	LICENSE.libjpeg-turbo.md
@@ -15,9 +18,8 @@
 3rd_party/libraw	3rd_party/libraw/LICENSE.LGPL	LICENSE.libraw.LGPL
 3rd_party/libraw	3rd_party/libraw/LICENSE.CDDL	LICENSE.libraw.CDDL
 3rd_party/libtiff	3rd_party/libtiff/LICENSE.md	LICENSE.libtiff.md
-3rd_party/onnxruntime	3rd_party/onnxruntime_prebuilt/LICENSE	LICENSE.onnxruntime
-3rd_party/onnxruntime_prebuilt	3rd_party/onnxruntime_prebuilt/LICENSE	LICENSE.onnxruntime
-3rd_party/onnxruntime_prebuilt	3rd_party/onnxruntime_prebuilt/ThirdPartyNotices.txt	ThirdPartyNotices.onnxruntime.txt
+3rd_party/onnxruntime	3rd_party/onnxruntime/LICENSE	LICENSE.onnxruntime
+3rd_party/onnxruntime	3rd_party/onnxruntime/ThirdPartyNotices.txt	ThirdPartyNotices.onnxruntime.txt
 3rd_party/picosha2	3rd_party/picosha2/LICENSE	LICENSE.picosha2
 3rd_party/spektrafilm	3rd_party/spektrafilm/SPEKTRAFILM_LICENSE.txt	LICENSE.spektrafilm
 3rd_party/spektrafilm	COPYING	COPYING
@@ -26,6 +28,24 @@
 3rd_party/tiff_head.h	3rd_party/libraw/LICENSE.LGPL	LICENSE.libraw.LGPL
 3rd_party/tiff_head.h	3rd_party/libraw/LICENSE.CDDL	LICENSE.libraw.CDDL
 3rd_party/zlib	3rd_party/zlib/LICENSE	LICENSE.zlib
+bin_out/onnxruntime/_deps/abseil_cpp-src	bin_out/onnxruntime/_deps/abseil_cpp-src/LICENSE	LICENSE.onnxruntime.abseil
+bin_out/onnxruntime/_deps/date-src	bin_out/onnxruntime/_deps/date-src/LICENSE.txt	LICENSE.onnxruntime.date
+bin_out/onnxruntime/_deps/eigen3-src	bin_out/onnxruntime/_deps/eigen3-src/COPYING.README	COPYING.onnxruntime.eigen.README
+bin_out/onnxruntime/_deps/eigen3-src	bin_out/onnxruntime/_deps/eigen3-src/COPYING.MPL2	COPYING.onnxruntime.eigen.MPL2
+bin_out/onnxruntime/_deps/eigen3-src	bin_out/onnxruntime/_deps/eigen3-src/COPYING.BSD	COPYING.onnxruntime.eigen.BSD
+bin_out/onnxruntime/_deps/eigen3-src	bin_out/onnxruntime/_deps/eigen3-src/COPYING.APACHE	COPYING.onnxruntime.eigen.APACHE
+bin_out/onnxruntime/_deps/eigen3-src	bin_out/onnxruntime/_deps/eigen3-src/COPYING.MINPACK	COPYING.onnxruntime.eigen.MINPACK
+bin_out/onnxruntime/_deps/flatbuffers-src	bin_out/onnxruntime/_deps/flatbuffers-src/LICENSE	LICENSE.onnxruntime.flatbuffers
+bin_out/onnxruntime/_deps/gsl-src	bin_out/onnxruntime/_deps/gsl-src/LICENSE	LICENSE.onnxruntime.gsl
+bin_out/onnxruntime/_deps/mp11-src	3rd_party/onnxruntime/ThirdPartyNotices.txt	ThirdPartyNotices.onnxruntime.txt
+bin_out/onnxruntime/_deps/nlohmann_json-src	bin_out/onnxruntime/_deps/nlohmann_json-src/LICENSE.MIT	LICENSE.onnxruntime.nlohmann-json
+bin_out/onnxruntime/_deps/onnx-src	bin_out/onnxruntime/_deps/onnx-src/LICENSE	LICENSE.onnxruntime.onnx
+bin_out/onnxruntime/_deps/onnx-src	bin_out/onnxruntime/_deps/onnx-src/NOTICE	NOTICE.onnxruntime.onnx
+bin_out/onnxruntime/_deps/protobuf-src	bin_out/onnxruntime/_deps/protobuf-src/LICENSE	LICENSE.onnxruntime.protobuf
+bin_out/onnxruntime/_deps/protobuf-src	bin_out/onnxruntime/_deps/protobuf-src/third_party/utf8_range/LICENSE	LICENSE.onnxruntime.utf8_range
+bin_out/onnxruntime/_deps/pytorch_cpuinfo-src	bin_out/onnxruntime/_deps/pytorch_cpuinfo-src/LICENSE	LICENSE.onnxruntime.cpuinfo
+bin_out/onnxruntime/_deps/re2-src	bin_out/onnxruntime/_deps/re2-src/LICENSE	LICENSE.onnxruntime.re2
+bin_out/onnxruntime/_deps/safeint-src	bin_out/onnxruntime/_deps/safeint-src/LICENSE	LICENSE.onnxruntime.safeint
 models/dinov3-small	models/dinov3-small/LICENSE.md	LICENSE.dinov3.md
 profiles/Ektar100-A7R4-D65/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
 profiles/Ektar100-A7R4-TriLED/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt

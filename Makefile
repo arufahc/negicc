@@ -3,12 +3,11 @@
 #   make dinov3_model       # models/dinov3-small/backbone.onnx, the DINOv3 backbone of the parameter search
 #   make dinov3_engine      # its TensorRT engine and the adapters', for USE_CUDA=1 builds (on the machine that runs
 #                             them)
-#   make neg_process        # bin_out/neg_process, with the backbone built in when it was exported (add STATIC=1 to
-#                             link ONNX Runtime and the compiler's runtime libraries statically: the binary then needs
-#                             only the C library; ORT_STATIC=1 links ONNX Runtime alone statically; STATIC=1
-#                             ORT_STATIC=0, the release build, links the runtime libraries alone and keeps ONNX
-#                             Runtime's shared library)
-#   make onnxruntime_prebuilt  # ONNX Runtime's shared library from its PyPI wheel, which neg_process links by default
+#   make neg_process        # bin_out/neg_process, with the backbone built in when it was exported and ONNX Runtime
+#                             built from the 3rd_party/onnxruntime submodule and linked in. STATIC=1 also links the
+#                             compiler's runtime libraries in, so the binary needs only the C library (the release
+#                             build). ORT_DIR=<folder> links a prebuilt ONNX Runtime's shared library instead.
+#   make onnxruntime        # bin_out/libonnxruntime.a, ONNX Runtime built from its submodule
 #   make lib                # bin_out/libnegicc_dinov3.a and the third-party libraries, linked by the companion app
 #   make libraw             # bin_out/libraw.a, LibRaw built from the 3rd_party/libraw submodule
 #   make deps               # bin_out/liblcms2.a, libz.a, libjpeg.a and libtiff.a, from their 3rd_party submodules
@@ -16,7 +15,7 @@
 PYTHON ?= python3
 CMAKE ?= cmake
 
-.PHONY: all lib libraw deps onnxruntime onnxruntime_prebuilt neg_process dinov3_model dinov3_engine clean clean_lib \
+.PHONY: all lib libraw deps onnxruntime neg_process dinov3_model dinov3_engine clean clean_lib \
         clean_all release_notices
 all: neg_process
 
@@ -161,12 +160,13 @@ ARGPARSE_INC = -isystem 3rd_party/argparse/include
 # ----------------------------------------------------------------------
 ARCH := $(shell uname -m)
 STATIC ?= 0
-ORT_STATIC ?= $(STATIC)
 
+# ONNX Runtime. By default it is built from the 3rd_party/onnxruntime submodule (3rd_party/README.md) into
+# bin_out/libonnxruntime.a and linked in, so neg_process needs no ONNX Runtime library beside it. ORT_DIR=<folder>
+# links a prebuilt ONNX Runtime's shared library instead, from a folder in its release layout (include/ and
+# lib/<arch>/libonnxruntime.so); the binary finds the library through its run path.
+ORT_DIR ?=
 ORT_SRC_DIR = 3rd_party/onnxruntime
-# ONNX Runtime's headers and its shared library from Microsoft's PyPI wheel (3rd_party/onnxruntime_prebuilt/README.md):
-# the dynamic build's fallback when no other ONNX Runtime is found.
-ORT_PREBUILT_DIR = 3rd_party/onnxruntime_prebuilt
 ORT_BUILD_DIR = bin_out/onnxruntime
 ORT_STATIC_LIB = bin_out/libonnxruntime.a
 ORT_CMAKE_TARGETS = onnxruntime_session onnxruntime_optimizer onnxruntime_providers onnxruntime_lora \
@@ -174,65 +174,46 @@ ORT_CMAKE_TARGETS = onnxruntime_session onnxruntime_optimizer onnxruntime_provid
                     onnxruntime_common onnxruntime_flatbuffers model_package \
                     onnx onnx_proto libprotobuf-lite re2 flatbuffers cpuinfo
 
-ifeq ($(ORT_STATIC),1)
+ifeq ($(ORT_DIR),)
     ORT_INC = -isystem $(ORT_SRC_DIR)/include/onnxruntime/core/session
     ORT_DEPS = $(ORT_STATIC_LIB)
     ORT_LDFLAGS = $(ORT_STATIC_LIB) -ldl -lpthread -lrt -Wl,--gc-sections -Wl,-z,noexecstack
-else ifeq ($(ORT_STATIC),0)
-    # An ONNX Runtime already in the release layout (include/, lib/<arch>/) is taken first: one in 3rd_party, or beside
-    # this checkout (a parent project's, when negicc is its submodule); else the pinned prebuilt one is fetched. One
-    # elsewhere is passed explicitly: make ORT_DIR=<its folder>. The link says which (bin_out/neg_process).
-    ORT_CANDIDATES := $(wildcard 3rd_party/onnxruntime/include/onnxruntime_cxx_api.h \
-                                 ../onnxruntime/include/onnxruntime_cxx_api.h)
-    ifneq ($(strip $(ORT_CANDIDATES)),)
-        ORT_DIR ?= $(patsubst %/include/onnxruntime_cxx_api.h,%,$(firstword $(ORT_CANDIDATES)))
-    else
-        ORT_DIR ?= $(ORT_PREBUILT_DIR)
-    endif
+else
     ORT_INC = -isystem $(ORT_DIR)/include
     ifeq ($(ARCH),aarch64)
         ORT_LIB_DIR ?= $(ORT_DIR)/lib/aarch64
     else
         ORT_LIB_DIR ?= $(ORT_DIR)/lib/x86_64
     endif
-    # The run path: the library's directory, and the binary's own directory (where the release archive puts the
-    # library, as libonnxruntime.so.1).
+    # The run path is the library's directory, relative to the binary when ORT_LIB_DIR is a relative path.
     ifneq ($(filter /%,$(ORT_LIB_DIR)),)
-        ORT_RPATH = -Wl,-rpath,'$(ORT_LIB_DIR)' -Wl,-rpath,'$$ORIGIN'
+        ORT_RPATH = -Wl,-rpath,'$(ORT_LIB_DIR)'
     else
-        ORT_RPATH = -Wl,-rpath,'$$ORIGIN/../$(ORT_LIB_DIR)' -Wl,-rpath,'$$ORIGIN'
+        ORT_RPATH = -Wl,-rpath,'$$ORIGIN/../$(ORT_LIB_DIR)'
     endif
-    # The prebuilt library is fetched (fetch.sh) before the link when it is not there yet.
-    ifeq ($(abspath $(ORT_DIR)),$(abspath $(ORT_PREBUILT_DIR)))
-        ORT_FETCHED = $(ORT_LIB_DIR)/libonnxruntime.so
-    endif
-    ORT_DEPS = $(ORT_FETCHED)
+    ORT_DEPS =
     ORT_LDFLAGS = -L$(ORT_LIB_DIR) -lonnxruntime $(ORT_RPATH)
-else
-    $(error STATIC / ORT_STATIC must be 0 or 1, got '$(ORT_STATIC)')
 endif
 
 # STATIC=1 also links the compiler's runtime libraries in (libstdc++, libgcc and OpenMP's libgomp), so that the binary
-# needs no library beyond the C library (libc, libm). The objects are still compiled with -fopenmp; the link takes
-# libgomp.a in place of -fopenmp's libgomp.so. With ORT_STATIC=0 (the release workflow's build) ONNX Runtime stays the
-# shared library beside the binary: --exclude-libs keeps the runtimes' symbols out of the binary's dynamic symbol
-# table, so that the library binds only to the system's libstdc++ and libgcc_s and never to the copies linked in here.
+# needs no library beyond the C library (libc, libm): the release build. The objects are still compiled with -fopenmp;
+# the link takes libgomp.a in place of -fopenmp's libgomp.so. --exclude-libs keeps the runtimes' symbols out of the
+# binary's dynamic symbol table, so that a shared ONNX Runtime (ORT_DIR) binds only to the system's libstdc++ and
+# libgcc_s and never to the copies linked in here.
 ifeq ($(STATIC),1)
     NP_LINK_OPENMP = $(shell $(CXX) -print-file-name=libgomp.a) -pthread -static-libstdc++ -static-libgcc \
                      -Wl,--exclude-libs,ALL
-else
+else ifeq ($(STATIC),0)
     NP_LINK_OPENMP = -fopenmp
+else
+    $(error STATIC must be 0 or 1, got '$(STATIC)')
 endif
 
-# Only the prebuilt library is fetched; the static one has its own recipe below.
-ifneq ($(ORT_FETCHED),)
-$(ORT_FETCHED):
-	$(ORT_PREBUILT_DIR)/fetch.sh
-endif
-
-onnxruntime_prebuilt:
-	$(ORT_PREBUILT_DIR)/fetch.sh
-
+# ONNX Runtime's static archives, built with CMake from the submodule and joined into one archive. The submodule is
+# fetched first when it is not checked out (.gitmodules leaves it out of a plain git submodule update). CMake fetches
+# the libraries ONNX Runtime builds on into bin_out/onnxruntime/_deps (onnx, protobuf, abseil, re2, flatbuffers,
+# cpuinfo and header-only ones); the release archive carries their licence notices (3rd_party/NOTICES). Telemetry is
+# off, as by default: the build then has no telemetry code.
 $(ORT_STATIC_LIB):
 	test -f $(ORT_SRC_DIR)/cmake/CMakeLists.txt || git submodule update --init --checkout --depth 1 $(ORT_SRC_DIR)
 	$(CMAKE) -S $(ORT_SRC_DIR)/cmake -B $(ORT_BUILD_DIR) \
@@ -240,6 +221,7 @@ $(ORT_STATIC_LIB):
 	    -Donnxruntime_BUILD_SHARED_LIB=OFF \
 	    -Donnxruntime_BUILD_UNIT_TESTS=OFF \
 	    -Donnxruntime_ENABLE_PYTHON=OFF \
+	    -Donnxruntime_USE_TELEMETRY=OFF \
 	    -Wno-dev
 	# --parallel needs a number: without one CMake's make runs with unlimited jobs and leaves the outer make's
 	# jobserver ("-j0 forced in submake"), which ran the CI runner out of memory (exit 143). One job per core (nproc,
@@ -291,13 +273,14 @@ else
     $(error USE_CUDA must be 0 or 1, got '$(USE_CUDA)')
 endif
 
-# A change of USE_CUDA, ORT_STATIC, STATIC or (on a CUDA build) CUDA_ARCH rebuilds everything.
-BUILD_STAMP = bin_out/.use_cuda_$(USE_CUDA)$(if $(filter 1,$(USE_CUDA)),_arch_$(CUDA_ARCH))_static_$(ORT_STATIC)$(if \
+# A change of USE_CUDA, of ONNX Runtime static or shared (ORT_DIR), of STATIC or (on a CUDA build) of CUDA_ARCH rebuilds
+# everything.
+BUILD_STAMP = bin_out/.use_cuda_$(USE_CUDA)$(if $(filter 1,$(USE_CUDA)),_arch_$(CUDA_ARCH))_static_$(if $(ORT_DIR),0,1)$(if \
               $(filter 1,$(STATIC)),_runtime)
 
 $(BUILD_STAMP):
 	mkdir -p bin_out
-	@if [ "$(ORT_STATIC)" = "1" ] && [ ! -f "$(ORT_SRC_DIR)/cmake/CMakeLists.txt" ]; then \
+	@if [ -z "$(ORT_DIR)" ] && [ ! -f "$(ORT_SRC_DIR)/cmake/CMakeLists.txt" ]; then \
 	    git submodule update --init --checkout --depth 1 $(ORT_SRC_DIR); \
 	fi
 	rm -f bin_out/.use_cuda_*
@@ -533,7 +516,7 @@ neg_process: bin_out/neg_process
 bin_out/neg_process: bin_out/neg_process.o $(NEG_PROCESS_OBJS) bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) \
                      $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) $(ORT_DEPS) $(NP_HDRS) $(BUILD_STAMP) bin_out/.lib_links_alone
 	mkdir -p bin_out
-	@echo "ONNX Runtime: $(if $(filter 1,$(ORT_STATIC)),static from $(ORT_SRC_DIR),$(ORT_LIB_DIR))"
+	@echo "ONNX Runtime: $(if $(ORT_DIR),shared from $(ORT_LIB_DIR),static from $(ORT_SRC_DIR))"
 	$(CXX) -o $@ bin_out/neg_process.o $(NEG_PROCESS_OBJS) \
 	    bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) -I. -I3rd_party \
 	    $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC) \
@@ -565,16 +548,19 @@ endif
 
 # The licence notices of the third-party items shipped in neg_process, copied into NOTICES_DIR for the release archive
 # (make release_notices NOTICES_DIR=<dir>) as 3rd_party/NOTICES lists them. The shipped third-party items are every
-# entry of 3rd_party/ (but README.md and NOTICES), every directory in models/ with a LICENSE file, and every profile
-# bundle whose film_model block names a licence. It fails, copying nothing, when a row of NOTICES is not three
-# non-empty tab-separated fields, one of the items has no row in NOTICES, a row names an item that is not there or a
-# notice file that is missing, two rows give one name in the archive to two files, or a bundle's film_model name,
-# source, licence or modification is not quoted in its notice; and it fails when a notice file cannot be copied.
-release_notices:
+# entry of 3rd_party/ (but README.md and NOTICES), every library ONNX Runtime's build fetched (the source folders
+# bin_out/onnxruntime/_deps/*-src: it builds ONNX Runtime first when it is not built), every directory in models/ with
+# a LICENSE file, and every profile bundle whose film_model block names a licence. It fails, copying nothing, when a
+# row of NOTICES is not three non-empty tab-separated fields, one of the items has no row in NOTICES, a row names an
+# item that is not there or a notice file that is missing, two rows give one name in the archive to two files, or a
+# bundle's film_model name, source, licence or modification is not quoted in its notice; and it fails when a notice
+# file cannot be copied.
+release_notices: $(ORT_STATIC_LIB)
 	@test -n "$(NOTICES_DIR)" || { echo "make release_notices NOTICES_DIR=<dir>" >&2; exit 1; }
 	@m=3rd_party/NOTICES; t=$$(printf '\t'); rows=$$(grep -v '^#' $$m | grep .); \
 	film() { sed -n '/^ "film_model": {/,/^  "wavelength_nm"/s/^  "\(name\|source\|licence\|modified\)": "\(.*\)",\{0,1\}$$/\1\t\2/p' "$$1"; }; \
 	shipped=$$( { ls -d 3rd_party/* | grep -vx '3rd_party/README.md\|3rd_party/NOTICES'; \
+	              ls -d $(ORT_BUILD_DIR)/_deps/*-src; \
 	              ls -d models/*/LICENSE* | xargs -n1 dirname; \
 	              for b in profiles/*/bundle.json; do film $$b | grep -q '^licence' && echo $$b; done; } | sort -u); \
 	listed=$$(printf '%s\n' "$$rows" | cut -f1 | sort -u); \
