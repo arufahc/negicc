@@ -35,8 +35,23 @@ jobs:
           flags="${flags::16}"
           echo "key=onnxruntime-${{ runner.os }}-${{ runner.arch }}-${commit}-${flags}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache ONNX Runtime's build
-        uses: actions/cache@v4
+      - name: Restore ONNX Runtime's build
+        id: ort-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bin_out/libonnxruntime.a
+            bin_out/onnxruntime/_deps/*-src
+          key: ${{ steps.ort.outputs.key }}
+
+      - name: Build ONNX Runtime
+        # Saved right after it is built, so that a later step's failure does not lose it.
+        if: steps.ort-cache.outputs.cache-hit != 'true'
+        run: time make bin_out/libonnxruntime.a USE_CUDA=0 -j"$(nproc)"
+
+      - name: Save ONNX Runtime's build
+        if: steps.ort-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
           path: |
             bin_out/libonnxruntime.a

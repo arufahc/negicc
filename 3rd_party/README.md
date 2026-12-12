@@ -42,8 +42,9 @@
   - CMake fetches the libraries ONNX Runtime builds on into `bin_out/onnxruntime/_deps`: onnx, protobuf, abseil, re2,
     flatbuffers, cpuinfo, Eigen, and the header-only date, GSL, mp11, nlohmann/json and SafeInt. The release archive
     carries their licence notices (`NOTICES`).
-  - The first build needs network access and takes about 6 minutes with 32 parallel jobs. Later builds reuse
+  - The first build needs network access. It runs the jobs `-j` gives (README.md, Build). Later builds reuse
     `bin_out/libonnxruntime.a`; delete it to build ONNX Runtime again.
+  - It is tested on x86_64 only (README.md, Build).
   - Telemetry is off (`onnxruntime_USE_TELEMETRY=OFF`), so the library has no telemetry code.
   - `make ORT_DIR=<folder>` links a prebuilt ONNX Runtime's shared library instead, from a folder with `include/` and
     `lib/<arch>/libonnxruntime.so`.

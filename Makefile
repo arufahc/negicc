@@ -232,7 +232,7 @@ $(ORT_STATIC_LIB): | $(ORT_SRC)
 	    -Wno-dev
 	# The jobs make was given: the line runs as a recursive make (+), so CMake's make joins this make's jobserver and
 	# the whole build, ONNX Runtime included, runs at most the -j given; without -j, one job. Each job can take about
-	# 0.6 GB (README.md, Build). CMAKE_BUILD_PARALLEL_LEVEL, CMake's own variable, sets the count instead. A + line runs
+	# 0.5 GB (README.md, Build). CMAKE_BUILD_PARALLEL_LEVEL, CMake's own variable, sets the count instead. A + line runs
 	# even under make -n, so there it only prints (ORT_DRY_RUN: n among make's one-letter options).
 	+[ -n "$(ORT_DRY_RUN)" ] || $(CMAKE) --build $(ORT_BUILD_DIR) --config Release --target $(ORT_CMAKE_TARGETS)
 	rm -f $@
