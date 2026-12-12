@@ -1051,7 +1051,7 @@ namespace {
 class TrtLogger : public nvinfer1::ILogger {
 public:
     void log(Severity severity, const char* msg) noexcept override {
-        if (severity <= Severity::kERROR) std::cerr << "[TensorRT] " << msg << std::endl;
+        if (severity <= Severity::kERROR) std::cerr << "[TensorRT] " << control_escaped(msg) << std::endl;
     }
 };
 
@@ -1258,12 +1258,12 @@ public:
                 case nvinfer1::DataType::kHALF: bytes = 2; break;
                 case nvinfer1::DataType::kINT8: case nvinfer1::DataType::kBOOL: bytes = 1; break;
                 default:
-                    throw std::runtime_error("TensorRT adapter engine output " + extra_outputs_[i] +
+                    throw std::runtime_error("TensorRT adapter engine output " + control_escaped(extra_outputs_[i]) +
                                              " has an element type this runner does not size");
             }
             for (int k = 0; k < d.nbDims; ++k) {
                 if (d.d[k] < 0)
-                    throw std::runtime_error("TensorRT adapter engine output " + extra_outputs_[i] +
+                    throw std::runtime_error("TensorRT adapter engine output " + control_escaped(extra_outputs_[i]) +
                                              " has no shape for these tokens");
                 bytes *= (size_t)d.d[k];
             }

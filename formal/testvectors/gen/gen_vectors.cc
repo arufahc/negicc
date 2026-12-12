@@ -68,10 +68,10 @@ static void emit(std::ostream& os, const json& j, int depth) {
 
 static void write_json(const std::string& path, const json& j) {
   std::ofstream f(path);
-  if (!f) throw std::runtime_error("cannot write " + path);
+  if (!f) throw std::runtime_error("cannot write " + control_escaped(path));
   emit(f, j, 0);
   f << "\n";
-  std::cout << "wrote " << path << "\n";
+  std::cout << "wrote " << control_escaped(path) << "\n";
 }
 
 // ---- Base primitives --------------------------------------------------------------------------------------

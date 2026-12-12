@@ -458,7 +458,7 @@ int open_and_unpack_raw_file(LibRaw* proc, const std::string& fn) {
         const int k = proc->imgdata.idata.xtrans[r][c];
         if (k < 0 || k > 2) {
           log_error("%s: the 6x6 colour filter pattern holds colour %d at row %d, column %d; its colours are 0 (red), "
-                    "1 (green) and 2 (blue)\n", fn.c_str(), k, r, c);
+                    "1 (green) and 2 (blue)\n", control_escaped(fn).c_str(), k, r, c);
           return LIBRAW_FILE_UNSUPPORTED;
         }
       }
@@ -1588,7 +1588,7 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
   }
   if (img.channels != 3) {
     log_error("%s is a grey image; one file must be RGB (three files give one channel each)\n",
-            files[0].c_str());
+            control_escaped(files[0]).c_str());
     return nullptr;
   }
   // Camera RGB (a tri bundle) is linear and unmanaged: a TIFF with an ICC profile or 8-bit samples is
@@ -1935,7 +1935,7 @@ bool read_film_base_capture(const std::string& path, const int* roi, const negic
     if (!(shutter > 0.0)) shutter = kDefaultScanShutterS;
     if (!(iso > 0.0)) iso = kDefaultScanIso;
     log_warn("the film base capture %s records no exposure; taking %.4g s at ISO %.0f to scale it to the scan's\n",
-             path.c_str(), shutter, iso);
+             control_escaped(path).c_str(), shutter, iso);
   }
   out.shutter_s = shutter;
   out.iso = iso;
