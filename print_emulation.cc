@@ -857,6 +857,16 @@ void exposure_to_xyz(const PrintMaterial& m, const double log_e[3], double xyz[3
 // for which a double holds 10^-D as 0 or infinity (a dye density of -13822, say) has none. False with why in why.
 bool film_to_print_density(const FilmModel& film, const std::vector<double> response[3], double q[9],
                            std::string& why) {
+  // A film model whose spectra are not on the spectral grid, or with no dye amount for each log exposure (one built by
+  // a caller, or in a bundle moved from), is not read beyond its data.
+  bool whole = film.base.size() == (size_t)kCieSamples;
+  for (int c = 0; c < 3; ++c) {
+    whole = whole && film.dye[c].size() == (size_t)kCieSamples && film.neutral[c].size() == film.log_exposure.size();
+  }
+  if (!whole) {
+    return why = "film_model's base_density and dye_density are not on the spectral grid, or its neutral_dye_amounts "
+                 "not one for each log exposure", false;
+  }
   const double kSpread = 0.15 * std::sqrt(1.5);   // each dye amount times exp(kSpread z), z = -1, 0, 1
   int end = kCieSamples;                            // the samples the film passes light at
   while (end > 0 && kCieFirstNm + (end - 1) > film.measured_to_nm) --end;
@@ -1197,8 +1207,10 @@ void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m) {
   if (bundle.film_model.present && bundle.input_space == InputSpace::kRec2020Linear) {
     // White light: the paper's print matrix Q L M^-1 for each measure, each row scaled by n_r = 1 / (Q L psi)_r so
     // that P M psi = (1, 1, 1). Q L psi is the row sum of the paper's APD matrix (M_apd psi = (1, 1, 1)). They depend
-    // on the bundle alone: the first look loaded for the bundle computes them (ProfileBundle::table_paper).
-    TablePaperMatrices& w = *bundle.table_paper;
+    // on the bundle alone: the first look loaded for the bundle computes them (ProfileBundle::table_paper); a bundle
+    // moved from, which has none, computes them for this look alone.
+    TablePaperMatrices own;
+    TablePaperMatrices& w = bundle.table_paper ? *bundle.table_paper : own;
     std::call_once(w.computed, [&bundle, &w] {
       std::vector<PrintMaterial> papers = builtin_print_materials(&bundle, kTablePaperOnWhiteLight);
       const PrintMaterial* paper = papers.empty() ? nullptr : &papers.front();
@@ -1232,6 +1244,13 @@ void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m) {
         }
         for (int r = 0; r < 3; ++r)
           for (int c = 0; c < 3; ++c) w.m[k][r * 3 + c] = n[r] * p->m[r * 3 + c];
+        // A row scaled past what a double holds: the measure has no matrix.
+        if (!std::all_of(w.m[k].begin(), w.m[k].end(), [](double v) { return std::isfinite(v); })) {
+          w.no_matrix[k] = std::string("the print matrix of ") + kTablePaperOnWhiteLight + " for " +
+                           density_measure_key((DensityMeasure)k) +
+                           ", each row scaled so that a grey prints grey, is not finite";
+          continue;
+        }
         w.present[k] = true;
       }
     });

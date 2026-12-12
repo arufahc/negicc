@@ -615,6 +615,19 @@ struct TablePaperMatrices {
   std::string no_matrix[kDensityMeasures];
 };
 
+// A bundle's TablePaperMatrices (ProfileBundle::table_paper), not yet computed. A copy of a bundle gets a new one of
+// its own, so copies never share matrices; a move keeps it, and leaves the bundle moved from without one (null).
+struct TablePaperSlot : std::shared_ptr<TablePaperMatrices> {
+  TablePaperSlot() : std::shared_ptr<TablePaperMatrices>(std::make_shared<TablePaperMatrices>()) {}
+  TablePaperSlot(const TablePaperSlot&) : TablePaperSlot() {}
+  TablePaperSlot(TablePaperSlot&&) noexcept = default;
+  TablePaperSlot& operator=(const TablePaperSlot&) {
+    std::shared_ptr<TablePaperMatrices>::operator=(std::make_shared<TablePaperMatrices>());
+    return *this;
+  }
+  TablePaperSlot& operator=(TablePaperSlot&&) noexcept = default;
+};
+
 struct ProfileBundle {
   std::string path;
   std::string key;          // bundle key ("Portra400-A7R4-TriLED"): the export record's, else parsed from path
@@ -648,9 +661,10 @@ struct ProfileBundle {
   FilmModel film_model;                           // not present in a bundle from before the field
   std::string light_source_json;      // the "light_source" object, compact; empty when the bundle has none
   std::string density_fit_json;       // "density_matrices" without the matrices (the dye spectra and the fit's record)
-  // A white-light bundle's look print matrices (table_print_matrices), shared by the bundle's copies: they depend on
-  // the film model and density matrices, which do not change once the bundle is loaded.
-  std::shared_ptr<TablePaperMatrices> table_paper = std::make_shared<TablePaperMatrices>();
+  // A white-light bundle's look print matrices (table_print_matrices): a constant of the bundle, filled on first need
+  // from its film model and density matrices. It assumes the bundle is not edited in place once they are computed (a
+  // load fills a new bundle); a copy has a slot of its own, filled from the copy's on its first need.
+  TablePaperSlot table_paper;
 };
 
 // Seconds of a shutter speed as the profiles record it, a string ("1/8s", "0.4s", "2"); throws
@@ -2397,7 +2411,7 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
 // white-light (rec2020_linear) bundle, whose channels mix the dyes, P = diag(n) Q L M^-1: the print matrix of the
 // built-in paper kodak_portra_endura, each row scaled by n_r = 1 / (Q L psi)_r so that P M psi = (1, 1, 1) again,
 // computed once per bundle (ProfileBundle::table_paper). Without a film_model the material has no matrix, which a
-// print refuses; a matrix that cannot be computed leaves no_print_matrix saying why.
+// print refuses; a matrix that cannot be computed, or is not finite, leaves no_print_matrix saying why.
 // The SP-3000 looks take their matrices from it (sp3000_emulation.cc).
 void table_print_matrices(const ProfileBundle& bundle, PrintMaterial& m);
 // XYZ under a viewing light of this white to linear sRGB, adapted to D65 with Bradford, as the print ICC adapts a print
