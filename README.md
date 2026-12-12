@@ -83,19 +83,36 @@ under the same licence (CC BY-SA 4.0).
 ## Build
 
 ```bash
-sudo apt-get install build-essential curl git python3 python3-pip   # plus libjpeg-dev for LIBRAW_JPEG=1
+sudo apt-get install build-essential cmake git python3 python3-pip  # plus libjpeg-dev for LIBRAW_JPEG=1
 pip install torch transformers onnx                                 # only needed for `make dinov3_model`
 git clone --recursive https://github.com/arufahc/negicc.git && cd negicc
-make dinov3_model && make -j$(nproc) neg_process                    # add USE_CUDA=1 for an NVIDIA GPU
+make dinov3_model && make -j8 neg_process                          # add USE_CUDA=1 for an NVIDIA GPU
 ```
 
 LibRaw, Little-CMS 2, zlib, libtiff and libjpeg-turbo are built from the submodules in `3rd_party/`
-([3rd_party/README.md](3rd_party/README.md)). ONNX Runtime is linked as a shared library that `make` downloads the first
-time ([details](3rd_party/onnxruntime_prebuilt/README.md)); `make ORT_DIR=<folder>` uses one you already have, and `make
-STATIC=1 neg_process` links it into the binary, which then needs only the C library (glibc 2.38 or later when built on
-Ubuntu 24.04). With `USE_CUDA=1`, set `CUDA_ARCH` to your GPU's compute capability without the dot (87, the default, for
-a Jetson Orin; 86 for an RTX 30 card; 89 for an RTX 40). `neg_process` makes no network connection: it turns ONNX
-Runtime's telemetry off before the library starts.
+([3rd_party/README.md](3rd_party/README.md)). So is ONNX Runtime, which runs the DINOv3 network. It is linked into the
+binary, so `neg_process` needs no ONNX Runtime library beside it. The first build fetches its source and the libraries it
+builds on, and compiles them with CMake. Later builds reuse it.
+
+The build runs as many jobs as `-j` gives, ONNX Runtime's part included, and one job without `-j`. Choose `-j` by your
+memory: each job takes up to about 0.5 GB, on top of about 4 GB. On one x86_64 machine the first build took 13 minutes
+with `-j8` (8.3 GB at most) and 6 minutes with `-j32` (20 GB at most).
+
+ONNX Runtime built this way is tested on x86_64 only (Ubuntu 24.04, GCC 13). Nobody has built it on aarch64 yet: not the
+author of this build, nor its reviewer. On aarch64, such as a Jetson, you can build with `make ORT_DIR=<folder>` and an
+ONNX Runtime release for aarch64 instead. If you build the default on aarch64, compare a few conversions with an
+`ORT_DIR` build before you rely on it.
+
+`make STATIC=1 neg_process` also links the compiler's runtime libraries in. The binary then needs only the C library
+(glibc 2.38 or later when built on Ubuntu 24.04). The release archive is built this way. `make ORT_DIR=<folder>` links
+an ONNX Runtime you already have instead, as a shared library: the folder holds its `include/` and
+`lib/<arch>/libonnxruntime.so`.
+
+With `USE_CUDA=1`, set `CUDA_ARCH` to your GPU's compute capability without the dot (87, the default, for a Jetson Orin;
+86 for an RTX 30 card; 89 for an RTX 40).
+
+`neg_process` makes no network connection. The ONNX Runtime built here has no telemetry code. With `ORT_DIR`,
+`neg_process` turns the library's telemetry off before the library starts.
 
 ## Use
 

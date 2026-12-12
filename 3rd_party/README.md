@@ -33,15 +33,21 @@
   from commit `161cb3fc4170fa7a3eca9e582cebd27cc4d1fe29` (MIT, Copyright (c) 2017 okdshin, see `picosha2/LICENSE`),
   included as `"picosha2/picosha2.h"` with `-I3rd_party`. neg_process hashes the print ICCs, the built-in spektrafilm
   print profiles and a print material given as a file with it (`picosha2/README.md`).
-- `onnxruntime_prebuilt/`: ONNX Runtime v1.30.0's headers (MIT, see `onnxruntime_prebuilt/LICENSE`) and `fetch.sh`,
-  which takes its shared library from Microsoft's `onnxruntime` wheel on PyPI, checked by SHA-256. The default build
-  links against it when no other ONNX Runtime is found, and fetches the library first if it is missing; see
-  `onnxruntime_prebuilt/README.md`.
 - `onnxruntime/`: [ONNX Runtime](https://github.com/microsoft/onnxruntime), a shallow git submodule pinned to release
-  v1.30.0 (MIT), with `update = none` so a plain `git submodule update --init --recursive` does not clone it. It is used
-  only by `STATIC=1` (`make neg_process STATIC=1`, not with `ORT_STATIC=0`): the Makefile fetches the submodule if
-  needed, builds its static archives with CMake into `bin_out/libonnxruntime.a`, and links ONNX Runtime statically into
-  `bin_out/neg_process`. That needs the submodule's source to be fetchable from its URL.
+  v1.30.0 (MIT, see `onnxruntime/LICENSE`). It runs the DINOv3 network.
+  - `make neg_process` builds it with CMake into `bin_out/libonnxruntime.a` and links it into `bin_out/neg_process`. The
+    binary needs no ONNX Runtime library beside it.
+  - The submodule has `update = none`, so a plain `git submodule update --init --recursive` does not clone it. The
+    Makefile fetches it when it builds it.
+  - CMake fetches the libraries ONNX Runtime builds on into `bin_out/onnxruntime/_deps`: onnx, protobuf, abseil, re2,
+    flatbuffers, cpuinfo, Eigen, and the header-only date, GSL, mp11, nlohmann/json and SafeInt. The release archive
+    carries their licence notices (`NOTICES`).
+  - The first build needs network access. It runs the jobs `-j` gives (README.md, Build). Later builds reuse
+    `bin_out/libonnxruntime.a`; delete it to build ONNX Runtime again.
+  - It is tested on x86_64 only (README.md, Build).
+  - Telemetry is off (`onnxruntime_USE_TELEMETRY=OFF`), so the library has no telemetry code.
+  - `make ORT_DIR=<folder>` links a prebuilt ONNX Runtime's shared library instead, from a folder with `include/` and
+    `lib/<arch>/libonnxruntime.so`.
 - `tiff_head.h`: negicc's fork of LibRaw's TIFF header writer (`src/write/file_write.cpp`, not public API), changed
   here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`np_output.cc`).
 - `tiff.h`: TIFF tag definitions used by `tiff_head.h`.
@@ -56,6 +62,7 @@
   spektrafilm's two print films name (`print_emulation.cc`, interpolated linearly onto the 1 nm grid). The header says
   how it was exported.
 - `NOTICES`: the licence notices the release archive carries, one row per notice file: the third-party item shipped in
-  `neg_process` (an entry here, a model directory with a licence, or a profile bundle whose `film_model` block names a
-  licence), the file with its notice, and its name in the archive. `make release_notices NOTICES_DIR=<dir>` copies
-  them, and fails when a shipped third-party item has no row or its notice is missing.
+  `neg_process` (an entry here, a library ONNX Runtime's build fetched, a model directory with a licence, or a profile
+  bundle whose `film_model` block names a licence), the file with its notice, and its name in the archive. `make
+  release_notices NOTICES_DIR=<dir>` copies them, and fails when a shipped third-party item has no row or its notice is
+  missing.
