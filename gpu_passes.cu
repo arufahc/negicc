@@ -285,8 +285,8 @@ bool gpu_device_available() {
                          "WARNING: the CUDA device %s (compute capability %d.%d) does not run this build's GPU passes, "
                          "built for CUDA_ARCH=%d (%s): the passes run on the CPU; build with CUDA_ARCH=%d%d to run "
                          "them on it\n",
-                         prop.name, prop.major, prop.minor, NEGICC_CUDA_ARCH, cudaGetErrorString(e), prop.major,
-                         prop.minor);
+                         control_escaped(prop.name).c_str(), prop.major, prop.minor, NEGICC_CUDA_ARCH,
+                         cudaGetErrorString(e), prop.major, prop.minor);
             return false;
         }
         return true;

@@ -113,7 +113,7 @@ Cylinders are the files written. The output curve shown is the sRGB one (below f
 
 A chart profile's sizes (4096 entries per curve, 45 nodes a side) are read from the profile file; all the shipped
 profiles hold these. A print profile's are constants of the code, the same numbers. The GPU path computes every step the
-same way; the density file and an ICC output run on the CPU.
+same way, to within one 16-bit code; the density file and an ICC output run on the CPU.
 
 **What each light adds.** The flat field (a coarse grid of gains, interpolated at each pixel) runs on both lights at
 different places, and every step after the film base scaling runs on both lights, except where a box's last line says
@@ -144,16 +144,7 @@ channel (film base) → the demosaic with the camera's 3×3 matrix → the merge
 offsets; the first three nodes (light density, grey balance, neutral greys) are written only when the print's own search
 ran, and the neutral-greys LUT is left out on an SP-3000 look.
 
-Step by step:
-
-1. **The shared front** (section 2) runs for every output, with the components each light adds (table above).
-2. **The picture of the scene** goes through the chart profile of the bracket the Auto search chose (4.1), then the
-   curve fit's correction on white light (4.3) and the tone stage on both lights (4.4).
-3. **The print** takes only the exposure in the matrix; its curves carry the print exposure `A` and the balance its own
-   search found (section 5). No Auto search, curve fit or tone stage.
-4. **The density file** is the film's density above its base, before any exposure or knee (5.9). Its suggested balance
-   is the curve fit's on white light without `--print`, the Auto search's otherwise; with `--print`, the print's search
-   fills the CLF.
+A density file's suggested balance is the curve fit's on white light without `--print`, the Auto search's otherwise.
 
 **Symbols used throughout.** `E` is the exposure, a gain on all three channels; `g` and `b` are the green and blue gains
 against red, the colour balance. A **bracket** is one capture of the chart at one exposure, and the profile made from it
@@ -532,8 +523,7 @@ flowchart TB
 show where each decision acts. The tone curve is one table of luminance: each pixel's luminance is looked up, and its
 colour difference carried along (4.4).*
 
-Linear sRGB is a real intermediate: the shoulder and the tone curve are defined on it, so every decision is made on the
-sRGB render.
+The shoulder and the tone curve act on linear sRGB, so every decision is made on the sRGB render.
 
 The output profile comes last. With `-P srgb` it is the sRGB curve; with `-P prophoto` the colour goes from linear sRGB
 to ProPhoto, keeping what sRGB would clip; with `-P srgb-g10` the file is linear sRGB, with no shoulder or tone curve.
@@ -544,14 +534,6 @@ shoulder or tone curve.
 headroom at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code 252). Where it
 starts is chosen per frame so that the brightest 0.5 % of the picture lands near sRGB 242. Prints take no shoulder: the
 paper's own curve rolls the highlights off.
-
-**The wide-gamut output** (`-P prophoto`) is the `-P srgb` picture with the colours sRGB cannot hold kept. Every
-decision is made on the sRGB render; only the last steps change. Where a colour fits in sRGB, both files decode to the
-same colour. Where sRGB would clip a channel, the ProPhoto file keeps the colour at the same lightness step the sRGB
-picture got.
-
-On a CUDA build with a GPU, the demosaic and the conversion run on the GPU. They give the CPU's result to within one
-16-bit code, because the two round a few maths functions differently in the last place.
 
 Code: `negicc_core.h` (`convert_pixel`), `pipeline.cc`, `gpu_passes.cu`.
 
@@ -1047,8 +1029,7 @@ on, is computed from the white-light reading of the chart, as for TriLED. There 
 fit on a print.
 
 **Limits.** The result is only as good as the camera's colour matrix. Read under both lights, the same chart patches
-differ by 0.03 to 0.09 in APD (root mean square), 1.5 to 2 times the best a 3×3 fitted to the chart could do. The
-white-light matrices also amplify the scan's noise about twice as much.
+differ by 0.03 to 0.09 in APD (root mean square), 1.5 to 2 times the best a 3×3 fitted to the chart could do.
 
 Printed through their own profiles, the same chart negatives read under the two lights differ by about 4 to 5 ΔE00 on
 average, and by about 3 on the grey steps.
@@ -1077,8 +1058,6 @@ percentile), most of it in the thinnest film, at or near its base, which the two
   last measured wavelength, as spektrafilm takes it, and held at its first value below the first; that part of a paper's
   response is a few percent.
 
-The camera has no spectral data here; the crosstalk correction stands in for its response curves.
-
 # 6. The SP-3000 looks
 
 ![A frame through the two looks that mimic the SP-3000 look, plain and with settings](samples/sp3000_looks.jpg)
@@ -1096,30 +1075,55 @@ Product names mentioned here are trademarks of their owners; negicc is not affil
 already sees mostly one dye. Under white light, whose channels mix the dyes, it reads the printing density that the
 Kodak Portra Endura paper would read, scaled so that greys stay grey.
 
+## 6.1 The stages of a look
+
+A look turns the three printing densities into a colour in five stages:
+
+1. **Tone curve**, per channel: printing density → a coordinate of the look's table (0 to 1) → a tone `T` (0 to 991).
+   `pre_flash` acts here, on the curves.
+2. **Saturation**: a 3×3 matrix on the three tones.
+3. **Colour table**: the three tones → three output codes (0 to 1020), a 3D table. **Vividness** replaces this table by
+   a blend of two other tables of the look, a start and a target.
+4. **Output stage**: the three output codes → three sRGB codes (0 to 255), a 3D table, the same for both looks.
+5. **To XYZ**: the sRGB codes are decoded and taken to XYZ D50 through the sRGB colorants.
+
+So saturation acts on the tones and vividness on the output codes; neither is applied in sRGB, which appears only as the
+output stage's result.
+
 ```mermaid
 flowchart TB
-  in["Input matrix, knee<br/>3×3 matrix, formula"] --> pc["Print curves<br/>per-channel table, 4096"]
-  pc --> pt["Print table<br/>3D LUT, 45³"]
-  pt --> out["Output<br/>3×3 matrix, formula"]
+  subgraph run ["At conversion: what a pixel passes through"]
+    in["Input matrix, knee<br/>3×3 matrix, formula"] --> pc["Print curves<br/>per-channel table, 4096"]
+    pc --> pt["Print table<br/>3D LUT, 45³"]
+    pt --> out["Output<br/>3×3 matrix, formula"]
+  end
+  subgraph fill ["Inside the look's table: how each node is filled"]
+    tn["Tone per channel<br/>per-channel table, 45"] --> sat["Saturation<br/>3×3 matrix"]
+    sat --> col["Colour table or vividness blend<br/>3D LUT, 45³"]
+    col --> os["Output stage to sRGB codes<br/>3D LUT, 45³"]
+    os --> xyz["To XYZ D50<br/>formula, 3×3 matrix"]
+  end
+  xyz -.-> pt
   classDef mat stroke-width:2px
   classDef tab stroke-width:2px,stroke-dasharray:7 4
   classDef lut stroke-width:5px
   classDef fx stroke-width:2px,stroke-dasharray:2 3
-  class pc tab
-  class pt lut
+  class sat mat
+  class pc,tn tab
+  class pt,col,os lut
+  class xyz fx
 ```
 
-*What a pixel passes through when printed on a look, with each step's encoding: the same as a paper. The look's own
-stages (below) are folded into the print table's 3D LUT; none runs on its own at conversion.*
+*Top: a look at conversion, the same as a paper. Bottom: the stages that fill the look's own table, which the print
+table is computed through. None of the bottom stages runs on a pixel.*
 
-**The stages that fill the table,** in the order they act on a printing density:
-
-1. **A tone curve per channel** turns the printing density into a tone. `pre_flash` acts here.
-2. **Saturation** mixes the three tones (below).
-3. **The colour stage** turns the tones into the look's colour. Vividness changes this stage.
-4. **The output** is that colour, made relative to the look's lightest colour, as a paper is to its white (5.7).
+**What is applied, and when.** The look's file holds its tone curves and a 45³ table from their coordinates to XYZ: the
+look at zero settings, used as it is. With a setting, each node becomes its stored colour plus the change the settings
+make there (stages 2 to 5 at the settings, minus the same at zero); at saturation −9, the look at the settings alone.
 
 The look's greys are its own: the neutral-greys correction of the papers (5.4) is not applied.
+
+## 6.2 Saturation and vividness
 
 **Saturation** (−9 to 9, default 0) strengthens or weakens the colour. It moves each channel's tone away from, or
 towards, the mean of the three, by 6 % per step from −8 to 9; equal tones (a grey) stay as they are. For example, at
@@ -1129,18 +1133,31 @@ Saturation −9 is its own case, not one more step: every channel becomes the me
 is left and the print depends on the tone alone. The colour balance `g` and `b` then cannot change the colour, so the
 print's search holds them and searches only the exposure.
 
-**Vividness** (−50 to 50, default 0) moves the look's colours towards a more vivid rendering, or away from it. Positive
-steps move 5 % of the way per step, so 20 reaches the vivid rendering and higher values go beyond it; negative steps
-move away from it at half that rate.
+**Vividness** (−50 to 50, default 0) blends the look's start table towards its target table, the more vivid one, with a
+weight of 0.05 per step above 0 and 0.025 per step below.
+
+A weight of 1 is the target table itself; 0 is the start table. So vividness 20 gives a weight of 1, the vivid
+rendering; 50 gives 2.5, past it in the same direction; −20 gives −0.5, away from it. At vividness 0 the look's own
+colour table is used, not the blend.
 
 **Pre-flash** (0 to 0.10) is the same uniform exposure as on a paper (5.5): it softens the highlights.
 
-**Search, knobs and outputs.** A look joins the print's search (5.6) as a paper does: the scan's exposure is fixed at
-the film base, and the search finds the print exposure and colour balance on the picture the look prints, again for each
-setting. `--brightness`, `--tint` and `--warmth` act as on a paper. A look prints as a picture or as a density file with
-its CLF, whose description names the look and its settings.
+## 6.3 Standard and soft
 
-Code: `sp3000_emulation.cc`.
+The two looks share their density axis and their output stage, and differ in everything else: the tone curves (by up to
+0.08 of the coordinate), the tones (by up to 29), and the colour, start and target tables (by 40 to 48 output codes on
+average, up to 290).
+
+On a grey ramp, the soft look has about 14 % less contrast at mid grey (`L*` rising 156 per unit of printing density
+against 182), blacks at `L*` 1 rather than 0.1, and about 7 % less chroma in its table's colours.
+
+Swapping parts between the looks shows where this lives: the soft colour tables alone lower the mid-grey contrast to 151
+and the mean chroma by 2.8 of the 3.5, while the soft curves and tones alone raise the contrast to 191; the lifted
+blacks come about equally from both.
+
+**Search, knobs and outputs** are those of a paper (5.6), with the search run again for each setting.
+
+Code: `sp3000_emulation.cc` (`build_look`); the file layout is in `profiles/sp3000_looks/README.md`.
 
 # 7. Limits and dependencies
 
