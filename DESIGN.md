@@ -198,7 +198,7 @@ channels have been balanced so that this scan's film base matches the profile's 
 linear Rec.2020 through its embedded profile, or taken as sRGB (8-bit) or linear Rec.2020 (16-bit) without one. Three
 separate files can also be given, one captured under each of the red, green and blue lights; each gives one channel.
 
-Code: `np_input.cc`, `negicc_core.h`.
+Code: `np_input.cc`, `debayer.h`.
 
 ## 2.2 Flat field
 
@@ -215,7 +215,7 @@ Where it acts depends on the decode:
   for the film base is read before the flat, and divided as it is read, so its clip test sees the recorded levels.
 - **White light:** on the mosaic, after the daylight white balance and before the film base balance and the demosaic.
 
-Code: `negicc_core.h` (`flat_divide`), `np_input.cc` (`prepare_white_light_mosaic`, `analyse_and_flat`).
+Code: `flat_field.h` (`flat_divide`), `np_input.cc` (`prepare_white_light_mosaic`, `analyse_and_flat`).
 
 ## 2.3 Film base removal
 
@@ -276,7 +276,7 @@ the six cross terms; the red pixel's two terms differ more.
 
 *The six cross terms of the crosstalk matrix, measured on the light against computed from published spectra.*
 
-Code: `profile_bundle.cc`, `negicc.h`.
+Code: `profile_bundle.cc`, `profile_bundle.h`.
 
 ## 2.5 The input matrix and the soft knee
 
@@ -301,7 +301,7 @@ For example, a value of 1.0 becomes 0.988.
 The searches work as if every frame had been scanned at 1/8 s and ISO 100, so the same search exposure gives the same
 picture whatever exposure the scan was actually made at. Results are reported in the frame's own units.
 
-Code: `negicc_core.h` (`candidate_matrix`, `knee_compress`).
+Code: `color_chain.h` (`candidate_matrix`, `knee_compress`).
 
 # 3. The profiles
 
@@ -485,7 +485,7 @@ preview scaled to 512 pixels on its long side and cut into 16-pixel patches. Eac
 The neutral and tone heads were trained on lab scans of eight colour negative stocks, with casts and level changes added
 to their inputs, so that they read the picture's content and not the render's own cast or levels.
 
-Code: the DINOv3 part of `negicc.h`; the models are in `models/`.
+Code: `dinov3_engine.h`, and the Auto solver in `search_common.h`; the models are in `models/`.
 
 # 4. Scene conversion
 
@@ -535,7 +535,7 @@ headroom at white, the shoulder rolls each channel off smoothly to a ceiling jus
 starts is chosen per frame so that the brightest 0.5 % of the picture lands near sRGB 242. Prints take no shoulder: the
 paper's own curve rolls the highlights off.
 
-Code: `negicc_core.h` (`convert_pixel`), `pipeline.cc`, `gpu_passes.cu`.
+Code: `color_chain.h` (`convert_pixel`), `pipeline.cc`, `gpu_passes.cu`.
 
 ## 4.2 The Auto search
 
@@ -663,7 +663,7 @@ extra green penalised, except in deep shadow, where a magenta cast may still be 
 uniform cast, but less of one that changes between shadows and highlights, and deep shadows have few grey cells to go
 by.
 
-Code: `multi_target_optimizer.cc` (`run_white_light_fit`), the input curves part of `negicc_core.h`.
+Code: `multi_target_optimizer.cc` (`run_white_light_fit`), `white_light_fit.h`.
 
 ## 4.4 The tone stage
 
@@ -695,7 +695,7 @@ raising the brightness can clip highlights that the curve lifts.
 
 **Limits.** How far each end moves was chosen by comparing pictures, not derived.
 
-Code: `tone_stage.cc`, `negicc_core.h` (`apply_tone`).
+Code: `tone_stage.cc`, `color_chain.h` (`apply_tone`).
 
 # 5. Print emulation
 
