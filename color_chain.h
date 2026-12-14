@@ -415,7 +415,7 @@ NEGICC_HD Rgb convert_pixel(const PipelineConfig& cfg, const float* matrix, cons
 
 // ---- Stage: the wide-gamut output (-P prophoto) -------------------------------------------------------------
 // The matrix from linear sRGB to linear ProPhoto (ROMM RGB) and the inverse of the ProPhoto profile's gamma, both read
-// from the two profiles neg_process embeds (prophoto_output in np_output.cc), so no number here is typed.
+// from the two profiles neg_process embeds (prophoto_output in image_writer.cc), so no number here is typed.
 struct WideOutput {
     float m[9];        // row-major: linear ProPhoto = m x linear sRGB
     float inv_gamma;   // 1 / the profile's curv gamma

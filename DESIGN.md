@@ -249,7 +249,7 @@ profile's then does not push dense areas below zero when the matrix mixes the ch
 The sidecar (the JSON file written beside the output) records the base and where it came from, and a later run on the
 same inputs can reuse a recorded capture.
 
-Code: `film_detector.cc`, `pipeline.cc`, `profile_bundle.cc`.
+Code: `film_base.cc`, `frame_detector.cc`, `pipeline.cc`, `profile_bundle.cc`.
 
 ## 2.4 Crosstalk correction
 
@@ -1008,7 +1008,7 @@ while the density file keeps it down to its lowest code. Elsewhere they agree cl
 all eight materials, the CLF differs from the picture print by 0.11 to 0.23 ΔE00 on average (0.36 to 0.68 at the 95th
 percentile). The two sample the neutral-greys correction on different grids.
 
-Code: `np_output.cc`, `print_emulation.cc` (`frame_print_clf`).
+Code: `image_writer.cc`, `print_emulation.cc` (`frame_print_clf`).
 
 ## 5.10 White-light scans
 
