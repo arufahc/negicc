@@ -335,7 +335,7 @@ bool ends_with(const std::string& s, const std::string& suffix) {
 // The network sizes an engine takes: a patch of at least 1 pixel and a max_size of at least one patch. A preview's grid
 // has at most max_size / patch_size + 1 patches a side (compute_aspect_preserved_shape rounds max_size / patch_size to
 // the nearest whole number), and the search counts that preview's values (pixels times 3) in an int
-// (multi_target_optimizer.cc compute_frame_stats), so they must fit one for a square preview that many patches a side.
+// (search_common.cc compute_frame_stats), so they must fit one for a square preview that many patches a side.
 // The other ints taken of these sizes are smaller: a row in bytes, the grid's sides in pixels, the cells times 3.
 void require_network_sizes(int max_size, int patch_size) {
     const long long side = patch_size >= 1 ? ((long long)max_size / patch_size + 1) * patch_size : 0;

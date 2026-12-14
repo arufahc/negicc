@@ -11,8 +11,9 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// What the searches share: the Auto solver on the intent field, the search's options, the roll-off measurement
-// and the knobs (negicc.h includes it).
+// What the searches share: the Auto solver on the intent field, the search's options, the roll-off measurement,
+// the knobs, and the parts of search_common.cc the scene's search, the white-light fit and the print's search take
+// from it (negicc.h includes it).
 
 #ifndef NEGICC_SEARCH_COMMON_H
 #define NEGICC_SEARCH_COMMON_H
@@ -269,7 +270,7 @@ struct PrintKnobResult {
 // Entries k[c] and k[c] + 1 of each of a print profile's three input tables at mid grey a with gains g, b in its
 // curves: out[c][0] and out[c][1] (PrintContinuum::trc_entries_at).
 using PrintTableEntries = std::function<void(double a, double g, double b, const int k[3], float out[3][2])>;
-// The knobs on a print, solved on the print's own profile (multi_target_optimizer.cc).
+// The knobs on a print, solved on the print's own profile (search_common.cc).
 // print_at(a, g, b, prof) builds the print profile at mid grey a with gains g, b in its curves, its input tables of
 // kPrintIccPoints entries; entries_at gives two entries of each of those tables, the only ones the solve's grey reads
 // once it is found. A stays within [a_lo, a_hi], the range the print's curves are defined on (PrintContinuum::a_lo,
