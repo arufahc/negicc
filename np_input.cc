@@ -1096,7 +1096,7 @@ static bool decode_to_rgb(LibRaw* proc, const std::string& fn, bool debayer, int
     const bool camera_rgb = decode == RawDecode::kCameraRgb;
     if (!white_light) proc->imgdata.params.output_color = camera_rgb ? 0 : 8;
 
-    int effective_qual = (qual < 0) ? 0 : qual;
+    int effective_qual = (qual < 0) ? 12 : qual;
     log_info("Debayer quality: %d\n", effective_qual);
     proc->imgdata.params.half_size = 0;
     proc->imgdata.params.user_qual = effective_qual;
