@@ -249,7 +249,7 @@ profile's then does not push dense areas below zero when the matrix mixes the ch
 The sidecar (the JSON file written beside the output) records the base and where it came from, and a later run on the
 same inputs can reuse a recorded capture.
 
-Code: `film_detector.cc`, `pipeline.cc`, `profile_bundle.cc`.
+Code: `film_base.cc`, `frame_detector.cc`, `pipeline.cc`, `profile_bundle.cc`.
 
 ## 2.4 Crosstalk correction
 
