@@ -183,4 +183,19 @@ struct TonePlanCurve {
   ToneCurve curve;                // the curve
 };
 
+// The tone stage's plan (the tone stage part of negicc_core.h): the tone heads' predictions (on in the DINOv3 part
+// above the features of one inference on the final render's preview) and that preview; the conversion solves the curve
+// between the preview's descriptors and the predictions (TonePlanCurve) and applies it to the final image.
+struct ToneStagePlan {
+  bool planned = false;           // a curve was solved (by the conversion) and the conversion applies it
+  const char* skipped = nullptr;  // why not: "off", "encoding" (not -P srgb), "features" (no pooled features)
+  // Whose DINOv3 features the heads read: "final" (the final state's preview, one inference); "search" (the intent
+  // preview) only if that inference failed.
+  const char* features = "search";
+  double pred_mean[11] = {}, pred_sd[11] = {};  // the heads' predictions (ToneHead targets, in their order)
+  // The preview (8-bit RGB at DINOv3's size) the curve is solved on, kept for the conversion, which also caps the
+  // highlight move on the final image where it would clip (tone_plan_for_image), solving it again at a smaller share.
+  std::vector<uint8_t> preview;
+};
+
 #endif  // NEGICC_TONE_STAGE_H
