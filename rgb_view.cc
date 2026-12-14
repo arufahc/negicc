@@ -1,16 +1,16 @@
-#include "negicc.h"
+#include "rgb_view.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <initializer_list>
-#include <limits>
 #include <mutex>
 #include <stdexcept>
-#include <string>
 #include <vector>
+
+#include "color_chain.h"
+#include "common.h"
 
 #include <omp.h>
 #ifdef __linux__
