@@ -204,6 +204,393 @@ static bool parse_roi(const std::vector<std::string>& roi_tokens, Options& o) {
   return true;
 }
 
+// --------------------------------------------------------------------------------------------------------------------
+// The option table
+// Every option of neg_process, once: add_option registers it with the parser (--help lists the options in the table's
+// order, with their help, value counts and defaults), and result_args reads the same names and value counts, so the
+// arguments a sidecar is matched by cannot drift from the ones the parser takes. The inputs (raw_files) are the
+// parser's one positional argument, registered after the table.
+// --------------------------------------------------------------------------------------------------------------------
+
+// What an option takes, which is also how result_args reads its values: a flag none, kInt, kFloat and kString one,
+// kFloats nargs_min to nargs_max numbers (as many as given when the two differ), kStrings --roi's x y w h [rot_cw
+// [hflip [vflip]]] or auto [h|v] (only --roi is kStrings).
+enum class OptionType { kFlag, kInt, kFloat, kFloats, kString, kStrings };
+
+// An option's names: one, or two in the order the parser takes them and --help lists them (a short and a long name, or
+// a long name and its alias).
+struct OptionNames {
+  const char* first;
+  const char* second = nullptr;
+};
+
+struct OptionSpec {
+  OptionNames names;
+  OptionType type = OptionType::kString;
+  size_t nargs_min = 0, nargs_max = 0;      // kFloats and kStrings: the parser's nargs
+  int int_default = 0;                      // kInt
+  float float_default = 0.0f;               // kFloat
+  std::vector<float> floats_default;        // kFloats
+  const char* string_default = nullptr;     // kString: nullptr for none
+  const char* help = "";
+  std::string (*help_more)() = nullptr;     // text appended to help when the parser is made (--print's settings)
+  bool required = false;                    // the parser requires it
+  bool append = false;                      // given more than once, the parser keeps every value
+  bool in_result = true;                    // false: the output, the knobs and the development aids, which leave the
+                                            // result as it is (result_args leaves them out)
+  int key = -1;                             // the name result_args groups the option under, names.second (1) or
+                                            // names.first (0); -1: its long name
+
+  OptionSpec help_tail(std::string (*more)()) const { OptionSpec s = *this; s.help_more = more; return s; }
+  OptionSpec required_value() const { OptionSpec s = *this; s.required = true; return s; }
+  OptionSpec repeatable() const { OptionSpec s = *this; s.append = true; return s; }
+  OptionSpec not_in_result() const { OptionSpec s = *this; s.in_result = false; return s; }
+  OptionSpec grouped_under(int name) const { OptionSpec s = *this; s.key = name; return s; }
+
+  // The name result_args groups the option under (-E and --exposure_comp alike are --exposure_comp).
+  const char* result_name() const {
+    if (key >= 0) return key == 0 ? names.first : names.second;
+    return names.second && names.first[1] != '-' ? names.second : names.first;
+  }
+  bool named(const std::string& flag) const {
+    return flag == names.first || (names.second && flag == names.second);
+  }
+};
+
+static OptionSpec flag_option(OptionNames names, const char* help) {
+  OptionSpec s;
+  s.names = names;
+  s.type = OptionType::kFlag;
+  s.help = help;
+  return s;
+}
+
+static OptionSpec int_option(OptionNames names, int def, const char* help) {
+  OptionSpec s;
+  s.names = names;
+  s.type = OptionType::kInt;
+  s.int_default = def;
+  s.help = help;
+  return s;
+}
+
+static OptionSpec float_option(OptionNames names, float def, const char* help) {
+  OptionSpec s;
+  s.names = names;
+  s.type = OptionType::kFloat;
+  s.float_default = def;
+  s.help = help;
+  return s;
+}
+
+static OptionSpec floats_option(OptionNames names, size_t nargs_min, size_t nargs_max, std::vector<float> def,
+                                const char* help) {
+  OptionSpec s;
+  s.names = names;
+  s.type = OptionType::kFloats;
+  s.nargs_min = nargs_min;
+  s.nargs_max = nargs_max;
+  s.floats_default = std::move(def);
+  s.help = help;
+  return s;
+}
+
+static OptionSpec string_option(OptionNames names, const char* help) {
+  OptionSpec s;
+  s.names = names;
+  s.type = OptionType::kString;
+  s.help = help;
+  return s;
+}
+
+static OptionSpec string_option(OptionNames names, const char* def, const char* help) {
+  OptionSpec s = string_option(names, help);
+  s.string_default = def;
+  return s;
+}
+
+static OptionSpec strings_option(OptionNames names, size_t nargs_min, size_t nargs_max, const char* help) {
+  OptionSpec s;
+  s.names = names;
+  s.type = OptionType::kStrings;
+  s.nargs_min = nargs_min;
+  s.nargs_max = nargs_max;
+  s.help = help;
+  return s;
+}
+
+// The options, in --help's order.
+static const std::vector<OptionSpec>& option_specs() {
+  static const std::vector<OptionSpec> specs = {
+      flag_option({"-C", "--no_crop"},
+          "No cropping according to aspect ratio in RAW file."),
+      int_option({"-q", "--quality"}, -1,
+          "De-bayer quality (-1 for auto: grain-aware if Sony CFA camera-RGB, else AAHD 12; >=0 passes qual to LibRaw, "
+          "e.g. 0 for bilinear, 4 for DCB)."),
+      floats_option({"-r", "--r_coeff"}, 3, 3, {1, 0, 0},
+          "R (corrected) value is dot product of the vector r1 r2 r3, three separate numbers (-r 1 0 0), and "
+          "'R G B' values from linear RAW. "
+          "Defaults to the profile bundle's crosstalk correction (a rec2020_linear bundle takes none, and neither does "
+          "a RAW that states a camera model the bundle does not list)."),
+      floats_option({"-g", "--g_coeff"}, 3, 3, {0, 1, 0},
+          "G (corrected) value is dot product of the vector g1 g2 g3, three separate numbers (-g 0 1 0), and "
+          "'R G B' values from linear RAW. "
+          "Defaults to the profile bundle's crosstalk correction (a rec2020_linear bundle takes none, and neither does "
+          "a RAW that states a camera model the bundle does not list)."),
+      floats_option({"-b", "--b_coeff"}, 3, 3, {0, 0, 1},
+          "B (corrected) value is dot product of the vector b1 b2 b3, three separate numbers (-b 0 0 1), and "
+          "'R G B' values from linear RAW. "
+          "Defaults to the profile bundle's crosstalk correction (a rec2020_linear bundle takes none, and neither does "
+          "a RAW that states a camera model the bundle does not list)."),
+      float_option({"-E", "--exposure_comp"}, 1.0f,
+          "Exposure. With a bundle, E as the parameter search gives it (the sidecar's "
+          "cli_equivalent: auto.e, the search's own; with fitted curves, input_curves.remeter.e, re-metered on the "
+          "combined profile; after the knobs, knobs.egb.e): "
+          "relative to the bracket, the film base and the scan's exposure; with an ICC profile, a multiplier of the "
+          "corrected RGB. Given with a bundle (either light), the bundle search holds it and solves the rest (the "
+          "bracket unless --target gives it, the gains unless given), and the curve fit (white light) and the tone "
+          "stage run on the result as after an unpinned search, without re-metering E. Given with an ICC profile, "
+          "the single-bracket solver keeps it and solves only the gains; not given there, 1. --brightness moves the "
+          "result, a given E too."),
+      flag_option({"--no-metadata"},
+          "Disable automatic JSON metadata sidecar generation."),
+      float_option({"--gain_g"}, 1.0f,
+          "Gain of the G channel relative to R (with a bundle, 1 renders the film base neutral). Defaults to 1.0. "
+          "Given with a bundle (either light), the bundle search and, on white light, the curve fit hold it and solve "
+          "the rest; with -E, --target and --gain_b given too there is nothing to search, and the search runs only for "
+          "the curve fit (white light) and the tone stage (--tone_stage off, with --fit_curves off on white light, "
+          "converts with the given values alone). Given with an ICC profile, it turns the "
+          "parameter search off. --tint and --warmth move the result, a given gain too."),
+      float_option({"--gain_b"}, 1.0f,
+          "Gain of the B channel relative to R (with a bundle, 1 renders the film base "
+          "neutral). Defaults to 1.0. Given, as --gain_g."),
+      float_option({"--brightness"}, 0.0f,
+          "Brightness offset after the parameter search and the curve fit, in stops of the reference grey's "
+          "luminance. It moves the result, whether searched or given (-E sets what it starts "
+          "from, not the final exposure). It is applied after Auto and the tone curve are fixed: the curve is the one "
+          "the conversion without the knobs keeps, applied on top unchanged, so raising brightness can clip highlights "
+          "the curve lifts (on 198 test frames, +0.5 put 16 over half a percent of the frame at white, the worst "
+          "14.5 %); on a print (--print) it "
+          "moves the print's mid grey A while E is held (a density output takes it only with --print, for its CLFs). "
+          "Reuses the Auto or DINOv3 result in <output>.json when this build wrote it from the same input files (size "
+          "and CRC-32) and the same arguments apart from -o and the knobs; otherwise searches again.").not_in_result(),
+      float_option({"--tint"}, 0.0f,
+          "Tint offset after the parameter search, in CIELAB a* units of the reference grey (negative: green, "
+          "positive: magenta). Applied after Auto and the tone curve are fixed, as --brightness. Reuses <output>.json "
+          "when it matches.").not_in_result(),
+      float_option({"--warmth"}, 0.0f,
+          "Warmth offset after the parameter search, in CIELAB b* units of the reference grey (negative: blue, "
+          "positive: yellow). Applied after Auto and the tone curve are fixed, as --brightness. Reuses <output>.json "
+          "when it matches.").not_in_result(),
+      // A bundle conversion reads the film base from the scan (negicc_core.h: the rebate, else the thinnest film),
+      // as the companion application's Auto does, or from a capture of unexposed film (--film_base, below; the film
+      // base part of negicc.h).
+      string_option({"--film_stock"},
+          "Film stock of the built-in profile bundle and intent adapter: ektar100, portra160 or portra400. Without it "
+          "(-p with an ICC profile or a bundle whose name names no stock with an adapter), the parameter search falls "
+          "back to the portra400 intent adapter."),
+      string_option({"--light_source"},
+          "Scanning light of the built-in profile bundle: tri (narrowband red, green and blue LED; sensor RGB and its "
+          "crosstalk correction) or d65 (white; LibRaw's white-light decode to linear Rec.2020). Required for a RAW; "
+          "otherwise it follows the input: d65 for a linear DNG or a JPEG, tri for three captures. A TIFF takes "
+          "either: with d65 (the default) it is converted to linear Rec.2020 through its ICC profile (else 8 bits are "
+          "sRGB and 16 bits linear Rec.2020); with tri it is the scanning camera's linear RGB under the TriLED light "
+          "(black subtracted, no white balance or colour matrix), converted with the bundle's crosstalk correction."),
+      string_option({"-p", "--film_profile"},
+          "Profile in place of the built-in bundle: a profile bundle JSON with its ICC profiles inside (base64), or "
+          "a split bundle's directory (a bundle.json with its ICC profiles beside it, as in profiles/), or a single "
+          "ICC profile that applies to the corrected RGB values (for research)."),
+      string_option({"-P", "--colorspace"},
+          "srgb, srgb-g10 or [ICC profile path]: the corrected RGB is converted using this as the output profile "
+          "(an RGB profile). "
+          "prophoto: the -P srgb picture, with every decision made on the sRGB render (the search, the curve fit, the "
+          "tone stage, the shadow alternative), written in ProPhoto (Elle Stone's LargeRGB-elle-V2-g18 profile, "
+          "embedded) without the sRGB gamut's clamp at 0, so the colours sRGB cannot hold are kept. "
+          "statusm, rp180 or apd: the output is the negative's density above the film base (Status M, SMPTE RP 180 "
+          "printing density, or Academy Printing Density), not a picture; -o's extension picks the file: .dpx (10 "
+          "bits; rp180 gives a Cineon file, apd ADX10) or .tif/.tiff (16 bits; apd gives ADX16). apd is written "
+          "with the channel factors of SMPTE ST 2065-3. Density takes a "
+          "bundle whose density matrices were built in, TriLED or white light. It refuses --target, -E, --gain_g, "
+          "--gain_b, recorded --fit_curves curves and a --tone_stage other than auto; --brightness, --tint and "
+          "--warmth are refused too, except with --print, where they change no density but move the print's "
+          "search, and so its CLF (they need the bundle's grey_balance_curves). The colour balance the search "
+          "finds is recorded in the file, not applied. "
+          "On white light without --print the curve fit runs (--fit_curves off turns it off); it changes no pixel and "
+          "gives the file's suggested balance. With --print, and on a TriLED bundle, no fit runs, and a --fit_curves "
+          "other than auto is refused."),
+      string_option({"--print"},
+          "Print the frame on a print material: one built in, or the path of a spektrafilm print profile (a .json "
+          "file), with its settings: --print <material>,<key>=<value>,... With -P srgb (or another picture output) "
+          "the output is the print: Auto searches "
+          "the print itself (its mid grey A as a continuous printing exposure, E held, then g and b; DESIGN.md, \"The "
+          "print's search\") and the conversion renders it there; a print is made by its own search, so --target, -E, "
+          "--gain_g and --gain_b are refused with it, and re-running reproduces it. It needs the bundle's "
+          "grey_balance_curves. With a density "
+          "output (-P statusm, rp180 or apd) the density file is written, and beside it a CLF that renders it as "
+          "that print, as sRGB (<output>.clf): one print per density file. "
+          "The print is searched as for a picture output, and the CLF "
+          "carries that print's A, g and b. On a white-light bundle the print takes no curve fit. Give --print once. "
+          "Without a name, --print lists the print materials built in and their keys. Without --print the brackets' "
+          "chart profiles render the scene. ").help_tail(print_settings_help).repeatable(),
+      strings_option({"--roi"}, 1, 7,
+          "ROI crop in sensor coordinates: x y w h [rot_cw [hflip [vflip]]], or 'auto [h|v]'. 'auto' reads the film "
+          "base around a negative's frame; a positive (slide) scan has none, so it usually falls back to the full "
+          "visible frame (geometry.roi_source auto_fallback)."),
+      string_option({"--film_format"}, "35mm",
+          "Film format: 35mm, 645, 6x6, 6x7, 6x9, or auto (the frame detector tries every format). With --roi auto it "
+          "is the frame to find (default 35mm); with a given frame, when given, it is the frame the film base is read "
+          "around (the rebate; default: every format). The sidecar's cli_equivalent gives the format the "
+          "film base was read with whenever its detection used one, given or --roi auto's 35mm, as it gives the frame, "
+          "so that its explicit --roi reads the same base."),
+      int_option({"--rot", "--rot_cw"}, 0,
+          "Clockwise rotation in degrees (0, 90, 180, 270).").grouped_under(1),
+      flag_option({"--hflip"},
+          "Horizontal flip."),
+      flag_option({"--vflip"},
+          "Vertical flip."),
+      string_option({"-o", "--output"},
+          "Output file location.").required_value().not_in_result(),
+      string_option({"--dino"},
+          "Models in place of the built-in ones, as a comma-separated list of <head>:<path> entries, head one of "
+          "intent (the intent adapter: adapter.onnx or a directory holding it), neutral (a neutral_head.bin) or tone "
+          "(a tone_head.bin); an entry without a head is the intent adapter. Heads not named stay built in. Paths "
+          "cannot contain commas; everything after the head's colon is the path."),
+      flag_option({"--list_profiles"},
+          "List the film stocks and light sources of the built-in profile bundles and exit."),
+      string_option({"--tone_stage"}, "auto",
+          "auto (default), on, off, highlights_first, least_total, or a recorded curve: "
+          "curve:black,white,gamma,contrast. auto: the tone stage "
+          "runs on every bundle conversion with -P srgb or prophoto that is not a print, on white-light and TriLED "
+          "bundles alike, "
+          "whether or not the curve fit runs and with or without given --target, -E and gains (with all four given "
+          "the search runs for it), and nowhere else (another or no -P, a print, a single ICC profile), so it can be "
+          "passed for every scan. on: the same, and an error where it does not "
+          "apply. off: no tone stage. The stage: tone heads on DINOv3 features of the final render's preview "
+          "predict the frame's shadow level, highlight level and tonal range as a lab scan would have them, and one "
+          "monotone L* curve, applied in the conversion itself, moves the image all the way to the predicted shadow "
+          "level and half way to the highlight level and range, holding the mid-tones and each colour's a* and b*. "
+          "Where the moves would clip either end beyond 0.5 % of the inner crop more than before the stage, they are "
+          "scaled down; where no scaling keeps both ends, auto and on keep the shadow lift (the highlights clip), "
+          "highlights_first keeps the highlights (the shadow lift is scaled down until they hold), and least_total "
+          "keeps the curve that clips least at both ends together. highlights_first and least_total otherwise run as "
+          "auto. "
+          "A recorded curve (a sidecar's cli_equivalent) is replayed with --target, -E, --gain_g and --gain_b, "
+          "without searching or predicting; one outside the stage's limits (black -15 to 15, white 80 to 110, gamma "
+          "0.7 to 1.45, contrast 0.7 to 1.5) is refused."),
+      string_option({"--dino_backend"}, "auto",
+          "DINOv3 inference backend: auto (the default), cpu, or gpu (USE_CUDA=1 builds). cpu keeps everything on "
+          "the CPU: the network, the search's passes over the frame, and the full-size debayer, pixel-shift merge "
+          "and conversion, which a USE_CUDA=1 build otherwise runs on a CUDA device that runs its kernels (see "
+          "CUDA_ARCH in the README's build section). On the device a value of the exported picture can differ from "
+          "the CPU's by one 16-bit code."),
+      flag_option({"--check_renderer"},
+          "Check aid (the renderer interface, negicc.h PreviewRenderer): run the bundle search, the "
+          "print's search, the curve fit and the tone plan through a renderer that runs each pass on the CPU and "
+          "counts it, count every pass of theirs that runs outside it, and print both; exit 1 when one does, or when "
+          "no pass ran. On a USE_CUDA=1 build with a CUDA device that runs its kernels, each pass also runs on the GPU "
+          "from the same inputs (the search reading the CPU's) and the two are compared: exit 1 when a render's mean "
+          "change in L* per pixel or a zone mean exceeds 0.05, a clip share or a histogram bin 0.01 % of the crop, or "
+          "a median L* one bin, or a value is not finite. Either failure stops before anything is written. The output "
+          "is the CPU's and must equal a conversion whose passes run on the CPU, bit for bit: compare the two outputs "
+          "yourself (cmp).").not_in_result(),
+      string_option({"--probe_intent"}, "",
+          "Measurement aid (for tools that study the search): write what the intent network predicts from chosen "
+          "renders of this frame to this JSON file and stop without converting. Renders every metered bracket at its "
+          "metered exposure, then each --probe_params set at each --probe_stops offset. With --print on a picture "
+          "output the print's search writes the file instead (its mid grey A at each --probe_stops offset; "
+          "--probe_params does not apply) and the conversion goes on. Needs the bundle search to run: refused where "
+          "it does not (an ICC profile; a bundle with all of --target, -E and the gains given and neither the curve "
+          "fit nor the tone stage running; recorded values), and a previous run's <output>.json is not reused with "
+          "it.").not_in_result(),
+      string_option({"--probe_params"}, "",
+          "With --probe_intent: parameter sets \"target,E,g,b;...\" (target: a bracket's index, an integer; E in the "
+          "conversion's units, as -E and a record (<output>.json) give it; the probe file's e is the search's E, the "
+          "conversion's E times e_norm on a tri (narrowband RGB) bundle, so divide a value read from it by e_norm "
+          "before giving it back). A set whose E, at any --probe_stops offset, lies outside the E range the search "
+          "keeps its bracket in is refused before anything is written.").not_in_result(),
+      floats_option({"--probe_stops"}, 1, 16, {0.0f},
+          "With --probe_intent: exposure offsets in stops applied to each --probe_params set, e.g. -0.5 0 0.5.")
+          .not_in_result(),
+      int_option({"--dino_iters"}, 4,
+          "Maximum iterations for DINOv3 parameter solving. With a bundle: the most fixed-point steps of each "
+          "bracket in the scene's search (default 8) and of the print's own search with --print (default 16); a "
+          "given value sets both. With a single ICC profile: the single-bracket solver's iterations (default 4)."),
+      string_option({"--target", "--bundle_target"}, "",
+          "Target index (0-based) or target name in JSON profile bundle. The bundle search runs on that bracket alone "
+          "and everything else is as without --target: E and the gains are solved (unless given), and the curve fit "
+          "(white light) and the tone stage run. The clip fallback, which only changes the bracket, is left out."),
+      // Fitted G/B input curves (the input curves part of negicc_core.h).
+      string_option({"--fit_curves"}, "auto",
+          "auto (default), off, on, or recorded curves: ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB (one value, comma-"
+          "separated; ten numbers, with u_loG,u_loB appended, for a curve held below u_lo). auto: as on wherever on "
+          "applies (a white-light bundle search with -P srgb, prophoto or srgb-g10, whether or not --target, -E, "
+          "--gain_g or "
+          "--gain_b pin part of it), and nothing elsewhere (TriLED, whose curves are the measured ones and are not "
+          "fitted; another or no -P), so it can be passed for every scan. on: after the bundle search, fit g, b and G "
+          "and B input curves jointly (Levenberg-Marquardt) so the cells the neutral head finds neutral (weighted by "
+          "p^2) render grey, pulled at m / (m + 12) of full strength (m the evidence, sum of p^2), and the overall "
+          "magenta-green balance agrees with the search's intent field, on the bracket it chose, each candidate at "
+          "the E that keeps Auto's grid median L*, then re-meter E on that bracket's profile with its "
+          "input tables composed with the curves (the combined profile); "
+          "needs a white-light bundle and -P srgb, prophoto or srgb-g10. A given g or b is held by the fit and a "
+          "given E is "
+          "not re-metered; with --target, -E, --gain_g and --gain_b all given only the curves are fitted. off: "
+          "no fit, on a white-light bundle (refused where no fit can run: TriLED, an ICC profile, --print; the tone "
+          "stage has its own flag, --tone_stage); a sidecar's cli_equivalent carries it, with "
+          "--tone_stage off, when neither ran, so its given values replay as recorded. Recorded curves: "
+          "convert through the --target bracket's combined profile with them at the given -E, --gain_g and --gain_b, "
+          "without fitting or searching (a sidecar's input_curves; its cli_equivalent writes them in this form with "
+          "the bracket, E, g and b); needs --target, -E, --gain_g and --gain_b. The form leads with the refs, which "
+          "are positive, because the parser takes a value starting with '-' for an option. The older order "
+          "aG,kG,aB,kB,refG,refB,u_medG,u_medB[,u_loG,u_loB] (no prefix) is still read when aG is not negative. "
+          "White-light (d65) bundles and -P only."),
+      string_option({"--film_base"}, "auto",
+          "The film base: auto (default), scan, or a capture of unexposed film, <file>[:x,y,w,h]. scan reads it from "
+          "the scan (the rebate, else the thinnest film). auto does the same, unless a previous run to this output "
+          "read the base from a capture and kept it in <output>.json, with the same inputs, flat field and crosstalk "
+          "correction: then that base is taken. A capture is decoded as the scan is (flat field, crosstalk "
+          "correction) and scaled to the scan's exposure; x,y,w,h is the region to read in sensor pixels, and "
+          "without it the brightest smooth stretch of film on the capture is found. Needs a bundle: a TriLED bundle "
+          "takes a Sony CFA RAW; a white-light bundle any RAW, read before and after its colour balance as the scan's "
+          "base is, which must record its shutter speed and ISO."),
+      // TODO: --flat from an image file (a RAW of the empty gate, as the companion application's flat-field capture
+      // takes), not only a flat field .npz measured from one.
+      string_option({"--flat"},
+          "Scan flat-field .npz file (measured on the empty gate), applied in sensor coordinates."),
+  };
+  return specs;
+}
+
+// Registers s with the parser. nargs is set before the default, which widens the count down to none (argparse's
+// default_value), as the options always were.
+static void add_option(argparse::ArgumentParser& parser, const OptionSpec& s) {
+  argparse::Argument& a = s.names.second ? parser.add_argument(s.names.first, s.names.second)
+                                         : parser.add_argument(s.names.first);
+  a.help(s.help_more ? s.help + s.help_more() : std::string(s.help));
+  switch (s.type) {
+    case OptionType::kFlag:
+      a.default_value(false).implicit_value(true);
+      break;
+    case OptionType::kInt:
+      a.scan<'i', int>().default_value(int(s.int_default));
+      break;
+    case OptionType::kFloat:
+      a.scan<'g', float>().default_value(float(s.float_default));
+      break;
+    case OptionType::kFloats:
+      a.nargs(s.nargs_min, s.nargs_max).scan<'g', float>().default_value(std::vector<float>(s.floats_default));
+      break;
+    case OptionType::kString:
+      if (s.string_default) a.default_value(std::string(s.string_default));
+      break;
+    case OptionType::kStrings:
+      a.nargs(s.nargs_min, s.nargs_max);
+      break;
+  }
+  if (s.required) a.required();
+  if (s.append) a.append();
+}
+
 int parse_options(int ac, char* av[], Options& o) {
   for (int i = 1; i < ac; ++i) {
     // --print alone lists the print materials built in, and does nothing else. Given with a conversion's other
@@ -246,292 +633,7 @@ int parse_options(int ac, char* av[], Options& o) {
     }
   }
   argparse::ArgumentParser parser("neg_process", neg_process_version());
-  parser.add_argument("-C", "--no_crop")
-    .help("No cropping according to aspect ratio in RAW file.")
-    .default_value(false)
-    .implicit_value(true);
-  parser.add_argument("-q", "--quality")
-    .help("De-bayer quality (-1 for auto: grain-aware if Sony CFA camera-RGB, else AAHD 12; >=0 passes qual to LibRaw, "
-          "e.g. 0 for bilinear, 4 for DCB).")
-    .scan<'i', int>()
-    .default_value(-1);
-  parser.add_argument("-r", "--r_coeff")
-    .help("R (corrected) value is dot product of the vector r1 r2 r3, three separate numbers (-r 1 0 0), and "
-          "'R G B' values from linear RAW. "
-          "Defaults to the profile bundle's crosstalk correction (a rec2020_linear bundle takes none, and neither does "
-          "a RAW that states a camera model the bundle does not list).")
-    .nargs(3)
-    .default_value(std::vector<float>{1, 0, 0})
-    .scan<'g', float>();
-  parser.add_argument("-g", "--g_coeff")
-    .help("G (corrected) value is dot product of the vector g1 g2 g3, three separate numbers (-g 0 1 0), and "
-          "'R G B' values from linear RAW. "
-          "Defaults to the profile bundle's crosstalk correction (a rec2020_linear bundle takes none, and neither does "
-          "a RAW that states a camera model the bundle does not list).")
-    .nargs(3)
-    .default_value(std::vector<float>{0, 1, 0})
-    .scan<'g', float>();
-  parser.add_argument("-b", "--b_coeff")
-    .help("B (corrected) value is dot product of the vector b1 b2 b3, three separate numbers (-b 0 0 1), and "
-          "'R G B' values from linear RAW. "
-          "Defaults to the profile bundle's crosstalk correction (a rec2020_linear bundle takes none, and neither does "
-          "a RAW that states a camera model the bundle does not list).")
-    .nargs(3)
-    .default_value(std::vector<float>{0, 0, 1})
-    .scan<'g', float>();
-  parser.add_argument("-E", "--exposure_comp")
-    .help("Exposure. With a bundle, E as the parameter search gives it (the sidecar's "
-          "cli_equivalent: auto.e, the search's own; with fitted curves, input_curves.remeter.e, re-metered on the "
-          "combined profile; after the knobs, knobs.egb.e): "
-          "relative to the bracket, the film base and the scan's exposure; with an ICC profile, a multiplier of the "
-          "corrected RGB. Given with a bundle (either light), the bundle search holds it and solves the rest (the "
-          "bracket unless --target gives it, the gains unless given), and the curve fit (white light) and the tone "
-          "stage run on the result as after an unpinned search, without re-metering E. Given with an ICC profile, "
-          "the single-bracket solver keeps it and solves only the gains; not given there, 1. --brightness moves the "
-          "result, a given E too.")
-    .scan<'g', float>()
-    .default_value(1.0f);
-  parser.add_argument("--no-metadata")
-    .help("Disable automatic JSON metadata sidecar generation.")
-    .default_value(false)
-    .implicit_value(true);
-  parser.add_argument("--gain_g")
-    .help("Gain of the G channel relative to R (with a bundle, 1 renders the film base neutral). Defaults to 1.0. "
-          "Given with a bundle (either light), the bundle search and, on white light, the curve fit hold it and solve "
-          "the rest; with -E, --target and --gain_b given too there is nothing to search, and the search runs only for "
-          "the curve fit (white light) and the tone stage (--tone_stage off, with --fit_curves off on white light, "
-          "converts with the given values alone). Given with an ICC profile, it turns the "
-          "parameter search off. --tint and --warmth move the result, a given gain too.")
-    .scan<'g', float>()
-    .default_value(1.0f);
-  parser.add_argument("--gain_b")
-    .help("Gain of the B channel relative to R (with a bundle, 1 renders the film base "
-          "neutral). Defaults to 1.0. Given, as --gain_g.")
-    .scan<'g', float>()
-    .default_value(1.0f);
-  parser.add_argument("--brightness")
-    .help("Brightness offset after the parameter search and the curve fit, in stops of the reference grey's "
-          "luminance. It moves the result, whether searched or given (-E sets what it starts "
-          "from, not the final exposure). It is applied after Auto and the tone curve are fixed: the curve is the one "
-          "the conversion without the knobs keeps, applied on top unchanged, so raising brightness can clip highlights "
-          "the curve lifts (on 198 test frames, +0.5 put 16 over half a percent of the frame at white, the worst "
-          "14.5 %); on a print (--print) it "
-          "moves the print's mid grey A while E is held (a density output takes it only with --print, for its CLFs). "
-          "Reuses the Auto or DINOv3 result in <output>.json when this build wrote it from the same input files (size "
-          "and CRC-32) and the same arguments apart from -o and the knobs; otherwise searches again.")
-    .scan<'g', float>()
-    .default_value(0.0f);
-  parser.add_argument("--tint")
-    .help("Tint offset after the parameter search, in CIELAB a* units of the reference grey (negative: green, "
-          "positive: magenta). Applied after Auto and the tone curve are fixed, as --brightness. Reuses <output>.json "
-          "when it matches.")
-    .scan<'g', float>()
-    .default_value(0.0f);
-  parser.add_argument("--warmth")
-    .help("Warmth offset after the parameter search, in CIELAB b* units of the reference grey (negative: blue, "
-          "positive: yellow). Applied after Auto and the tone curve are fixed, as --brightness. Reuses <output>.json "
-          "when it matches.")
-    .scan<'g', float>()
-    .default_value(0.0f);
-  // A bundle conversion reads the film base from the scan (negicc_core.h: the rebate, else the thinnest film),
-  // as the companion application's Auto does, or from a capture of unexposed film (--film_base, below; the film base
-  // part of negicc.h).
-  parser.add_argument("--film_stock")
-    .help("Film stock of the built-in profile bundle and intent adapter: ektar100, portra160 or portra400. Without it "
-          "(-p with an ICC profile or a bundle whose name names no stock with an adapter), the parameter search falls "
-          "back to the portra400 intent adapter.");
-  parser.add_argument("--light_source")
-    .help("Scanning light of the built-in profile bundle: tri (narrowband red, green and blue LED; sensor RGB and its "
-          "crosstalk correction) or d65 (white; LibRaw's white-light decode to linear Rec.2020). Required for a RAW; "
-          "otherwise it follows the input: d65 for a linear DNG or a JPEG, tri for three captures. A TIFF takes "
-          "either: with d65 (the default) it is converted to linear Rec.2020 through its ICC profile (else 8 bits are "
-          "sRGB and 16 bits linear Rec.2020); with tri it is the scanning camera's linear RGB under the TriLED light "
-          "(black subtracted, no white balance or colour matrix), converted with the bundle's crosstalk correction.");
-  parser.add_argument("-p", "--film_profile")
-    .help("Profile in place of the built-in bundle: a profile bundle JSON with its ICC profiles inside (base64), or "
-          "a split bundle's directory (a bundle.json with its ICC profiles beside it, as in profiles/), or a single "
-          "ICC profile that applies to the corrected RGB values (for research).");
-  parser.add_argument("-P", "--colorspace")
-    .help("srgb, srgb-g10 or [ICC profile path]: the corrected RGB is converted using this as the output profile "
-          "(an RGB profile). "
-          "prophoto: the -P srgb picture, with every decision made on the sRGB render (the search, the curve fit, the "
-          "tone stage, the shadow alternative), written in ProPhoto (Elle Stone's LargeRGB-elle-V2-g18 profile, "
-          "embedded) without the sRGB gamut's clamp at 0, so the colours sRGB cannot hold are kept. "
-          "statusm, rp180 or apd: the output is the negative's density above the film base (Status M, SMPTE RP 180 "
-          "printing density, or Academy Printing Density), not a picture; -o's extension picks the file: .dpx (10 "
-          "bits; rp180 gives a Cineon file, apd ADX10) or .tif/.tiff (16 bits; apd gives ADX16). apd is written "
-          "with the channel factors of SMPTE ST 2065-3. Density takes a "
-          "bundle whose density matrices were built in, TriLED or white light. It refuses --target, -E, --gain_g, "
-          "--gain_b, recorded --fit_curves curves and a --tone_stage other than auto; --brightness, --tint and "
-          "--warmth are refused too, except with --print, where they change no density but move the print's "
-          "search, and so its CLF (they need the bundle's grey_balance_curves). The colour balance the search "
-          "finds is recorded in the file, not applied. "
-          "On white light without --print the curve fit runs (--fit_curves off turns it off); it changes no pixel and "
-          "gives the file's suggested balance. With --print, and on a TriLED bundle, no fit runs, and a --fit_curves "
-          "other than auto is refused.");
-  parser.add_argument("--print")
-    .help("Print the frame on a print material: one built in, or the path of a spektrafilm print profile (a .json "
-          "file), with its settings: --print <material>,<key>=<value>,... With -P srgb (or another picture output) "
-          "the output is the print: Auto searches "
-          "the print itself (its mid grey A as a continuous printing exposure, E held, then g and b; DESIGN.md, \"The "
-          "print's search\") and the conversion renders it there; a print is made by its own search, so --target, -E, "
-          "--gain_g and --gain_b are refused with it, and re-running reproduces it. It needs the bundle's "
-          "grey_balance_curves. With a density "
-          "output (-P statusm, rp180 or apd) the density file is written, and beside it a CLF that renders it as "
-          "that print, as sRGB (<output>.clf): one print per density file. "
-          "The print is searched as for a picture output, and the CLF "
-          "carries that print's A, g and b. On a white-light bundle the print takes no curve fit. Give --print once. "
-          "Without a name, --print lists the print materials built in and their keys. Without --print the brackets' "
-          "chart profiles render the scene. " + print_settings_help())
-    .append();
-  parser.add_argument("--roi")
-    .help("ROI crop in sensor coordinates: x y w h [rot_cw [hflip [vflip]]], or 'auto [h|v]'. 'auto' reads the film "
-          "base around a negative's frame; a positive (slide) scan has none, so it usually falls back to the full "
-          "visible frame (geometry.roi_source auto_fallback).")
-    .nargs(1, 7);
-  parser.add_argument("--film_format")
-    .help("Film format: 35mm, 645, 6x6, 6x7, 6x9, or auto (the frame detector tries every format). With --roi auto it "
-          "is the frame to find (default 35mm); with a given frame, when given, it is the frame the film base is read "
-          "around (the rebate; default: every format). The sidecar's cli_equivalent gives the format the "
-          "film base was read with whenever its detection used one, given or --roi auto's 35mm, as it gives the frame, "
-          "so that its explicit --roi reads the same base.")
-    .default_value(std::string("35mm"));
-  parser.add_argument("--rot", "--rot_cw")
-    .help("Clockwise rotation in degrees (0, 90, 180, 270).")
-    .scan<'i', int>()
-    .default_value(0);
-  parser.add_argument("--hflip")
-    .help("Horizontal flip.")
-    .default_value(false)
-    .implicit_value(true);
-  parser.add_argument("--vflip")
-    .help("Vertical flip.")
-    .default_value(false)
-    .implicit_value(true);
-  parser.add_argument("-o", "--output")
-    .required()
-    .help("Output file location.");
-  parser.add_argument("--dino")
-    .help("Models in place of the built-in ones, as a comma-separated list of <head>:<path> entries, head one of "
-          "intent (the intent adapter: adapter.onnx or a directory holding it), neutral (a neutral_head.bin) or tone "
-          "(a tone_head.bin); an entry without a head is the intent adapter. Heads not named stay built in. Paths "
-          "cannot contain commas; everything after the head's colon is the path.");
-  parser.add_argument("--list_profiles")
-    .help("List the film stocks and light sources of the built-in profile bundles and exit.")
-    .default_value(false)
-    .implicit_value(true);
-  parser.add_argument("--tone_stage")
-    .help("auto (default), on, off, highlights_first, least_total, or a recorded curve: "
-          "curve:black,white,gamma,contrast. auto: the tone stage "
-          "runs on every bundle conversion with -P srgb or prophoto that is not a print, on white-light and TriLED "
-          "bundles alike, "
-          "whether or not the curve fit runs and with or without given --target, -E and gains (with all four given "
-          "the search runs for it), and nowhere else (another or no -P, a print, a single ICC profile), so it can be "
-          "passed for every scan. on: the same, and an error where it does not "
-          "apply. off: no tone stage. The stage: tone heads on DINOv3 features of the final render's preview "
-          "predict the frame's shadow level, highlight level and tonal range as a lab scan would have them, and one "
-          "monotone L* curve, applied in the conversion itself, moves the image all the way to the predicted shadow "
-          "level and half way to the highlight level and range, holding the mid-tones and each colour's a* and b*. "
-          "Where the moves would clip either end beyond 0.5 % of the inner crop more than before the stage, they are "
-          "scaled down; where no scaling keeps both ends, auto and on keep the shadow lift (the highlights clip), "
-          "highlights_first keeps the highlights (the shadow lift is scaled down until they hold), and least_total "
-          "keeps the curve that clips least at both ends together. highlights_first and least_total otherwise run as "
-          "auto. "
-          "A recorded curve (a sidecar's cli_equivalent) is replayed with --target, -E, --gain_g and --gain_b, "
-          "without searching or predicting; one outside the stage's limits (black -15 to 15, white 80 to 110, gamma "
-          "0.7 to 1.45, contrast 0.7 to 1.5) is refused.")
-    .default_value(std::string("auto"));
-  parser.add_argument("--dino_backend")
-    .help("DINOv3 inference backend: auto (the default), cpu, or gpu (USE_CUDA=1 builds). cpu keeps everything on "
-          "the CPU: the network, the search's passes over the frame, and the full-size debayer, pixel-shift merge "
-          "and conversion, which a USE_CUDA=1 build otherwise runs on a CUDA device that runs its kernels (see "
-          "CUDA_ARCH in the README's build section). On the device a value of the exported picture can differ from "
-          "the CPU's by one 16-bit code.")
-    .default_value(std::string("auto"));
-  parser.add_argument("--check_renderer")
-    .help("Check aid (the renderer interface, negicc.h PreviewRenderer): run the bundle search, the "
-          "print's search, the curve fit and the tone plan through a renderer that runs each pass on the CPU and "
-          "counts it, count every pass of theirs that runs outside it, and print both; exit 1 when one does, or when "
-          "no pass ran. On a USE_CUDA=1 build with a CUDA device that runs its kernels, each pass also runs on the GPU "
-          "from the same inputs (the search reading the CPU's) and the two are compared: exit 1 when a render's mean "
-          "change in L* per pixel or a zone mean exceeds 0.05, a clip share or a histogram bin 0.01 % of the crop, or "
-          "a median L* one bin, or a value is not finite. Either failure stops before anything is written. The output "
-          "is the CPU's and must equal a conversion whose passes run on the CPU, bit for bit: compare the two outputs "
-          "yourself (cmp).")
-    .flag();
-  parser.add_argument("--probe_intent")
-    .help("Measurement aid (for tools that study the search): write what the intent network predicts from chosen "
-          "renders of this frame to this JSON file and stop without converting. Renders every metered bracket at its "
-          "metered exposure, then each --probe_params set at each --probe_stops offset. With --print on a picture "
-          "output the print's search writes the file instead (its mid grey A at each --probe_stops offset; "
-          "--probe_params does not apply) and the conversion goes on. Needs the bundle search to run: refused where "
-          "it does not (an ICC profile; a bundle with all of --target, -E and the gains given and neither the curve "
-          "fit nor the tone stage running; recorded values), and a previous run's <output>.json is not reused with "
-          "it.")
-    .default_value(std::string(""));
-  parser.add_argument("--probe_params")
-    .help("With --probe_intent: parameter sets \"target,E,g,b;...\" (target: a bracket's index, an integer; E in the "
-          "conversion's units, as -E and a record (<output>.json) give it; the probe file's e is the search's E, the "
-          "conversion's E times e_norm on a tri (narrowband RGB) bundle, so divide a value read from it by e_norm "
-          "before giving it back). A set whose E, at any --probe_stops offset, lies outside the E range the search "
-          "keeps its bracket in is refused before anything is written.")
-    .default_value(std::string(""));
-  parser.add_argument("--probe_stops")
-    .help("With --probe_intent: exposure offsets in stops applied to each --probe_params set, e.g. -0.5 0 0.5.")
-    .nargs(1, 16)
-    .scan<'g', float>()
-    .default_value(std::vector<float>{0.0f});
-  parser.add_argument("--dino_iters")
-    .help("Maximum iterations for DINOv3 parameter solving. With a bundle: the most fixed-point steps of each "
-          "bracket in the scene's search (default 8) and of the print's own search with --print (default 16); a "
-          "given value sets both. With a single ICC profile: the single-bracket solver's iterations (default 4).")
-    .scan<'i', int>()
-    .default_value(4);
-  parser.add_argument("--target", "--bundle_target")
-    .help("Target index (0-based) or target name in JSON profile bundle. The bundle search runs on that bracket alone "
-          "and everything else is as without --target: E and the gains are solved (unless given), and the curve fit "
-          "(white light) and the tone stage run. The clip fallback, which only changes the bracket, is left out.")
-    .default_value(std::string(""));
-  // Fitted G/B input curves (the input curves part of negicc_core.h).
-  parser.add_argument("--fit_curves")
-    .help("auto (default), off, on, or recorded curves: ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB (one value, comma-"
-          "separated; ten numbers, with u_loG,u_loB appended, for a curve held below u_lo). auto: as on wherever on "
-          "applies (a white-light bundle search with -P srgb, prophoto or srgb-g10, whether or not --target, -E, "
-          "--gain_g or "
-          "--gain_b pin part of it), and nothing elsewhere (TriLED, whose curves are the measured ones and are not "
-          "fitted; another or no -P), so it can be passed for every scan. on: after the bundle search, fit g, b and G "
-          "and B input curves jointly (Levenberg-Marquardt) so the cells the neutral head finds neutral (weighted by "
-          "p^2) render grey, pulled at m / (m + 12) of full strength (m the evidence, sum of p^2), and the overall "
-          "magenta-green balance agrees with the search's intent field, on the bracket it chose, each candidate at "
-          "the E that keeps Auto's grid median L*, then re-meter E on that bracket's profile with its "
-          "input tables composed with the curves (the combined profile); "
-          "needs a white-light bundle and -P srgb, prophoto or srgb-g10. A given g or b is held by the fit and a "
-          "given E is "
-          "not re-metered; with --target, -E, --gain_g and --gain_b all given only the curves are fitted. off: "
-          "no fit, on a white-light bundle (refused where no fit can run: TriLED, an ICC profile, --print; the tone "
-          "stage has its own flag, --tone_stage); a sidecar's cli_equivalent carries it, with "
-          "--tone_stage off, when neither ran, so its given values replay as recorded. Recorded curves: "
-          "convert through the --target bracket's combined profile with them at the given -E, --gain_g and --gain_b, "
-          "without fitting or searching (a sidecar's input_curves; its cli_equivalent writes them in this form with "
-          "the bracket, E, g and b); needs --target, -E, --gain_g and --gain_b. The form leads with the refs, which "
-          "are positive, because the parser takes a value starting with '-' for an option. The older order "
-          "aG,kG,aB,kB,refG,refB,u_medG,u_medB[,u_loG,u_loB] (no prefix) is still read when aG is not negative. "
-          "White-light (d65) bundles and -P only.")
-    .default_value(std::string("auto"));
-  parser.add_argument("--film_base")
-    .help("The film base: auto (default), scan, or a capture of unexposed film, <file>[:x,y,w,h]. scan reads it from "
-          "the scan (the rebate, else the thinnest film). auto does the same, unless a previous run to this output "
-          "read the base from a capture and kept it in <output>.json, with the same inputs, flat field and crosstalk "
-          "correction: then that base is taken. A capture is decoded as the scan is (flat field, crosstalk "
-          "correction) and scaled to the scan's exposure; x,y,w,h is the region to read in sensor pixels, and "
-          "without it the brightest smooth stretch of film on the capture is found. Needs a bundle: a TriLED bundle "
-          "takes a Sony CFA RAW; a white-light bundle any RAW, read before and after its colour balance as the scan's "
-          "base is, which must record its shutter speed and ISO.")
-    .default_value(std::string("auto"));
-  // TODO: --flat from an image file (a RAW of the empty gate, as the companion application's flat-field capture
-  // takes), not only a flat field .npz measured from one.
-  parser.add_argument("--flat")
-    .help("Scan flat-field .npz file (measured on the empty gate), applied in sensor coordinates.");
+  for (const OptionSpec& spec : option_specs()) add_option(parser, spec);
   parser.add_argument("raw_files").nargs(1, 4);
 
   try {
@@ -961,35 +1063,10 @@ int parse_options(int ac, char* av[], Options& o) {
 // attached "-Evalue" alike), the options sorted by name (an option given twice keeps its order), then "--" and the
 // positional arguments (the inputs) in their order. Options neg_process does not know keep their own group.
 std::vector<std::string> result_args(const std::vector<std::string>& argv) {
-  struct Opt {
-    const char* shrt;
-    const char* lng;
-    int arity;  // values; -1: --roi (up to 7 numbers, or auto [h|v]); -16: up to 16 numbers (--probe_stops)
-    bool skip;  // the output, the knobs and the development aids (which leave the result as it is)
-  };
-  static const Opt kOpts[] = {
-      {"-C", "--no_crop", 0, false},      {"-q", "--quality", 1, false},        {"-r", "--r_coeff", 3, false},
-      {"-g", "--g_coeff", 3, false},      {"-b", "--b_coeff", 3, false},        {"-E", "--exposure_comp", 1, false},
-      {"", "--no-metadata", 0, false},    {"", "--gain_g", 1, false},           {"", "--gain_b", 1, false},
-      {"", "--brightness", 1, true},      {"", "--tint", 1, true},              {"", "--warmth", 1, true},
-      {"", "--film_stock", 1, false},     {"", "--light_source", 1, false},     {"-p", "--film_profile", 1, false},
-      {"-P", "--colorspace", 1, false},   {"", "--roi", -1, false},             {"", "--film_format", 1, false},
-      {"", "--rot", 1, false},            {"", "--rot_cw", 1, false},           {"", "--hflip", 0, false},
-      {"", "--vflip", 0, false},          {"-o", "--output", 1, true},          {"", "--dino", 1, false},
-      {"", "--list_profiles", 0, false},  {"", "--dino_backend", 1, false},     {"", "--dino_iters", 1, false},
-      {"", "--target", 1, false},         {"", "--bundle_target", 1, false},    {"", "--fit_curves", 1, false},
-      {"", "--flat", 1, false},           {"", "--tone_stage", 1, false},       {"", "--film_base", 1, false},
-      {"", "--print", 1, false},          {"", "--check_renderer", 0, true},    {"", "--probe_intent", 1, true},
-      {"", "--probe_params", 1, true},    {"", "--probe_stops", -16, true},
-  };
   auto is_number = [](const std::string& t) {
     char* e = nullptr;
     std::strtod(t.c_str(), &e);
     return !t.empty() && e && *e == '\0';
-  };
-  auto canonical = [](const char* lng) {
-    const std::string l = lng;
-    return l == "--rot" ? std::string("--rot_cw") : l == "--bundle_target" ? std::string("--target") : l;
   };
   std::vector<std::vector<std::string>> groups;  // [name, values...]
   std::vector<std::string> positional;
@@ -1013,15 +1090,15 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv) {
       attached = a.substr(2);
       has_attached = true;
     }
-    const Opt* opt = nullptr;
-    for (const Opt& o : kOpts)
-      if (flag == o.lng || (o.shrt[0] && flag == o.shrt)) opt = &o;
-    std::vector<std::string> g = {opt ? canonical(opt->lng) : flag};
+    const OptionSpec* opt = nullptr;
+    for (const OptionSpec& spec : option_specs())
+      if (spec.named(flag)) opt = &spec;
+    std::vector<std::string> g = {opt ? std::string(opt->result_name()) : flag};
     if (has_attached) g.push_back(attached);
-    if (opt && opt->arity < -1) {
-      // Up to -arity numbers.
-      while ((int)g.size() <= -opt->arity && i + 1 < argv.size() && is_number(argv[i + 1])) g.push_back(argv[++i]);
-    } else if (opt && opt->arity < 0) {
+    if (opt && opt->type == OptionType::kFloats && opt->nargs_min != opt->nargs_max) {
+      // Up to nargs_max numbers (--probe_stops).
+      while (g.size() <= opt->nargs_max && i + 1 < argv.size() && is_number(argv[i + 1])) g.push_back(argv[++i]);
+    } else if (opt && opt->type == OptionType::kStrings) {
       // --roi: auto [h|v], or x y w h [rot_cw [hflip [vflip]]].
       while (g.size() < 8 && i + 1 < argv.size()) {
         const std::string& v = argv[i + 1];
@@ -1032,9 +1109,12 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv) {
         g.push_back(argv[++i]);
       }
     } else if (opt) {
-      for (int k = (int)g.size() - 1; k < opt->arity && i + 1 < argv.size(); ++k) g.push_back(argv[++i]);
+      const int values = opt->type == OptionType::kFlag     ? 0
+                         : opt->type == OptionType::kFloats ? (int)opt->nargs_max
+                                                            : 1;
+      for (int k = (int)g.size() - 1; k < values && i + 1 < argv.size(); ++k) g.push_back(argv[++i]);
     }
-    if (opt && opt->skip) continue;
+    if (opt && !opt->in_result) continue;
     // A turn is one of 0, 90, 180 and 270 however it was written (-90 is 270, 360 is 0), as parse_options keeps it:
     // --rot_cw's value and --roi's fifth number.
     auto turn = [](std::string& v) {
