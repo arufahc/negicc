@@ -305,7 +305,7 @@ NEGICC_HDRS = negicc.h $(CORE_HDRS) raw_input.h rgb_input.h profile_bundle.h din
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
 # shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
 # search, the preview renderers, the print materials and the print, with the print materials' data).
-DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/film_detector.o \
+DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/frame_detector.o \
               bin_out/tone_stage.o bin_out/profile_bundle.o \
               bin_out/multi_target_optimizer.o bin_out/print_emulation.o bin_out/sp3000_emulation.o \
               bin_out/print_data_files.o
@@ -389,9 +389,9 @@ $(shell mkdir -p bin_out; printf '%s\n' '$(GIT_VERSION)' > $(VERSION_STAMP).tmp;
         fi)
 
 # The film frame detector and the film base detector.
-bin_out/film_detector.o: film_detector.cc $(CORE_HDRS) $(BUILD_STAMP)
+bin_out/frame_detector.o: frame_detector.cc $(CORE_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -c film_detector.cc -o $@
+	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -c frame_detector.cc -o $@
 
 # The tone stage's curve, plan and clip check (neg_process and the companion application).
 bin_out/tone_stage.o: tone_stage.cc $(NEGICC_HDRS) $(BUILD_STAMP)
