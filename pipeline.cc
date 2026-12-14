@@ -2201,8 +2201,8 @@ static bool find_frame_auto(Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]
   return true;
 }
 
-int decode(const Options& o, Setup& s, Scan& scan) {
-  ProfileBundle& bundle = s.bundle;
+// The scan's starting values: prepare's candidate, and the frame and orientation the options give.
+static void start_scan(const Options& o, const Setup& s, Scan& scan) {
   // The candidate starts from prepare's tone curve and input curves (a replay's, or a previous run's sidecar's).
   scan.cand.has_tone = s.has_tone;
   scan.cand.tone_curve = s.tone_curve;
@@ -2215,13 +2215,16 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   scan.rot_cw = o.rot_cw;
   scan.hflip = o.hflip;
   scan.vflip = o.vflip;
+}
 
-  // The camera, from the first input's metadata (an RGB TIFF or JPEG states none that LibRaw reads), and its inset
-  // crop. A camera_raw_rgb bundle's crosstalk correction holds for the camera models the bundle lists: a scan that
-  // states a model the list does not hold converts with the correction off (the identity), here before anything reads
-  // through it (the film base capture, the film base, the search, the conversion), except the rows -r, -g and -b give.
-  // A scan that states no model, or a bundle without the list (from before it), is not compared: the bundle's
-  // correction applies. Three captures, one per light, take the identity already.
+// The camera, from the first input's metadata (an RGB TIFF or JPEG states none that LibRaw reads), and its inset
+// crop. A camera_raw_rgb bundle's crosstalk correction holds for the camera models the bundle lists: a scan that
+// states a model the list does not hold converts with the correction off (the identity), here before anything reads
+// through it (the film base capture, the film base, the search, the conversion), except the rows -r, -g and -b give.
+// A scan that states no model, or a bundle without the list (from before it), is not compared: the bundle's
+// correction applies. Three captures, one per light, take the identity already. Returns decode's exit code.
+static int resolve_camera(const Options& o, Setup& s, Scan& scan) {
+  ProfileBundle& bundle = s.bundle;
   if (o.input_mode != InputMode::kRgbFile) {
     LibRaw probe;
     if (open_raw_file(&probe, o.files[0]) == LIBRAW_SUCCESS) {
@@ -2262,12 +2265,52 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   // matrix is: the film base capture, the film base found in the frame, what the base was read with and the search
   // read through them, as the conversion does. (Set after the camera check, which turns off only a bundle's own.)
   if (s.is_bundle && s.has_crosstalk) bundle.has_crosstalk = true;
+  return 0;
+}
 
-  scan.exposure_file = o.files[0];
-  scan.has_exif_exp = read_exif_exposure_d(o.files[0], scan.exif_shutter_d, scan.exif_iso_d);
+// The sidecar's record of --film_base's capture (Scan::base_capture_json).
+static std::string base_capture_record(const Options& o, const Setup& s, const Scan& scan) {
+  const FilmBaseCapture& cap = scan.base_capture;
+  nlohmann::ordered_json cj;
+  cj["path"] = o.film_base_file;
+  cj["roi"] = {cap.roi[0], cap.roi[1], cap.roi[2], cap.roi[3]};
+  cj["roi_source"] = cap.roi_source;
+  cj["tiles_kept"] = cap.roi_source == "given" || cap.roi_source == "statistics"
+                         ? nlohmann::ordered_json(nullptr)
+                         : nlohmann::ordered_json(cap.tiles_kept);
+  cj["tiles_total"] = cap.roi_source == "given" || cap.roi_source == "statistics"
+                          ? nlohmann::ordered_json(nullptr)
+                          : nlohmann::ordered_json(cap.tiles_total);
+  cj["spread_density"] = cap.roi_source == "statistics" ? nlohmann::ordered_json(nullptr)
+                                                         : nlohmann::ordered_json(cap.spread_density);
+  // The capture's own reading, at its exposure: on TriLED before the crosstalk correction, on white light before the
+  // camera channels' balance (times exposure_scale, the base that sets their gains). film_base.decode_rgb and
+  // film_base_rgb are the base the conversion takes: on white light read again after the balance.
+  cj["decode_rgb"] = {cap.decode_rgb[0], cap.decode_rgb[1], cap.decode_rgb[2]};
+  cj["shutter_s"] = cap.shutter_s;
+  cj["iso"] = cap.iso;
+  cj["exposure_scale"] = cap.exposure_scale;
+  // The capture's region without the flat field, at its exposure: times exposure_scale, the base given to the frame
+  // detector (RGB LED), which a later run taking this record back gives the detector again.
+  if (scan.has_detector_base) {
+    cj["unflat_decode_rgb"] = {cap.unflat_decode_rgb[0], cap.unflat_decode_rgb[1], cap.unflat_decode_rgb[2]};
+  }
+  {
+    uintmax_t size = 0;
+    uint32_t crc = 0;
+    cj["file"] = file_fingerprint(o.film_base_file, size, crc)
+                     ? nlohmann::ordered_json({{"size", size}, {"crc32", crc}})
+                     : nlohmann::ordered_json(nullptr);
+  }
+  cj["read_with"] = film_base_read_with(o, s);
+  // The path need not be UTF-8: written as the sidecar writes it (utf8_replaced).
+  return cj.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
+}
 
-  // The film base given in place of the scan's own (Scan::has_given_base): --film_base's capture, read here, before
-  // the scan, so a capture that cannot be used fails first; or, with --film_base auto, a previous run's.
+// The film base given in place of the scan's own (Scan::has_given_base): --film_base's capture, read here, before
+// the scan, so a capture that cannot be used fails first; or, with --film_base auto, a previous run's. Returns
+// decode's exit code.
+static int resolve_film_base(const Options& o, Setup& s, Scan& scan) {
   if (!o.film_base_file.empty()) {
     double scan_shutter_s = scan.exif_shutter_d, scan_iso = scan.exif_iso_d;
     if (!scan.has_exif_exp || !(scan_shutter_s > 0.0) || !(scan_iso > 0.0)) {
@@ -2315,40 +2358,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       scan.given_base.decode_rgb[c] = s.white_light ? balanced_decode[c] : cap.decode_rgb[c];
       scan.given_base_before_balance[c] = s.white_light ? cap.rgb[c] : 0.0;
     }
-    nlohmann::ordered_json cj;
-    cj["path"] = o.film_base_file;
-    cj["roi"] = {cap.roi[0], cap.roi[1], cap.roi[2], cap.roi[3]};
-    cj["roi_source"] = cap.roi_source;
-    cj["tiles_kept"] = cap.roi_source == "given" || cap.roi_source == "statistics"
-                           ? nlohmann::ordered_json(nullptr)
-                           : nlohmann::ordered_json(cap.tiles_kept);
-    cj["tiles_total"] = cap.roi_source == "given" || cap.roi_source == "statistics"
-                            ? nlohmann::ordered_json(nullptr)
-                            : nlohmann::ordered_json(cap.tiles_total);
-    cj["spread_density"] = cap.roi_source == "statistics" ? nlohmann::ordered_json(nullptr)
-                                                           : nlohmann::ordered_json(cap.spread_density);
-    // The capture's own reading, at its exposure: on TriLED before the crosstalk correction, on white light before the
-    // camera channels' balance (times exposure_scale, the base that sets their gains). film_base.decode_rgb and
-    // film_base_rgb are the base the conversion takes: on white light read again after the balance.
-    cj["decode_rgb"] = {cap.decode_rgb[0], cap.decode_rgb[1], cap.decode_rgb[2]};
-    cj["shutter_s"] = cap.shutter_s;
-    cj["iso"] = cap.iso;
-    cj["exposure_scale"] = cap.exposure_scale;
-    // The capture's region without the flat field, at its exposure: times exposure_scale, the base given to the frame
-    // detector (RGB LED), which a later run taking this record back gives the detector again.
-    if (scan.has_detector_base) {
-      cj["unflat_decode_rgb"] = {cap.unflat_decode_rgb[0], cap.unflat_decode_rgb[1], cap.unflat_decode_rgb[2]};
-    }
-    {
-      uintmax_t size = 0;
-      uint32_t crc = 0;
-      cj["file"] = file_fingerprint(o.film_base_file, size, crc)
-                       ? nlohmann::ordered_json({{"size", size}, {"crc32", crc}})
-                       : nlohmann::ordered_json(nullptr);
-    }
-    cj["read_with"] = film_base_read_with(o, s);
-    // The path need not be UTF-8: written as the sidecar writes it (utf8_replaced).
-    scan.base_capture_json = cj.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
+    scan.base_capture_json = base_capture_record(o, s, scan);
     // A base far from the bundle's own, at the scan's exposure, is probably not a capture of this film's base.
     if (s.bundle.has_film_base) {
       const double base_t =
@@ -2374,68 +2384,14 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   } else if (s.is_bundle && !o.film_base_scan) {
     load_sidecar_film_base(o, s, scan);
   }
+  return 0;
+}
 
-  // decode's locals that its functions share (DecodeShared, above).
-  DecodeShared d;
-  // The CFA path's frame detection for the film base (below), kept for the print's floor (apply_print_floor).
-  FrameDetection floor_det;
-  bool has_floor_det = false;
-  ChannelBalance balance;
-  if (s.white_light && s.bundle.has_film_base) {
-    balance = [&](const LibRaw& raw, float k[3]) { ::balance(o, s, scan, d, raw, k); };
-  }
-  // Whether the search looks for a shadow alternative: only where one could be kept, an sRGB export with the tone
-  // stage on (the choice is its clip check's), no density output, no print, and more than one bracket.
-  d.shadow_possible = s.tone_active && decides_as_srgb(o.colorspace) && !s.density && s.print_id.empty() &&
-                      o.print.material.empty() && bundle.targets.size() > 1;
-  HalfSizeAnalysis analyse;
-  if (s.is_bundle) {
-    analyse = [&](const LibRaw& raw) { return ::analyse(o, s, scan, d, raw); };
-  }
-
-
-  // An analysis that fails has logged why; the decode then returns nothing, which is not the file failing to open.
-  bool analysis_failed = false;
-  if (analyse) {
-    analyse = [&analysis_failed, run = std::move(analyse)](const LibRaw& raw) {
-      if (run(raw)) return true;
-      analysis_failed = true;
-      return false;
-    };
-  }
-
-  d.det_params.format = o.film_format;
-  d.det_params.axis_hint = o.roi_axis_hint;
-  RawRegionFinder find_frame;
-  // The film base's frame detection when the frame is given (--roi x y w h, or none): the companion application's
-  // white-light decode runs the detector on every scan's mosaic as unpacked, with the default parameters, and reads the
-  // base from its rebate patch; neg_process does the same, with
-  // --film_format when given (every format otherwise, as the station), so both read the same base. With --roi auto
-  // the detection that found the frame serves (base_det: above).
-  // A linear DNG too: --roi auto detects on it (film_image_from_raw reads its RGB), so its replay with the recorded
-  // --roi must as well.
-  if (!o.roi_auto && s.is_bundle && o.files.size() == 1 &&
-      (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)) {
-    find_frame = [&](LibRaw& raw, int roi[4]) { return find_frame_given(o, scan, d, raw, roi); };
-  }
-  if (o.roi_auto && o.files.size() != 4) {
-    find_frame = [&](LibRaw& raw, int roi[4]) { return find_frame_auto(scan, d, raw, roi); };
-  }
-
-
-
-  // Determine whether the 5-step zero-copy CFA pipeline applies (Step 1..5).
-  bool use_cfa_pipeline = false;
-  scan.t_raw_0 = omp_get_wtime();
-  LibRaw *proc = nullptr;
-  LibRaw *unpacked_probe = nullptr;
-  float cfa_white_level = 65535.0f;
-  int cfa_rx = 0, cfa_ry = 0, cfa_rw = 0, cfa_rh = 0;
-  negicc::RgbView full_half_view;
-  negicc::RgbView oriented_half_view;
-  negicc::RgbView search_half_view;
-  negicc::FlatSampleArgs flat_full{};
-
+// Opens and unpacks the first RAW when the 5-step zero-copy CFA pipeline (Step 1..5) may apply: four captures (pixel
+// shift), or a single RAW decoded to camera RGB without -q. Sets use_cfa_pipeline and hands the RAW to proc when it
+// applies, or to unpacked_probe (for load_raw) when it does not. Returns decode's exit code.
+static int probe_cfa_pipeline(const Options& o, const Setup& s, bool& use_cfa_pipeline, LibRaw*& proc,
+                              LibRaw*& unpacked_probe) {
   if ((o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng) &&
       (o.files.size() == 4 || (s.raw_decode == RawDecode::kCameraRgb && o.quality < 0))) {
     LibRaw* probe = new LibRaw();
@@ -2464,229 +2420,362 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       unpacked_probe = probe;
     }
   }
+  return 0;
+}
 
+// Pixel shift's captures 2 to 4 (Scan::ps_extra): unpacked and black-subtracted in Step 1, all four CFA mosaics kept
+// in memory, each checked to match the first (proc). False when one cannot be used (logged).
+static bool load_pixel_shift_frames(const Options& o, Scan& scan, const LibRaw* proc) {
+  const int src_w = proc->imgdata.sizes.width;
+  const int src_h = proc->imgdata.sizes.height;
+  const size_t cfa_pitch = proc->imgdata.sizes.raw_pitch / 2;
+  const unsigned int filters = proc->imgdata.idata.filters;
+  for (int mi = 1; mi < 4; ++mi) {
+    scan.ps_extra[mi - 1].reset(new LibRaw());
+    LibRaw* fp = scan.ps_extra[mi - 1].get();
+    log_info("Loading RAW file %s\n", control_escaped(o.files[mi]).c_str());
+    int fret = fp->open_file(o.files[mi].c_str());
+    if (fret != LIBRAW_SUCCESS || (fret = fp->unpack()) != LIBRAW_SUCCESS) {
+      log_error("Cannot open/unpack %s: %s\n", control_escaped(o.files[mi]).c_str(), libraw_strerror(fret));
+      return false;
+    }
+    if (!raw_levels_valid(*fp, o.files[mi])) return false;
+    const size_t fpitch = fp->imgdata.sizes.raw_pitch / 2;
+    if (!is_sony_a7rm4(fp) || fp->imgdata.sizes.width != src_w || fp->imgdata.sizes.height != src_h ||
+        fpitch != cfa_pitch || fp->imgdata.idata.filters != filters ||
+        fp->imgdata.sizes.top_margin != proc->imgdata.sizes.top_margin ||
+        fp->imgdata.sizes.left_margin != proc->imgdata.sizes.left_margin ||
+        std::fabs(fp->imgdata.other.iso_speed - proc->imgdata.other.iso_speed) > 1e-3f ||
+        std::fabs(fp->imgdata.other.shutter - proc->imgdata.other.shutter) > 1e-6f) {
+      log_error("4-shot pixel shift merge is only available with matching Sony A7RM4 frames\n");
+      return false;
+    }
+    float fw_white = 0.0f;
+    if (!subtract_cfa_black_in_place(fp, fw_white)) {
+      log_error("Invalid CFA mosaic geometry in %s\n", control_escaped(o.files[mi]).c_str());
+      return false;
+    }
+  }
+  return true;
+}
+
+// The CFA path's film base: the frame detector on the black-subtracted mosaic of the first frame, with its default
+// parameters, as the companion application runs it for the film base. The detection, kept for the print's floor
+// (apply_print_floor), goes to floor_det when there is one.
+static void detect_cfa_film_base(const Options& o, const Setup& s, Scan& scan, const negicc::RgbView& full_half_view,
+                                 const uint16_t* cfa_origin, int src_w, int src_h, size_t cfa_pitch,
+                                 unsigned int filters, float cfa_white_level, FrameDetection& floor_det,
+                                 bool& has_floor_det) {
+  FrameDetection mosaic_det;
+  FilmImage mosaic;
+  const float no_black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  // A Bayer mosaic: LibRaw's filters is a 2x2 bitmask above 1000 (9 is X-Trans).
+  const bool has_det =
+      filters > 1000 &&
+      film_image_from_cfa(cfa_origin, src_w, src_h, (ptrdiff_t)cfa_pitch, 2,
+                          [filters](int row, int col) { return negicc::bayer_color_at(row, col, filters); },
+                          no_black, cfa_white_level, mosaic);
+  FrameDetectionParams base_params;
+  if (o.film_format_given) base_params.format = o.film_format;  // else every format, as the station
+  if (has_det) {
+    detect_film_frame(mosaic, base_params, mosaic_det);
+    scan.base_det_format = base_params.format;
+  }
+  detect_base(o, s, scan, full_half_view, has_det ? &mosaic_det : nullptr, src_w, src_h, cfa_white_level);
+  warn_base_from_clipped_light(o, scan);
+  if (has_det) {
+    floor_det = mosaic_det;
+    has_floor_det = true;
+  }
+}
+
+// The CFA path's frame on the sensor (rect: x, y, w, h): --roi, or a single RAW's inset crop unless --no_crop,
+// refused when it lies outside the image, clamped to its right and bottom edges; the whole sensor otherwise. False
+// when refused (logged).
+static bool resolve_roi(const Options& o, const Scan& scan, const LibRaw& proc, int src_w, int src_h, int rect[4]) {
+  rect[0] = 0;
+  rect[1] = 0;
+  rect[2] = src_w;
+  rect[3] = src_h;
+  int inset[4];
+  const int* frame = scan.has_roi ? scan.roi
+                     : (!o.no_crop && o.files.size() == 1 && inset_crop(proc, inset)) ? inset
+                                                                                     : nullptr;
+  if (frame) {
+    if (frame[0] < 0 || frame[1] < 0 || frame[0] >= src_w || frame[1] >= src_h || frame[2] <= 0 || frame[3] <= 0) {
+      log_error("%s [%d, %d, %d, %d] is outside sensor boundaries (%dx%d)\n", scan.has_roi ? "ROI" : "The inset crop",
+                frame[0], frame[1], frame[2], frame[3], src_w, src_h);
+      return false;
+    }
+    rect[0] = frame[0];
+    rect[1] = frame[1];
+    rect[2] = std::min(frame[2], src_w - rect[0]);
+    rect[3] = std::min(frame[3], src_h - rect[1]);
+  }
+  return true;
+}
+
+// The 5-step zero-copy CFA pipeline on proc (probe_cfa_pipeline): a single RAW, or pixel shift's four captures. Steps
+// 1 to 4 here, Step 5 (the full-size image) in render from Scan::mosaic and Scan::cfa_region. On failure proc is
+// deleted. Returns decode's exit code.
+static int decode_cfa(const Options& o, Setup& s, Scan& scan, DecodeShared& d, LibRaw* proc) {
+  float cfa_white_level = 65535.0f;
+  negicc::RgbView full_half_view;
+  negicc::RgbView oriented_half_view;
+  negicc::RgbView search_half_view;
+  negicc::FlatSampleArgs flat_full{};
+  // The CFA path's frame detection for the film base (below), kept for the print's floor (apply_print_floor).
+  FrameDetection floor_det;
+  bool has_floor_det = false;
+
+  if (o.roi_auto) {
+    const double t_det_0 = omp_get_wtime();
+    FilmImage mosaic;
+    if (!film_image_from_raw(*proc, mosaic)) {
+      log_error("--roi auto needs a CFA RAW whose margins lie inside the raw buffer\n");
+      delete proc;
+      return 1;
+    }
+    d.det_params.crop_align = mosaic.step;
+    detect_frame_given_base(scan, mosaic, d.det_params, scan.frame_det);
+    scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
+  }
+
+  // Step 1: Per-channel black subtraction in-place on the unpacked CFA mosaic.
+  if (!subtract_cfa_black_in_place(proc, cfa_white_level)) {
+    log_error("Invalid CFA mosaic geometry in %s\n", control_escaped(o.files[0]).c_str());
+    delete proc;
+    return 1;
+  }
+  const int src_w = proc->imgdata.sizes.width;
+  const int src_h = proc->imgdata.sizes.height;
+  const size_t cfa_pitch = proc->imgdata.sizes.raw_pitch / 2;
+  const unsigned int filters = proc->imgdata.idata.filters;
+  const uint16_t* cfa_origin = proc->imgdata.rawdata.raw_image +
+                               (size_t)proc->imgdata.sizes.top_margin * cfa_pitch +
+                               proc->imgdata.sizes.left_margin;
+
+  // For 4x pixel shift, unpack and black-subtract frames 1..3 in Step 1 and keep all 4 CFA mosaics in memory.
+  if (o.files.size() == 4 && !load_pixel_shift_frames(o, scan, proc)) {
+    delete proc;
+    return 1;
+  }
+
+  // Step 2: Downsizing via zero-copy RgbView over the CFA mosaic.
+  const int half_w = src_w / 2;
+  const int half_h = src_h / 2;
+  std::shared_ptr<const negicc::FlatTables> flat_half_tables;
+  negicc::FlatSampleArgs flat_half{};
+  if (s.flat_field) {
+    try {
+      flat_half_tables = s.flat_field->tables(half_w, half_h, true);
+      flat_half = flat_half_tables->host();
+      scan.flat_full_tables = s.flat_field->tables(src_w, src_h, false);
+      flat_full = scan.flat_full_tables->host();
+    } catch (const std::exception& e) {
+      log_error("%s\n", control_escaped(e.what()).c_str());
+      delete proc;
+      return 1;
+    }
+  }
+  full_half_view = negicc::RgbView::from_cfa_half(
+      cfa_origin, cfa_pitch, src_w, src_h, filters, nullptr, flat_half, flat_half_tables);
+  if (s.is_bundle) {
+    detect_cfa_film_base(o, s, scan, full_half_view, cfa_origin, src_w, src_h, cfa_pitch, filters, cfa_white_level,
+                         floor_det, has_floor_det);
+  }
+
+  // Step 3: Crop, rotate, flip & inline ROI search on the zero-copy view.
+  if (o.roi_auto) {
+    take_detected_frame(scan, src_w, src_h);
+    print_frame_detection(s, scan);
+  }
+
+  int rect[4];
+  if (!resolve_roi(o, scan, *proc, src_w, src_h, rect)) {
+    delete proc;
+    return 1;
+  }
+  const int cfa_rx = rect[0], cfa_ry = rect[1], cfa_rw = rect[2], cfa_rh = rect[3];
+
+  int out_half[4] = {
+      cfa_rx / 2,
+      cfa_ry / 2,
+      std::max(1, (cfa_rx + cfa_rw) / 2 - cfa_rx / 2),
+      std::max(1, (cfa_ry + cfa_rh) / 2 - cfa_ry / 2),
+  };
+  clamp_rect(out_half, half_w, half_h);
+  for (int i = 0; i < 4; ++i) scan.auto_frame_half[i] = out_half[i];
+  scan.frame_is_whole = out_half[0] == 0 && out_half[1] == 0 && out_half[2] == half_w && out_half[3] == half_h;
+  search_half_view = full_half_view.crop_and_orient(
+      scan.auto_frame_half[0], scan.auto_frame_half[1], scan.auto_frame_half[2], scan.auto_frame_half[3],
+      scan.rot_cw, scan.hflip, scan.vflip);
+  oriented_half_view = search_half_view;
+  // Step 4: the conversion parameter search inline on the zero-copy oriented RgbView, and what follows it
+  // (analyse_frame).
+  double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+  scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
+  if (s.is_bundle && !analyse_frame(o, s, scan, d, search_half_view, full_half_view,
+                                    has_floor_det ? &floor_det : nullptr, src_w, src_h, scan_shutter_s, scan_iso)) {
+    delete proc;
+    return 1;
+  }
+  scan.t_raw_decode_ms = (omp_get_wtime() - scan.t_raw_0) * 1000.0 - scan.t_auto_ms - scan.t_frame_det_ms -
+                         scan.t_analysis_ms;
+
+  // The mosaic and the frame, for render.
+  scan.mosaic.frames[0] = cfa_origin;
+  scan.mosaic.n_frames = o.files.size() == 4 ? 4 : 1;
+  for (int i = 0; i + 1 < scan.mosaic.n_frames; ++i) {
+    LibRaw* fp = scan.ps_extra[i].get();
+    const size_t fpitch = fp->imgdata.sizes.raw_pitch / 2;
+    scan.mosaic.frames[i + 1] = fp->imgdata.rawdata.raw_image + (size_t)fp->imgdata.sizes.top_margin * fpitch +
+                                fp->imgdata.sizes.left_margin;
+  }
+  scan.mosaic.pitch = cfa_pitch;
+  scan.mosaic.width = src_w;
+  scan.mosaic.height = src_h;
+  scan.mosaic.filters = filters;
+  scan.mosaic.white_level = cfa_white_level;
+  scan.mosaic.flat = flat_full;
+  scan.mosaic.flat_tables = scan.flat_full_tables.get();
+  scan.cfa_region = {cfa_rx, cfa_ry, cfa_rw, cfa_rh, scan.rot_cw, scan.hflip, scan.vflip};
+  return 0;
+}
+
+// The half-size analysis (a bundle's only) wrapped to record a failure: an analysis that fails has logged why, and
+// sets analysis_failed; the decode then returns nothing, which is not the file failing to open.
+static void note_analysis_failure(HalfSizeAnalysis& analyse, bool& analysis_failed) {
+  if (analyse) {
+    analyse = [&analysis_failed, run = std::move(analyse)](const LibRaw& raw) {
+      if (run(raw)) return true;
+      analysis_failed = true;
+      return false;
+    };
+  }
+}
+
+// An RGB TIFF or JPEG (InputMode::kRgbFile), or three captures, one per light (InputMode::kThreeShot):
+// load_rgb_input. Sets proc (null on failure). Returns decode's exit code.
+static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared& d, LibRaw*& proc) {
+  HalfSizeAnalysis analyse;
+  if (s.is_bundle) {
+    analyse = [&](const LibRaw& raw) { return ::analyse(o, s, scan, d, raw); };
+  }
+  bool analysis_failed = false;
+  note_analysis_failure(analyse, analysis_failed);
+  proc = load_rgb_input(o.files, o.input_mode, s.camera_rgb_input, o.quality,
+                        !o.no_crop && !scan.has_roi && !o.roi_auto,
+                        (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr, analyse,
+                        o.roi_auto ? &scan.frame_det : nullptr, d.det_params, scan.input_source);
+  if (!proc) {
+    if (!analysis_failed) log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    return 1;
+  }
+  if (o.roi_auto) {
+    const auto& rs = proc->imgdata.rawdata.sizes;
+    const auto& is = proc->imgdata.sizes;
+    take_detected_frame(scan, rs.width ? rs.width : is.width, rs.height ? rs.height : is.height);
+  }
+  return 0;
+}
+
+// A RAW or DNG through LibRaw's processing (InputMode::kRaw off the CFA pipeline: white light, -q, a camera without
+// the Sony CFA geometry), or a linear DNG (InputMode::kLinearDng): load_raw, with the white-light channel balance and
+// the frame finder. Sets proc (null on failure). Returns decode's exit code.
+static int decode_raw(const Options& o, Setup& s, Scan& scan, DecodeShared& d, LibRaw* unpacked_probe,
+                      LibRaw*& proc) {
+  ChannelBalance balance;
+  if (s.white_light && s.bundle.has_film_base) {
+    balance = [&](const LibRaw& raw, float k[3]) { ::balance(o, s, scan, d, raw, k); };
+  }
+  HalfSizeAnalysis analyse;
+  if (s.is_bundle) {
+    analyse = [&](const LibRaw& raw) { return ::analyse(o, s, scan, d, raw); };
+  }
+  bool analysis_failed = false;
+  note_analysis_failure(analyse, analysis_failed);
+  RawRegionFinder find_frame;
+  // The film base's frame detection when the frame is given (--roi x y w h, or none): the companion application's
+  // white-light decode runs the detector on every scan's mosaic as unpacked, with the default parameters, and reads the
+  // base from its rebate patch; neg_process does the same, with
+  // --film_format when given (every format otherwise, as the station), so both read the same base. With --roi auto
+  // the detection that found the frame serves (base_det: above).
+  // A linear DNG too: --roi auto detects on it (film_image_from_raw reads its RGB), so its replay with the recorded
+  // --roi must as well.
+  if (!o.roi_auto && s.is_bundle && o.files.size() == 1 &&
+      (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)) {
+    find_frame = [&](LibRaw& raw, int roi[4]) { return find_frame_given(o, scan, d, raw, roi); };
+  }
+  if (o.roi_auto && o.files.size() != 4) {
+    find_frame = [&](LibRaw& raw, int roi[4]) { return find_frame_auto(scan, d, raw, roi); };
+  }
+  proc = load_raw(o.files[0], true,
+                  o.quality,
+                  !o.no_crop && !scan.has_roi && !o.roi_auto,
+                  s.raw_decode,
+                  (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr,
+                  analyse, balance, find_frame, s.flat_field.get(),
+                  unpacked_probe);
+  if (!proc) {
+    if (!analysis_failed) log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    return 1;
+  }
+  return 0;
+}
+
+// What follows an RGB file or LibRaw decode: --roi auto's report, and the orientation applied to proc's image. On
+// failure proc is deleted. Returns decode's exit code.
+static int orient_decoded(const Options& o, const Setup& s, Scan& scan, LibRaw* proc) {
+  if (o.roi_auto) print_frame_detection(s, scan);
+  if (scan.rot_cw != 0 || scan.hflip || scan.vflip) {
+    if (!extract_roi_and_transform(proc, 0, 0, proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight,
+                                   scan.rot_cw, scan.hflip, scan.vflip)) {
+      proc->free_image();
+      delete proc;
+      return 1;
+    }
+    log_info("Transformed subrect: %dx%d (rot=%d, hflip=%d, vflip=%d)\n",
+           proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight, scan.rot_cw, scan.hflip ? 1 : 0,
+           scan.vflip ? 1 : 0);
+  }
+  scan.t_raw_decode_ms = (omp_get_wtime() - scan.t_raw_0) * 1000.0 - scan.t_auto_ms - scan.t_frame_det_ms -
+                         scan.t_analysis_ms;
+  return 0;
+}
+
+int decode(const Options& o, Setup& s, Scan& scan) {
+  start_scan(o, s, scan);
+  if (resolve_camera(o, s, scan)) return 1;
+
+  scan.exposure_file = o.files[0];
+  scan.has_exif_exp = read_exif_exposure_d(o.files[0], scan.exif_shutter_d, scan.exif_iso_d);
+  if (resolve_film_base(o, s, scan)) return 1;
+
+  // decode's locals that its functions share (DecodeShared, above).
+  DecodeShared d;
+  // Whether the search looks for a shadow alternative: only where one could be kept, an sRGB export with the tone
+  // stage on (the choice is its clip check's), no density output, no print, and more than one bracket.
+  d.shadow_possible = s.tone_active && decides_as_srgb(o.colorspace) && !s.density && s.print_id.empty() &&
+                      o.print.material.empty() && s.bundle.targets.size() > 1;
+  d.det_params.format = o.film_format;
+  d.det_params.axis_hint = o.roi_axis_hint;
+
+  // Determine whether the 5-step zero-copy CFA pipeline applies (Step 1..5).
+  bool use_cfa_pipeline = false;
+  scan.t_raw_0 = omp_get_wtime();
+  LibRaw* proc = nullptr;
+  LibRaw* unpacked_probe = nullptr;
+  if (probe_cfa_pipeline(o, s, use_cfa_pipeline, proc, unpacked_probe)) return 1;
 
   if (use_cfa_pipeline) {
-    if (o.roi_auto) {
-      const double t_det_0 = omp_get_wtime();
-      FilmImage mosaic;
-      if (!film_image_from_raw(*proc, mosaic)) {
-        log_error("--roi auto needs a CFA RAW whose margins lie inside the raw buffer\n");
-        delete proc;
-        return 1;
-      }
-      d.det_params.crop_align = mosaic.step;
-      detect_frame_given_base(scan, mosaic, d.det_params, scan.frame_det);
-      scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
-    }
-
-    // Step 1: Per-channel black subtraction in-place on the unpacked CFA mosaic.
-    if (!subtract_cfa_black_in_place(proc, cfa_white_level)) {
-      log_error("Invalid CFA mosaic geometry in %s\n", control_escaped(o.files[0]).c_str());
-      delete proc;
-      return 1;
-    }
-    const int src_w = proc->imgdata.sizes.width;
-    const int src_h = proc->imgdata.sizes.height;
-    const size_t cfa_pitch = proc->imgdata.sizes.raw_pitch / 2;
-    const unsigned int filters = proc->imgdata.idata.filters;
-    const uint16_t* cfa_origin = proc->imgdata.rawdata.raw_image +
-                                 (size_t)proc->imgdata.sizes.top_margin * cfa_pitch +
-                                 proc->imgdata.sizes.left_margin;
-
-    // For 4x pixel shift, unpack and black-subtract frames 1..3 in Step 1 and keep all 4 CFA mosaics in memory.
-    if (o.files.size() == 4) {
-      for (int mi = 1; mi < 4; ++mi) {
-        scan.ps_extra[mi - 1].reset(new LibRaw());
-        LibRaw* fp = scan.ps_extra[mi - 1].get();
-        log_info("Loading RAW file %s\n", control_escaped(o.files[mi]).c_str());
-        int fret = fp->open_file(o.files[mi].c_str());
-        if (fret != LIBRAW_SUCCESS || (fret = fp->unpack()) != LIBRAW_SUCCESS) {
-          log_error("Cannot open/unpack %s: %s\n", control_escaped(o.files[mi]).c_str(), libraw_strerror(fret));
-          delete proc;
-          return 1;
-        }
-        if (!raw_levels_valid(*fp, o.files[mi])) {
-          delete proc;
-          return 1;
-        }
-        const size_t fpitch = fp->imgdata.sizes.raw_pitch / 2;
-        if (!is_sony_a7rm4(fp) || fp->imgdata.sizes.width != src_w || fp->imgdata.sizes.height != src_h ||
-            fpitch != cfa_pitch || fp->imgdata.idata.filters != filters ||
-            fp->imgdata.sizes.top_margin != proc->imgdata.sizes.top_margin ||
-            fp->imgdata.sizes.left_margin != proc->imgdata.sizes.left_margin ||
-            std::fabs(fp->imgdata.other.iso_speed - proc->imgdata.other.iso_speed) > 1e-3f ||
-            std::fabs(fp->imgdata.other.shutter - proc->imgdata.other.shutter) > 1e-6f) {
-          log_error("4-shot pixel shift merge is only available with matching Sony A7RM4 frames\n");
-          delete proc;
-          return 1;
-        }
-        float fw_white = 0.0f;
-        if (!subtract_cfa_black_in_place(fp, fw_white)) {
-          log_error("Invalid CFA mosaic geometry in %s\n", control_escaped(o.files[mi]).c_str());
-          delete proc;
-          return 1;
-        }
-      }
-    }
-
-    // Step 2: Downsizing via zero-copy RgbView over the CFA mosaic.
-    const int half_w = src_w / 2;
-    const int half_h = src_h / 2;
-    std::shared_ptr<const negicc::FlatTables> flat_half_tables;
-    negicc::FlatSampleArgs flat_half{};
-    if (s.flat_field) {
-      try {
-        flat_half_tables = s.flat_field->tables(half_w, half_h, true);
-        flat_half = flat_half_tables->host();
-        scan.flat_full_tables = s.flat_field->tables(src_w, src_h, false);
-        flat_full = scan.flat_full_tables->host();
-      } catch (const std::exception& e) {
-        log_error("%s\n", control_escaped(e.what()).c_str());
-        delete proc;
-        return 1;
-      }
-    }
-    full_half_view = negicc::RgbView::from_cfa_half(
-        cfa_origin, cfa_pitch, src_w, src_h, filters, nullptr, flat_half, flat_half_tables);
-    if (s.is_bundle) {
-      // The frame detector on the black-subtracted mosaic of the first frame, with its default parameters, as
-      // the companion application runs it for the film base.
-      FrameDetection mosaic_det;
-      FilmImage mosaic;
-      const float no_black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-      // A Bayer mosaic: LibRaw's filters is a 2x2 bitmask above 1000 (9 is X-Trans).
-      const bool has_det =
-          filters > 1000 &&
-          film_image_from_cfa(cfa_origin, src_w, src_h, (ptrdiff_t)cfa_pitch, 2,
-                              [filters](int row, int col) { return negicc::bayer_color_at(row, col, filters); },
-                              no_black, cfa_white_level, mosaic);
-      FrameDetectionParams base_params;
-      if (o.film_format_given) base_params.format = o.film_format;  // else every format, as the station
-      if (has_det) {
-        detect_film_frame(mosaic, base_params, mosaic_det);
-        scan.base_det_format = base_params.format;
-      }
-      detect_base(o, s, scan, full_half_view, has_det ? &mosaic_det : nullptr, src_w, src_h, cfa_white_level);
-      warn_base_from_clipped_light(o, scan);
-      if (has_det) {
-        floor_det = mosaic_det;
-        has_floor_det = true;
-      }
-    }
-
-    // Step 3: Crop, rotate, flip & inline ROI search on the zero-copy view.
-    if (o.roi_auto) {
-      take_detected_frame(scan, src_w, src_h);
-      print_frame_detection(s, scan);
-    }
-
-    cfa_rx = 0;
-    cfa_ry = 0;
-    cfa_rw = src_w;
-    cfa_rh = src_h;
-    // --roi, or a single RAW's inset crop unless --no_crop: refused when it lies outside the image, clamped to its
-    // right and bottom edges.
-    int inset[4];
-    const int* frame = scan.has_roi ? scan.roi
-                       : (!o.no_crop && o.files.size() == 1 && inset_crop(*proc, inset)) ? inset
-                                                                                       : nullptr;
-    if (frame) {
-      if (frame[0] < 0 || frame[1] < 0 || frame[0] >= src_w || frame[1] >= src_h || frame[2] <= 0 || frame[3] <= 0) {
-        log_error("%s [%d, %d, %d, %d] is outside sensor boundaries (%dx%d)\n", scan.has_roi ? "ROI" : "The inset crop",
-                  frame[0], frame[1], frame[2], frame[3], src_w, src_h);
-        delete proc;
-        return 1;
-      }
-      cfa_rx = frame[0];
-      cfa_ry = frame[1];
-      cfa_rw = std::min(frame[2], src_w - cfa_rx);
-      cfa_rh = std::min(frame[3], src_h - cfa_ry);
-    }
-
-    int out_half[4] = {
-        cfa_rx / 2,
-        cfa_ry / 2,
-        std::max(1, (cfa_rx + cfa_rw) / 2 - cfa_rx / 2),
-        std::max(1, (cfa_ry + cfa_rh) / 2 - cfa_ry / 2),
-    };
-    clamp_rect(out_half, half_w, half_h);
-    for (int i = 0; i < 4; ++i) scan.auto_frame_half[i] = out_half[i];
-    scan.frame_is_whole = out_half[0] == 0 && out_half[1] == 0 && out_half[2] == half_w && out_half[3] == half_h;
-    search_half_view = full_half_view.crop_and_orient(
-        scan.auto_frame_half[0], scan.auto_frame_half[1], scan.auto_frame_half[2], scan.auto_frame_half[3],
-        scan.rot_cw, scan.hflip, scan.vflip);
-    oriented_half_view = search_half_view;
-    // Step 4: the conversion parameter search inline on the zero-copy oriented RgbView, and what follows it
-    // (analyse_frame).
-    double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
-    scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
-    if (s.is_bundle && !analyse_frame(o, s, scan, d, search_half_view, full_half_view,
-                                      has_floor_det ? &floor_det : nullptr, src_w, src_h, scan_shutter_s, scan_iso)) {
-      delete proc;
-      return 1;
-    }
-    scan.t_raw_decode_ms = (omp_get_wtime() - scan.t_raw_0) * 1000.0 - scan.t_auto_ms - scan.t_frame_det_ms -
-                           scan.t_analysis_ms;
-
-    // The mosaic and the frame, for render.
-    scan.mosaic.frames[0] = cfa_origin;
-    scan.mosaic.n_frames = o.files.size() == 4 ? 4 : 1;
-    for (int i = 0; i + 1 < scan.mosaic.n_frames; ++i) {
-      LibRaw* fp = scan.ps_extra[i].get();
-      const size_t fpitch = fp->imgdata.sizes.raw_pitch / 2;
-      scan.mosaic.frames[i + 1] = fp->imgdata.rawdata.raw_image + (size_t)fp->imgdata.sizes.top_margin * fpitch +
-                                  fp->imgdata.sizes.left_margin;
-    }
-    scan.mosaic.pitch = cfa_pitch;
-    scan.mosaic.width = src_w;
-    scan.mosaic.height = src_h;
-    scan.mosaic.filters = filters;
-    scan.mosaic.white_level = cfa_white_level;
-    scan.mosaic.flat = flat_full;
-    scan.mosaic.flat_tables = scan.flat_full_tables.get();
-    scan.cfa_region = {cfa_rx, cfa_ry, cfa_rw, cfa_rh, scan.rot_cw, scan.hflip, scan.vflip};
+    if (decode_cfa(o, s, scan, d, proc)) return 1;
   } else {
-    if (o.input_mode == InputMode::kRgbFile || o.input_mode == InputMode::kThreeShot) {
-      proc = load_rgb_input(o.files, o.input_mode, s.camera_rgb_input, o.quality,
-                            !o.no_crop && !scan.has_roi && !o.roi_auto,
-                            (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr, analyse,
-                            o.roi_auto ? &scan.frame_det : nullptr, d.det_params, scan.input_source);
-    } else {
-      proc = load_raw(o.files[0], true,
-                      o.quality,
-                      !o.no_crop && !scan.has_roi && !o.roi_auto,
-                      s.raw_decode,
-                      (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr,
-                      analyse, balance, find_frame, s.flat_field.get(),
-                      unpacked_probe);
-    }
-    unpacked_probe = nullptr;
-    if (!proc) {
-      if (!analysis_failed) log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
-      return 1;
-    }
-    if (o.roi_auto) {
-      if (o.input_mode == InputMode::kRgbFile || o.input_mode == InputMode::kThreeShot) {
-        const auto& rs = proc->imgdata.rawdata.sizes;
-        const auto& is = proc->imgdata.sizes;
-        take_detected_frame(scan, rs.width ? rs.width : is.width, rs.height ? rs.height : is.height);
-      }
-      print_frame_detection(s, scan);
-    }
-    if (scan.rot_cw != 0 || scan.hflip || scan.vflip) {
-      if (!extract_roi_and_transform(proc, 0, 0, proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight,
-                                     scan.rot_cw, scan.hflip, scan.vflip)) {
-        proc->free_image();
-        delete proc;
-        return 1;
-      }
-      log_info("Transformed subrect: %dx%d (rot=%d, hflip=%d, vflip=%d)\n",
-             proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight, scan.rot_cw, scan.hflip ? 1 : 0,
-             scan.vflip ? 1 : 0);
-    }
-    scan.t_raw_decode_ms = (omp_get_wtime() - scan.t_raw_0) * 1000.0 - scan.t_auto_ms - scan.t_frame_det_ms -
-                           scan.t_analysis_ms;
+    const int ret = o.input_mode == InputMode::kRgbFile || o.input_mode == InputMode::kThreeShot
+                        ? decode_rgb_file(o, s, scan, d, proc)
+                        : decode_raw(o, s, scan, d, unpacked_probe, proc);
+    if (ret) return 1;
+    if (orient_decoded(o, s, scan, proc)) return 1;
   }
 
   const int orig_w = proc->imgdata.rawdata.sizes.width ? proc->imgdata.rawdata.sizes.width : proc->imgdata.sizes.width;
