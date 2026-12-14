@@ -16,9 +16,9 @@
 // (frame_detector.h), the flat field (flat_field.h), the image view (rgb_view.h) and its passes (render_cpu.h,
 // render_gpu.h, debayer.h), what every part shares (common.h: the thread count, the Akima interpolant and
 // neg_process's messages), the white-light input curves (white_light_fit.h), the tone stage (tone_stage.h), the film
-// base detector (film_base.h) and the index of the embedded data (embedded_data.h). film_detector.cc (the frame and
-// film base detectors) includes this header alone; gpu_passes.cu includes only the headers of the passes it runs;
-// every other source includes negicc.h.
+// base detector (film_base.h) and the index of the embedded data (embedded_data.h). frame_detector.cc and film_base.cc
+// (the frame and film base detectors) include their own headers; rgb_view.cc, render_cpu.cc, debayer.cc and the CUDA
+// sources include only the headers of their parts; every other source includes negicc.h.
 
 #ifndef NEGICC_CORE_H
 #define NEGICC_CORE_H

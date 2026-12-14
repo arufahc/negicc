@@ -841,7 +841,7 @@ static void read_density_matrices(const nlohmann::json& j, const std::string& ra
       }
       out.target_curves = node.value("target_curves", std::string());
     }
-    // What a print of a density file takes from the chart, per exposure bracket (print_emulation.cc): the mid grey as
+    // What a print of a density file takes from the chart, per exposure bracket (print_clf.cc): the mid grey as
     // the light's density, and the slopes of the film's grey scale.
     if (dm.contains("brackets") && (!dm["brackets"].is_object() || !dm["brackets"].contains("targets") ||
                                     !dm["brackets"]["targets"].is_object())) {
@@ -943,10 +943,10 @@ static void read_grey_balance_curves(const nlohmann::json& j, const std::string&
   }
 }
 
-// The film stock's spectra, for a print material given as a file (print_emulation.cc). A block that is not whole is
+// The film stock's spectra, for a print material given as a file (print_material.cc). A block that is not whole is
 // left out with one warning naming the key that makes it so: a print then has no matrix, says so, and the warning
 // tells why. Whether a whole block's densities give a finite print matrix depends on the print material too, so that
-// is checked where the matrix is computed (print_emulation.cc). log_exposure only selects the samples that enter that
+// is checked where the matrix is computed (print_material.cc). log_exposure only selects the samples that enter that
 // matrix, so its order is not checked.
 static void read_film_model(const nlohmann::json& j, const std::string& raw_path, ProfileBundle& bundle) {
   if (!j.contains("film_model")) return;

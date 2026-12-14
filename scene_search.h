@@ -242,7 +242,7 @@ struct ParamSearchResult {
   // the network's size and patch. plan_auto_tone_stage takes them when it is called with the same ones, and computes
   // its own otherwise. The view is only compared (its pointers and geometry), never read, so the frame's pixels must
   // not change between the search and the plan.
-  std::shared_ptr<const void> frame_stats;  // a FrameStats, a type of multi_target_optimizer.cc
+  std::shared_ptr<const void> frame_stats;  // a FrameStats, a type of search_common.h
   negicc::RgbView frame_stats_view;
   float frame_stats_crop_ratio = 0.0f;
   int frame_stats_max_size = 0, frame_stats_patch = 0;
@@ -391,7 +391,7 @@ bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFi
                             const WhiteLightRolloff& rolloff, WhiteLightFitResult& out);
 
 // The station's ConversionSession.set_fit_curves on the bracket a finished search chose (res), for white-light
-// bundles, on the same frame as the search (the WhiteLightFit steps in multi_target_optimizer.cc):
+// bundles, on the same frame as the search (the WhiteLightFit steps in white_light_fit.cc):
 //   0. prepare: the search's intent field (predicted again at the search's final parameters when the pullback or the
 //      clip fallback moved them after its preview), the cells the fit uses (a fallback crop leaves out cells at the
 //      film base's level or holder-dark), Auto's render and grid median L*, E's bounds (the bracket's calibrated range

@@ -42,13 +42,13 @@
 #include "negicc.h"
 #include "nlohmann/json.hpp"
 
-// The files a run's options name, as the sidecar records them (defined in np_output.cc): a reused sidecar is checked
+// The files a run's options name, as the sidecar records them (defined in sidecar.cc): a reused sidecar is checked
 // against them.
 nlohmann::ordered_json option_files_json(int argc, char** argv, const std::vector<std::string>& inputs,
                                          const std::string& output, const std::vector<std::string>& bundle_files);
 
 // What the conversion used, logged once and written to the sidecar as "used", and the search's shadow alternative with
-// the choice between the two candidates, as the sidecar records them (defined in np_output.cc).
+// the choice between the two candidates, as the sidecar records them (defined in sidecar.cc).
 nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const Scan& scan, const Conversion& c);
 nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, const ShadowChoice& ch);
 
@@ -1845,7 +1845,7 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
 // reads the search frame (without --roi, the RAW's inset crop or the whole scan). A caller that gains a print
 // (the companion application) chooses the frame here, as this does.
 // |det| the detection the base read (its boxes in the pixels of a sensor_w x sensor_h mosaic), mapped onto |half| by
-// the two scales when they agree within 2 % (the base patch's own test, film_detector.cc: a decode turned
+// the two scales when they agree within 2 % (the base patch's own test, film_base.cc: a decode turned
 // against the sensor does not map). A --roi auto that fell back to the whole image is the whole scan. frame_conf is
 // written only where the detection decided the frame.
 static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
@@ -3717,7 +3717,7 @@ static std::string roi_source_name(const Options& o, const Scan& scan) {
   return roi_source;
 }
 
-// The sidecar's contents (np_output.cc write_json_sidecar): the conversion, its inputs, the search, the print and
+// The sidecar's contents (sidecar.cc write_json_sidecar): the conversion, its inputs, the search, the print and
 // the tone stage, recorded into sc from the run's options, setup, scan and conversion.
 static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& scan, Conversion& c,
                          const nlohmann::ordered_json& used, const std::string& density_json,

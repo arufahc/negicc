@@ -61,18 +61,20 @@ files, scripts, or source comments. Use relative paths instead.
 ## Code Style Rules
 
 - Do not introduce arbitrary namespaces (e.g. `namespace dinov3`) in application and engine sources (`main.cc`,
-  `options.cc`, `pipeline.cc`, `print_emulation.cc`, `np_output.cc`, `tone_stage.cc`, `renderers.cc`, etc.), which
-  reside in the global namespace.
+  `options.cc`, `pipeline.cc`, `density.cc`, `print_material.cc`, `print_icc.cc`, `print_clf.cc`, `image_writer.cc`,
+  `sidecar.cc`, `tone_stage.cc`, `renderers.cc`, etc.), which reside in the global namespace.
   The shared pipeline files consumed by
   the companion application (the colour pipeline, flat field, image view, input curves and film base detector parts of
-  `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `gpu_passes.cu`, `flat_field.cc`
-  and the film base detector in `film_detector.cc`) use `namespace negicc`, and so do the joint curve fit's model and
-  solver in `multi_target_optimizer.cc`, the TIFF and JPEG readers in
+  `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `render_cpu.cc`, `debayer.cc`,
+  `debayer.cu`, `render_gpu.cu`, `flat_field.cc` and the film base detector in `film_base.cc`) use
+  `namespace negicc`, and so do the joint curve fit's model and
+  solver in `white_light_fit.cc`, the TIFF and JPEG readers in
   the inputs part of
-  `negicc.h` and in `np_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in the
-  frame detector part of `negicc_core.h`; the rest of the inputs part and `np_input.cc`, and of the frame detector
-  part and the frame detector in `film_detector.cc`, is in the global namespace, and so are `FilmBaseCapture` and the
-  capture's tile thresholds (`kBaseTileGrid` and those after it) in the film base detector part of `negicc_core.h`.
+  `negicc.h` and in `rgb_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in the
+  frame detector part of `negicc_core.h`; the rest of the inputs part, `raw_input.cc` and `rgb_input.cc`, and of the
+  frame detector part and the frame detector in `frame_detector.cc`, is in the global namespace, and so are
+  `FilmBaseCapture` and the capture's tile thresholds (`kBaseTileGrid` and those after it) in the film base detector
+  part of `negicc_core.h`.
 
 ---
 
@@ -103,11 +105,11 @@ Rules for any OpenMP parallel region added to this repository:
   the program's count, so nothing in the program runs with a number of its own. Do not give a runtime a fixed count.
 - **Batch runs set `OMP_NUM_THREADS` for every process,** so that processes times threads stays within the machine's
   cores.
-- **Measured so far:** the quarter turn of a region that is not square (`extract_roi_and_transform`, `np_input.cc`),
+- **Measured so far:** the quarter turn of a region that is not square (`extract_roi_and_transform`, `raw_input.cc`),
   on a 9000 x 6000 region of a 60 MP RAW: 1.27 s on 1 thread, 0.41 s on 4, 0.22 s on 8, 0.13 s on 16 and 0.11 s on
   24, so it takes the program's thread count with no cap; identical output at 1, 4 and 16 threads, and no race in a
   ThreadSanitizer build at those counts.
-- **Measured so far:** the print table's rows (`print_table`, `print_emulation.cc`), the 45^3 table with the greys held
+- **Measured so far:** the print table's rows (`print_table`, `print_icc.cc`), the 45^3 table with the greys held
   neutral: 0.62 s on 1 thread, 0.16 s on 4, 0.088 s on 8, 0.045 s on 16, 0.025 s on 32, 0.012 s on 96 and 0.021 s on
   192 (a Jetson Orin Nano: 1.67 s on 1, 0.43 s on 4, 0.29 s on 6), so it takes the program's thread count with no cap;
   identical tables at 1, 4, 16 and 32 threads, and no race in a ThreadSanitizer build (clang with Archer, which gives
@@ -116,7 +118,7 @@ Rules for any OpenMP parallel region added to this repository:
   25.9 ms on 1 thread, 13.1 ms on 2, 6.6 ms on 4, 3.4 ms on 8, 1.8 ms on 16, 1.5 ms on 32 and 0.8 ms on 64, so it takes
   the program's thread count with no cap; identical tables at 1 to 64 threads, and no race in it in the same
   ThreadSanitizer build at 4 and 16.
-- **Measured so far:** the nodes of a print CLF's neutral-greys LUT3D (`print_curve_nodes`, `print_emulation.cc`), with
+- **Measured so far:** the nodes of a print CLF's neutral-greys LUT3D (`print_curve_nodes`, `print_clf.cc`), with
   their text: 0.47 s on 1 thread, 0.16 s on 4, 0.11 s on 8, 0.082 s on 16, 0.077 s on 32, 0.066 s on 96 and 0.070 s on
   192, of which writing the text, on one thread, is about 0.06 s (a Jetson Orin Nano, the nodes alone: 1.11 s on 1,
   0.30 s on 4, 0.20 s on 6), so it takes the program's thread count with no cap; identical text at 1 to 192 threads,

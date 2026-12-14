@@ -113,7 +113,7 @@ void cpu_pixel_shift_merge_sampled(const PixelShiftMergeArgs& a, const int32_t* 
 void map_frame_to_sensor(int rx, int ry, int rw, int rh, int rot_cw, bool hflip, bool vflip, int dst_w, int dst_h,
                          const int32_t* xy, long long n, int32_t* rc);
 
-// The same three on a CUDA device (gpu_passes.cu, USE_CUDA=1 builds; they throw GpuError without one). Every pointer in
+// The same three on a CUDA device (debayer.cu, USE_CUDA=1 builds; they throw GpuError without one). Every pointer in
 // the arguments is device memory: the mosaics, the flat field's tables and rgb_out. The caller puts them there.
 // neg_process calls the debayer and the merge for its full-size image. It does not call gpu_preview_debayer, whose
 // half-size image it reads as a view (RgbView::from_cfa_half): that one is here for an application that shows the

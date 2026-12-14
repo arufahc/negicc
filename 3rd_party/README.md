@@ -49,7 +49,7 @@
   - `make ORT_DIR=<folder>` links a prebuilt ONNX Runtime's shared library instead, from a folder with `include/` and
     `lib/<arch>/libonnxruntime.so`.
 - `tiff_head.h`: negicc's fork of LibRaw's TIFF header writer (`src/write/file_write.cpp`, not public API), changed
-  here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`np_output.cc`).
+  here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`image_writer.cc`).
 - `tiff.h`: TIFF tag definitions used by `tiff_head.h`.
 - `elle_icc_profiles/`: Elle Stone's ICC profiles (CC BY-SA 3.0, `LICENSE` in the directory) as C arrays made with
   `xxd -i`: the two sRGB profiles the sRGB outputs embed and `LargeRGB_elle_V2_g18.h` (ProPhoto primaries, D50, gamma
@@ -59,7 +59,7 @@
   [colour-science](https://github.com/colour-science/colour) 0.4.7's `DATA_LIGHT_SOURCES_COMMON["Kinoton 75P"]` (380 to
   780 nm at 2 nm, as that file writes it; BSD-3-Clause, Copyright 2013 Colour Developers, whose notice, conditions and
   disclaimer the header carries, and `colour/LICENSE` colour-science's licence file). It is the viewing light
-  spektrafilm's two print films name (`print_emulation.cc`, interpolated linearly onto the 1 nm grid). The header says
+  spektrafilm's two print films name (`print_material.cc`, interpolated linearly onto the 1 nm grid). The header says
   how it was exported.
 - `NOTICES`: the licence notices the release archive carries, one row per notice file: the third-party item shipped in
   `neg_process` (an entry here, a library ONNX Runtime's build fetched, a model directory with a licence, or a profile

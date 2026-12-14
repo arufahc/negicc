@@ -16,9 +16,10 @@
 //   1. negicc's library: negicc_core.h, then the parts that need a third-party header (LittleCMS's lcms2.h, LibRaw's
 //      libraw/libraw.h). The library's sources (libnegicc_dinov3.a) and the companion application's own sources use
 //      only this part.
-//   2. neg_process's own declarations: what its program sources (main.cc, options.cc, np_input.cc, np_output.cc and
-//      pipeline.cc) share. The library's sources and the companion application's own sources use none of them. They
-//      are in the global namespace, so their names reach every source that includes this header.
+//   2. neg_process's own declarations: what its program sources (main.cc, options.cc, raw_input.cc, rgb_input.cc,
+//      image_writer.cc, sidecar.cc and pipeline.cc) share. The library's sources and the companion application's own
+//      sources use none of them. They are in the global namespace, so their names reach every source that includes
+//      this header.
 //
 // Contents:
 //

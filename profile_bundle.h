@@ -52,7 +52,7 @@ enum OutputEncoding : int {
   ENCODE_SRGB_LINEAR = negicc::ENCODE_SRGB_LINEAR,  // linear-light sRGB primaries
   ENCODE_CUSTOM = 2,                                // PCS XYZ through Little-CMS into an output ICC profile
   ENCODE_NONE = 3,                                  // the corrected camera RGB, no film profile applied
-  ENCODE_DENSITY = 4,                               // density above the film base as code values (print_emulation.cc)
+  ENCODE_DENSITY = 4,                               // density above the film base as code values (density.cc)
   ENCODE_PROPHOTO = 5                               // -P prophoto: the sRGB render's decisions, written in ProPhoto
 };
 
@@ -155,7 +155,7 @@ struct BundleTarget {
 enum class InputSpace {
   // Sensor RGB (narrowband TriLED light): black subtracted, no white balance, then the bundle's crosstalk matrix.
   kCameraRawRgb,
-  // Linear Rec.2020 (white D65 light): LibRaw's white-light decode (np_input.cc decode_white_light), with no
+  // Linear Rec.2020 (white D65 light): LibRaw's white-light decode (raw_input.cc decode_white_light), with no
   // crosstalk matrix.
   kRec2020Linear,
 };
@@ -189,27 +189,27 @@ struct DensityBracket {
   std::string name;
   double grey_light[3] = {0.0, 0.0, 0.0};
   // The bracket's own slopes, when the bundle keeps them. They are read only for a bundle without grey_balance_curves;
-  // a bundle with the curve, under either light, takes its slopes from the curve (print_emulation.cc curve_slopes).
+  // a bundle with the curve, under either light, takes its slopes from the curve (print_icc.cc curve_slopes).
   bool has_slopes = false;
   double slopes[3] = {1.0, 1.0, 1.0};
   // The bracket's slope relative to the grey balance curve
   // (density_matrices.brackets.targets.<bracket>.grey_relative.b), fitted by the profile-building tools over its grey
   // steps: each step's residual from the curve, r_c = G_green - G_c in the curve's APD, regressed as a_c + t_c
   // (G_c - A_mid). The print takes the tilt t_c linear in its mid grey A between the two brackets whose A_mid enclose
-  // A, held beyond the end ones (print_emulation.cc print_tilt_at); the offset a_c is not read. Zero without
+  // A, held beyond the end ones (print_icc.cc print_tilt_at); the offset a_c is not read. Zero without
   // grey_relative: the curve alone.
   bool has_tilt = false;
   double tilt[3] = {0.0, 0.0, 0.0};
 };
 
 // The film model's spectral grid, 380-780 nm at 1 nm: kSpectralSamples samples from kSpectralFirstNm in steps of
-// kSpectralStepNm, the grid of print_emulation.cc's CIE tables.
+// kSpectralStepNm, the grid of the CIE tables (cie_tables.h).
 constexpr int kSpectralSamples = 401;
 constexpr double kSpectralFirstNm = 380.0, kSpectralStepNm = 1.0;
 
 // The film stock's spectra (the bundle's film_model), on the spectral grid: the spectral density of a unit amount
 // of each dye, the base, and the dye amounts along the film's neutral scale. A print material given as a file takes
-// its matrix from them (print_emulation.cc load_spektrafilm_print).
+// its matrix from them (print_material.cc load_spektrafilm_print).
 struct FilmModel {
   bool present = false;
   std::string name;
@@ -345,7 +345,7 @@ void load_profile_bundle_from_memory(const char* data, size_t size, const std::s
                                      const BundleFileReader& read_file, ProfileBundle& bundle);
 
 // The bracket's mid grey as green APD: its grey_light_density through the bundle's APD matrix. The loader refuses a
-// bracket for which it is not finite; the grey balance curve and the print read it (print_emulation.cc).
+// bracket for which it is not finite; the grey balance curve and the print read it (print_icc.cc).
 double bracket_mid_apd(const ProfileBundle& bundle, const DensityBracket& bracket);
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -378,7 +378,7 @@ int read_profile(const std::string& prof_name, unsigned** prof_out, unsigned* si
 // highlight shoulder's record.
 // --------------------------------------------------------------------------------------------------------------------
 
-// The soft knee of the highlight compression: fixed, as the station's Auto (multi_target_optimizer.cc AUTO_KNEE).
+// The soft knee of the highlight compression: fixed, as the station's Auto (search_common.h AUTO_KNEE).
 constexpr float kKnee = 0.95f;
 
 // The highlight roll-off (negicc_core.h's shoulder) as the sidecar records it (tone.shoulder*): measured for every
