@@ -1724,75 +1724,98 @@ static bool write_probe_file(const std::string& path, const nlohmann::json& doc,
   return true;
 }
 
-// Stage 1, the Auto search: picks the bracket and the exposure and gains (E, g, b) on the half-size scan. It takes the
-// profile bundle, the intent engine, the scan and its exposure; screens the brackets against the bootstrap field (the
-// mean over every metered bracket's render), runs the best through a fixed-point tournament (predicting a* and b*
-// again as the render changes, L* held to the frame's lightness target), moves to a denser bracket or pulls E back
-// where the chosen one clips, and freezes the highlight shoulder. It hands on the bracket, (E, g, b, x_hi) and the
-// winning inference's intent field, neutral-patch probabilities and tone features to the white-light stages
-// (run_white_light_fit).
-bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
-                              double scan_shutter_s_in, double scan_iso_in, const ParamSearchOptions& opts,
-                              ParamSearchResult& out) {
-  const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
-  const float scan_shutter_s = (float)scan_shutter_s_in;
-  const float scan_iso = (float)scan_iso_in;
-  const Clock::time_point t_start = Clock::now();
-  const bool verbose = opts.verbose;
-  if (bundle.targets.empty()) {
-    std::cerr << "ERROR! The profile bundle has no targets" << std::endl;
-    return false;
-  }
-  SearchFrame fr(bundle, engine, verbose, opts.max_steps, out);
-  fr.set_renderer(opts.renderer);
-  auto name_of = [&](int target_idx) { return bundle.targets[target_idx].name; };
+namespace {
 
-  fr.set_shoulder(1.0f, true);  // the roll-off, measured by the fixed-point loop
-  fr.set_frame(frame, opts.crop_ratio);
-  const FrameStats& stats = fr.stats();
-  // Kept for the tone plan of this same frame (plan_auto_tone_stage), which needs the same statistics.
-  out.frame_stats = std::make_shared<FrameStats>(stats);
-  out.frame_stats_view = frame;
-  out.frame_stats_crop_ratio = opts.crop_ratio;
-  out.frame_stats_max_size = engine.max_size();
-  out.frame_stats_patch = engine.patch_size();
+// A metered bracket: its E for L* 50 (e_met), the window [lo, hi] E is searched in, and the depth of e_met inside
+// that window in stops, less SLACK_PENALTY_SCALE per stop of overflow on an infeasible bracket. The deepest bracket
+// (its metered E furthest from the ends of its search window) renders the bootstrap alone when E is pinned.
+struct Depth {
+  Enclosure cand;
+  float e_met, depth, lo, hi;
+};
 
-  const bool white_light = !bundle.has_crosstalk;
-  // The input matrix in reference units (ParamSearchResult).
-  const FrameScale scale = frame_scale(bundle, scan_shutter_s, scan_iso, opts);
-  fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
-  const float e_norm = fr.e_norm();
-  out.e_norm = e_norm;
-  for (int i = 0; i < 9; ++i) out.input_matrix[i] = scale.frame_matrix[i] / e_norm;
-  frame_matrix_finite(out.input_matrix);
-  for (int r = 0; r < 3; ++r) {
-    out.row_scale[r] = frame_scaled(
-        (scale.fb[r] > 0 ? (bundle.normalization_target / scale.fb[r]) * scale.ratio_frame : 1.0f) / e_norm,
-        "a row's scale");
-  }
+// What the steps of the Auto search (search_conversion_params) share: the frame and its scale, set before Step 1, and
+// what each step hands on to the next.
+struct SceneSearchState {
+  SceneSearchState(const ProfileBundle& bundle_in, const ParamSearchOptions& opts_in,
+                   const negicc::RgbView& frame_in, SearchFrame& fr_in, ParamSearchResult& out_in,
+                   float scan_shutter_s_in, float scan_iso_in)
+      : bundle(bundle_in), opts(opts_in), frame(frame_in), fr(fr_in), out(out_in), stats(fr_in.stats()),
+        verbose(opts_in.verbose), white_light(!bundle_in.has_crosstalk), scan_shutter_s(scan_shutter_s_in),
+        scan_iso(scan_iso_in), e_norm(fr_in.e_norm()) {}
 
-  // Step 1: the enclosure of each bracket (on white-light bundles, g_lo and g_hi are scaled by e_norm into reference
-  // station ADU units; on TriLED, raw g_lo and g_hi are kept for bit-exact station parity).
+  const ProfileBundle& bundle;
+  const ParamSearchOptions& opts;
+  const negicc::RgbView& frame;
+  SearchFrame& fr;
+  ParamSearchResult& out;
+  const FrameStats& stats;
+  const bool verbose;
+  const bool white_light;
+  const float scan_shutter_s, scan_iso;
+  const float e_norm;
+
+  // Step 1 (enclose_brackets): the scene's green range in the enclosure's units, the pins, and each bracket's
+  // enclosure.
+  float g_lo_ref = 0.0f, g_hi_ref = 0.0f;
+  bool pin_target = false, pin_e = false;
+  float boot_g = 0.0f, boot_b = 0.0f, pin_e_search = 0.0f;
+  std::vector<Enclosure> enclosure;
+  std::vector<std::array<float, 4>> probe_params_search;  // --probe_params in the search's units
+  // Step 2 (meter_brackets): the pool of brackets, the metered ones, the bootstrap and its field.
+  std::vector<Enclosure> pool;
+  std::vector<Depth> depths;
+  Enclosure cand1;
+  float e1_init = 0.0f;
+  std::vector<uint8_t> preview;
+  std::vector<float> mu1, sig1;
+  std::map<int, std::vector<float>> boot_corrections;
+  // Steps 3 and 4 (screen_brackets, run_tournament): the screening, the tournament's runs and the chosen run.
+  std::vector<Screened> screening;
+  std::vector<FixedPointResult> adaptive;
+  FixedPointResult chosen;
+  ConversionParams params;
+  // Step 5 (try_clip_fallback): its clip pass at sRGB 242, which the highlight pullback reads.
+  ClipStats hc0{};
+
+  std::string name_of(int target_idx) const { return bundle.targets[target_idx].name; }
+};
+
+// Step 1: the enclosure of each bracket (on white-light bundles, g_lo and g_hi are scaled by e_norm into reference
+// station ADU units; on TriLED, raw g_lo and g_hi are kept for bit-exact station parity), the pins, the check of
+// --probe_params against the search's windows, and the log of the brackets.
+bool enclose_brackets(SceneSearchState& ss) {
+  const ProfileBundle& bundle = ss.bundle;
+  const ParamSearchOptions& opts = ss.opts;
+  const negicc::RgbView& frame = ss.frame;
+  SearchFrame& fr = ss.fr;
+  ParamSearchResult& out = ss.out;
+  const FrameStats& stats = ss.stats;
+  const bool verbose = ss.verbose;
+  const bool white_light = ss.white_light;
+  const float e_norm = ss.e_norm;
+  auto name_of = [&](int target_idx) { return ss.name_of(target_idx); };
+
   const float g_lo = std::max(1.0f, stats.g_lo);
   const float g_hi = std::max(g_lo + 1.0f, stats.g_hi);
   const float g_scale = white_light ? e_norm : 1.0f;
-  const float g_lo_ref = g_lo * g_scale;
-  const float g_hi_ref = g_hi * g_scale;
+  const float g_lo_ref = ss.g_lo_ref = g_lo * g_scale;
+  const float g_hi_ref = ss.g_hi_ref = g_hi * g_scale;
   out.g_lo = g_lo;
   out.g_hi = g_hi;
   out.scene_ev = std::log2(g_hi / g_lo);
   // The pins (ParamSearchOptions): the bracket, and E (in the search's units), g and b.
-  const bool pin_target = opts.pin_target >= 0;
-  const bool pin_e = (opts.pin_mask & PIN_E) != 0;
-  const float boot_g = (opts.pin_mask & PIN_G) ? opts.pin_g : BOOTSTRAP_G;
-  const float boot_b = (opts.pin_mask & PIN_B) ? opts.pin_b : BOOTSTRAP_B;
-  const float pin_e_search = white_light ? opts.pin_e : opts.pin_e * e_norm;
+  const bool pin_target = ss.pin_target = opts.pin_target >= 0;
+  const bool pin_e = ss.pin_e = (opts.pin_mask & PIN_E) != 0;
+  ss.boot_g = (opts.pin_mask & PIN_G) ? opts.pin_g : BOOTSTRAP_G;
+  ss.boot_b = (opts.pin_mask & PIN_B) ? opts.pin_b : BOOTSTRAP_B;
+  const float pin_e_search = ss.pin_e_search = white_light ? opts.pin_e : opts.pin_e * e_norm;
   fr.set_pins(opts.pin_mask, pin_e_search, opts.pin_g, opts.pin_b);
   if (pin_target && opts.pin_target >= (int)bundle.targets.size()) {
     std::cerr << "ERROR! The pinned bracket " << opts.pin_target << " is not in the bundle" << std::endl;
     return false;
   }
-  std::vector<Enclosure> enclosure;
+  std::vector<Enclosure>& enclosure = ss.enclosure;
   if (pin_target) {
     // The pinned bracket alone, admissible or not: it is the only one metered, screened and searched.
     Enclosure r;
@@ -1820,7 +1843,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   // correction, after the steps, can take a result's E below it. One float step beyond each end is let through: a
   // record keeps the conversion's E, E / e_norm rounded to a float, and that times e_norm comes back to the search's
   // E or to the float next to it.
-  std::vector<std::array<float, 4>> probe_params_search = opts.probe_params;
+  std::vector<std::array<float, 4>>& probe_params_search = ss.probe_params_search;
+  probe_params_search = opts.probe_params;
   for (auto& p : probe_params_search)
     if (!white_light) p[1] = p[1] * e_norm;
   for (size_t si = 0; !opts.probe_path.empty() && si < probe_params_search.size(); ++si) {
@@ -1873,7 +1897,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
        << fr.inner_crop().w << "x" << fr.inner_crop().h << ", grid " << stats.grid_w << "x" << stats.grid_h
        << "\n";
     os << "Auto: scene green " << fixed(g_lo, 1) << ".." << fixed(g_hi, 1) << " (" << fixed(out.scene_ev, 2)
-       << " EV), scan " << general(scan_shutter_s, 6) << " s ISO " << fixed(scan_iso, 0) << ", e_norm "
+       << " EV), scan " << general(ss.scan_shutter_s, 6) << " s ISO " << fixed(ss.scan_iso, 0) << ", e_norm "
        << general(e_norm, 6) << "\n";
     os << "  bracket            E_min     E_max  slack_EV   fill  feasible admissible\n";
     for (const auto& r : enclosure) {
@@ -1885,6 +1909,20 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     }
     std::cout << os.str();
   }
+  return true;
+}
+
+// Step 2: meter each admissible bracket to L* 50; the bootstrap field is the mean over every metered bracket's
+// render. It sets the frame's lightness target.
+bool meter_brackets(SceneSearchState& ss) {
+  const ProfileBundle& bundle = ss.bundle;
+  SearchFrame& fr = ss.fr;
+  const FrameStats& stats = ss.stats;
+  const bool verbose = ss.verbose;
+  const bool pin_e = ss.pin_e;
+  const float boot_g = ss.boot_g, boot_b = ss.boot_b;
+  const std::vector<Enclosure>& enclosure = ss.enclosure;
+  auto name_of = [&](int target_idx) { return ss.name_of(target_idx); };
 
   // The bracket whose calibrated range the scene fits best, among the admissible ones when there are any: the lowest
   // |fill_ratio - 0.85| (the scene's green contrast ratio over the bracket's) plus SLACK_PENALTY_SCALE per stop the
@@ -1898,9 +1936,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
         return rank(a) < rank(b);
       });
 
-  // Step 2: meter each admissible bracket to L* 50; the bootstrap field is the mean over every metered bracket's
-  // render.
-  std::vector<Enclosure> pool;
+  std::vector<Enclosure>& pool = ss.pool;
   for (const auto& r : enclosure)
     if (r.admissible) pool.push_back(r);
   if (pool.empty()) pool = enclosure;
@@ -1909,13 +1945,6 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     p_scene[r] = 0.0f;
     for (int c = 0; c < 3; ++c) p_scene[r] += fr.input_matrix()[r * 3 + c] * stats.log_avg_rgb[c];
   }
-  // A metered bracket: its E for L* 50 (e_met), the window [lo, hi] E is searched in, and the depth of e_met inside
-  // that window in stops, less SLACK_PENALTY_SCALE per stop of overflow on an infeasible bracket. The deepest bracket
-  // (its metered E furthest from the ends of its search window) renders the bootstrap alone when E is pinned.
-  struct Depth {
-    Enclosure cand;
-    float e_met, depth, lo, hi;
-  };
   auto metered = [](const Enclosure& c, float e_met, float lo, float hi) {
     const float depth = std::min(std::log2(e_met / std::max(1e-6f, lo)), std::log2(std::max(1e-6f, hi) / e_met)) -
                         SLACK_PENALTY_SCALE * std::max(0.0f, -c.slack_ev);
@@ -1924,7 +1953,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   auto deepest_first = [](std::vector<Depth>& v) {
     std::stable_sort(v.begin(), v.end(), [](const Depth& a, const Depth& b) { return a.depth > b.depth; });
   };
-  std::vector<Depth> depths;
+  std::vector<Depth>& depths = ss.depths;
   for (const auto& c : pool) {
     const GreyPoint gp(bundle.targets[c.target_idx].film_prof.data);
     float e_met = 0.0f;
@@ -1939,8 +1968,8 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     }
     depths.push_back(metered(c, e_met, c.search_lo, c.search_hi));
   }
-  Enclosure cand1;
-  float e1_init;
+  Enclosure& cand1 = ss.cand1;
+  float& e1_init = ss.e1_init;
   if (!depths.empty()) {
     deepest_first(depths);
     cand1 = depths[0].cand;
@@ -1949,7 +1978,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     cand1 = best_fit;
     e1_init = cand1.e_center;
   }
-  if (pin_e) e1_init = pin_e_search;
+  if (pin_e) e1_init = ss.pin_e_search;
   if (verbose) {
     std::ostringstream os;
     for (const auto& d : depths) {
@@ -1970,8 +1999,9 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   // field from one bracket would depend on which bracket is deepest, and the two deepest are often within 0.02 stop of
   // each other: a 1 % tighter crop could swap them and move the result by several L*. The mean has no such switch. It
   // is the screening's field and the frame's lightness target.
-  std::vector<uint8_t> preview;
-  std::vector<float> mu1, sig1;
+  std::vector<uint8_t>& preview = ss.preview;
+  std::vector<float>& mu1 = ss.mu1;
+  std::vector<float>& sig1 = ss.sig1;
   // The bootstrap's renders, (bracket, E) each, at the bootstrap gains.
   std::vector<std::pair<int, float>> renders;
   if (depths.empty() || pin_e) {
@@ -2000,96 +2030,122 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   if (!mean_field(mu1, sig1)) return false;
   fr.set_lightness_target(mu1, sig1);
   // The bootstrap renders' corrections, which the highlight pullback's re-search starts from (Step 6).
-  const std::map<int, std::vector<float>> boot_corrections = fr.corrections();
+  ss.boot_corrections = fr.corrections();
+  return true;
+}
 
-  // --probe_intent: what the network predicts from chosen renders (ParamSearchOptions::probe_path), then stop.
-  if (!opts.probe_path.empty()) {
-    nlohmann::json recs = nlohmann::json::array();
-    std::vector<uint8_t> pv;
-    std::vector<float> mu, sg;
-    auto record = [&](const char* kind, int set_idx, float stop, int target_idx, const ConversionParams& cp) -> bool {
-      fr.render_preview(target_idx, cp, pv);
-      if (!fr.predict(pv, mu, sg)) return false;
-      const std::vector<float> lab = fr.patch_lab(pv), opt = fr.optimiser_lab(target_idx, cp);
-      recs.push_back({{"kind", kind}, {"set", set_idx}, {"stop", stop}, {"target_idx", target_idx},
-                      {"target", bundle.targets[target_idx].name}, {"e", cp.e}, {"g", cp.g}, {"b", cp.b},
-                      {"shoulder", cp.shoulder}, {"predicted", probe_mean3(mu)}, {"sigma", probe_mean3(sg)},
-                      {"render", probe_mean3(lab)}, {"optimiser_render", probe_mean3(opt)}, {"mu", mu},
-                      {"sigma_cells", sg}, {"render_cells", lab}, {"optimiser_cells", opt}});
-      return true;
-    };
-    int k = 0;
-    for (const auto& d : depths) {
-      if (!record("metered", k, 0.0f, d.cand.target_idx, {d.e_met, boot_g, boot_b})) return false;
-      const float ec = std::clamp(d.e_met, d.lo, d.hi);
-      if (ec != d.e_met && !record("metered_clamped", k, 0.0f, d.cand.target_idx, {ec, boot_g, boot_b})) return false;
-      ++k;
-    }
-    for (size_t si = 0; si < probe_params_search.size(); ++si) {
-      const auto& p = probe_params_search[si];
-      const int t = (int)p[0];
-      if (t < 0 || t >= (int)bundle.targets.size()) continue;
-      for (const float stop : opts.probe_stops) {
-        ConversionParams cp{p[1] * std::pow(2.0f, stop), p[2], p[3]};
-        float q995 = 0.0f;
-        cp.shoulder = fr.measure_shoulder(t, cp, &q995);
-        if (!record("params", (int)si, stop, t, cp)) return false;
-      }
-    }
-    const nlohmann::json doc = {{"search", "scene"}, {"grid_w", stats.grid_w}, {"grid_h", stats.grid_h},
-                                {"e_norm", out.e_norm}, {"has_crosstalk", bundle.has_crosstalk},
-                                {"bootstrap_target", cand1.target_idx}, {"bootstrap_e", e1_init},
-                                {"target_L", probe_mean3(mu1)[0]}, {"records", recs}};
-    if (!write_probe_file(opts.probe_path, doc, recs.size(), verbose)) return false;
-    out.probed = true;
+// --probe_intent: what the network predicts from chosen renders (ParamSearchOptions::probe_path); the search stops
+// after it.
+bool write_scene_probe(SceneSearchState& ss) {
+  const ProfileBundle& bundle = ss.bundle;
+  const ParamSearchOptions& opts = ss.opts;
+  SearchFrame& fr = ss.fr;
+  ParamSearchResult& out = ss.out;
+  const FrameStats& stats = ss.stats;
+  const float boot_g = ss.boot_g, boot_b = ss.boot_b;
+
+  nlohmann::json recs = nlohmann::json::array();
+  std::vector<uint8_t> pv;
+  std::vector<float> mu, sg;
+  auto record = [&](const char* kind, int set_idx, float stop, int target_idx, const ConversionParams& cp) -> bool {
+    fr.render_preview(target_idx, cp, pv);
+    if (!fr.predict(pv, mu, sg)) return false;
+    const std::vector<float> lab = fr.patch_lab(pv), opt = fr.optimiser_lab(target_idx, cp);
+    recs.push_back({{"kind", kind}, {"set", set_idx}, {"stop", stop}, {"target_idx", target_idx},
+                    {"target", bundle.targets[target_idx].name}, {"e", cp.e}, {"g", cp.g}, {"b", cp.b},
+                    {"shoulder", cp.shoulder}, {"predicted", probe_mean3(mu)}, {"sigma", probe_mean3(sg)},
+                    {"render", probe_mean3(lab)}, {"optimiser_render", probe_mean3(opt)}, {"mu", mu},
+                    {"sigma_cells", sg}, {"render_cells", lab}, {"optimiser_cells", opt}});
     return true;
-  }
-
-  // Step 3: screen the metered brackets (every bracket of the pool, from its e_center, when none metered) against the
-  // bootstrap field, each aimed at the field minus its own correction (SearchFrame::search), best first. The
-  // pullback's re-search (Step 6) screens with the enclosure penalties in place of the pull toward the centre
-  // (pullback_search).
-  auto screen_all = [&](const std::vector<Depth>& ds, const std::vector<float>& mu, const std::vector<float>& sigma,
-                        bool pullback_search) {
-    std::vector<Screened> rows;
-    auto screen = [&](const Enclosure& c, float lo, float hi, float e_met) {
-      Screened s;
-      s.enclosure = c;
-      s.result.target_idx = c.target_idx;
-      s.result.e_lo = lo;
-      s.result.e_hi = hi;
-      s.result.e_metered = e_met;
-      const float eb[3] = {lo, hi, pull_centre(c)};
-      s.result.intent_loss = fr.search(c.target_idx, mu, sigma, nullptr, eb, s.result.params, pullback_search);
-      rows.push_back(s);
-    };
-    if (!ds.empty()) {
-      for (const auto& d : ds) screen(d.cand, d.lo, d.hi, d.e_met);
-    } else {
-      for (const auto& c : pool) screen(c, c.search_lo, c.search_hi, c.e_center);
-    }
-    std::stable_sort(rows.begin(), rows.end(), [](const Screened& a, const Screened& b) {
-      return a.result.intent_loss < b.result.intent_loss;
-    });
-    return rows;
   };
+  int k = 0;
+  for (const auto& d : ss.depths) {
+    if (!record("metered", k, 0.0f, d.cand.target_idx, {d.e_met, boot_g, boot_b})) return false;
+    const float ec = std::clamp(d.e_met, d.lo, d.hi);
+    if (ec != d.e_met && !record("metered_clamped", k, 0.0f, d.cand.target_idx, {ec, boot_g, boot_b})) return false;
+    ++k;
+  }
+  for (size_t si = 0; si < ss.probe_params_search.size(); ++si) {
+    const auto& p = ss.probe_params_search[si];
+    const int t = (int)p[0];
+    if (t < 0 || t >= (int)bundle.targets.size()) continue;
+    for (const float stop : opts.probe_stops) {
+      ConversionParams cp{p[1] * std::pow(2.0f, stop), p[2], p[3]};
+      float q995 = 0.0f;
+      cp.shoulder = fr.measure_shoulder(t, cp, &q995);
+      if (!record("params", (int)si, stop, t, cp)) return false;
+    }
+  }
+  const nlohmann::json doc = {{"search", "scene"}, {"grid_w", stats.grid_w}, {"grid_h", stats.grid_h},
+                              {"e_norm", out.e_norm}, {"has_crosstalk", bundle.has_crosstalk},
+                              {"bootstrap_target", ss.cand1.target_idx}, {"bootstrap_e", ss.e1_init},
+                              {"target_L", probe_mean3(ss.mu1)[0]}, {"records", recs}};
+  if (!write_probe_file(opts.probe_path, doc, recs.size(), ss.verbose)) return false;
+  out.probed = true;
+  return true;
+}
+
+// Screen the metered brackets (every bracket of the pool, from its e_center, when none metered) against the bootstrap
+// field, each aimed at the field minus its own correction (SearchFrame::search), best first. The pullback's re-search
+// (Step 6) screens with the enclosure penalties in place of the pull toward the centre (pullback_search).
+std::vector<Screened> screen_all(SceneSearchState& ss, bool pullback_search) {
+  SearchFrame& fr = ss.fr;
+  const std::vector<Depth>& ds = ss.depths;
+  const std::vector<float>& mu = ss.mu1;
+  const std::vector<float>& sigma = ss.sig1;
+  std::vector<Screened> rows;
+  auto screen = [&](const Enclosure& c, float lo, float hi, float e_met) {
+    Screened s;
+    s.enclosure = c;
+    s.result.target_idx = c.target_idx;
+    s.result.e_lo = lo;
+    s.result.e_hi = hi;
+    s.result.e_metered = e_met;
+    const float eb[3] = {lo, hi, pull_centre(c)};
+    s.result.intent_loss = fr.search(c.target_idx, mu, sigma, nullptr, eb, s.result.params, pullback_search);
+    rows.push_back(s);
+  };
+  if (!ds.empty()) {
+    for (const auto& d : ds) screen(d.cand, d.lo, d.hi, d.e_met);
+  } else {
+    for (const auto& c : ss.pool) screen(c, c.search_lo, c.search_hi, c.e_center);
+  }
+  std::stable_sort(rows.begin(), rows.end(), [](const Screened& a, const Screened& b) {
+    return a.result.intent_loss < b.result.intent_loss;
+  });
+  return rows;
+}
+
+// Step 3: screen the brackets (screen_all) against the bootstrap field.
+void screen_brackets(SceneSearchState& ss) {
+  SearchFrame& fr = ss.fr;
+  ParamSearchResult& out = ss.out;
+  const bool verbose = ss.verbose;
+  const bool pin_e = ss.pin_e;
+  const float boot_g = ss.boot_g, boot_b = ss.boot_b;
+  const float pin_e_search = ss.pin_e_search;
+  const std::vector<Depth>& depths = ss.depths;
+  std::vector<uint8_t>& preview = ss.preview;
+  auto name_of = [&](int target_idx) { return ss.name_of(target_idx); };
+
   // Each screened bracket is aimed at the field minus its own correction, and the screening ranks their losses. The
   // bootstrap measured a correction for each bracket it rendered; when it rendered one bracket alone (E pinned, or no
   // bracket metered), every other screened bracket is rendered once at the E its screening starts from (the pinned E,
   // else its e_center) and the bootstrap gains, as the bootstrap's bracket was, to measure its own (no inference).
   if (depths.empty() || pin_e) {
     auto measure = [&](int target_idx, float e) {
-      if (target_idx == cand1.target_idx) return;
+      if (target_idx == ss.cand1.target_idx) return;
       fr.render_preview(target_idx, {e, boot_g, boot_b}, preview);
       fr.update_correction(target_idx, {e, boot_g, boot_b}, preview);
     };
     if (!depths.empty()) {
       for (const auto& d : depths) measure(d.cand.target_idx, pin_e_search);
     } else {
-      for (const auto& c : pool) measure(c.target_idx, pin_e ? pin_e_search : c.e_center);
+      for (const auto& c : ss.pool) measure(c.target_idx, pin_e ? pin_e_search : c.e_center);
     }
   }
-  const std::vector<Screened> screening = screen_all(depths, mu1, sig1, false);
+  ss.screening = screen_all(ss, false);
+  const std::vector<Screened>& screening = ss.screening;
   for (const auto& s : screening) out.screening.push_back(s.result);
   if (verbose) {
     std::ostringstream os;
@@ -2102,86 +2158,110 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     }
     std::cout << os.str();
   }
+}
 
-  // Step 4: the fixed-point loop on the best two screened brackets, each within a trust region of +/- 0.5 stop
-  // around its screened E (the screening's single field is a rough guide; the loop refines, not relocates, E).
-  // (The station also drops a second bracket screened more than 2.0 worse, then takes the best two anyway when fewer
-  // than two remain, so the margin never binds.)
-  auto trust_bounds = [](const Screened& c, float eb[3]) {
-    eb[0] = std::max(c.result.e_lo, c.result.params.e * std::pow(2.0f, -0.5f));
-    eb[1] = std::min(c.result.e_hi, c.result.params.e * std::pow(2.0f, 0.5f));
-    eb[2] = pull_centre(c.enclosure);
-  };
-  auto tournament = [&](const std::vector<Screened>& rows, bool pullback_search, std::vector<FixedPointResult>& runs) {
-    for (size_t i = 0; i < std::min<size_t>(2, rows.size()); ++i) {
-      const Screened& c = rows[i];
-      float eb[3];
-      trust_bounds(c, eb);
-      FixedPointResult fp;
-      if (verbose && !pullback_search) std::cout << "Auto: fixed point on "
-                                                 << control_escaped(name_of(c.result.target_idx)) << "\n";
-      if (!fr.fixed_point(c.result.target_idx, c.result.params, eb, fp, pullback_search)) return false;
-      runs.push_back(fp);
+// The trust region of a screened bracket's fixed-point loop: +/- 0.5 stop around its screened E, within its window.
+void trust_bounds(const Screened& c, float eb[3]) {
+  eb[0] = std::max(c.result.e_lo, c.result.params.e * std::pow(2.0f, -0.5f));
+  eb[1] = std::min(c.result.e_hi, c.result.params.e * std::pow(2.0f, 0.5f));
+  eb[2] = pull_centre(c.enclosure);
+}
+
+// The fixed-point loop on the best two screened brackets of rows, each within its trust region (trust_bounds).
+bool tournament(SceneSearchState& ss, const std::vector<Screened>& rows, bool pullback_search,
+                std::vector<FixedPointResult>& runs) {
+  for (size_t i = 0; i < std::min<size_t>(2, rows.size()); ++i) {
+    const Screened& c = rows[i];
+    float eb[3];
+    trust_bounds(c, eb);
+    FixedPointResult fp;
+    if (ss.verbose && !pullback_search) std::cout << "Auto: fixed point on "
+                                                  << control_escaped(ss.name_of(c.result.target_idx)) << "\n";
+    if (!ss.fr.fixed_point(c.result.target_idx, c.result.params, eb, fp, pullback_search)) return false;
+    runs.push_back(fp);
+  }
+  return true;
+}
+
+// The winner of a tournament: the lowest score, whichever way each loop ended.
+template <typename Score>
+const FixedPointResult* winner(const std::vector<FixedPointResult>& runs, Score score) {
+  const FixedPointResult* win = nullptr;
+  for (const auto& a : runs) {
+    if (!win || score(a) < score(*win)) win = &a;
+  }
+  return win;
+}
+
+// The enclosure-regularised residual that ranks the pullback's tournament (Step 6): the residual plus quadratic
+// penalties on E outside the bracket's calibrated range, heaviest on the highlight side (E below e_min), and on the
+// scene overflowing an infeasible bracket. The weights are those of the pullback search's own penalties
+// (dinov3.cc compute_penalties).
+float tourney_score(const SceneSearchState& ss, const FixedPointResult& a) {
+  for (const auto& c : ss.enclosure) {
+    if (c.target_idx == a.target_idx && a.params.e > 0.0f) {
+      const float d_hi = std::max(0.0f, std::log2(c.e_min / a.params.e));
+      const float d_sh = std::max(0.0f, std::log2(a.params.e / c.e_max));
+      const float neg_slack = std::max(0.0f, -c.slack_ev);
+      return a.residual + 4.5f * d_hi * d_hi + 1.2f * d_sh * d_sh + 0.8f * neg_slack * neg_slack;
     }
-    return true;
-  };
-  // The winner of a tournament: the lowest score, whichever way each loop ended.
-  auto winner = [](const std::vector<FixedPointResult>& runs, auto score) -> const FixedPointResult* {
-    const FixedPointResult* win = nullptr;
-    for (const auto& a : runs) {
-      if (!win || score(a) < score(*win)) win = &a;
+  }
+  return a.residual;
+}
+
+// Each bracket's enclosure. Every bracket the search can choose was screened, so it is in enclosure.
+bool bounds_of(const SceneSearchState& ss, int target_idx, Enclosure& r) {
+  for (const auto& c : ss.enclosure)
+    if (c.target_idx == target_idx) {
+      r = c;
+      return true;
     }
-    return win;
-  };
-  std::vector<FixedPointResult> adaptive;
-  if (!tournament(screening, false, adaptive)) return false;
-  out.tournament = adaptive;
+  return bracket_enclosure(ss.bundle.targets[target_idx], target_idx, ss.g_lo_ref, ss.g_hi_ref, r);
+}
+
+// Step 4: the fixed-point loop on the best two screened brackets, each within a trust region of +/- 0.5 stop
+// around its screened E (the screening's single field is a rough guide; the loop refines, not relocates, E).
+// (The station also drops a second bracket screened more than 2.0 worse, then takes the best two anyway when fewer
+// than two remain, so the margin never binds.)
+bool run_tournament(SceneSearchState& ss) {
+  std::vector<FixedPointResult>& adaptive = ss.adaptive;
+  if (!tournament(ss, ss.screening, false, adaptive)) return false;
+  ss.out.tournament = adaptive;
   // The winner is the lowest plain residual, on both lights. How a loop ended does not count: each loop's best step is a
   // render with a measured residual, and whether a loop ended as converged, diverged or out of steps flipped with a
   // 0.1% change of the input on white light, and with small changes of the search on TriLED.
-  FixedPointResult chosen = *winner(adaptive, [](const FixedPointResult& a) { return a.residual; });
-  ConversionParams params = chosen.params;
-
-  // The enclosure-regularised residual that ranks the pullback's tournament (Step 6): the residual plus quadratic
-  // penalties on E outside the bracket's calibrated range, heaviest on the highlight side (E below e_min), and on the
-  // scene overflowing an infeasible bracket. The weights are those of the pullback search's own penalties
-  // (dinov3.cc compute_penalties).
-  auto tourney_score = [&](const FixedPointResult& a) {
-    for (const auto& c : enclosure) {
-      if (c.target_idx == a.target_idx && a.params.e > 0.0f) {
-        const float d_hi = std::max(0.0f, std::log2(c.e_min / a.params.e));
-        const float d_sh = std::max(0.0f, std::log2(a.params.e / c.e_max));
-        const float neg_slack = std::max(0.0f, -c.slack_ev);
-        return a.residual + 4.5f * d_hi * d_hi + 1.2f * d_sh * d_sh + 0.8f * neg_slack * neg_slack;
-      }
-    }
-    return a.residual;
-  };
-  // Each bracket's enclosure. Every bracket the search can choose was screened, so it is in enclosure.
-  auto bounds_of = [&](int target_idx, Enclosure& r) {
-    for (const auto& c : enclosure)
-      if (c.target_idx == target_idx) {
-        r = c;
-        return true;
-      }
-    return bracket_enclosure(bundle.targets[target_idx], target_idx, g_lo_ref, g_hi_ref, r);
-  };
-  if (verbose) {
-    std::cout << "Auto: winner " << control_escaped(name_of(chosen.target_idx)) << " (resid "
+  FixedPointResult& chosen = ss.chosen;
+  chosen = *winner(adaptive, [](const FixedPointResult& a) { return a.residual; });
+  ss.params = chosen.params;
+  if (ss.verbose) {
+    std::cout << "Auto: winner " << control_escaped(ss.name_of(chosen.target_idx)) << " (resid "
               << fixed(chosen.residual, 4) << ", "
               << to_string(chosen.status) << ")\n";
   }
+  return true;
+}
 
-  // Step 5: the clip fallback (ClipFallbackOutcome): move to the next bracket when the chosen one white-clips.
-  // It reads the white-clip share and the median L*, which no ceiling enters (the ceiling counts only exc). The pass
-  // counts exc at sRGB 242, which the highlight pullback (Step 6) reads at these same parameters.
+// Step 5: the clip fallback (ClipFallbackOutcome): move to the next bracket when the chosen one white-clips.
+// It reads the white-clip share and the median L*, which no ceiling enters (the ceiling counts only exc). The pass
+// counts exc at sRGB 242, which the highlight pullback (Step 6) reads at these same parameters.
+bool try_clip_fallback(SceneSearchState& ss) {
+  SearchFrame& fr = ss.fr;
+  ParamSearchResult& out = ss.out;
+  const bool verbose = ss.verbose;
+  const std::vector<Screened>& screening = ss.screening;
+  const std::vector<FixedPointResult>& adaptive = ss.adaptive;
+  FixedPointResult& chosen = ss.chosen;
+  ConversionParams& params = ss.params;
+  auto name_of = [&](int target_idx) { return ss.name_of(target_idx); };
+
   static const float kCeil[3] = {255.0f, 255.0f, 255.0f};
   const float ceil_242[3] = {242.0f, 242.0f, 242.0f};
-  const ClipStats hc0 = fr.highlight_clip(chosen.target_idx, {params}, ceil_242)[0];
+  ss.hc0 = fr.highlight_clip(chosen.target_idx, {params}, ceil_242)[0];
+  const ClipStats& hc0 = ss.hc0;
   const float clip_0 = hc0.white_clip / 100.0f;
   out.clip_fallback_white_clip = clip_0;
   out.clip_fallback = ClipFallbackOutcome::kNotNeeded;
-  if (clip_0 > CLIP_FALLBACK_CLIP_TAU && !pin_target) {  // a pinned bracket stays
+  if (clip_0 > CLIP_FALLBACK_CLIP_TAU && !ss.pin_target) {  // a pinned bracket stays
     const int t_adj = chosen.target_idx + 1;
     const Screened* s_adj = nullptr;
     for (const auto& s : screening)
@@ -2229,27 +2309,36 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       std::cout << "Auto: clip fallback: " << to_string(out.clip_fallback) << "\n";
     }
   }
+  return true;
+}
 
-  // Step 6: the highlight pullback. A frame whose render puts many highlights above sRGB 242 (or 235) while its
-  // midtones are bright (median L* >= 58, or >= 48 with more highlights) was rendered too bright by an E below the
-  // bracket's calibrated range, or by a bracket whose range cannot hold the scene. A dark or backlit frame (low
-  // median L*) is left alone: its highlights are the subject's surroundings, and darkening would sink the subject.
-  //   tier 1: median L* >= 58 and >= 2.2% of the inner crop above sRGB 242 in the worst channel;
-  //   tier 2: median L* >= 48 and >= 7.5% above 242 in the worst channel, or, on bracket index 3 and above, >= 11%
-  //           above 235 in the worst channel.
-  // When the chosen bracket is feasible, E is raised toward the bracket's e_min by at most 0.15 stop (a nudge, not a
-  // re-solve: the loop's intent stays close). When it is not, the screening and the tournament run again on the
-  // bootstrap field (the first one, which is also the field when no bracket metered) and the same windows with the
-  // enclosure penalties in place of the pull toward the centre (pullback_search), and the runs are ranked by the
-  // enclosure-regularised residual (tourney_score), whichever way each loop ended. The result is taken only if it clips at most 0.5 percentage point more, does not
-  // darken the midtones past what the scene allows, and moves to a later bracket or raises E by more than 2%.
-  // The thresholds are stated values, not derived (DESIGN.md 4.2, "Limits").
-  // The pullback is skipped after the clip fallback took the next bracket, on a one-bracket bundle, and with a pinned
-  // E: it only moves E or the bracket.
-  if (out.clip_fallback != ClipFallbackOutcome::kTaken && bundle.targets.size() > 1 && !pin_e) {
+// Step 6: the highlight pullback. A frame whose render puts many highlights above sRGB 242 (or 235) while its
+// midtones are bright (median L* >= 58, or >= 48 with more highlights) was rendered too bright by an E below the
+// bracket's calibrated range, or by a bracket whose range cannot hold the scene. A dark or backlit frame (low
+// median L*) is left alone: its highlights are the subject's surroundings, and darkening would sink the subject.
+//   tier 1: median L* >= 58 and >= 2.2% of the inner crop above sRGB 242 in the worst channel;
+//   tier 2: median L* >= 48 and >= 7.5% above 242 in the worst channel, or, on bracket index 3 and above, >= 11%
+//           above 235 in the worst channel.
+// When the chosen bracket is feasible, E is raised toward the bracket's e_min by at most 0.15 stop (a nudge, not a
+// re-solve: the loop's intent stays close). When it is not, the screening and the tournament run again on the
+// bootstrap field (the first one, which is also the field when no bracket metered) and the same windows with the
+// enclosure penalties in place of the pull toward the centre (pullback_search), and the runs are ranked by the
+// enclosure-regularised residual (tourney_score), whichever way each loop ended. The result is taken only if it clips at most 0.5 percentage point more, does not
+// darken the midtones past what the scene allows, and moves to a later bracket or raises E by more than 2%.
+// The thresholds are stated values, not derived (DESIGN.md 4.2, "Limits").
+// The pullback is skipped after the clip fallback took the next bracket, on a one-bracket bundle, and with a pinned
+// E: it only moves E or the bracket.
+bool try_highlight_pullback(SceneSearchState& ss) {
+  SearchFrame& fr = ss.fr;
+  ParamSearchResult& out = ss.out;
+  FixedPointResult& chosen = ss.chosen;
+  ConversionParams& params = ss.params;
+
+  if (out.clip_fallback != ClipFallbackOutcome::kTaken && ss.bundle.targets.size() > 1 && !ss.pin_e) {
+    const float ceil_242[3] = {242.0f, 242.0f, 242.0f};
     const float ceil_235[3] = {235.0f, 235.0f, 235.0f};
     // Step 5's pass: the clip fallback did not take the next bracket, so the bracket and the parameters are its.
-    const ClipStats& hc_242 = hc0;
+    const ClipStats& hc_242 = ss.hc0;
     const float exc_242 = max_excess(hc_242);
     // The share above 235 enters tier 2 alone, on bracket index 3 and above, when the share above 242 has not decided
     // it; it is measured only then.
@@ -2257,7 +2346,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     const float exc_235 =
         tier2_reads_235 ? max_excess(fr.highlight_clip(chosen.target_idx, {params}, ceil_235)[0]) : 0.0f;
     Enclosure enc_chosen{};
-    const bool has_enc_chosen = bounds_of(chosen.target_idx, enc_chosen);
+    const bool has_enc_chosen = bounds_of(ss, chosen.target_idx, enc_chosen);
     const bool tier1_hi = (hc_242.median_L >= 58.0f) && (exc_242 >= 0.022f);
     const bool tier2_hi =
         (hc_242.median_L >= 48.0f) && (exc_242 >= 0.075f || (chosen.target_idx >= 3 && exc_235 >= 0.110f));
@@ -2279,10 +2368,11 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       // one measured before the first screening (the bootstrap's render for its own bracket, a render at its e_center
       // for the others), which nothing has rendered since. That is the best information each bracket has. No test
       // frame reaches this case.
-      if (!depths.empty()) fr.restore_corrections(boot_corrections);
+      if (!ss.depths.empty()) fr.restore_corrections(ss.boot_corrections);
       std::vector<FixedPointResult> res_adaptive;
-      if (!tournament(screen_all(depths, mu1, sig1, true), true, res_adaptive)) return false;
-      if (const FixedPointResult* win_res = winner(res_adaptive, tourney_score)) {
+      if (!tournament(ss, screen_all(ss, true), true, res_adaptive)) return false;
+      if (const FixedPointResult* win_res =
+              winner(res_adaptive, [&](const FixedPointResult& a) { return tourney_score(ss, a); })) {
         FixedPointResult fp_res = *win_res;
         ConversionParams p_res = fp_res.params;
         ClipStats hc_res_242 = fr.highlight_clip(fp_res.target_idx, {p_res}, ceil_242)[0];
@@ -2309,66 +2399,83 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       }
     }
   }
+  return true;
+}
 
-  // The clip fallback and the pullback move E after the loop froze x_hi; measure it once more at the final parameters
-  // (the same pre-shoulder pass on the inner crop) so the written image's shoulder matches its highlights. The
-  // guard stays that of the converged iteration. The chosen step measured x_hi and q995 at its own (E, g, b) in that
-  // same pass, so when the final parameters are still those, its values are kept.
-  {
-    float q995 = chosen.shoulder_q995;
-    const bool moved = params.e != chosen.params.e || params.g != chosen.params.g || params.b != chosen.params.b;
-    if (moved) params.shoulder = fr.measure_shoulder(chosen.target_idx, params, &q995);
-    chosen.shoulder_q995 = q995;
-    negicc::PipelineConfig pc{};
-    negicc::set_shoulder(pc, params.shoulder);
-    chosen.shoulder_knee = pc.shoulder_x_k;
-    if (verbose) {
-      std::cout << "Auto: Shoulder: q995=" << fixed(q995, 3) << ", x_hi=" << fixed(params.shoulder, 3)
-                << ", knee=" << fixed(chosen.shoulder_knee, 3) << ", enclosure log2(E/e_max)="
-                << fixed(fr.enclosure_log2(chosen.target_idx, params.e), 2, true) << " (final parameters)\n";
-    }
+// Step 7: the clip fallback and the pullback move E after the loop froze x_hi; measure it once more at the final
+// parameters (the same pre-shoulder pass on the inner crop) so the written image's shoulder matches its highlights.
+// The guard stays that of the converged iteration. The chosen step measured x_hi and q995 at its own (E, g, b) in that
+// same pass, so when the final parameters are still those, its values are kept.
+void measure_final_shoulder(SceneSearchState& ss) {
+  FixedPointResult& chosen = ss.chosen;
+  ConversionParams& params = ss.params;
+  float q995 = chosen.shoulder_q995;
+  const bool moved = params.e != chosen.params.e || params.g != chosen.params.g || params.b != chosen.params.b;
+  if (moved) params.shoulder = ss.fr.measure_shoulder(chosen.target_idx, params, &q995);
+  chosen.shoulder_q995 = q995;
+  negicc::PipelineConfig pc{};
+  negicc::set_shoulder(pc, params.shoulder);
+  chosen.shoulder_knee = pc.shoulder_x_k;
+  if (ss.verbose) {
+    std::cout << "Auto: Shoulder: q995=" << fixed(q995, 3) << ", x_hi=" << fixed(params.shoulder, 3)
+              << ", knee=" << fixed(chosen.shoulder_knee, 3) << ", enclosure log2(E/e_max)="
+              << fixed(ss.fr.enclosure_log2(chosen.target_idx, params.e), 2, true) << " (final parameters)\n";
   }
+}
 
-  // The result from a chosen run and its final parameters (also the shadow alternative's).
-  auto fill_result = [&](ParamSearchResult& r, const FixedPointResult& ch, const ConversionParams& p) {
-    r.target_idx = ch.target_idx;
-    r.target_name = name_of(ch.target_idx);
-    r.params = {frame_scaled(white_light ? p.e : p.e / e_norm, "the result's E"), p.g, p.b, p.shoulder};
-    r.residual = ch.residual;
-    r.shoulder_q995 = ch.shoulder_q995;
-    r.shoulder_knee = ch.shoulder_knee;
-    r.shoulder_guard = ch.shoulder_guard;
-    r.status = ch.status;
-    r.intent_mu = ch.mu;
-    r.intent_sigma = ch.sigma;
-    r.intent_neutral_p = ch.neutral_p;
-    r.intent_tone_features = ch.tone_features;
-    r.intent_grid_w = ch.grid_w;
-    r.intent_grid_h = ch.grid_h;
-    r.intent_params = ch.params;
-    r.e_range_lo = r.e_range_hi = 0.0f;
-    Enclosure enc{};
-    if (bounds_of(ch.target_idx, enc) && enc.feasible) {
-      r.e_range_lo = frame_scaled(white_light ? enc.e_min : enc.e_min / e_norm, "the result's E range");
-      r.e_range_hi = frame_scaled(white_light ? enc.e_max : enc.e_max / e_norm, "the result's E range");
-    }
-  };
-  fill_result(out, chosen, params);
+// The result from a chosen run and its final parameters (also the shadow alternative's).
+void fill_result(const SceneSearchState& ss, ParamSearchResult& r, const FixedPointResult& ch,
+                 const ConversionParams& p) {
+  const bool white_light = ss.white_light;
+  const float e_norm = ss.e_norm;
+  r.target_idx = ch.target_idx;
+  r.target_name = ss.name_of(ch.target_idx);
+  r.params = {frame_scaled(white_light ? p.e : p.e / e_norm, "the result's E"), p.g, p.b, p.shoulder};
+  r.residual = ch.residual;
+  r.shoulder_q995 = ch.shoulder_q995;
+  r.shoulder_knee = ch.shoulder_knee;
+  r.shoulder_guard = ch.shoulder_guard;
+  r.status = ch.status;
+  r.intent_mu = ch.mu;
+  r.intent_sigma = ch.sigma;
+  r.intent_neutral_p = ch.neutral_p;
+  r.intent_tone_features = ch.tone_features;
+  r.intent_grid_w = ch.grid_w;
+  r.intent_grid_h = ch.grid_h;
+  r.intent_params = ch.params;
+  r.e_range_lo = r.e_range_hi = 0.0f;
+  Enclosure enc{};
+  if (bounds_of(ss, ch.target_idx, enc) && enc.feasible) {
+    r.e_range_lo = frame_scaled(white_light ? enc.e_min : enc.e_min / e_norm, "the result's E range");
+    r.e_range_hi = frame_scaled(white_light ? enc.e_max : enc.e_max / e_norm, "the result's E range");
+  }
+}
 
-  // The shadow alternative (ShadowAlternative, DESIGN.md 4.2). After the highlight pullback, one clip pass per
-  // screened bracket at its screened parameters reads its share of the inner crop with a channel white-clipped and
-  // with a channel black-clipped (the chosen bracket's pass also reads the result itself). Among the brackets whose
-  // white share is within kToneClipAllowance of the result's, the one with the lowest black share (the first in
-  // screening order on a tie) runs its fixed point on the clip fallback's path (the tournament's run when it had one)
-  // and has its roll-off measured as the result's was: the alternative, which the conversion takes in place of the
-  // result only when the tone stage's clip check finds it no higher at either end, before and after the stage, and
-  // lower at one (pipeline.cc). None when the chosen bracket is the lowest or tied lowest at black, and none with
-  // a pinned bracket or E (the step only moves the bracket and E), with one bracket, or where the caller says no
-  // alternative could be kept (ParamSearchOptions::shadow_alternative). The chosen bracket's own row is compared
-  // whether or not it is within the white allowance: the allowance selects a bracket to move to, and the chosen one is
-  // where the picture already is. The result's own shares (its final parameters) are measured in the same pass: its
-  // white share sets the allowance; its black share is recorded and takes no part in the choice.
-  if (opts.shadow_alternative && !pin_target && !pin_e && screening.size() > 1) {
+// Step 8: the shadow alternative (ShadowAlternative, DESIGN.md 4.2). After the highlight pullback, one clip pass per
+// screened bracket at its screened parameters reads its share of the inner crop with a channel white-clipped and
+// with a channel black-clipped (the chosen bracket's pass also reads the result itself). Among the brackets whose
+// white share is within kToneClipAllowance of the result's, the one with the lowest black share (the first in
+// screening order on a tie) runs its fixed point on the clip fallback's path (the tournament's run when it had one)
+// and has its roll-off measured as the result's was: the alternative, which the conversion takes in place of the
+// result only when the tone stage's clip check finds it no higher at either end, before and after the stage, and
+// lower at one (pipeline.cc). None when the chosen bracket is the lowest or tied lowest at black, and none with
+// a pinned bracket or E (the step only moves the bracket and E), with one bracket, or where the caller says no
+// alternative could be kept (ParamSearchOptions::shadow_alternative). The chosen bracket's own row is compared
+// whether or not it is within the white allowance: the allowance selects a bracket to move to, and the chosen one is
+// where the picture already is. The result's own shares (its final parameters) are measured in the same pass: its
+// white share sets the allowance; its black share is recorded and takes no part in the choice.
+void find_shadow_alternative(SceneSearchState& ss) {
+  SearchFrame& fr = ss.fr;
+  ParamSearchResult& out = ss.out;
+  const bool verbose = ss.verbose;
+  const std::vector<Screened>& screening = ss.screening;
+  const std::vector<FixedPointResult>& adaptive = ss.adaptive;
+  const FixedPointResult& chosen = ss.chosen;
+  const ConversionParams& params = ss.params;
+  auto name_of = [&](int target_idx) { return ss.name_of(target_idx); };
+
+  static const float kCeil[3] = {255.0f, 255.0f, 255.0f};
+  if (ss.opts.shadow_alternative && !ss.pin_target && !ss.pin_e && screening.size() > 1) {
     ShadowAlternative& sh = out.shadow;
     const Clock::time_point t_sh0 = Clock::now();
     const int inf0 = out.inferences;
@@ -2436,7 +2543,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
         fp_alt.shoulder_knee = pc.shoulder_x_k;
         auto alt = std::make_shared<ParamSearchResult>(out);
         alt->shadow = ShadowAlternative{};
-        fill_result(*alt, fp_alt, p_alt);
+        fill_result(ss, *alt, fp_alt, p_alt);
         // The alternative did not go through the clip fallback or the pullback.
         alt->clip_fallback = ClipFallbackOutcome::kNotNeeded;
         alt->clip_fallback_white_clip = 0.0f;
@@ -2458,6 +2565,66 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
       }
     }
   }
+}
+
+}  // namespace
+
+// Stage 1, the Auto search: picks the bracket and the exposure and gains (E, g, b) on the half-size scan. It takes the
+// profile bundle, the intent engine, the scan and its exposure; screens the brackets against the bootstrap field (the
+// mean over every metered bracket's render), runs the best through a fixed-point tournament (predicting a* and b*
+// again as the render changes, L* held to the frame's lightness target), moves to a denser bracket or pulls E back
+// where the chosen one clips, and freezes the highlight shoulder. It hands on the bracket, (E, g, b, x_hi) and the
+// winning inference's intent field, neutral-patch probabilities and tone features to the white-light stages
+// (run_white_light_fit). Its steps are those of DESIGN.md 4.2, one function each above.
+bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                              double scan_shutter_s_in, double scan_iso_in, const ParamSearchOptions& opts,
+                              ParamSearchResult& out) {
+  const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
+  const float scan_shutter_s = (float)scan_shutter_s_in;
+  const float scan_iso = (float)scan_iso_in;
+  const Clock::time_point t_start = Clock::now();
+  const bool verbose = opts.verbose;
+  if (bundle.targets.empty()) {
+    std::cerr << "ERROR! The profile bundle has no targets" << std::endl;
+    return false;
+  }
+  SearchFrame fr(bundle, engine, verbose, opts.max_steps, out);
+  fr.set_renderer(opts.renderer);
+
+  fr.set_shoulder(1.0f, true);  // the roll-off, measured by the fixed-point loop
+  fr.set_frame(frame, opts.crop_ratio);
+  const FrameStats& stats = fr.stats();
+  // Kept for the tone plan of this same frame (plan_auto_tone_stage), which needs the same statistics.
+  out.frame_stats = std::make_shared<FrameStats>(stats);
+  out.frame_stats_view = frame;
+  out.frame_stats_crop_ratio = opts.crop_ratio;
+  out.frame_stats_max_size = engine.max_size();
+  out.frame_stats_patch = engine.patch_size();
+
+  // The input matrix in reference units (ParamSearchResult).
+  const FrameScale scale = frame_scale(bundle, scan_shutter_s, scan_iso, opts);
+  fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
+  const float e_norm = fr.e_norm();
+  out.e_norm = e_norm;
+  for (int i = 0; i < 9; ++i) out.input_matrix[i] = scale.frame_matrix[i] / e_norm;
+  frame_matrix_finite(out.input_matrix);
+  for (int r = 0; r < 3; ++r) {
+    out.row_scale[r] = frame_scaled(
+        (scale.fb[r] > 0 ? (bundle.normalization_target / scale.fb[r]) * scale.ratio_frame : 1.0f) / e_norm,
+        "a row's scale");
+  }
+
+  SceneSearchState ss(bundle, opts, frame, fr, out, scan_shutter_s, scan_iso);
+  if (!enclose_brackets(ss)) return false;
+  if (!meter_brackets(ss)) return false;
+  if (!opts.probe_path.empty()) return write_scene_probe(ss);
+  screen_brackets(ss);
+  if (!run_tournament(ss)) return false;
+  if (!try_clip_fallback(ss)) return false;
+  if (!try_highlight_pullback(ss)) return false;
+  measure_final_shoulder(ss);
+  fill_result(ss, out, ss.chosen, ss.params);
+  find_shadow_alternative(ss);
   fr.write_timings();
   out.total_time = Clock::now() - t_start;
   if (out.shadow.result) {
