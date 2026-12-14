@@ -347,7 +347,7 @@ bin_out/multi_target_optimizer.o: multi_target_optimizer.cc $(NEGICC_HDRS) $(BUI
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c multi_target_optimizer.cc -o $@
 
 # The print materials, a frame's print, its CLF and the print ICC, with the print materials' data (print_data_files).
-bin_out/print_material.o: print_material.cc $(NEGICC_HDRS) 3rd_party/picosha2/picosha2.h \
+bin_out/print_material.o: print_material.cc cie_tables.h $(NEGICC_HDRS) 3rd_party/picosha2/picosha2.h \
                           3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
