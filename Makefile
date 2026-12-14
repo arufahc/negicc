@@ -500,7 +500,7 @@ bin_out/embedded_data.o: embedded_data.cc $(NEGICC_HDRS) Makefile $(BUILD_STAMP)
 # or between them and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -I3rd_party $(LIBRAW_INC) \
               $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
-NP_SRCS = np_input.cc np_output.cc pipeline.cc
+NP_SRCS = np_input.cc sidecar.cc pipeline.cc
 NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(NP_SRCS))
 NP_HDRS = $(NEGICC_HDRS) 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
 
@@ -509,7 +509,7 @@ bin_out/neg_process.o: neg_process.cc $(NP_HDRS) $(BUILD_STAMP)
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
 # The version the TIFF, the sidecar and --version name.
-bin_out/np_output.o: np_output.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STAMP)
+bin_out/sidecar.o: sidecar.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -DNEGICC_GIT_VERSION="\"$(GIT_VERSION)\"" -c $< -o $@
 
