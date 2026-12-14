@@ -234,4 +234,15 @@ constexpr double kMaxPrintPreflash = 0.10;
 // so the print's search re-meters with the flash in. f 0 (none) leaves the material as it is.
 void apply_print_preflash(PrintMaterial& m, double f);
 
+// The linearised Bradford chromatic adaptation matrix of ICC.1:2022 Annex E.3 (equation E.1), XYZ to its cone-like
+// space: the print's one adaptation, from the viewing light's white to the print ICC's D50 PCS and to the CLF's D65.
+constexpr double kBradford[9] = {0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
+
+// The print materials' arithmetic that the print ICC and the print CLF share (print_material.cc): numpy.interp on a
+// table's points (interp), a 3x3 inverse (invert3, false when the matrix has none), and the colour of three dye
+// amounts on a material under its viewing light, XYZ (amounts_to_xyz).
+double interp(const std::vector<double>& xs, const std::vector<double>& ys, double x);
+bool invert3(const double m[9], double out[9]);
+void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]);
+
 #endif  // NEGICC_PRINT_MATERIAL_H
