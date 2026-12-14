@@ -75,6 +75,8 @@ float raise_base_to_print_floor(const ProfileBundle& bundle, const negicc::RgbVi
   return k;
 }
 
+namespace {
+
 // The frame as the print's search reads it (search_print_continuous), taken once.
 struct PrintFrame {
   ProfileBundle pb;   // the bundle with one target, which carries the material's print at the current A
@@ -85,6 +87,8 @@ struct PrintFrame {
   // matrix at E alone whatever the material's g and b.
   float above_knee = 0.0f, past_knee[3] = {0.0f, 0.0f, 0.0f}, past_cut[3] = {0.0f, 0.0f, 0.0f};
 };
+
+}  // namespace
 
 int nearest_bracket(const std::vector<double>& a_mid, double a) {
   int nearest = 0;

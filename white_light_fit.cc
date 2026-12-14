@@ -1061,6 +1061,8 @@ inline float solve_e_for_median_L(PipelineConfig cfg, const CurveFrame& f, const
 
 }  // namespace negicc
 
+namespace {
+
 // The white-light fit on plain data (fit_white_light_curves): the steps after the frame and its intent field are
 // known, in the order run() takes them, and the state they share. neg_process's WhiteLightFit and the companion
 // application both run it.
@@ -1558,6 +1560,8 @@ class WhiteLightFit {
   ParamSearchResult scratch_;  // the inferences and timings of the frame below; not reported
   SearchFrame fr_;
 };
+
+}  // namespace
 
 bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFitOptions& fit_opts,
                             const WhiteLightRolloff& rolloff, WhiteLightFitResult& out) {
