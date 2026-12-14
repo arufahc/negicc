@@ -67,7 +67,7 @@ files, scripts, or source comments. Use relative paths instead.
   the companion application (the colour pipeline, flat field, image view, input curves and film base detector parts of
   `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `gpu_passes.cu`, `flat_field.cc`
   and the film base detector in `film_base.cc`) use `namespace negicc`, and so do the joint curve fit's model and
-  solver in `multi_target_optimizer.cc`, the TIFF and JPEG readers in
+  solver in `white_light_fit.cc`, the TIFF and JPEG readers in
   the inputs part of
   `negicc.h` and in `np_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in the
   frame detector part of `negicc_core.h`; the rest of the inputs part and `np_input.cc`, and of the frame detector

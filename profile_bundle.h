@@ -378,7 +378,7 @@ int read_profile(const std::string& prof_name, unsigned** prof_out, unsigned* si
 // highlight shoulder's record.
 // --------------------------------------------------------------------------------------------------------------------
 
-// The soft knee of the highlight compression: fixed, as the station's Auto (multi_target_optimizer.cc AUTO_KNEE).
+// The soft knee of the highlight compression: fixed, as the station's Auto (search_common.h AUTO_KNEE).
 constexpr float kKnee = 0.95f;
 
 // The highlight roll-off (negicc_core.h's shoulder) as the sidecar records it (tone.shoulder*): measured for every
