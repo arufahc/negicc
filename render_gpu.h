@@ -17,22 +17,19 @@
 #define NEGICC_RENDER_GPU_H
 
 #include <cstddef>
-#include <stdexcept>
 
+#include "gpu_common.h"
 #include "render_cpu.h"
 
 namespace negicc {
 
-// The same two passes on a CUDA device (gpu_passes.cu, USE_CUDA=1 builds). gpu_device_available() is true when a device
-// is present and runs the kernels this build has (CUDA_ARCH); without CUDA it is false and the others throw. A failed
-// pass or copy throws GpuError. Every pointer the pass reads per pixel is device memory: in, or in_view's channel
-// pointers (an interleaved RGB view without a flat field), cfg's tables, and a render's out. A render's stats, and a
-// clip pass's matrices, out and max_hist, are host memory. The GPU renderer (negicc.h GpuRenderer)
-// makes those copies; gpu_malloc, gpu_free, gpu_upload and gpu_download are the device memory it uses.
-struct GpuError : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-bool gpu_device_available();
+// The same two passes on a CUDA device (render_gpu.cu, USE_CUDA=1 builds). gpu_device_available() (gpu_common.h) is
+// true when a device is present and runs the kernels this build has (CUDA_ARCH); without CUDA it is false and the
+// others throw. A failed pass or copy throws GpuError (gpu_common.h). Every pointer the pass reads per pixel is device
+// memory: in, or in_view's channel pointers (an interleaved RGB view without a flat field), cfg's tables, and a
+// render's out. A render's stats, and a clip pass's matrices, out and max_hist, are host memory. The GPU renderer
+// (negicc.h GpuRenderer) makes those copies; gpu_malloc, gpu_free, gpu_upload and gpu_download are the device memory
+// it uses.
 void* gpu_malloc(size_t bytes);
 void gpu_free(void* p);
 void gpu_upload(void* dst_device, const void* src_host, size_t bytes);

@@ -255,11 +255,12 @@ endif
 
 USE_CUDA ?= $(if $(NVCC),1,0)
 
-# The bundle search's passes on the GPU (gpu_passes.cu) with USE_CUDA=1: nvcc for the device's compute capability
-# (CUDA_ARCH, the major and minor digits: 87 for the Jetson Orin, 86 for an RTX 30 card, 89 for an RTX 40), with PTX
-# beside the code so a newer device compiles it when the program starts; an older one does not run them, and the
-# passes stay on the CPU with a warning (gpu_device_available). --fmad=false as the host's -ffp-contract=off, so both
-# round the pipeline's stages alike (render_gpu.h gpu_render; without CUDA rgb_view.cc has stubs).
+# The bundle search's passes on the GPU (render_gpu.cu, and the debayers of debayer.cu) with USE_CUDA=1: nvcc for the
+# device's compute capability (CUDA_ARCH, the major and minor digits: 87 for the Jetson Orin, 86 for an RTX 30 card, 89
+# for an RTX 40), with PTX beside the code so a newer device compiles it when the program starts; an older one does not
+# run them, and the passes stay on the CPU with a warning (gpu_device_available). --fmad=false as the host's
+# -ffp-contract=off, so both round the pipeline's stages alike (render_gpu.h gpu_render; without CUDA rgb_view.cc has
+# stubs).
 CUDA_ARCH ?= 87
 TRT_INC ?= -I/usr/include/$(ARCH)-linux-gnu
 TRT_LIBS ?= -L/usr/lib/$(ARCH)-linux-gnu -lnvinfer
@@ -294,9 +295,10 @@ DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char 
                   $(LIBRAW_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
 
 # The headers, for the rules' prerequisites: negicc_core.h and the headers it includes, which need only the standard
-# library (CORE_HDRS), and negicc.h with the rest (NEGICC_HDRS). gpu_passes.cu includes only the headers of its passes
-# (GPU_PASSES_HDRS).
-GPU_PASSES_HDRS = color_chain.h common.h debayer.h flat_field.h frame_detector.h render_cpu.h render_gpu.h rgb_view.h
+# library (CORE_HDRS), and negicc.h with the rest (NEGICC_HDRS). debayer.cu and render_gpu.cu include only the headers
+# of their passes (GPU_PASSES_HDRS).
+GPU_PASSES_HDRS = color_chain.h common.h debayer.h flat_field.h frame_detector.h gpu_common.h render_cpu.h \
+                  render_gpu.h rgb_view.h
 CORE_HDRS = negicc_core.h $(GPU_PASSES_HDRS) white_light_fit.h tone_stage.h film_base.h embedded_data.h
 NEGICC_HDRS = negicc.h $(CORE_HDRS) raw_input.h rgb_input.h profile_bundle.h dinov3_engine.h preview_renderer.h \
               search_common.h scene_search.h print_search.h density.h print_material.h print_clf.h print_icc.h \
@@ -312,12 +314,17 @@ DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/r
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
 ifeq ($(USE_CUDA),1)
-DINOV3_OBJS += bin_out/gpu_passes.o
+DINOV3_OBJS += bin_out/debayer_cu.o bin_out/render_gpu.o
 endif
 
-bin_out/gpu_passes.o: gpu_passes.cu $(GPU_PASSES_HDRS) $(BUILD_STAMP)
+bin_out/debayer_cu.o: debayer.cu $(GPU_PASSES_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(NVCC) -c gpu_passes.cu -o $@ -O3 --fmad=false -std=c++17 -Xcompiler -fPIC -Xcompiler -fsigned-char -I. \
+	$(NVCC) -c debayer.cu -o $@ -O3 --fmad=false -std=c++17 -Xcompiler -fPIC -Xcompiler -fsigned-char -I. \
+	    -DNEGICC_CUDA_ARCH=$(CUDA_ARCH) -gencode arch=compute_$(CUDA_ARCH),code=[sm_$(CUDA_ARCH),compute_$(CUDA_ARCH)]
+
+bin_out/render_gpu.o: render_gpu.cu $(GPU_PASSES_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(NVCC) -c render_gpu.cu -o $@ -O3 --fmad=false -std=c++17 -Xcompiler -fPIC -Xcompiler -fsigned-char -I. \
 	    -DNEGICC_CUDA_ARCH=$(CUDA_ARCH) -gencode arch=compute_$(CUDA_ARCH),code=[sm_$(CUDA_ARCH),compute_$(CUDA_ARCH)]
 
 # The DINOv3 engine and the Auto solver, with the TensorRT runners with USE_CUDA=1 (which defines NEGICC_USE_CUDA),
