@@ -504,7 +504,7 @@ NP_SRCS = np_input.cc np_output.cc pipeline.cc
 NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(NP_SRCS))
 NP_HDRS = $(NEGICC_HDRS) 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
 
-bin_out/neg_process.o: neg_process.cc $(NP_HDRS) $(BUILD_STAMP)
+bin_out/neg_process.o: options.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
