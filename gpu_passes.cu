@@ -24,7 +24,13 @@
 #include <string>
 #include <vector>
 
-#include "negicc_core.h"
+#include "color_chain.h"
+#include "common.h"
+#include "debayer.h"
+#include "flat_field.h"
+#include "render_cpu.h"
+#include "render_gpu.h"
+#include "rgb_view.h"
 
 namespace negicc {
 
