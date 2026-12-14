@@ -2,7 +2,7 @@
 // gen_vectors.cc. The source file is compiled into this translation unit as it is, so the generator calls the
 // library's own code; the library's object of the same file is then not linked. Nothing here computes a value itself.
 
-#include "film_base.cc"  // NOLINT(bugprone-suspicious-include)
+#include "preprocess/film_base.cc"  // NOLINT(bugprone-suspicious-include)
 
 namespace genint {
 
