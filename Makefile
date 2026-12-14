@@ -307,7 +307,8 @@ NEGICC_HDRS = negicc.h $(CORE_HDRS) raw_input.h rgb_input.h profile_bundle.h din
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
 # shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
 # search, the preview renderers, the print materials and the print, with the print materials' data).
-DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/film_detector.o \
+DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/render_cpu.o \
+              bin_out/renderers.o bin_out/film_detector.o \
               bin_out/tone_stage.o bin_out/profile_bundle.o \
               bin_out/multi_target_optimizer.o bin_out/print_emulation.o bin_out/sp3000_emulation.o \
               bin_out/print_data_files.o
@@ -340,6 +341,10 @@ bin_out/flat_field.o: flat_field.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 bin_out/rgb_view.o: rgb_view.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c rgb_view.cc -o $@
+
+bin_out/render_cpu.o: render_cpu.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c render_cpu.cc -o $@
 
 bin_out/renderers.o: renderers.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
