@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -51,6 +52,20 @@ namespace negicc {
 // described by LibRaw's idata.filters: two bits per cell, as LibRaw's (and dcraw's) FC(row, col).
 inline int bayer_color_at(int r, int c, unsigned int filters) {
     return (filters >> (((((unsigned int)r << 1) & 14u) | ((unsigned int)c & 1u)) << 1)) & 3;
+}
+
+// A clockwise turn rot_cw (a multiple of 90 degrees, else std::invalid_argument) brought into [0, 360), a half turn
+// written as both flips: the form RgbView::crop_and_orient and the CPU debayers (debayer.cc) work with.
+inline void normalize_rot_flips(int& rot_cw, bool& hflip, bool& vflip) {
+    if (rot_cw % 90 != 0) {
+        throw std::invalid_argument("rotation must be a multiple of 90 degrees");
+    }
+    rot_cw = ((rot_cw % 360) + 360) % 360;
+    if (rot_cw == 180) {
+        hflip = !hflip;
+        vflip = !vflip;
+        rot_cw = 0;
+    }
 }
 
 // Step 2 & Step 3 zero-copy image view.

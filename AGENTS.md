@@ -65,8 +65,9 @@ files, scripts, or source comments. Use relative paths instead.
   `tone_stage.cc`, `renderers.cc`, etc.), which reside in the global namespace.
   The shared pipeline files consumed by
   the companion application (the colour pipeline, flat field, image view, input curves and film base detector parts of
-  `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `gpu_passes.cu`, `flat_field.cc`
-  and the film base detector in `film_base.cc`) use `namespace negicc`, and so do the joint curve fit's model and
+  `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `render_cpu.cc`, `debayer.cc`,
+  `debayer.cu`, `render_gpu.cu`, `flat_field.cc` and the film base detector in `film_base.cc`) use
+  `namespace negicc`, and so do the joint curve fit's model and
   solver in `white_light_fit.cc`, the TIFF and JPEG readers in
   the inputs part of
   `negicc.h` and in `rgb_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in the
