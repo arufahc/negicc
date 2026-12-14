@@ -494,17 +494,21 @@ bin_out/embedded_data.o: embedded_data.cc $(NEGICC_HDRS) Makefile $(BUILD_STAMP)
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) \
 	    -c embedded_data.cc -o $@
 
-# neg_process's own sources: neg_process.cc (the command line and main), np_output.cc and pipeline.cc, and
+# neg_process's own sources: main.cc (main), options.cc (the command line), np_output.cc and pipeline.cc, and
 # np_input.cc, its inputs and the film base capture (which the companion application compiles too). Not in the library
 # the companion application links. Compiled alike, and with the library's -fsigned-char, so moving code between them,
 # or between them and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -I3rd_party $(LIBRAW_INC) \
               $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
-NP_SRCS = np_input.cc np_output.cc pipeline.cc
+NP_SRCS = np_input.cc np_output.cc options.cc pipeline.cc
 NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(NP_SRCS))
 NP_HDRS = $(NEGICC_HDRS) 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
 
-bin_out/neg_process.o: options.cc $(NP_HDRS) $(BUILD_STAMP)
+bin_out/main.o: main.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+bin_out/options.o: options.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
@@ -526,11 +530,11 @@ NEG_PROCESS_OBJS = bin_out/embedded_data.o bin_out/embedded_data_files.o $(NP_OB
 
 neg_process: bin_out/neg_process
 
-bin_out/neg_process: bin_out/neg_process.o $(NEG_PROCESS_OBJS) bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) \
+bin_out/neg_process: bin_out/main.o $(NEG_PROCESS_OBJS) bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) \
                      $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) $(ORT_DEPS) $(NP_HDRS) $(BUILD_STAMP) bin_out/.lib_links_alone
 	mkdir -p bin_out
 	@echo "ONNX Runtime: $(if $(ORT_DIR),shared from $(ORT_LIB_DIR),static from $(ORT_SRC_DIR))"
-	$(CXX) -o $@ bin_out/neg_process.o $(NEG_PROCESS_OBJS) \
+	$(CXX) -o $@ bin_out/main.o $(NEG_PROCESS_OBJS) \
 	    bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) -I. -I3rd_party \
 	    $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC) \
 	    $(LIBRAW_LDLIBS) -O3 -std=c++17 $(NP_LINK_OPENMP) -ffp-contract=off $(ORT_LDFLAGS) $(DINOV3_EXTRA_LIBS)

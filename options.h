@@ -133,7 +133,11 @@ struct Options {
   bool no_metadata = false;
 };
 
-// The arguments of a run that decide its result, normalised so that spelling and order do not matter (neg_process.cc,
+// Parses and checks the command line into o: 0 to convert, 1 on an error (reported), -1 when there is nothing more to
+// do (--list_profiles, which it prints after loading each built-in bundle; one that cannot be read is an error).
+int parse_options(int ac, char* av[], Options& o);
+
+// The arguments of a run that decide its result, normalised so that spelling and order do not matter (options.cc,
 // beside parse_options; a previous run's sidecar is reused only when its argv gives the same, pipeline.cc).
 std::vector<std::string> result_args(const std::vector<std::string>& argv);
 
