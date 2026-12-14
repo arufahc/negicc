@@ -806,7 +806,7 @@ the film's grey with that density. The print exposure `A` is subtracted, and the
 (5.2): `(grey balance − A) × (1 + tilt)`. That is the grey's distance from the print's mid grey, the same in all three
 channels on a grey. The paper's curve turns it into a table coordinate.
 
-Code: `print_emulation.cc`.
+Code: `print_material.cc`, `print_icc.cc`.
 
 ## 5.2 Density
 
@@ -829,7 +829,7 @@ that density. It lets the print know what "grey" means on this film at every den
 bracket's grey steps against the grey balance curve is its **tilt**: how the film's channels drift apart as exposure
 changes, which some stocks do more than others.
 
-Code: `print_emulation.cc` (`density_encode_in_place`); the matrices and curves are in `bundle.json`.
+Code: `density.cc` (`density_encode_in_place`); the matrices and curves are in `bundle.json`.
 
 ## 5.3 The print matrix and the print material
 
@@ -860,7 +860,7 @@ values out of range are refused before the run starts. There is one print per ou
 `sp3000_nega_standard` and `sp3000_nega_soft` are print materials of another kind, chosen with `--print` like a paper.
 Section 6 describes them.
 
-Code: `print_emulation.cc` (`load_spektrafilm_print`), `sp3000_emulation.cc`.
+Code: `print_material.cc` (`load_spektrafilm_print`), `sp3000_emulation.cc`.
 
 ## 5.4 The print ICC
 
@@ -913,7 +913,7 @@ that prints mid grey. It lifts the lightest tones off the paper's white and lowe
 with `f` = 0.05, a part of the print that would get 1 % of the mid-grey exposure gets 6 %. The print's search measures
 its exposure with the flash in.
 
-Code: `print_emulation.cc` (`PrintContinuum`, `apply_print_preflash`).
+Code: `print_icc.cc` (`PrintContinuum`), `print_material.cc` (`apply_print_preflash`).
 
 ## 5.6 The print's search
 
@@ -1008,7 +1008,7 @@ while the density file keeps it down to its lowest code. Elsewhere they agree cl
 all eight materials, the CLF differs from the picture print by 0.11 to 0.23 ΔE00 on average (0.36 to 0.68 at the 95th
 percentile). The two sample the neutral-greys correction on different grids.
 
-Code: `image_writer.cc`, `print_emulation.cc` (`frame_print_clf`).
+Code: `image_writer.cc`, `print_clf.cc` (`frame_print_clf`).
 
 ## 5.10 White-light scans
 

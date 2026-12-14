@@ -308,7 +308,8 @@ NEGICC_HDRS = negicc.h $(CORE_HDRS) raw_input.h rgb_input.h profile_bundle.h din
 DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/frame_detector.o \
               bin_out/film_base.o bin_out/tone_stage.o bin_out/profile_bundle.o \
               bin_out/search_common.o bin_out/scene_search.o bin_out/white_light_fit.o bin_out/print_search.o \
-              bin_out/print_emulation.o bin_out/sp3000_emulation.o bin_out/print_data_files.o
+              bin_out/density.o bin_out/print_material.o bin_out/print_icc.o bin_out/print_clf.o \
+              bin_out/sp3000_emulation.o bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
 ifeq ($(USE_CUDA),1)
@@ -358,12 +359,27 @@ bin_out/print_search.o: print_search.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c print_search.cc -o $@
 
-# The print materials, a frame's print, its CLF and the print ICC, with the print materials' data (print_data_files).
-bin_out/print_emulation.o: print_emulation.cc $(NEGICC_HDRS) 3rd_party/picosha2/picosha2.h \
-                           3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h $(BUILD_STAMP)
+# The density output's encoding and metadata.
+bin_out/density.o: density.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c density.cc -o $@
+
+# The print materials, with their data (print_data_files).
+bin_out/print_material.o: print_material.cc cie_tables.h $(NEGICC_HDRS) 3rd_party/picosha2/picosha2.h \
+                          3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
-	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -c print_emulation.cc -o $@
+	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -c print_material.cc -o $@
+
+# The print ICC: the print's table, its greys held neutral, its curves and the ICC built from them.
+bin_out/print_icc.o: print_icc.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c print_icc.cc -o $@
+
+# The print CLF of a density file.
+bin_out/print_clf.o: print_clf.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c print_clf.cc -o $@
 
 # The built-in looks that mimic the SP-3000 look: their data and their kind of print material.
 bin_out/sp3000_emulation.o: sp3000_emulation.cc $(NEGICC_HDRS) $(BUILD_STAMP)
@@ -435,13 +451,13 @@ EMBED_FILES = $(sort $(wildcard profiles/*/bundle.json profiles/*/*.icc \
                                 models/dinov3-small_*/adapter.onnx models/neutral_head/neutral_head.bin \
                                 models/tone_head/tone_head.bin)) \
               $(BACKBONE_ONNX) $(ENGINE_FILES)
-# The print materials' data, built into the library (print_data_files, print_emulation.cc): the spektrafilm print
+# The print materials' data, built into the library (print_data_files, print_material.cc): the spektrafilm print
 # profiles and the tables of the looks that mimic the SP-3000 look.
 PRINT_EMBED_FILES = $(sort $(wildcard 3rd_party/spektrafilm/profiles/*.json profiles/sp3000_looks/*.bin))
 
 # The symbols of the embedded data, shared by bin_out/embedded_data.S and embedded_data.cc: EMBED_TABLE, an array of
 # {name, data, size} entries (EmbeddedFile), and EMBED_COUNT, the number of entries. The print materials' data has its
-# own, shared by bin_out/print_data.S and print_emulation.cc: PRINT_EMBED_TABLE and PRINT_EMBED_COUNT.
+# own, shared by bin_out/print_data.S and print_material.cc: PRINT_EMBED_TABLE and PRINT_EMBED_COUNT.
 EMBED_TABLE = negicc_embedded_table
 EMBED_COUNT = negicc_embedded_count
 PRINT_EMBED_TABLE = negicc_print_data_table
