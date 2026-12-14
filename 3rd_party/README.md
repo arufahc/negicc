@@ -49,7 +49,7 @@
   - `make ORT_DIR=<folder>` links a prebuilt ONNX Runtime's shared library instead, from a folder with `include/` and
     `lib/<arch>/libonnxruntime.so`.
 - `tiff_head.h`: negicc's fork of LibRaw's TIFF header writer (`src/write/file_write.cpp`, not public API), changed
-  here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`np_output.cc`).
+  here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`image_writer.cc`).
 - `tiff.h`: TIFF tag definitions used by `tiff_head.h`.
 - `elle_icc_profiles/`: Elle Stone's ICC profiles (CC BY-SA 3.0, `LICENSE` in the directory) as C arrays made with
   `xxd -i`: the two sRGB profiles the sRGB outputs embed and `LargeRGB_elle_V2_g18.h` (ProPhoto primaries, D50, gamma
