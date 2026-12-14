@@ -299,14 +299,15 @@ bool subtract_cfa_black_in_place(LibRaw* proc, float& out_white_level);
 //
 // |qual| chooses the debayer algorithm used. If qual < 0 (default), auto
 // selection is performed: grain-aware demosaicing is used when Sony CFA geometry
-// is detected, otherwise falling back to bilinear (qual = 0). Explicit qual >= 0
-// forces LibRaw's built-in demosaic algorithms (0 is bilinear).
+// is detected on camera-RGB paths, otherwise falling back to AAHD (qual = 12).
+// Explicit qual >= 0 forces LibRaw's built-in demosaic algorithms (0 is bilinear,
+// 4 is DCB, 12 is AAHD).
 //
 // When |crop| is false, the entire RAW file is used, disregarding aspect ratio
 // and cropbox specified in the RAW metadata. When it is true and there is no roi, a debayered decode cuts the RAW's
 // inset crop (inset_crop) as it cuts an roi.
 //
-// |decode| picks the colour path of a debayered decode (RawDecode); kWhiteLight decodes with LibRaw's bilinear
+// |decode| picks the colour path of a debayered decode (RawDecode); kWhiteLight decodes with LibRaw's AAHD
 // demosaic (or qual when it is >= 0), never grain-aware.
 //
 // |analyse|, when set, is called with the half-size image of the RAW before it is decoded: LibRaw's half-size readout
@@ -354,6 +355,7 @@ struct RgbImage {
   int bits = 0;                  // bits per sample in the file: 8 or 16
   std::vector<uint16_t> pixels;  // width * height * channels
   std::vector<uint8_t> icc;      // the file's embedded ICC profile, empty when it has none
+  std::string xmp;               // the file's XMP metadata packet, empty when it has none
 };
 
 // True when the file starts with a JPEG signature.
