@@ -60,9 +60,9 @@ files, scripts, or source comments. Use relative paths instead.
 
 ## Code Style Rules
 
-- Do not introduce arbitrary namespaces (e.g. `namespace dinov3`) in application and engine sources (`neg_process.cc`,
-  `pipeline.cc`, `density.cc`, `print_material.cc`, `print_icc.cc`, `print_clf.cc`, `image_writer.cc`, `sidecar.cc`,
-  `tone_stage.cc`, `renderers.cc`, etc.), which reside in the global namespace.
+- Do not introduce arbitrary namespaces (e.g. `namespace dinov3`) in application and engine sources (`main.cc`,
+  `options.cc`, `pipeline.cc`, `density.cc`, `print_material.cc`, `print_icc.cc`, `print_clf.cc`, `image_writer.cc`,
+  `sidecar.cc`, `tone_stage.cc`, `renderers.cc`, etc.), which reside in the global namespace.
   The shared pipeline files consumed by
   the companion application (the colour pipeline, flat field, image view, input curves and film base detector parts of
   `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `render_cpu.cc`, `debayer.cc`,
