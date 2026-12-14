@@ -505,7 +505,7 @@ bin_out/embedded_data.o: embedded_data.cc $(NEGICC_HDRS) Makefile $(BUILD_STAMP)
 # or between them and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -I3rd_party $(LIBRAW_INC) \
               $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
-NP_SRCS = raw_input.cc np_output.cc pipeline.cc
+NP_SRCS = raw_input.cc rgb_input.cc np_output.cc pipeline.cc
 NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(NP_SRCS))
 NP_HDRS = $(NEGICC_HDRS) 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
 
@@ -522,8 +522,12 @@ bin_out/pipeline.o: pipeline.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
-# raw_input.cc reads TIFF and JPEG files with libtiff and libjpeg-turbo.
 bin_out/raw_input.o: raw_input.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+# rgb_input.cc reads TIFF and JPEG files with libtiff and libjpeg-turbo.
+bin_out/rgb_input.o: rgb_input.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) -c $< -o $@
 
