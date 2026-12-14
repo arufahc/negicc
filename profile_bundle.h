@@ -155,7 +155,7 @@ struct BundleTarget {
 enum class InputSpace {
   // Sensor RGB (narrowband TriLED light): black subtracted, no white balance, then the bundle's crosstalk matrix.
   kCameraRawRgb,
-  // Linear Rec.2020 (white D65 light): LibRaw's white-light decode (np_input.cc decode_white_light), with no
+  // Linear Rec.2020 (white D65 light): LibRaw's white-light decode (raw_input.cc decode_white_light), with no
   // crosstalk matrix.
   kRec2020Linear,
 };
@@ -378,7 +378,7 @@ int read_profile(const std::string& prof_name, unsigned** prof_out, unsigned* si
 // highlight shoulder's record.
 // --------------------------------------------------------------------------------------------------------------------
 
-// The soft knee of the highlight compression: fixed, as the station's Auto (multi_target_optimizer.cc AUTO_KNEE).
+// The soft knee of the highlight compression: fixed, as the station's Auto (search_common.h AUTO_KNEE).
 constexpr float kKnee = 0.95f;
 
 // The highlight roll-off (negicc_core.h's shoulder) as the sidecar records it (tone.shoulder*): measured for every

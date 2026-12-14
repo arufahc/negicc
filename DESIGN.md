@@ -198,7 +198,7 @@ channels have been balanced so that this scan's film base matches the profile's 
 linear Rec.2020 through its embedded profile, or taken as sRGB (8-bit) or linear Rec.2020 (16-bit) without one. Three
 separate files can also be given, one captured under each of the red, green and blue lights; each gives one channel.
 
-Code: `np_input.cc`, `debayer.h`.
+Code: `raw_input.cc`, `rgb_input.cc`, `debayer.h`.
 
 ## 2.2 Flat field
 
@@ -215,7 +215,7 @@ Where it acts depends on the decode:
   for the film base is read before the flat, and divided as it is read, so its clip test sees the recorded levels.
 - **White light:** on the mosaic, after the daylight white balance and before the film base balance and the demosaic.
 
-Code: `flat_field.h` (`flat_divide`), `np_input.cc` (`prepare_white_light_mosaic`, `analyse_and_flat`).
+Code: `flat_field.h` (`flat_divide`), `raw_input.cc` (`prepare_white_light_mosaic`, `analyse_and_flat`).
 
 ## 2.3 Film base removal
 
@@ -249,7 +249,7 @@ profile's then does not push dense areas below zero when the matrix mixes the ch
 The sidecar (the JSON file written beside the output) records the base and where it came from, and a later run on the
 same inputs can reuse a recorded capture.
 
-Code: `film_detector.cc`, `pipeline.cc`, `profile_bundle.cc`.
+Code: `film_base.cc`, `frame_detector.cc`, `pipeline.cc`, `profile_bundle.cc`.
 
 ## 2.4 Crosstalk correction
 
@@ -434,7 +434,7 @@ Three ideas follow from it:
 When the scene is wider still, no exposure keeps both ends within tolerance, and the usable range becomes the set of
 compromises between the two ends.
 
-Code: `multi_target_optimizer.cc` (`bracket_enclosure`).
+Code: `search_common.cc` (`bracket_enclosure`).
 
 ## 3.4 The profiles' prediction errors
 
@@ -624,7 +624,7 @@ and `--warmth` move the result afterwards without searching again.
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
 brackets are wide enough, when the fallback and the pullback act, the tolerances of 3.3) are stated values, not derived.
 
-Code: `multi_target_optimizer.cc` (`search_conversion_params`), `dinov3.cc`, `renderers.cc`.
+Code: `scene_search.cc` (`search_conversion_params`), `dinov3.cc`, `renderers.cc`.
 
 ## 4.3 The white-light curve fit
 
@@ -663,7 +663,7 @@ extra green penalised, except in deep shadow, where a magenta cast may still be 
 uniform cast, but less of one that changes between shadows and highlights, and deep shadows have few grey cells to go
 by.
 
-Code: `multi_target_optimizer.cc` (`run_white_light_fit`), `white_light_fit.h`.
+Code: `white_light_fit.cc` (`run_white_light_fit`), `white_light_fit.h`.
 
 ## 4.4 The tone stage
 
@@ -943,7 +943,7 @@ are refused with `--print`, and running the recorded command again reproduces it
 and `--tint` and `--warmth` its colour balance, solved on the print profile. A setting that changes the table
 (`saturation`, `vividness`, `pre_flash`) has the search run again on the changed print.
 
-Code: `multi_target_optimizer.cc` (`search_print_continuous`).
+Code: `print_search.cc` (`search_print_continuous`).
 
 ## 5.7 The print's white
 
@@ -978,7 +978,7 @@ until it is no darker than the picture's thinnest film (the brightest 0.5 % of t
 For example, if that part of the frame reads 1.1 times the base in red, the base is raised by 10 % in all three
 channels. A captured base is taken as it is.
 
-Code: `multi_target_optimizer.cc` (`print_floor_factor`).
+Code: `print_search.cc` (`print_floor_factor`).
 
 ## 5.9 The density file and its CLF
 
@@ -1008,7 +1008,7 @@ while the density file keeps it down to its lowest code. Elsewhere they agree cl
 all eight materials, the CLF differs from the picture print by 0.11 to 0.23 ΔE00 on average (0.36 to 0.68 at the 95th
 percentile). The two sample the neutral-greys correction on different grids.
 
-Code: `np_output.cc`, `print_clf.cc` (`frame_print_clf`).
+Code: `image_writer.cc`, `print_clf.cc` (`frame_print_clf`).
 
 ## 5.10 White-light scans
 

@@ -305,10 +305,11 @@ NEGICC_HDRS = negicc.h $(CORE_HDRS) raw_input.h rgb_input.h profile_bundle.h din
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
 # shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
 # search, the preview renderers, the print materials and the print, with the print materials' data).
-DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/film_detector.o \
-              bin_out/tone_stage.o bin_out/profile_bundle.o \
-              bin_out/multi_target_optimizer.o bin_out/density.o bin_out/print_material.o bin_out/print_icc.o \
-              bin_out/print_clf.o bin_out/sp3000_emulation.o bin_out/print_data_files.o
+DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/frame_detector.o \
+              bin_out/film_base.o bin_out/tone_stage.o bin_out/profile_bundle.o \
+              bin_out/search_common.o bin_out/scene_search.o bin_out/white_light_fit.o bin_out/print_search.o \
+              bin_out/density.o bin_out/print_material.o bin_out/print_icc.o bin_out/print_clf.o \
+              bin_out/sp3000_emulation.o bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
 ifeq ($(USE_CUDA),1)
@@ -342,9 +343,21 @@ bin_out/profile_bundle.o: profile_bundle.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c profile_bundle.cc -o $@
 
-bin_out/multi_target_optimizer.o: multi_target_optimizer.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+bin_out/search_common.o: search_common.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c multi_target_optimizer.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c search_common.cc -o $@
+
+bin_out/scene_search.o: scene_search.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c scene_search.cc -o $@
+
+bin_out/white_light_fit.o: white_light_fit.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c white_light_fit.cc -o $@
+
+bin_out/print_search.o: print_search.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c print_search.cc -o $@
 
 # The density output's encoding and metadata.
 bin_out/density.o: density.cc $(NEGICC_HDRS) $(BUILD_STAMP)
@@ -393,7 +406,7 @@ bin_out/.lib_links_alone: bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) $
 	touch $@
 
 GIT_VERSION ?= $(shell git describe --always --dirty --tags --exclude latest 2>/dev/null || echo "master")
-# The version np_output.o embeds, rewritten only when it changes: a build at another commit rebuilds np_output.o, so
+# The version sidecar.o embeds, rewritten only when it changes: a build at another commit rebuilds sidecar.o, so
 # the binary names the commit it was built from.
 VERSION_STAMP = bin_out/.git_version
 $(shell mkdir -p bin_out; printf '%s\n' '$(GIT_VERSION)' > $(VERSION_STAMP).tmp; \
@@ -403,10 +416,15 @@ $(shell mkdir -p bin_out; printf '%s\n' '$(GIT_VERSION)' > $(VERSION_STAMP).tmp;
             rm -f $(VERSION_STAMP).tmp; \
         fi)
 
-# The film frame detector and the film base detector.
-bin_out/film_detector.o: film_detector.cc $(CORE_HDRS) $(BUILD_STAMP)
+# The film frame detector.
+bin_out/frame_detector.o: frame_detector.cc $(CORE_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -c film_detector.cc -o $@
+	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -c frame_detector.cc -o $@
+
+# The film base detector.
+bin_out/film_base.o: film_base.cc $(CORE_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -c film_base.cc -o $@
 
 # The tone stage's curve, plan and clip check (neg_process and the companion application).
 bin_out/tone_stage.o: tone_stage.cc $(NEGICC_HDRS) $(BUILD_STAMP)
@@ -509,13 +527,13 @@ bin_out/embedded_data.o: embedded_data.cc $(NEGICC_HDRS) Makefile $(BUILD_STAMP)
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) \
 	    -c embedded_data.cc -o $@
 
-# neg_process's own sources: neg_process.cc (the command line and main), np_output.cc and pipeline.cc, and
-# np_input.cc, its inputs and the film base capture (which the companion application compiles too). Not in the library
-# the companion application links. Compiled alike, and with the library's -fsigned-char, so moving code between them,
-# or between them and the library, leaves its meaning as it was.
+# neg_process's own sources: neg_process.cc (the command line and main), image_writer.cc, sidecar.cc and pipeline.cc,
+# and raw_input.cc and rgb_input.cc, its inputs and the film base capture (which the companion application compiles
+# too). Not in the library the companion application links. Compiled alike, and with the library's -fsigned-char, so
+# moving code between them, or between them and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -I3rd_party $(LIBRAW_INC) \
               $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
-NP_SRCS = np_input.cc np_output.cc pipeline.cc
+NP_SRCS = raw_input.cc rgb_input.cc image_writer.cc sidecar.cc pipeline.cc
 NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(NP_SRCS))
 NP_HDRS = $(NEGICC_HDRS) 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
 
@@ -523,8 +541,12 @@ bin_out/neg_process.o: neg_process.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
+bin_out/image_writer.o: image_writer.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
 # The version the TIFF, the sidecar and --version name.
-bin_out/np_output.o: np_output.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STAMP)
+bin_out/sidecar.o: sidecar.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -DNEGICC_GIT_VERSION="\"$(GIT_VERSION)\"" -c $< -o $@
 
@@ -532,8 +554,12 @@ bin_out/pipeline.o: pipeline.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
-# np_input.cc reads TIFF and JPEG files with libtiff and libjpeg-turbo.
-bin_out/np_input.o: np_input.cc $(NP_HDRS) $(BUILD_STAMP)
+bin_out/raw_input.o: raw_input.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+# rgb_input.cc reads TIFF and JPEG files with libtiff and libjpeg-turbo.
+bin_out/rgb_input.o: rgb_input.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) -c $< -o $@
 

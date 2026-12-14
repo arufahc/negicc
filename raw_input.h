@@ -33,7 +33,7 @@
 // ====================================================================================================================
 
 // The film-base balance of the white-light decode: gains on the camera's own channels, applied to the mosaic before
-// the camera matrix. Defined inline here; neg_process (np_input.cc, load_raw) and the companion application (its
+// the camera matrix. Defined inline here; neg_process (raw_input.cc, load_raw) and the companion application (its
 // CapturedImage decode) balance a scan the same way because both use this code.
 
 namespace negicc {
@@ -88,7 +88,7 @@ inline void film_base_balance_gains(const LibRaw& proc, const double base[3], co
   for (int c = 0; c < 3; ++c) k[c] = out[c];
 }
 
-// Multiplies the white-light mosaic (black-subtracted and white-balanced in place, as np_input.cc's
+// Multiplies the white-light mosaic (black-subtracted and white-balanced in place, as raw_input.cc's
 // prepare_white_light_mosaic leaves it) by k, per camera channel. A CFA mosaic holds one sample a
 // photosite, of the photosite's colour; a linear DNG holds three or four a pixel, R, G and B first.
 // Each product is rounded and held in the samples' range, 0 to 65535 (0 for one that is not a number), so a gain

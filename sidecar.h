@@ -199,7 +199,7 @@ FileFingerprint memory_fingerprint(const void* data, size_t size);
 bool write_json_sidecar(const Sidecar& sc, const std::string& path);
 
 // The ICC files beside a bundle given as a file (a split bundle's brackets), as paths; none for a built-in
-// bundle or one that holds its profiles inline (np_output.cc).
+// bundle or one that holds its profiles inline (sidecar.cc).
 std::vector<std::string> bundle_side_files(const ProfileBundle& b);
 
 #endif  // NEGICC_SIDECAR_H

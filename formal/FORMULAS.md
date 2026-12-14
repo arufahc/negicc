@@ -15,7 +15,7 @@ Notation: `clamp(x, lo, hi) = min(max(x, lo), hi)`, `clamp01(x) = clamp(x, 0, 1)
 
 ## 2.1 Reading the scan
 
-**Black level** (`np_input.cc`: `subtract_cfa_black_in_place`; Lean `subtractBlack`,
+**Black level** (`raw_input.cc`: `subtract_cfa_black_in_place`; Lean `subtractBlack`,
 `whiteAfterBlack`). Each photosite of colour `c`:
 
 ```
@@ -60,7 +60,7 @@ neighbours. Each channel is held to `[0, 65535]` and rounded.
 that colour, `G = ⌊(G1 + G2) / 2⌋`; each channel held at `white`, green also when either green site
 reached it.
 
-**Three captures** (`np_input.cc`: `load_rgb_input`; Lean `captureScale`, `tiffHalf`). When all three
+**Three captures** (`rgb_input.cc`: `load_rgb_input`; Lean `captureScale`, `tiffHalf`). When all three
 captures record their shutter and ISO, with `e_k` the shutter × ISO of capture `k`, the green and
 blue captures and their half-size images are scaled to the first's exposure; otherwise (three TIFF
 captures, for instance) nothing is scaled:
@@ -114,10 +114,10 @@ M_frame = diag(s) X          exposure = shutter · ISO / 100
 `ρ = 1` for a base read on the scan. A scan pixel of bare film comes out at the code `n`, `n / 65535`
 after the load (`mergedMatrix_mulVec_scan_base`).
 
-**Base from a capture** (`np_input.cc`; Lean `baseFromCapture`): `X v · exposure(scan) /
+**Base from a capture** (`raw_input.cc`; Lean `baseFromCapture`): `X v · exposure(scan) /
 exposure(capture)`; refused when the film it reads is at the sensor's clip before the flat field.
 
-**Rebate** (`film_detector.cc`: `detect_film_base`; Lean `rebatePlaced`, `rebateBox`,
+**Rebate** (`film_base.cc`: `detect_film_base`; Lean `rebatePlaced`, `rebateBox`,
 `patchClipped`, `outshoneStops`, `rebateAccepted`, `medianU16`; checked through `detect_film_base` on
 synthetic decodes, with the thinnest film, which the segmentation gives, as input). Placed from a detection of confidence
 ≥ 0.5 on a decode with `|sx − sy| ≤ 0.02 max(sx, sy)`; the box inset by 15 % on each side, scaled and
@@ -345,9 +345,9 @@ code by reading only.
 
 ## Defined but not evaluated by the check
 
-- `subtractBlack`, `whiteAfterBlack`, `captureScale`, `tiffHalf`, `capturePlanesUsed` (`np_input.cc`)
-  and `baseFromCapture` (`np_input.cc`): those files are not in the library the generator links,
-  and the functions work on LibRaw's state or on files.
+- `subtractBlack`, `whiteAfterBlack` (`raw_input.cc`), `captureScale`, `tiffHalf`, `capturePlanesUsed`
+  (`rgb_input.cc`) and `baseFromCapture` (`raw_input.cc`): those files are not in the library the generator
+  links, and the functions work on LibRaw's state or on files.
 - `profileLayoutAccepted`: the parser reads Little-CMS's pipeline of an ICC file; the check's own
   reader takes only the bundles' layout, and every bundle profile is taken. The parser's two other
   conditions, an RGB to XYZ profile and every stage three channels to three, are not in the
