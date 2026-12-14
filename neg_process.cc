@@ -591,7 +591,14 @@ static void add_option(argparse::ArgumentParser& parser, const OptionSpec& s) {
   if (s.append) a.append();
 }
 
-int parse_options(int ac, char* av[], Options& o) {
+// --------------------------------------------------------------------------------------------------------------------
+// The checks, one group of options each, in the order parse_options runs them (the first error found is the one
+// reported). Each reads its options into o and returns false with the error reported.
+// --------------------------------------------------------------------------------------------------------------------
+
+// --print alone and --list_profiles, which list and stop, and --print without a material: 0 to go on parsing, -1 when
+// a list was printed, 1 on an error (reported).
+static int run_listing_options(int ac, char* av[]) {
   for (int i = 1; i < ac; ++i) {
     // --print alone lists the print materials built in, and does nothing else. Given with a conversion's other
     // arguments and no material (at the end of the command line or before another flag), it is refused here so that
@@ -632,27 +639,17 @@ int parse_options(int ac, char* av[], Options& o) {
       return -1;
     }
   }
-  argparse::ArgumentParser parser("neg_process", neg_process_version());
-  for (const OptionSpec& spec : option_specs()) add_option(parser, spec);
-  parser.add_argument("raw_files").nargs(1, 4);
+  return 0;
+}
 
-  try {
-    parser.parse_args(ac, av);
-  } catch (const std::exception& err) {
-    std::ostringstream help;
-    help << parser;
-    log_error("%s\n%s", control_escaped(err.what()).c_str(), help.str().c_str());
-    return 1;
-  }
-  o.argc = ac;
-  o.argv = av;
-
+// The inputs: their number, the input mode they give, --flat, and a pixel shift's four files.
+static bool validate_inputs(const argparse::ArgumentParser& parser, Options& o) {
   o.files = parser.get<std::vector<std::string>>("raw_files");
   const auto& files = o.files;
   if (files.size() == 2 || files.size() > 4) {
     log_error("Give one RAW, DNG, TIFF or JPEG file, three captures (one per light: red, green, blue) "
                     "or the four RAW files of a pixel shift capture\n");
-    return 1;
+    return false;
   }
   o.input_mode = files.size() == 3 ? InputMode::kThreeShot
                  : files.size() == 1 && (negicc::is_jpeg_file(files[0]) || !libraw_opens(files[0]))
@@ -667,52 +664,60 @@ int parse_options(int ac, char* av[], Options& o) {
                                                             : "d65";
   if (o.input_mode != InputMode::kRaw && parser.is_used("--flat")) {
     log_error("--flat applies to a single CFA RAW or a pixel shift capture\n");
-    return 1;
+    return false;
   }
-  if (files.size() == 4 && !check_pixel_shift_files(files)) return 1;
-  o.dino_iters = parser.get<int>("--dino_iters");
-  o.dino_iters_given = parser.is_used("--dino_iters");
+  if (files.size() == 4 && !check_pixel_shift_files(files)) return false;
+  return true;
+}
+
+// The intent probe: --probe_intent, --probe_params and --probe_stops (and --check_renderer).
+static bool validate_probe(const argparse::ArgumentParser& parser, Options& o) {
   o.probe_intent = parser.get<std::string>("--probe_intent");
   // The probe's sets and offsets do nothing without the probe file they go into.
   for (const char* f : {"--probe_params", "--probe_stops"}) {
     if (parser.is_used(f) && o.probe_intent.empty()) {
       log_error("%s needs --probe_intent: it sets what the probe file records\n", f);
-      return 1;
+      return false;
     }
   }
   o.check_renderer = parser.get<bool>("--check_renderer");
-  {
-    std::stringstream all(parser.get<std::string>("--probe_params"));
-    std::string item;
-    while (std::getline(all, item, ';')) {
-      std::array<float, 4> p{};
-      if (item.empty()) continue;
-      int target = -1, used = 0;
-      if (std::sscanf(item.c_str(), "%d,%f,%f,%f%n", &target, &p[1], &p[2], &p[3], &used) != 4 ||
-          used != (int)item.size()) {
-        log_error("--probe_params: \"%s\" is not target,E,g,b (target an integer)\n", control_escaped(item).c_str());
-        return 1;
-      }
-      p[0] = (float)target;
-      if (!(std::isfinite(p[1]) && p[1] > 0.0f && std::isfinite(p[2]) && p[2] > 0.0f && std::isfinite(p[3]) &&
-            p[3] > 0.0f)) {
-        log_error("--probe_params: \"%s\": E, g and b must be positive numbers\n", control_escaped(item).c_str());
-        return 1;
-      }
-      o.probe_params.push_back(p);
+  std::stringstream all(parser.get<std::string>("--probe_params"));
+  std::string item;
+  while (std::getline(all, item, ';')) {
+    std::array<float, 4> p{};
+    if (item.empty()) continue;
+    int target = -1, used = 0;
+    if (std::sscanf(item.c_str(), "%d,%f,%f,%f%n", &target, &p[1], &p[2], &p[3], &used) != 4 ||
+        used != (int)item.size()) {
+      log_error("--probe_params: \"%s\" is not target,E,g,b (target an integer)\n", control_escaped(item).c_str());
+      return false;
     }
-    o.probe_stops = parser.get<std::vector<float>>("--probe_stops");
-    if (o.probe_stops.empty()) o.probe_stops.push_back(0.0f);
-    for (const float s : o.probe_stops) {
-      if (!std::isfinite(s)) {
-        log_error("--probe_stops must be finite numbers\n");
-        return 1;
-      }
+    p[0] = (float)target;
+    if (!(std::isfinite(p[1]) && p[1] > 0.0f && std::isfinite(p[2]) && p[2] > 0.0f && std::isfinite(p[3]) &&
+          p[3] > 0.0f)) {
+      log_error("--probe_params: \"%s\": E, g and b must be positive numbers\n", control_escaped(item).c_str());
+      return false;
+    }
+    o.probe_params.push_back(p);
+  }
+  o.probe_stops = parser.get<std::vector<float>>("--probe_stops");
+  if (o.probe_stops.empty()) o.probe_stops.push_back(0.0f);
+  for (const float s : o.probe_stops) {
+    if (!std::isfinite(s)) {
+      log_error("--probe_stops must be finite numbers\n");
+      return false;
     }
   }
+  return true;
+}
+
+// The numbers: --dino_iters, the knobs, -E and the gains, and the rows of the input matrix (-r, -g, -b).
+static bool validate_numbers(const argparse::ArgumentParser& parser, Options& o) {
+  o.dino_iters = parser.get<int>("--dino_iters");
+  o.dino_iters_given = parser.is_used("--dino_iters");
   if (o.dino_iters <= 0) {
     log_error("--dino_iters must be positive (got %d)\n", o.dino_iters);
-    return 1;
+    return false;
   }
   o.r_coeff = parser.get<std::vector<float>>("--r_coeff");
   o.g_coeff = parser.get<std::vector<float>>("--g_coeff");
@@ -732,7 +737,7 @@ int parse_options(int ac, char* av[], Options& o) {
   o.knobs_given = parser.is_used("--brightness") || parser.is_used("--tint") || parser.is_used("--warmth");
   if (!std::isfinite(o.brightness) || !std::isfinite(o.tint) || !std::isfinite(o.warmth)) {
     log_error("--brightness, --tint and --warmth must be finite numbers\n");
-    return 1;
+    return false;
   }
   // E and the gains scale the input matrix: given, each must be a finite positive number.
   for (const auto& [name, given, value] : {std::make_tuple("-E", o.exposure_given, o.exposure_comp),
@@ -740,7 +745,7 @@ int parse_options(int ac, char* av[], Options& o) {
                                            std::make_tuple("--gain_b", o.gain_b_given, o.gain_b)}) {
     if (given && !(std::isfinite(value) && value > 0.0f)) {
       log_error("%s must be a finite number above 0 (got %g)\n", name, (double)value);
-      return 1;
+      return false;
     }
   }
   // The rows of the input matrix: finite numbers.
@@ -749,12 +754,16 @@ int parse_options(int ac, char* av[], Options& o) {
     for (const float c : *row) {
       if (!std::isfinite(c)) {
         log_error("%s must be finite numbers\n", name);
-        return 1;
+        return false;
       }
     }
   }
+  return true;
+}
 
-  if (parser.is_used("--roi") && !parse_roi(parser.get<std::vector<std::string>>("--roi"), o)) return 1;
+// The frame: --roi, the turn and flips (--rot, --hflip, --vflip) and --film_format.
+static bool validate_roi(const argparse::ArgumentParser& parser, Options& o) {
+  if (parser.is_used("--roi") && !parse_roi(parser.get<std::vector<std::string>>("--roi"), o)) return false;
   if (parser.is_used("--rot")) {
     o.rot_cw = parser.get<int>("--rot");
   } else if (parser.is_used("--rot_cw")) {
@@ -764,7 +773,7 @@ int parse_options(int ac, char* av[], Options& o) {
   if (parser.get<bool>("--vflip")) o.vflip = true;
   if (o.rot_cw % 90 != 0) {
     log_error("Rotation must be a multiple of 90 degrees (got %d)\n", o.rot_cw);
-    return 1;
+    return false;
   }
   o.rot_cw = ((o.rot_cw % 360) + 360) % 360;   // 0, 90, 180 or 270: -90 is 270, 360 is 0
 
@@ -777,15 +786,13 @@ int parse_options(int ac, char* av[], Options& o) {
   if (o.film_format == FILM_FORMAT_AUTO && film_format_arg != "auto") {
     log_error("Invalid --film_format '%s' (must be 35mm, 645, 6x6, 6x7, 6x9, or auto)\n",
               control_escaped(film_format_arg).c_str());
-    return 1;
+    return false;
   }
+  return true;
+}
 
-  if (parser.is_used("--flat")) o.flat = parser.get<std::string>("--flat");
-  if (parser.is_used("--film_stock")) o.film_stock = parser.get<std::string>("--film_stock");
-  if (parser.is_used("--light_source")) o.light_source = parser.get<std::string>("--light_source");
-  if (parser.is_used("--film_profile")) o.film_profile = parser.get<std::string>("--film_profile");
-  o.target_given = parser.is_used("--target");
-  if (o.target_given) o.target = parser.get<std::string>("--target");
+// --fit_curves: a mode, or recorded curves.
+static bool validate_fit_curves(const argparse::ArgumentParser& parser, Options& o) {
   if (parser.is_used("--fit_curves")) {
     // One value, so the flag never takes the RAW file that follows it (with nargs it did: "--fit_curves on in.ARW").
     // Recorded curves lead with "ref:" and the refs (refG,refB,u_medG,u_medB,aG,kG,aB,kB[,u_loG,u_loB]): the older
@@ -806,7 +813,7 @@ int parse_options(int ac, char* av[], Options& o) {
           log_error("--fit_curves: '%s' is not a number (give off, auto, on, or "
                     "ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB with u_loG,u_loB appended for a held curve)\n",
                     control_escaped(fc[i]).c_str());
-          return 1;
+          return false;
         }
       }
       o.input_curves_given = true;
@@ -822,15 +829,20 @@ int parse_options(int ac, char* av[], Options& o) {
         o.input_curves.hold = fc.size() == 10;
         if (!(o.input_curves.ref[i] > 0.0f)) {
           log_error("--fit_curves: refG and refB must be positive\n");
-          return 1;
+          return false;
         }
       }
     } else {
       log_error("--fit_curves takes off, auto, on, or recorded curves: ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB (eight "
                 "comma-separated numbers), ten for a held curve (and u_loG,u_loB)\n");
-      return 1;
+      return false;
     }
   }
+  return true;
+}
+
+// --dino: the models in place of the built-in ones.
+static bool validate_dino(const argparse::ArgumentParser& parser, Options& o) {
   if (parser.is_used("--dino")) {
     // Comma-separated entries; in each, a known head name before the first colon is the head and the rest the path,
     // else the whole entry is the intent adapter's path (so "adapter_dir" and drive letters such as "C:\..." keep
@@ -847,7 +859,7 @@ int parse_options(int ac, char* av[], Options& o) {
       any = true;
       if (entry.empty()) {
         log_error("--dino: an empty entry in '%s'\n", control_escaped(v).c_str());
-        return 1;
+        return false;
       }
       int h = 0;
       std::string path = entry;
@@ -865,106 +877,136 @@ int parse_options(int ac, char* av[], Options& o) {
         } else if (word) {
           log_error("--dino: unknown head '%s' in '%s' (heads: intent, neutral, tone)\n", control_escaped(name).c_str(),
                     control_escaped(entry).c_str());
-          return 1;
+          return false;
         }
       }
       if (path.empty()) {
         log_error("--dino: the entry '%s' has no path\n", control_escaped(entry).c_str());
-        return 1;
+        return false;
       }
       if (seen[h]) {
         log_error("--dino: the %s head is given twice\n", heads[h]);
-        return 1;
+        return false;
       }
       seen[h] = true;
       *dst[h] = path;
       // A head's file is checked here: it is read only where its stage runs, so a missing one would go unsaid.
       if (h > 0 && !is_regular_file(path)) {
         log_error("--dino %s: \"%s\" is not a file\n", heads[h], control_escaped(path).c_str());
-        return 1;
+        return false;
       }
     }
     if (!any || (!v.empty() && v.back() == ',')) {
       log_error("--dino: an empty entry in '%s'\n", control_escaped(v).c_str());
-      return 1;
+      return false;
     }
   }
-  o.dino_backend = parser.get<std::string>("--dino_backend");
-  // Recorded numbers after a prefix (which keeps a negative first number from reading as an option).
-  // --tone_stage: a mode, or recorded values to replay.
-  auto replay = [&](const char* name, const char* prefix, int count, bool& given, double* out) {
-    if (!parser.is_used(name)) return true;
-    const std::string v = parser.get<std::string>(name);
-    if (v == "auto" || v == "on" || v == "off") {
-      o.tone_stage = v == "on" ? Options::kToneStageOn : v == "off" ? Options::kToneStageOff : Options::kToneStageAuto;
+  return true;
+}
+
+// --tone_stage: a mode, or a recorded curve to replay: "curve:" and its four numbers (the prefix keeps a negative first
+// number from reading as an option).
+static bool validate_tone_stage(const argparse::ArgumentParser& parser, Options& o) {
+  if (!parser.is_used("--tone_stage")) return true;
+  const std::string v = parser.get<std::string>("--tone_stage");
+  if (v == "auto" || v == "on" || v == "off") {
+    o.tone_stage = v == "on" ? Options::kToneStageOn : v == "off" ? Options::kToneStageOff : Options::kToneStageAuto;
+    return true;
+  }
+  if (v == "highlights_first" || v == "least_total") {
+    o.tone_stage = Options::kToneStageAuto;
+    o.tone_fallback = v == "highlights_first" ? kToneFallbackHighlightsFirst : kToneFallbackLeastTotal;
+    return true;
+  }
+  const std::string pre = "curve:";
+  if (v.compare(0, pre.size(), pre) == 0) {
+    const std::vector<std::string> items = split_csv(v.substr(pre.size()));
+    bool ok = items.size() == 4;
+    for (int k = 0; ok && k < 4; ++k) ok = parse_number(items[k], o.tone_replay[k]);
+    if (ok) {
+      o.tone_replay_given = true;  // nothing is searched or predicted: the recorded values are replayed
       return true;
     }
-    if (v == "highlights_first" || v == "least_total") {
-      o.tone_stage = Options::kToneStageAuto;
-      o.tone_fallback = v == "highlights_first" ? kToneFallbackHighlightsFirst : kToneFallbackLeastTotal;
-      return true;
-    }
-    const std::string pre = prefix;
-    if (v.compare(0, pre.size(), pre) == 0) {
-      const std::vector<std::string> items = split_csv(v.substr(pre.size()));
-      bool ok = (int)items.size() == count;
-      for (int k = 0; ok && k < count; ++k) ok = parse_number(items[k], out[k]);
-      if (ok) {
-        given = true;  // nothing is searched or predicted: the recorded values are replayed
-        return true;
-      }
-    }
-    log_error("%s takes auto, on, off, highlights_first, least_total, or recorded values: %s followed by %d "
-              "comma-separated numbers, not '%s'\n",
-              name, prefix, count, control_escaped(v).c_str());
+  }
+  log_error("--tone_stage takes auto, on, off, highlights_first, least_total, or recorded values: curve: followed by 4 "
+            "comma-separated numbers, not '%s'\n",
+            control_escaped(v).c_str());
+  return false;
+}
+
+// --film_base: auto, or <file>[:x,y,w,h]. The region follows the last colon when four whole numbers do.
+static bool validate_film_base(const argparse::ArgumentParser& parser, Options& o) {
+  const std::string fb = parser.get<std::string>("--film_base");
+  if (fb.empty()) {
+    log_error("--film_base takes auto, scan or a capture of unexposed film, <file>[:x,y,w,h]\n");
     return false;
-  };
-  if (!replay("--tone_stage", "curve:", 4, o.tone_replay_given, o.tone_replay)) return 1;
-  o.quality = parser.get<int>("--quality");
-  o.no_crop = parser.get<bool>("--no_crop");
-  o.output = parser.get<std::string>("--output");
-  if (parser.is_used("--colorspace")) o.colorspace = parser.get<std::string>("--colorspace");
-  o.no_metadata = parser.get<bool>("--no-metadata");
-
-  // --film_base: auto, or <file>[:x,y,w,h]. The region follows the last colon when four whole numbers do.
-  {
-    const std::string fb = parser.get<std::string>("--film_base");
-    if (fb.empty()) {
-      log_error("--film_base takes auto, scan or a capture of unexposed film, <file>[:x,y,w,h]\n");
-      return 1;
-    }
-    o.film_base_scan = fb == "scan";
-    if (fb != "auto" && fb != "scan") {
-      o.film_base_file = fb;
-      const size_t colon = fb.rfind(':');
-      if (colon != std::string::npos && colon + 1 < fb.size()) {
-        const std::vector<std::string> items = split_csv(fb.substr(colon + 1));
-        double v[4] = {0, 0, 0, 0};
-        bool ok = items.size() == 4;
-        for (int k = 0; ok && k < 4; ++k) ok = parse_number(items[k], v[k]) && v[k] == std::floor(v[k]);
-        if (ok) {
-          if (v[0] < 0 || v[1] < 0 || v[2] <= 0 || v[3] <= 0 || v[0] > 1e9 || v[1] > 1e9 || v[2] > 1e9 || v[3] > 1e9) {
-            log_error("--film_base: the region x,y,w,h must lie on the sensor with a positive size (got %s)\n",
-                      control_escaped(fb.substr(colon + 1)).c_str());
-            return 1;
-          }
-          for (int k = 0; k < 4; ++k) o.film_base_roi[k] = (int)v[k];
-          o.film_base_roi_given = true;
-          o.film_base_file = fb.substr(0, colon);
-        } else if (fb.find_first_not_of("0123456789,.-+ ", colon + 1) == std::string::npos) {
-          // Numbers after the colon that are not a region: not part of a file name.
-          log_error("--film_base: the region after the colon takes four whole numbers, x,y,w,h in sensor pixels "
-                    "(got '%s')\n", control_escaped(fb.substr(colon + 1)).c_str());
-          return 1;
+  }
+  o.film_base_scan = fb == "scan";
+  if (fb != "auto" && fb != "scan") {
+    o.film_base_file = fb;
+    const size_t colon = fb.rfind(':');
+    if (colon != std::string::npos && colon + 1 < fb.size()) {
+      const std::vector<std::string> items = split_csv(fb.substr(colon + 1));
+      double v[4] = {0, 0, 0, 0};
+      bool ok = items.size() == 4;
+      for (int k = 0; ok && k < 4; ++k) ok = parse_number(items[k], v[k]) && v[k] == std::floor(v[k]);
+      if (ok) {
+        if (v[0] < 0 || v[1] < 0 || v[2] <= 0 || v[3] <= 0 || v[0] > 1e9 || v[1] > 1e9 || v[2] > 1e9 || v[3] > 1e9) {
+          log_error("--film_base: the region x,y,w,h must lie on the sensor with a positive size (got %s)\n",
+                    control_escaped(fb.substr(colon + 1)).c_str());
+          return false;
         }
+        for (int k = 0; k < 4; ++k) o.film_base_roi[k] = (int)v[k];
+        o.film_base_roi_given = true;
+        o.film_base_file = fb.substr(0, colon);
+      } else if (fb.find_first_not_of("0123456789,.-+ ", colon + 1) == std::string::npos) {
+        // Numbers after the colon that are not a region: not part of a file name.
+        log_error("--film_base: the region after the colon takes four whole numbers, x,y,w,h in sensor pixels "
+                  "(got '%s')\n", control_escaped(fb.substr(colon + 1)).c_str());
+        return false;
       }
-      if (o.input_mode != InputMode::kRaw) {
-        log_error("--film_base with a capture applies to a single CFA RAW or a pixel shift capture\n");
-        return 1;
-      }
+    }
+    if (o.input_mode != InputMode::kRaw) {
+      log_error("--film_base with a capture applies to a single CFA RAW or a pixel shift capture\n");
+      return false;
     }
   }
+  return true;
+}
 
+// --print: the print material and its settings, which take no given bracket, exposure or gains.
+static bool validate_print(const argparse::ArgumentParser& parser, Options& o) {
+  if (parser.is_used("--print")) {
+    const std::vector<std::string> values = parser.get<std::vector<std::string>>("--print");
+    // One print per output: a picture is one print, and a density file has one CLF.
+    if (values.size() != 1) {
+      log_error("--print is given %zu times: give it once (one print per output; a density file has one CLF, "
+                "<output>.clf)\n", values.size());
+      return false;
+    }
+    const std::string& value = values.front();
+    // The material is loaded now, without a bundle, with its settings (every check of the real load runs; only the
+    // matrices for the bundle's film wait for the conversion), so a wrong value stops the run before it starts.
+    std::string why;
+    PrintMaterial material;
+    if (!split_print_value(value, o.print, why) || !load_print_material(o.print, ProfileBundle(), material, why)) {
+      log_error("--print %s: %s\n", control_escaped(value).c_str(), why.c_str());
+      return false;
+    }
+  }
+  // A print is made by its own search: no given bracket, exposure or gains with --print, on a picture or a density
+  // output, so that no print differs silently from its Auto; re-running the same command reproduces it.
+  if (!o.print.material.empty() && (o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given)) {
+    log_error("--target, -E, --gain_g and --gain_b do not apply with --print: a print is made by its own search, and "
+              "re-running reproduces it\n");
+    return false;
+  }
+  return true;
+}
+
+// The output file and a density output (-P statusm, rp180, apd), which takes no given bracket, exposure, gains,
+// curves, tone stage or look.
+static bool validate_density(const argparse::ArgumentParser& parser, Options& o) {
   // The output file: a density (-P statusm, rp180, apd) goes to a .dpx or a .tif / .tiff; everything else is a TIFF.
   std::string ext;
   {
@@ -979,44 +1021,19 @@ int parse_options(int ac, char* av[], Options& o) {
       o.density_measure = (DensityMeasure)m;
     }
   }
-  if (parser.is_used("--print")) {
-    const std::vector<std::string> values = parser.get<std::vector<std::string>>("--print");
-    // One print per output: a picture is one print, and a density file has one CLF.
-    if (values.size() != 1) {
-      log_error("--print is given %zu times: give it once (one print per output; a density file has one CLF, "
-                "<output>.clf)\n", values.size());
-      return 1;
-    }
-    const std::string& value = values.front();
-    // The material is loaded now, without a bundle, with its settings (every check of the real load runs; only the
-    // matrices for the bundle's film wait for the conversion), so a wrong value stops the run before it starts.
-    std::string why;
-    PrintMaterial material;
-    if (!split_print_value(value, o.print, why) || !load_print_material(o.print, ProfileBundle(), material, why)) {
-      log_error("--print %s: %s\n", control_escaped(value).c_str(), why.c_str());
-      return 1;
-    }
-  }
-  // A print is made by its own search: no given bracket, exposure or gains with --print, on a picture or a density
-  // output, so that no print differs silently from its Auto; re-running the same command reproduces it.
-  if (!o.print.material.empty() && (o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given)) {
-    log_error("--target, -E, --gain_g and --gain_b do not apply with --print: a print is made by its own search, and "
-              "re-running reproduces it\n");
-    return 1;
-  }
   if (!o.density) {
     if (ext == ".dpx") {
       log_error("A .dpx output holds density: give -P statusm, rp180 or apd\n");
-      return 1;
+      return false;
     }
-    return 0;
+    return true;
   }
   if (ext == ".dpx") {
     o.output_dpx = true;
   } else if (ext != ".tif" && ext != ".tiff") {
     log_error("-P %s writes density to a .dpx (10 bits) or a .tif / .tiff (16 bits) file, by -o's extension (got "
               "'%s')\n", o.colorspace.c_str(), control_escaped(o.output).c_str());
-    return 1;
+    return false;
   }
   // Density is the negative as measured: no given bracket, exposure or gains, no curves, no tone stage and no look.
   // --fit_curves off, auto or on is taken here (pipeline.cc refuses it on a TriLED bundle and with
@@ -1043,7 +1060,7 @@ int parse_options(int ac, char* av[], Options& o) {
         log_error("%s does not apply to a density output (-P %s): it writes the negative's density above the film "
                   "base, with no given bracket, exposure, gains, curves, tone stage or look (the knobs apply to its "
                   "print CLFs, with --print)\n", r.flag, o.colorspace.c_str());
-        return 1;
+        return false;
       }
     }
   }
@@ -1054,6 +1071,44 @@ int parse_options(int ac, char* av[], Options& o) {
   // and b are the suggested balance. With --print the print's own search gives its CLF, with no fit. A
   // narrow-band bundle has no curve fit.
   o.tone_stage = Options::kToneStageOff;
+  return true;
+}
+
+int parse_options(int ac, char* av[], Options& o) {
+  if (const int r = run_listing_options(ac, av)) return r;
+  argparse::ArgumentParser parser("neg_process", neg_process_version());
+  for (const OptionSpec& spec : option_specs()) add_option(parser, spec);
+  parser.add_argument("raw_files").nargs(1, 4);
+
+  try {
+    parser.parse_args(ac, av);
+  } catch (const std::exception& err) {
+    std::ostringstream help;
+    help << parser;
+    log_error("%s\n%s", control_escaped(err.what()).c_str(), help.str().c_str());
+    return 1;
+  }
+  o.argc = ac;
+  o.argv = av;
+  if (!validate_inputs(parser, o) || !validate_probe(parser, o) || !validate_numbers(parser, o) ||
+      !validate_roi(parser, o)) {
+    return 1;
+  }
+  if (parser.is_used("--flat")) o.flat = parser.get<std::string>("--flat");
+  if (parser.is_used("--film_stock")) o.film_stock = parser.get<std::string>("--film_stock");
+  if (parser.is_used("--light_source")) o.light_source = parser.get<std::string>("--light_source");
+  if (parser.is_used("--film_profile")) o.film_profile = parser.get<std::string>("--film_profile");
+  o.target_given = parser.is_used("--target");
+  if (o.target_given) o.target = parser.get<std::string>("--target");
+  if (!validate_fit_curves(parser, o) || !validate_dino(parser, o)) return 1;
+  o.dino_backend = parser.get<std::string>("--dino_backend");
+  if (!validate_tone_stage(parser, o)) return 1;
+  o.quality = parser.get<int>("--quality");
+  o.no_crop = parser.get<bool>("--no_crop");
+  o.output = parser.get<std::string>("--output");
+  if (parser.is_used("--colorspace")) o.colorspace = parser.get<std::string>("--colorspace");
+  o.no_metadata = parser.get<bool>("--no-metadata");
+  if (!validate_film_base(parser, o) || !validate_print(parser, o) || !validate_density(parser, o)) return 1;
   return 0;
 }
 
