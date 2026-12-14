@@ -52,7 +52,7 @@
 // adapted to D50 (Bradford; none for a paper or a table material) (print_table).
 // The print ICC's copyright tag, as spektrafilm's licence asks of a derivative (its author, its source, the licence,
 // and that and by whom it was modified).
-// The print CLF's description (frame_print_clf in print_emulation.cc) gives the same attribution in its own words,
+// The print CLF's description (frame_print_clf in print_clf.cc) gives the same attribution in its own words,
 // with the licence at spektrafilm's main branch rather than at this pinned commit.
 constexpr const char* kPrintIccCopyright =
     "Tables derived by negicc from spektrafilm's print profile (Andrea Volpato, "

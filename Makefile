@@ -433,13 +433,13 @@ EMBED_FILES = $(sort $(wildcard profiles/*/bundle.json profiles/*/*.icc \
                                 models/dinov3-small_*/adapter.onnx models/neutral_head/neutral_head.bin \
                                 models/tone_head/tone_head.bin)) \
               $(BACKBONE_ONNX) $(ENGINE_FILES)
-# The print materials' data, built into the library (print_data_files, print_emulation.cc): the spektrafilm print
+# The print materials' data, built into the library (print_data_files, print_material.cc): the spektrafilm print
 # profiles and the tables of the looks that mimic the SP-3000 look.
 PRINT_EMBED_FILES = $(sort $(wildcard 3rd_party/spektrafilm/profiles/*.json profiles/sp3000_looks/*.bin))
 
 # The symbols of the embedded data, shared by bin_out/embedded_data.S and embedded_data.cc: EMBED_TABLE, an array of
 # {name, data, size} entries (EmbeddedFile), and EMBED_COUNT, the number of entries. The print materials' data has its
-# own, shared by bin_out/print_data.S and print_emulation.cc: PRINT_EMBED_TABLE and PRINT_EMBED_COUNT.
+# own, shared by bin_out/print_data.S and print_material.cc: PRINT_EMBED_TABLE and PRINT_EMBED_COUNT.
 EMBED_TABLE = negicc_embedded_table
 EMBED_COUNT = negicc_embedded_count
 PRINT_EMBED_TABLE = negicc_print_data_table
