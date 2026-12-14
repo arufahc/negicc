@@ -69,10 +69,11 @@ files, scripts, or source comments. Use relative paths instead.
   and the film base detector in `film_base.cc`) use `namespace negicc`, and so do the joint curve fit's model and
   solver in `white_light_fit.cc`, the TIFF and JPEG readers in
   the inputs part of
-  `negicc.h` and in `np_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in the
-  frame detector part of `negicc_core.h`; the rest of the inputs part and `np_input.cc`, and of the frame detector
-  part and the frame detector in `frame_detector.cc`, is in the global namespace, and so are `FilmBaseCapture` and the
-  capture's tile thresholds (`kBaseTileGrid` and those after it) in the film base detector part of `negicc_core.h`.
+  `negicc.h` and in `rgb_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in the
+  frame detector part of `negicc_core.h`; the rest of the inputs part, `raw_input.cc` and `rgb_input.cc`, and of the
+  frame detector part and the frame detector in `frame_detector.cc`, is in the global namespace, and so are
+  `FilmBaseCapture` and the capture's tile thresholds (`kBaseTileGrid` and those after it) in the film base detector
+  part of `negicc_core.h`.
 
 ---
 
@@ -103,7 +104,7 @@ Rules for any OpenMP parallel region added to this repository:
   the program's count, so nothing in the program runs with a number of its own. Do not give a runtime a fixed count.
 - **Batch runs set `OMP_NUM_THREADS` for every process,** so that processes times threads stays within the machine's
   cores.
-- **Measured so far:** the quarter turn of a region that is not square (`extract_roi_and_transform`, `np_input.cc`),
+- **Measured so far:** the quarter turn of a region that is not square (`extract_roi_and_transform`, `raw_input.cc`),
   on a 9000 x 6000 region of a 60 MP RAW: 1.27 s on 1 thread, 0.41 s on 4, 0.22 s on 8, 0.13 s on 16 and 0.11 s on
   24, so it takes the program's thread count with no cap; identical output at 1, 4 and 16 threads, and no race in a
   ThreadSanitizer build at those counts.

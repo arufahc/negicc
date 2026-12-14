@@ -198,7 +198,7 @@ channels have been balanced so that this scan's film base matches the profile's 
 linear Rec.2020 through its embedded profile, or taken as sRGB (8-bit) or linear Rec.2020 (16-bit) without one. Three
 separate files can also be given, one captured under each of the red, green and blue lights; each gives one channel.
 
-Code: `np_input.cc`, `debayer.h`.
+Code: `raw_input.cc`, `rgb_input.cc`, `debayer.h`.
 
 ## 2.2 Flat field
 
@@ -215,7 +215,7 @@ Where it acts depends on the decode:
   for the film base is read before the flat, and divided as it is read, so its clip test sees the recorded levels.
 - **White light:** on the mosaic, after the daylight white balance and before the film base balance and the demosaic.
 
-Code: `flat_field.h` (`flat_divide`), `np_input.cc` (`prepare_white_light_mosaic`, `analyse_and_flat`).
+Code: `flat_field.h` (`flat_divide`), `raw_input.cc` (`prepare_white_light_mosaic`, `analyse_and_flat`).
 
 ## 2.3 Film base removal
 

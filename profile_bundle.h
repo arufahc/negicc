@@ -155,7 +155,7 @@ struct BundleTarget {
 enum class InputSpace {
   // Sensor RGB (narrowband TriLED light): black subtracted, no white balance, then the bundle's crosstalk matrix.
   kCameraRawRgb,
-  // Linear Rec.2020 (white D65 light): LibRaw's white-light decode (np_input.cc decode_white_light), with no
+  // Linear Rec.2020 (white D65 light): LibRaw's white-light decode (raw_input.cc decode_white_light), with no
   // crosstalk matrix.
   kRec2020Linear,
 };

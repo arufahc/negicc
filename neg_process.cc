@@ -14,8 +14,8 @@
 // neg_process, the program: converts film negative RAW scans with the profiles and intent adapters built into it.
 // This file holds its command line (parse_options, and result_args, its normalised form) and main. The declarations
 // of its print, film base, options, output and pipeline are parts of negicc.h; their code is print_emulation.cc,
-// np_input.cc (the film base), image_writer.cc, sidecar.cc and pipeline.cc. Its inputs (np_input.cc) and the library
-// the companion application also links (libnegicc_dinov3.a) are apart.
+// raw_input.cc (the film base), image_writer.cc, sidecar.cc and pipeline.cc. Its inputs (raw_input.cc and
+// rgb_input.cc) and the library the companion application also links (libnegicc_dinov3.a) are apart.
 
 #include <stdio.h>
 #include <stdlib.h>
