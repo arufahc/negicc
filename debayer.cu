@@ -25,7 +25,7 @@ void require_device() {
 }  // namespace
 
 // ---- The full-size decode on the device -----------------------------------------------------------------------------
-// The CUDA twins of cpu_preview_debayer, cpu_grain_aware_debayer and cpu_pixel_shift_merge (rgb_view.cc): one output
+// The CUDA twins of cpu_preview_debayer, cpu_grain_aware_debayer and cpu_pixel_shift_merge (debayer.cc): one output
 // pixel per thread, the same arithmetic. Every pointer in the arguments is device memory (the mosaics, the flat
 // field's tables, rgb_out).
 namespace {
@@ -338,7 +338,7 @@ __global__ void pixel_shift_merge_kernel(PixelShiftMergeArgs a) {
 
 }  // namespace
 
-// As rgb_view.cc's: when an entry writes any pixel (work), the mosaics it reads and the output it writes are given and
+// As debayer.cc's: when an entry writes any pixel (work), the mosaics it reads and the output it writes are given and
 // the mosaic has a size; the grain-aware debayer's white level and eps are finite.
 static void check_mosaic_args(const char* fn, bool work, int src_w, int src_h, const void* out,
                               std::initializer_list<const void*> in) {

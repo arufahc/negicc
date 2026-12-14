@@ -37,7 +37,7 @@ struct GpuError : std::runtime_error {
 bool gpu_device_available();
 
 #ifndef NEGICC_USE_CUDA
-// A build without CUDA: what its stubs of the GPU passes throw (render_cpu.cc).
+// A build without CUDA: what its stubs of the GPU passes throw (render_cpu.cc, debayer.cc).
 [[noreturn]] void no_cuda();
 #endif
 
