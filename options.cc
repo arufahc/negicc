@@ -14,12 +14,10 @@
 // neg_process's command line (options.h): the option table, parse_options with its checks of each group of options,
 // and result_args, the normalised form of a run's arguments.
 
+#include "options.h"
+
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/resource.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 
 #include <algorithm>
 #include <array>
@@ -40,8 +38,10 @@
 #include <vector>
 
 #include "argparse/argparse.hpp"
+#include "common.h"
+#include "embedded_data.h"
 #include "libraw/libraw.h"
-#include "negicc.h"
+#include "sidecar.h"
 
 #if !(LIBRAW_COMPILE_CHECK_VERSION_NOTLESS(0, 21))
 #error This code requires LibRaw 0.21+ (vendored in 3rd_party/libraw)
