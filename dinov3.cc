@@ -335,7 +335,7 @@ bool ends_with(const std::string& s, const std::string& suffix) {
 // The network sizes an engine takes: a patch of at least 1 pixel and a max_size of at least one patch. A preview's grid
 // has at most max_size / patch_size + 1 patches a side (compute_aspect_preserved_shape rounds max_size / patch_size to
 // the nearest whole number), and the search counts that preview's values (pixels times 3) in an int
-// (multi_target_optimizer.cc compute_frame_stats), so they must fit one for a square preview that many patches a side.
+// (search_common.cc compute_frame_stats), so they must fit one for a square preview that many patches a side.
 // The other ints taken of these sizes are smaller: a row in bytes, the grid's sides in pixels, the cells times 3.
 void require_network_sizes(int max_size, int patch_size) {
     const long long side = patch_size >= 1 ? ((long long)max_size / patch_size + 1) * patch_size : 0;
@@ -1349,9 +1349,10 @@ std::unique_ptr<DinoV3AdapterRunner> make_trt_adapter(const void* /*engine_data*
 // asks for, with the search's log (DinoSolveResult).
 // ====================================================================================================================
 
-// The fixed-point loop stops when |dE| + |dg| + |db| <= TOL_PARAM or the relative residual change <= TOL_REL_ERR.
-static constexpr double TOL_PARAM = 0.02;
-static constexpr double TOL_REL_ERR = 0.015;
+// The fixed-point loop stops when |dE| + |dg| + |db| <= SOLVER_TOL_PARAM or the relative residual change <=
+// SOLVER_TOL_REL_ERR. (TOL_PARAM and TOL_REL_ERR, search_common.h, are the scene's and the print's searches'.)
+static constexpr double SOLVER_TOL_PARAM = 0.02;
+static constexpr double SOLVER_TOL_REL_ERR = 0.015;
 
 negicc::PipelineConfig candidate_config(const SolverConfig& cfg, const float* merged, const IntentGains& cand,
                                         float m[9], std::vector<float> trc[3]) {
@@ -2090,7 +2091,7 @@ bool solve_dinov3_intent(DinoV3Engine& eng, const SolverConfig& cfg, const float
 
     curr = next;
     prev_err = err;
-    if (it > 0 && (dp <= TOL_PARAM || rel <= TOL_REL_ERR)) {
+    if (it > 0 && (dp <= SOLVER_TOL_PARAM || rel <= SOLVER_TOL_REL_ERR)) {
       status = "CONVERGED";
       break;
     }

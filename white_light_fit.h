@@ -45,7 +45,7 @@
 // the dark end of every channel.
 //
 // The curve types and table helpers are defined inline here; the joint fit's model and solver are defined in
-// multi_target_optimizer.cc. neg_process and the companion application fit the same curves because both use this
+// white_light_fit.cc. neg_process and the companion application fit the same curves because both use this
 // library's code.
 
 namespace negicc {
@@ -255,7 +255,7 @@ struct CurveFitOptions {
   float e_tol_L = 2e-5f;
 };
 
-// ---- The joint fit (its model and solver are in multi_target_optimizer.cc) ---------------------------------------
+// ---- The joint fit (its model and solver are in white_light_fit.cc) ----------------------------------------------
 struct NeutralStats {
   int m = 0;
   float a_bar = 0.0f, b_bar = 0.0f;
@@ -326,7 +326,7 @@ struct JointFitField {
 };
 
 // The joint fit: g, b, a_G and a_B in one Levenberg-Marquardt solve, E tied to Auto's median L*. Defined in
-// multi_target_optimizer.cc with its model and solver, after the section comment that describes them.
+// white_light_fit.cc with its model and solver, after the section comment that describes them.
 JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame& f, const JointFitField& fi, float e0,
                                      float g0, float b0, float target_L, const int table_n[2],
                                      const CurveFitOptions& o = CurveFitOptions(), float e_lo = 0.0f,

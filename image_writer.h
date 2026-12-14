@@ -30,7 +30,8 @@
 // ====================================================================================================================
 
 // neg_process's output: the picture's 16-bit TIFF with its ICC profile, the density file (a 16-bit TIFF or a 10-bit
-// DPX) with its print CLFs, and the JSON sidecar beside the output. Their code is np_output.cc.
+// DPX) with its print CLFs, and the JSON sidecar beside the output. Their code is image_writer.cc
+// and sidecar.cc.
 
 // A run's outputs, written under temporary names and renamed into place together, so that a run that fails leaves
 // every file that was there as it was. stage() gives the path a writer opens for a final path: <real>.<pid>.tmp,

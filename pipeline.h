@@ -500,7 +500,7 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c);
 int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend& backend);
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c);
 
-// A previous run's sidecar, read back (np_output.cc). try_load_cached_sidecar: <output>.json reused for --brightness,
+// A previous run's sidecar, read back (sidecar.cc). try_load_cached_sidecar: <output>.json reused for --brightness,
 // --tint and --warmth when this build wrote it for the same inputs and arguments apart from the output and the knobs.
 // recorded_curve_off_shape: -1 when recorded input curves keep the fit's shape on the bracket they are composed into,
 // else the channel that does not (prepare checks --fit_curves' recorded curves with it too). search_runs_on_gpu
