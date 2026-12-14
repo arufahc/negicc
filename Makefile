@@ -307,7 +307,7 @@ NEGICC_HDRS = negicc.h $(CORE_HDRS) raw_input.h rgb_input.h profile_bundle.h din
 # search, the preview renderers, the print materials and the print, with the print materials' data).
 DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/film_detector.o \
               bin_out/tone_stage.o bin_out/profile_bundle.o \
-              bin_out/multi_target_optimizer.o bin_out/print_emulation.o bin_out/sp3000_emulation.o \
+              bin_out/multi_target_optimizer.o bin_out/print_material.o bin_out/sp3000_emulation.o \
               bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
@@ -347,11 +347,11 @@ bin_out/multi_target_optimizer.o: multi_target_optimizer.cc $(NEGICC_HDRS) $(BUI
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c multi_target_optimizer.cc -o $@
 
 # The print materials, a frame's print, its CLF and the print ICC, with the print materials' data (print_data_files).
-bin_out/print_emulation.o: print_emulation.cc $(NEGICC_HDRS) 3rd_party/picosha2/picosha2.h \
-                           3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h $(BUILD_STAMP)
+bin_out/print_material.o: print_material.cc $(NEGICC_HDRS) 3rd_party/picosha2/picosha2.h \
+                          3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
-	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -c print_emulation.cc -o $@
+	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -c print_material.cc -o $@
 
 # The built-in looks that mimic the SP-3000 look: their data and their kind of print material.
 bin_out/sp3000_emulation.o: sp3000_emulation.cc $(NEGICC_HDRS) $(BUILD_STAMP)
