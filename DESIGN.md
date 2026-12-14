@@ -198,7 +198,7 @@ channels have been balanced so that this scan's film base matches the profile's 
 linear Rec.2020 through its embedded profile, or taken as sRGB (8-bit) or linear Rec.2020 (16-bit) without one. Three
 separate files can also be given, one captured under each of the red, green and blue lights; each gives one channel.
 
-Code: `raw_input.cc`, `rgb_input.cc`, `debayer.h`.
+Code: `src/input/raw_input.cc`, `src/input/rgb_input.cc`, `src/preprocess/debayer.h`.
 
 ## 2.2 Flat field
 
@@ -215,7 +215,8 @@ Where it acts depends on the decode:
   for the film base is read before the flat, and divided as it is read, so its clip test sees the recorded levels.
 - **White light:** on the mosaic, after the daylight white balance and before the film base balance and the demosaic.
 
-Code: `flat_field.h` (`flat_divide`), `raw_input.cc` (`prepare_white_light_mosaic`, `analyse_and_flat`).
+Code: `src/preprocess/flat_field.h` (`flat_divide`), `src/input/raw_input.cc` (`prepare_white_light_mosaic`,
+`analyse_and_flat`).
 
 ## 2.3 Film base removal
 
@@ -249,7 +250,8 @@ profile's then does not push dense areas below zero when the matrix mixes the ch
 The sidecar (the JSON file written beside the output) records the base and where it came from, and a later run on the
 same inputs can reuse a recorded capture.
 
-Code: `film_base.cc`, `frame_detector.cc`, `pipeline.cc`, `profile_bundle.cc`.
+Code: `src/preprocess/film_base.cc`, `src/preprocess/frame_detector.cc`, `src/cli/pipeline.cc`,
+`src/profiles/profile_bundle.cc`.
 
 ## 2.4 Crosstalk correction
 
@@ -276,7 +278,7 @@ the six cross terms; the red pixel's two terms differ more.
 
 *The six cross terms of the crosstalk matrix, measured on the light against computed from published spectra.*
 
-Code: `profile_bundle.cc`, `profile_bundle.h`.
+Code: `src/profiles/profile_bundle.cc`, `src/profiles/profile_bundle.h`.
 
 ## 2.5 The input matrix and the soft knee
 
@@ -301,7 +303,7 @@ For example, a value of 1.0 becomes 0.988.
 The searches work as if every frame had been scanned at 1/8 s and ISO 100, so the same search exposure gives the same
 picture whatever exposure the scan was actually made at. Results are reported in the frame's own units.
 
-Code: `color_chain.h` (`candidate_matrix`, `knee_compress`).
+Code: `src/convert/color_chain.h` (`candidate_matrix`, `knee_compress`).
 
 # 3. The profiles
 
@@ -434,7 +436,7 @@ Three ideas follow from it:
 When the scene is wider still, no exposure keeps both ends within tolerance, and the usable range becomes the set of
 compromises between the two ends.
 
-Code: `search_common.cc` (`bracket_enclosure`).
+Code: `src/search/search_common.cc` (`bracket_enclosure`).
 
 ## 3.4 The profiles' prediction errors
 
@@ -485,7 +487,7 @@ preview scaled to 512 pixels on its long side and cut into 16-pixel patches. Eac
 The neutral and tone heads were trained on lab scans of eight colour negative stocks, with casts and level changes added
 to their inputs, so that they read the picture's content and not the render's own cast or levels.
 
-Code: `dinov3_engine.h`, and the Auto solver in `search_common.h`; the models are in `models/`.
+Code: `src/search/dinov3_engine.h`, and the Auto solver in `src/search/search_common.h`; the models are in `models/`.
 
 # 4. Scene conversion
 
@@ -535,7 +537,7 @@ headroom at white, the shoulder rolls each channel off smoothly to a ceiling jus
 starts is chosen per frame so that the brightest 0.5 % of the picture lands near sRGB 242. Prints take no shoulder: the
 paper's own curve rolls the highlights off.
 
-Code: `color_chain.h` (`convert_pixel`), `pipeline.cc`, `render_gpu.cu`.
+Code: `src/convert/color_chain.h` (`convert_pixel`), `src/cli/pipeline.cc`, `src/convert/render_gpu.cu`.
 
 ## 4.2 The Auto search
 
@@ -624,7 +626,8 @@ and `--warmth` move the result afterwards without searching again.
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
 brackets are wide enough, when the fallback and the pullback act, the tolerances of 3.3) are stated values, not derived.
 
-Code: `scene_search.cc` (`search_conversion_params`), `dinov3.cc`, `renderers.cc`.
+Code: `src/search/scene_search.cc` (`search_conversion_params`), `src/search/dinov3_engine.cc`,
+`src/convert/preview_renderer.cc`.
 
 ## 4.3 The white-light curve fit
 
@@ -663,7 +666,7 @@ extra green penalised, except in deep shadow, where a magenta cast may still be 
 uniform cast, but less of one that changes between shadows and highlights, and deep shadows have few grey cells to go
 by.
 
-Code: `white_light_fit.cc` (`run_white_light_fit`), `white_light_fit.h`.
+Code: `src/search/white_light_fit.cc` (`run_white_light_fit`), `src/search/white_light_fit.h`.
 
 ## 4.4 The tone stage
 
@@ -695,7 +698,7 @@ raising the brightness can clip highlights that the curve lifts.
 
 **Limits.** How far each end moves was chosen by comparing pictures, not derived.
 
-Code: `tone_stage.cc`, `color_chain.h` (`apply_tone`).
+Code: `src/search/tone_stage.cc`, `src/convert/color_chain.h` (`apply_tone`).
 
 # 5. Print emulation
 
@@ -806,7 +809,7 @@ the film's grey with that density. The print exposure `A` is subtracted, and the
 (5.2): `(grey balance − A) × (1 + tilt)`. That is the grey's distance from the print's mid grey, the same in all three
 channels on a grey. The paper's curve turns it into a table coordinate.
 
-Code: `print_material.cc`, `print_icc.cc`.
+Code: `src/print/print_material.cc`, `src/print/print_icc.cc`.
 
 ## 5.2 Density
 
@@ -829,7 +832,7 @@ that density. It lets the print know what "grey" means on this film at every den
 bracket's grey steps against the grey balance curve is its **tilt**: how the film's channels drift apart as exposure
 changes, which some stocks do more than others.
 
-Code: `density.cc` (`density_encode_in_place`); the matrices and curves are in `bundle.json`.
+Code: `src/print/density.cc` (`density_encode_in_place`); the matrices and curves are in `bundle.json`.
 
 ## 5.3 The print matrix and the print material
 
@@ -860,7 +863,7 @@ values out of range are refused before the run starts. There is one print per ou
 `sp3000_nega_standard` and `sp3000_nega_soft` are print materials of another kind, chosen with `--print` like a paper.
 Section 6 describes them.
 
-Code: `print_material.cc` (`load_spektrafilm_print`), `sp3000_emulation.cc`.
+Code: `src/print/print_material.cc` (`load_spektrafilm_print`), `src/print/sp3000_looks.cc`.
 
 ## 5.4 The print ICC
 
@@ -913,7 +916,7 @@ that prints mid grey. It lifts the lightest tones off the paper's white and lowe
 with `f` = 0.05, a part of the print that would get 1 % of the mid-grey exposure gets 6 %. The print's search measures
 its exposure with the flash in.
 
-Code: `print_icc.cc` (`PrintContinuum`), `print_material.cc` (`apply_print_preflash`).
+Code: `src/print/print_icc.cc` (`PrintContinuum`), `src/print/print_material.cc` (`apply_print_preflash`).
 
 ## 5.6 The print's search
 
@@ -943,7 +946,7 @@ are refused with `--print`, and running the recorded command again reproduces it
 and `--tint` and `--warmth` its colour balance, solved on the print profile. A setting that changes the table
 (`saturation`, `vividness`, `pre_flash`) has the search run again on the changed print.
 
-Code: `print_search.cc` (`search_print_continuous`).
+Code: `src/search/print_search.cc` (`search_print_continuous`).
 
 ## 5.7 The print's white
 
@@ -978,7 +981,7 @@ until it is no darker than the picture's thinnest film (the brightest 0.5 % of t
 For example, if that part of the frame reads 1.1 times the base in red, the base is raised by 10 % in all three
 channels. A captured base is taken as it is.
 
-Code: `print_search.cc` (`print_floor_factor`).
+Code: `src/search/print_search.cc` (`print_floor_factor`).
 
 ## 5.9 The density file and its CLF
 
@@ -1008,7 +1011,7 @@ while the density file keeps it down to its lowest code. Elsewhere they agree cl
 all eight materials, the CLF differs from the picture print by 0.11 to 0.23 ΔE00 on average (0.36 to 0.68 at the 95th
 percentile). The two sample the neutral-greys correction on different grids.
 
-Code: `image_writer.cc`, `print_clf.cc` (`frame_print_clf`).
+Code: `src/output/image_writer.cc`, `src/print/print_clf.cc` (`frame_print_clf`).
 
 ## 5.10 White-light scans
 
@@ -1157,7 +1160,7 @@ blacks come about equally from both.
 
 **Search, knobs and outputs** are those of a paper (5.6), with the search run again for each setting.
 
-Code: `sp3000_emulation.cc` (`build_look`); the file layout is in `profiles/sp3000_looks/README.md`.
+Code: `src/print/sp3000_looks.cc` (`build_look`); the file layout is in `profiles/sp3000_looks/README.md`.
 
 # 7. Limits and dependencies
 

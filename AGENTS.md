@@ -62,19 +62,22 @@ files, scripts, or source comments. Use relative paths instead.
 
 - Do not introduce arbitrary namespaces (e.g. `namespace dinov3`) in application and engine sources (`main.cc`,
   `options.cc`, `pipeline.cc`, `density.cc`, `print_material.cc`, `print_icc.cc`, `print_clf.cc`, `image_writer.cc`,
-  `sidecar.cc`, `tone_stage.cc`, `renderers.cc`, etc.), which reside in the global namespace.
+  `sidecar.cc`, `tone_stage.cc`, `preview_renderer.cc`, etc.), which reside in the global namespace.
   The shared pipeline files consumed by
-  the companion application (the colour pipeline, flat field, image view, input curves and film base detector parts of
-  `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `render_cpu.cc`, `debayer.cc`,
+  the companion application (the colour pipeline, flat field, image view, input curves and film base detector headers
+  `color_chain.h`, `flat_field.h`, `rgb_view.h`, `white_light_fit.h` and `film_base.h`, the white-light balance part of
+  `raw_input.h`, and `rgb_view.cc`, `render_cpu.cc`, `debayer.cc`,
   `debayer.cu`, `render_gpu.cu`, `flat_field.cc` and the film base detector in `film_base.cc`) use
   `namespace negicc`, and so do the joint curve fit's model and
   solver in `white_light_fit.cc`, the TIFF and JPEG readers in
-  the inputs part of
-  `negicc.h` and in `rgb_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in the
-  frame detector part of `negicc_core.h`; the rest of the inputs part, `raw_input.cc` and `rgb_input.cc`, and of the
-  frame detector part and the frame detector in `frame_detector.cc`, is in the global namespace, and so are
-  `FilmBaseCapture` and the capture's tile thresholds (`kBaseTileGrid` and those after it) in the film base detector
-  part of `negicc_core.h`.
+  `rgb_input.h` and in `rgb_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in
+  `frame_detector.h`; the rest of `raw_input.h`, `rgb_input.h`, `raw_input.cc` and `rgb_input.cc`, and of
+  `frame_detector.h` and the frame detector in `frame_detector.cc`, is in the global namespace, and so are
+  `FilmBaseCapture` and the capture's tile thresholds (`kBaseTileGrid` and those after it) in `film_base.h`.
+- The sources are under `src/`, one folder per pipeline stage (`input`, `preprocess`, `profiles`, `search`,
+  `convert`, `print`, `output`, `cli`), and include one another by the path from `src/` (`#include
+  "preprocess/rgb_view.h"`). `include/negicc.h` is the library's umbrella header for downstream builds; `output/` and
+  `cli/` are neg_process's own and no library source includes them.
 
 ---
 
@@ -95,7 +98,7 @@ Rules for any OpenMP parallel region added to this repository:
 - **Say it at the region.** A short comment gives what was measured, where, and what thread count the region uses.
 - **One thread count for the whole program; when none is given, the smaller of 16 and the physical cores the process
   may run on.** A program calls `negicc::apply_default_thread_count()` once before its first parallel region
-  (`neg_process` does). `OMP_NUM_THREADS` is honoured as it is. The 16 (`kDefaultThreadCap`, `negicc_core.h`) is the
+  (`neg_process` does). `OMP_NUM_THREADS` is honoured as it is. The 16 (`kDefaultThreadCap`, `common.h`) is the
   owner's number: a default must not take every core for a small gain. Measured on a 192-thread machine (96 cores),
   a conversion takes 12.1 s at 8 threads, 10.3 s at 16, 9.1 s at 32 and 7.7 s at 96, and uses 57, 62, 73 and 155 CPU
   seconds; OpenMP's own default, every hardware thread, is slower than 96. A Jetson Orin Nano has 6 cores, so its
@@ -114,7 +117,7 @@ Rules for any OpenMP parallel region added to this repository:
   192 (a Jetson Orin Nano: 1.67 s on 1, 0.43 s on 4, 0.29 s on 6), so it takes the program's thread count with no cap;
   identical tables at 1, 4, 16 and 32 threads, and no race in a ThreadSanitizer build (clang with Archer, which gives
   ThreadSanitizer OpenMP's synchronisation) at 4 and 16.
-- **Measured so far:** an SP-3000 look's table at its settings (`build_look`, `sp3000_emulation.cc`), 45^3 nodes:
+- **Measured so far:** an SP-3000 look's table at its settings (`build_look`, `sp3000_looks.cc`), 45^3 nodes:
   25.9 ms on 1 thread, 13.1 ms on 2, 6.6 ms on 4, 3.4 ms on 8, 1.8 ms on 16, 1.5 ms on 32 and 0.8 ms on 64, so it takes
   the program's thread count with no cap; identical tables at 1 to 64 threads, and no race in it in the same
   ThreadSanitizer build at 4 and 16.
