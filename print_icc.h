@@ -220,4 +220,10 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
 // white to divide by; print_profile refuses such a table).
 bool to_paper_white(ParsedFilmProfile& p, double* paper_xyz = nullptr);
 
+// What the print CLF shares with the print ICC (print_icc.cc): a table on start + step i read at x, linear, its end
+// values outside it (on_grid), and the APD print matrix of a material for the film of the bundle's density matrices,
+// null when it has none (apd_print_matrix).
+double on_grid(const std::vector<double>& ys, double start, double step, double x);
+const double* apd_print_matrix(const ProfileBundle& bundle, const PrintMaterial& m);
+
 #endif  // NEGICC_PRINT_ICC_H

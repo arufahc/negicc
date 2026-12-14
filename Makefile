@@ -307,8 +307,8 @@ NEGICC_HDRS = negicc.h $(CORE_HDRS) raw_input.h rgb_input.h profile_bundle.h din
 # search, the preview renderers, the print materials and the print, with the print materials' data).
 DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/film_detector.o \
               bin_out/tone_stage.o bin_out/profile_bundle.o \
-              bin_out/multi_target_optimizer.o bin_out/density.o bin_out/print_material.o bin_out/sp3000_emulation.o \
-              bin_out/print_data_files.o
+              bin_out/multi_target_optimizer.o bin_out/density.o bin_out/print_material.o bin_out/print_icc.o \
+              bin_out/sp3000_emulation.o bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
 ifeq ($(USE_CUDA),1)
@@ -357,6 +357,11 @@ bin_out/print_material.o: print_material.cc cie_tables.h $(NEGICC_HDRS) 3rd_part
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
 	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -c print_material.cc -o $@
+
+# The print ICC: the print's table, its greys held neutral, its curves and the ICC built from them.
+bin_out/print_icc.o: print_icc.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c print_icc.cc -o $@
 
 # The built-in looks that mimic the SP-3000 look: their data and their kind of print material.
 bin_out/sp3000_emulation.o: sp3000_emulation.cc $(NEGICC_HDRS) $(BUILD_STAMP)
