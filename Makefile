@@ -500,9 +500,9 @@ bin_out/embedded_data.o: embedded_data.cc $(NEGICC_HDRS) Makefile $(BUILD_STAMP)
 	    -c embedded_data.cc -o $@
 
 # neg_process's own sources: neg_process.cc (the command line and main), np_output.cc and pipeline.cc, and
-# np_input.cc, its inputs and the film base capture (which the companion application compiles too). Not in the library
-# the companion application links. Compiled alike, and with the library's -fsigned-char, so moving code between them,
-# or between them and the library, leaves its meaning as it was.
+# raw_input.cc and rgb_input.cc, its inputs and the film base capture (which the companion application compiles too).
+# Not in the library the companion application links. Compiled alike, and with the library's -fsigned-char, so moving
+# code between them, or between them and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -I3rd_party $(LIBRAW_INC) \
               $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
 NP_SRCS = raw_input.cc rgb_input.cc np_output.cc pipeline.cc

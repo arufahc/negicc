@@ -10,7 +10,7 @@ public import Negicc.Base.Defs
 /-!
 # Reading the scan
 
-The arithmetic of how a RAW's mosaic becomes RGB (`np_input.cc`, `rgb_view.cc`):
+The arithmetic of how a RAW's mosaic becomes RGB (`raw_input.cc`, `rgb_input.cc`, `rgb_view.cc`):
 
 * **Black level** (`subtract_cfa_black_in_place`): each photosite less its colour's black level
   (LibRaw's `black + cblack[colour]`, plus the pattern entry when the RAW has a black pattern), held
