@@ -4277,56 +4277,74 @@ int nearest_bracket(const std::vector<double>& a_mid, double a) {
   return nearest;
 }
 
-// The print's search on the frame pf, its time counted from t0.
-static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, const ParsedFilmProfile& print_base,
-                                  const ContinuousPrint& in, DinoV3Engine& engine, const negicc::RgbView& frame,
-                                  const ParamSearchOptions& opts, Clock::time_point t0, ParamSearchResult& out,
-                                  ContinuousPrintResult& cr) {
-  cr = ContinuousPrintResult{};
-  constexpr double kContinuousStep = 0.1, kContinuousTol = 0.001;
-  ProfileBundle& pb = pf.pb;
-  pb.targets[0].film_prof = print_base;
-  ParsedFilmProfile& prof = pb.targets[0].film_prof;
-  // The print at A: its input tables at A (cur_a), without gains, in prof. Every render and optimiser pass at (A, g, b)
-  // puts g and b into the tables at cur_a, after the knee, with the matrix at E alone (gain_curves), as the conversion
-  // renders the print, so the search scores the picture the conversion writes.
-  double cur_a = 0.0;
-  auto set_curves_at = [&](double a) {
+namespace {
+
+// A step of the print's loop (run_print_loop): its A, parameters, residual, predicted field and its shares clipped at
+// black and at white.
+struct Visited { double a; ConversionParams p; float err, black, white; std::vector<float> mu, sg; };
+
+// What the steps of the print's search (search_print_material) share: the print profile and its curves at the
+// current A, the search frame, set before the first step, and what each step hands on to the next.
+struct PrintSearchState {
+  PrintSearchState(PrintFrame& pf_in, const ProfileBundle& bundle_in, const ContinuousPrint& in_in,
+                   const negicc::RgbView& frame_in, const ParamSearchOptions& opts_in, ParamSearchResult& out_in,
+                   ContinuousPrintResult& cr_in, ParsedFilmProfile& prof_in, double& cur_a_in, SearchFrame& fr_in)
+      : pf(pf_in), bundle(bundle_in), in(in_in), frame(frame_in), opts(opts_in), out(out_in), cr(cr_in),
+        prof(prof_in), cur_a(cur_a_in), fr(fr_in), e_norm(fr_in.e_norm()) {}
+
+  PrintFrame& pf;
+  const ProfileBundle& bundle;
+  const ContinuousPrint& in;
+  const negicc::RgbView& frame;
+  const ParamSearchOptions& opts;
+  ParamSearchResult& out;
+  ContinuousPrintResult& cr;
+  ParsedFilmProfile& prof;
+  double& cur_a;  // the A of the curves in prof (set_curves_at), which the gain curves read
+  SearchFrame& fr;
+  const float e_norm;
+
+  // meter_print_exposure: E, the matrix at E alone, the grid's cell count and A0.
+  bool white_light = false;
+  float E = 0.0f;
+  float m[9] = {};
+  size_t n = 0;
+  double a0 = 0.0;
+  // bootstrap_print_lightness: the bootstrap field, whose L* is the frame's lightness target.
+  std::vector<uint8_t> preview;
+  std::vector<float> mu1, sig1, mu, sg;
+  // run_print_loop: every step visited.
+  std::vector<Visited> visited;
+  // select_best_print_step: the step kept.
+  size_t kept = 0;
+
+  // The print at A: its input tables at A (cur_a), without gains, in prof.
+  void set_curves_at(double a) {
     cur_a = a;
     in.trc_at(a, nullptr, prof.in_trc);
     for (int c = 0; c < 3; ++c) prof.data.in_trc_size[c] = (int)prof.in_trc[c].size();
     prof.rebind_pointers();
-  };
-  const GainCurves gain_curves = [&](float g, float b, std::vector<float> trc[3]) {
-    const double gains[3] = {1.0, g, b};
-    in.trc_at(cur_a, gains, trc);
-  };
-  out = ParamSearchResult{};
-  SearchFrame fr(pb, engine, opts.verbose, opts.max_steps, out);
-  fr.set_renderer(opts.renderer);
-  fr.set_gain_curves(&gain_curves);
-  fr.set_shoulder(1.0f, false);   // a print keeps no highlight shoulder (the paper rolls off to its white)
-  fr.set_frame(frame, pf.crop, pf.stats);
-  const FrameScale& scale = pf.scale;
-  fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
-  const float e_norm = fr.e_norm();
-  out.e_norm = e_norm;
-  for (int i = 0; i < 9; ++i) out.input_matrix[i] = scale.frame_matrix[i] / e_norm;
-  frame_matrix_finite(out.input_matrix);
-  for (int r = 0; r < 3; ++r) {
-    out.row_scale[r] = frame_scaled(
-        (scale.fb[r] > 0 ? (pb.normalization_target / scale.fb[r]) * scale.ratio_frame : 1.0f) / e_norm,
-        "a row's scale");
   }
+};
+
+// The print's exposure: E, fixed where the film base reads its normal level; the frame's shares at E; and A0, the
+// first A, metered.
+bool meter_print_exposure(PrintSearchState& ps) {
+  const ContinuousPrint& in = ps.in;
+  const negicc::RgbView& frame = ps.frame;
+  ContinuousPrintResult& cr = ps.cr;
+  PrintFrame& pf = ps.pf;
+  SearchFrame& fr = ps.fr;
+  const float* m = ps.m;
+
   // E = 1 relative to the frame's own film base: the base reads n0, as the brackets were measured. The search runs on
   // M_frame / e_norm, which in green is the reference scan's matrix whatever the frame's base, so E = 1 there would put
   // the base at n0 / e_norm and make the print depend on how long the scan was exposed; E = e_norm puts it at n0. The
   // result's E (E / e_norm) is then 1. On white light the search runs on M_frame itself
   // (SearchFrame::set_frame_matrix), so E = 1 puts the base at n0.
-  const bool white_light = !bundle.has_crosstalk;
-  const float E = white_light ? 1.0f : e_norm;
-  float m[9];
-  negicc::candidate_matrix(fr.input_matrix(), E, 1.0f, 1.0f, m);
+  ps.white_light = !ps.bundle.has_crosstalk;
+  ps.E = ps.white_light ? 1.0f : ps.e_norm;
+  negicc::candidate_matrix(fr.input_matrix(), ps.E, 1.0f, 1.0f, ps.m);
   // The frame's shares at E (the matrix at E alone, every 4th pixel each way): of the inner crop above the knee in any
   // channel (at the bootstrap), and per channel past the knee and past the cut (at the result, whose g and b are in the
   // curves, after the knee).
@@ -4362,8 +4380,8 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   // A0, as the scene's search meters a bracket: the A at which the frame's log-average cell prints at L* 50 through
   // the print profile (bisection; L* falls as A rises).
   const FrameStats& st = fr.stats();
-  const size_t n = st.grid.size() / 3;
-  if (n == 0) {
+  ps.n = st.grid.size() / 3;
+  if (ps.n == 0) {
     std::cerr << "ERROR! The print's search has no grid cells on this frame" << std::endl;
     return false;
   }
@@ -4372,8 +4390,8 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
     uint16_t px[3];
     for (int c = 0; c < 3; ++c) px[c] = (uint16_t)std::lround(std::clamp(st.log_avg_rgb[c], 0.0f, 1.0f) * 65535.0f);
     auto lstar = [&](double a) {
-      set_curves_at(a);
-      const negicc::PipelineConfig pc = make_pipeline_config(prof.data, AUTO_KNEE, 1.0f);
+      ps.set_curves_at(a);
+      const negicc::PipelineConfig pc = make_pipeline_config(ps.prof.data, AUTO_KNEE, 1.0f);
       return negicc::linear_srgb_to_lab(negicc::convert_pixel_display(pc, m, px)).L;
     };
     double lo = in.a_lo, hi = in.a_hi;
@@ -4384,14 +4402,28 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
     a0 = 0.5 * (lo + hi);
     cr.a0_at_range_end = a0 - in.a_lo < 1e-6 || in.a_hi - a0 < 1e-6;
   }
-  cr.a0 = a0;
-  // The bootstrap: the mean field of the renders at A0 - h, A0, A0 + h; its L* is the frame's lightness target.
-  std::vector<uint8_t> preview;
-  std::vector<float> mu1, sig1, mu, sg;
+  cr.a0 = ps.a0 = a0;
+  return true;
+}
+
+// The bootstrap: the mean field of the renders at A0 - h, A0, A0 + h; its L* is the frame's lightness target.
+bool bootstrap_print_lightness(PrintSearchState& ps) {
+  const ContinuousPrint& in = ps.in;
+  ContinuousPrintResult& cr = ps.cr;
+  SearchFrame& fr = ps.fr;
+  const float E = ps.E;
+  const double a0 = ps.a0;
+  const size_t n = ps.n;
+  std::vector<uint8_t>& preview = ps.preview;
+  std::vector<float>& mu1 = ps.mu1;
+  std::vector<float>& sig1 = ps.sig1;
+  std::vector<float>& mu = ps.mu;
+  std::vector<float>& sg = ps.sg;
+
   std::vector<double> boot = {a0};
   if (in.boot_h > 0.0) boot = {a0 - in.boot_h, a0, a0 + in.boot_h};
   for (size_t k = 0; k < boot.size(); ++k) {
-    set_curves_at(std::clamp(boot[k], in.a_lo, in.a_hi));
+    ps.set_curves_at(std::clamp(boot[k], in.a_lo, in.a_hi));
     fr.render_preview(0, {E, 1.0f, 1.0f}, preview);
     // The render at A0 gives the correction the screening at A0 below aims with, as each bracket's bootstrap render
     // gives the scene's screening its correction.
@@ -4411,15 +4443,34 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
     for (size_t i = 0; i < n; ++i) s += mu1[i * 3];
     cr.target_mean_l = (float)(s / n);
   }
-  if (opts.verbose) {
+  if (ps.opts.verbose) {
     std::cout << "Print (continuous): A0 " << a0 << " (range " << in.a_lo << " to " << in.a_hi
               << "), above the knee at E = 1: " << 100.0f * cr.above_knee << " %, lightness target L* "
               << cr.target_mean_l << " from " << boot.size() << " render(s)"
               << (cr.a0_at_range_end ? " (A0 at an end of the range: bootstrap renders there share an A)" : "") << "\n";
   }
-  // The fixed point over (A, g, b), from g and b screened at A0 against the bootstrap field minus the correction of
-  // the render at A0 (the optimiser's wide grids, as the scene search screens its brackets). On a material whose gains
-  // change no colour (ContinuousPrint::gains_held) g and b are held at 1 and only A is searched.
+  return true;
+}
+
+// The fixed point over (A, g, b), from g and b screened at A0 against the bootstrap field minus the correction of
+// the render at A0 (the optimiser's wide grids, as the scene search screens its brackets). On a material whose gains
+// change no colour (ContinuousPrint::gains_held) g and b are held at 1 and only A is searched.
+bool run_print_loop(PrintSearchState& ps) {
+  constexpr double kContinuousStep = 0.1, kContinuousTol = 0.001;
+  const ContinuousPrint& in = ps.in;
+  const ParamSearchOptions& opts = ps.opts;
+  ContinuousPrintResult& cr = ps.cr;
+  SearchFrame& fr = ps.fr;
+  const float E = ps.E;
+  const double a0 = ps.a0;
+  const size_t n = ps.n;
+  std::vector<uint8_t>& preview = ps.preview;
+  const std::vector<float>& mu1 = ps.mu1;
+  const std::vector<float>& sig1 = ps.sig1;
+  std::vector<float>& mu = ps.mu;
+  std::vector<float>& sg = ps.sg;
+  auto set_curves_at = [&](double a) { ps.set_curves_at(a); };
+
   cr.gains_held = in.gains_held;
   fr.set_pins(in.gains_held ? PIN_E | PIN_G | PIN_B : PIN_E, E, 1.0f, 1.0f);
   float e_bounds[3] = {E, E, E};
@@ -4433,8 +4484,7 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   }
   // Every step visited: its A, parameters, residual, predicted field and its shares clipped at black and at white (the
   // step kept is chosen among them after the loop).
-  struct Visited { double a; ConversionParams p; float err, black, white; std::vector<float> mu, sg; };
-  std::vector<Visited> visited;
+  std::vector<Visited>& visited = ps.visited;
   static const float kCeil[3] = {255.0f, 255.0f, 255.0f};
   double a = a0;
   float prev_err = INFINITY;
@@ -4539,9 +4589,14 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
     curr.b = next.b;
     stop_next = move <= TOL_PARAM;   // the moved parameters are rendered and scored once more
   }
-  // The step kept: the lowest residual among the visited steps whose clipping at both ends (black share plus white
-  // share) is within kToneClipAllowance of the least visited (the first visited on a tie). The search's path does not
-  // depend on it.
+  return true;
+}
+
+// The step kept: the lowest residual among the visited steps whose clipping at both ends (black share plus white
+// share) is within kToneClipAllowance of the least visited (the first visited on a tie). The search's path does not
+// depend on it.
+void select_best_print_step(PrintSearchState& ps) {
+  const std::vector<Visited>& visited = ps.visited;
   auto clipped = [](const Visited& v) { return v.black + v.white; };
   float least_clipped = INFINITY;
   for (const Visited& v : visited) least_clipped = std::min(least_clipped, clipped(v));
@@ -4550,66 +4605,135 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   for (size_t i = 0; i < visited.size(); ++i)
     if (clipped(visited[i]) <= allow && (clipped(visited[kept]) > allow || visited[i].err < visited[kept].err))
       kept = i;
-  const ConversionParams best = visited[kept].p;
-  const double best_a = visited[kept].a;
-  const float best_err = visited[kept].err;
-  const std::vector<float>& best_mu = visited[kept].mu;
-  const std::vector<float>& best_sg = visited[kept].sg;
-  // --probe_intent: what the network predicts from the print at the result's g, b and A moved by each probe stop
-  // (stops of printing exposure, A + stop log10 2); written beside the search, which goes on to convert. Each record's
-  // e is the search's E, in its units as the scene probe's: e_norm on TriLED (the base at n0), 1 on white light, where
-  // the search runs on M_frame itself (has_crosstalk false); the result's E is 1 on both. As in the scene probe, each
-  // record's predicted is the network's own prediction and the file's target_L the mean L* of the lightness target
-  // the search held.
-  if (!opts.probe_path.empty()) {
-    nlohmann::json recs = nlohmann::json::array();
-    for (const float stop : opts.probe_stops) {
-      const double ap = std::clamp(best_a + stop * kStopDensity, in.a_lo, in.a_hi);
-      const double applied_stop = (ap - best_a) / kStopDensity;
-      set_curves_at(ap);
-      fr.render_preview(0, best, preview);
-      if (!fr.predict(preview, mu, sg)) return false;
-      const std::vector<float> lab = fr.patch_lab(preview);
-      recs.push_back({{"kind", "params"}, {"stop", applied_stop}, {"requested_stop", stop}, {"a", ap}, {"e", best.e},
-                      {"g", best.g}, {"b", best.b}, {"predicted", probe_mean3(mu)}, {"sigma", probe_mean3(sg)},
-                      {"render", probe_mean3(lab)}, {"mu", mu}, {"sigma_cells", sg}, {"render_cells", lab}});
-    }
-    const nlohmann::json doc = {{"search", "print"}, {"grid_w", st.grid_w}, {"grid_h", st.grid_h},
-                                {"e_norm", e_norm}, {"has_crosstalk", bundle.has_crosstalk}, {"a", best_a},
-                                {"target_L", cr.target_mean_l}, {"records", recs}};
-    if (!write_probe_file(opts.probe_path, doc, recs.size(), opts.verbose)) return false;
+  ps.kept = kept;
+}
+
+// --probe_intent: what the network predicts from the print at the result's g, b and A moved by each probe stop
+// (stops of printing exposure, A + stop log10 2); written beside the search, which goes on to convert. Each record's
+// e is the search's E, in its units as the scene probe's: e_norm on TriLED (the base at n0), 1 on white light, where
+// the search runs on M_frame itself (has_crosstalk false); the result's E is 1 on both. As in the scene probe, each
+// record's predicted is the network's own prediction and the file's target_L the mean L* of the lightness target
+// the search held.
+bool write_print_probe(PrintSearchState& ps) {
+  const ContinuousPrint& in = ps.in;
+  const ParamSearchOptions& opts = ps.opts;
+  SearchFrame& fr = ps.fr;
+  const FrameStats& st = fr.stats();
+  const ConversionParams best = ps.visited[ps.kept].p;
+  const double best_a = ps.visited[ps.kept].a;
+  std::vector<uint8_t>& preview = ps.preview;
+  std::vector<float>& mu = ps.mu;
+  std::vector<float>& sg = ps.sg;
+
+  nlohmann::json recs = nlohmann::json::array();
+  for (const float stop : opts.probe_stops) {
+    const double ap = std::clamp(best_a + stop * kStopDensity, in.a_lo, in.a_hi);
+    const double applied_stop = (ap - best_a) / kStopDensity;
+    ps.set_curves_at(ap);
+    fr.render_preview(0, best, preview);
+    if (!fr.predict(preview, mu, sg)) return false;
+    const std::vector<float> lab = fr.patch_lab(preview);
+    recs.push_back({{"kind", "params"}, {"stop", applied_stop}, {"requested_stop", stop}, {"a", ap}, {"e", best.e},
+                    {"g", best.g}, {"b", best.b}, {"predicted", probe_mean3(mu)}, {"sigma", probe_mean3(sg)},
+                    {"render", probe_mean3(lab)}, {"mu", mu}, {"sigma_cells", sg}, {"render_cells", lab}});
   }
-  set_curves_at(best_a);
-  {   // the crop's share with a channel above 1 that the print cuts (above 1.002 linear, a margin over the paper's
-      // white, whose sRGB values relative to the paper are 1.0001, 1.0000, 0.9994), and its share at the paper's white,
-      // in the picture the conversion writes (g and b in the curves, the matrix at E alone)
-    SolverConfig sc;
-    sc.prof = &prof.data;
-    sc.knee = AUTO_KNEE;
-    sc.gain_curves = &gain_curves;
-    float mb[9];
-    std::vector<float> trc[3];
-    const negicc::PipelineConfig white_cfg = candidate_config(sc, fr.input_matrix(), {best.e, best.g, best.b}, mb, trc);
-    const InnerCrop& c0 = fr.inner_crop();
-    auto share = [&](float ceil, float out3[3]) {
-      std::vector<float> hc(5, 0.0f);
-      negicc::HighlightClipArgs ha{};
-      ha.in_view = &frame;
-      ha.width = frame.width;
-      ha.height = frame.height;
-      ha.crop = {c0.x0, c0.y0, c0.w, c0.h};
-      ha.matrices = mb;
-      ha.n = 1;
-      ha.cfg = white_cfg;
-      for (int c = 0; c < 3; ++c) ha.ceil_lin[c] = ceil;
-      ha.out = hc.data();
-      if (opts.renderer) opts.renderer->highlight_clip(ha); else negicc::cpu_highlight_clip(ha);
-      for (int c = 0; c < 3; ++c) out3[c] = hc[c] / 100.0f;   // highlight_clip's percent, as a share
-    };
-    if (opts.renderer) opts.renderer->bind_frame(frame);
-    share(1.002f, cr.above_white);
-    share(0.999f, cr.at_white);
+  const nlohmann::json doc = {{"search", "print"}, {"grid_w", st.grid_w}, {"grid_h", st.grid_h},
+                              {"e_norm", ps.e_norm}, {"has_crosstalk", ps.bundle.has_crosstalk}, {"a", best_a},
+                              {"target_L", ps.cr.target_mean_l}, {"records", recs}};
+  if (!write_probe_file(opts.probe_path, doc, recs.size(), opts.verbose)) return false;
+  return true;
+}
+
+// The crop's share with a channel above 1 that the print cuts (above 1.002 linear, a margin over the paper's white,
+// whose sRGB values relative to the paper are 1.0001, 1.0000, 0.9994), and its share at the paper's white, in the
+// picture the conversion writes (g and b in the curves, the matrix at E alone), at the step kept.
+void measure_print_white(PrintSearchState& ps, const GainCurves& gain_curves) {
+  const negicc::RgbView& frame = ps.frame;
+  const ParamSearchOptions& opts = ps.opts;
+  SearchFrame& fr = ps.fr;
+  const ConversionParams best = ps.visited[ps.kept].p;
+  SolverConfig sc;
+  sc.prof = &ps.prof.data;
+  sc.knee = AUTO_KNEE;
+  sc.gain_curves = &gain_curves;
+  float mb[9];
+  std::vector<float> trc[3];
+  const negicc::PipelineConfig white_cfg = candidate_config(sc, fr.input_matrix(), {best.e, best.g, best.b}, mb, trc);
+  const InnerCrop& c0 = fr.inner_crop();
+  auto share = [&](float ceil, float out3[3]) {
+    std::vector<float> hc(5, 0.0f);
+    negicc::HighlightClipArgs ha{};
+    ha.in_view = &frame;
+    ha.width = frame.width;
+    ha.height = frame.height;
+    ha.crop = {c0.x0, c0.y0, c0.w, c0.h};
+    ha.matrices = mb;
+    ha.n = 1;
+    ha.cfg = white_cfg;
+    for (int c = 0; c < 3; ++c) ha.ceil_lin[c] = ceil;
+    ha.out = hc.data();
+    if (opts.renderer) opts.renderer->highlight_clip(ha); else negicc::cpu_highlight_clip(ha);
+    for (int c = 0; c < 3; ++c) out3[c] = hc[c] / 100.0f;   // highlight_clip's percent, as a share
+  };
+  if (opts.renderer) opts.renderer->bind_frame(frame);
+  share(1.002f, ps.cr.above_white);
+  share(0.999f, ps.cr.at_white);
+}
+
+}  // namespace
+
+// The print's search on the frame pf, its time counted from t0 (DESIGN.md 5.6): the print's exposure
+// (meter_print_exposure), the lightness target (bootstrap_print_lightness), the loop over (A, g, b) (run_print_loop)
+// and the step kept (select_best_print_step).
+static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, const ParsedFilmProfile& print_base,
+                                  const ContinuousPrint& in, DinoV3Engine& engine, const negicc::RgbView& frame,
+                                  const ParamSearchOptions& opts, Clock::time_point t0, ParamSearchResult& out,
+                                  ContinuousPrintResult& cr) {
+  cr = ContinuousPrintResult{};
+  ProfileBundle& pb = pf.pb;
+  pb.targets[0].film_prof = print_base;
+  ParsedFilmProfile& prof = pb.targets[0].film_prof;
+  // The print at A: its input tables at A (cur_a), without gains, in prof (PrintSearchState::set_curves_at). Every
+  // render and optimiser pass at (A, g, b) puts g and b into the tables at cur_a, after the knee, with the matrix at E
+  // alone (gain_curves), as the conversion renders the print, so the search scores the picture the conversion writes.
+  double cur_a = 0.0;
+  const GainCurves gain_curves = [&](float g, float b, std::vector<float> trc[3]) {
+    const double gains[3] = {1.0, g, b};
+    in.trc_at(cur_a, gains, trc);
+  };
+  out = ParamSearchResult{};
+  SearchFrame fr(pb, engine, opts.verbose, opts.max_steps, out);
+  fr.set_renderer(opts.renderer);
+  fr.set_gain_curves(&gain_curves);
+  fr.set_shoulder(1.0f, false);   // a print keeps no highlight shoulder (the paper rolls off to its white)
+  fr.set_frame(frame, pf.crop, pf.stats);
+  const FrameScale& scale = pf.scale;
+  fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
+  const float e_norm = fr.e_norm();
+  out.e_norm = e_norm;
+  for (int i = 0; i < 9; ++i) out.input_matrix[i] = scale.frame_matrix[i] / e_norm;
+  frame_matrix_finite(out.input_matrix);
+  for (int r = 0; r < 3; ++r) {
+    out.row_scale[r] = frame_scaled(
+        (scale.fb[r] > 0 ? (pb.normalization_target / scale.fb[r]) * scale.ratio_frame : 1.0f) / e_norm,
+        "a row's scale");
   }
+  PrintSearchState ps(pf, bundle, in, frame, opts, out, cr, prof, cur_a, fr);
+  if (!meter_print_exposure(ps)) return false;
+  if (!bootstrap_print_lightness(ps)) return false;
+  if (!run_print_loop(ps)) return false;
+  select_best_print_step(ps);
+  const ConversionParams best = ps.visited[ps.kept].p;
+  const double best_a = ps.visited[ps.kept].a;
+  const float best_err = ps.visited[ps.kept].err;
+  const std::vector<float>& best_mu = ps.visited[ps.kept].mu;
+  const std::vector<float>& best_sg = ps.visited[ps.kept].sg;
+  if (!opts.probe_path.empty() && !write_print_probe(ps)) return false;
+  ps.set_curves_at(best_a);
+  measure_print_white(ps, gain_curves);
+  const FrameStats& st = fr.stats();
+  const bool white_light = ps.white_light;
+  const float E = ps.E;
   const int nearest = nearest_bracket(in.a_mid, best_a);
   if (nearest < 0 || (size_t)nearest >= bundle.targets.size()) {
     std::cerr << "ERROR! The print's bracket midpoints are not the bundle's brackets" << std::endl;
