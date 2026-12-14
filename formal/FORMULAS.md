@@ -23,7 +23,7 @@ v' = max(0, v − (black + cblack[c] + pattern[r mod dr, c mod dc]))
 white' = max(1, maximum − max_c(black + cblack[c] + mean pattern of c))
 ```
 
-**Mirror at the edge** (`rgb_view.cc`: `get_px_refl_cpu`; Lean `reflect`, `Mosaic.at`): an index `i`
+**Mirror at the edge** (`debayer.cc`: `get_px_refl_cpu`; Lean `reflect`, `Mosaic.at`): an index `i`
 outside `[0, n − 1]` reads `−i` below and `2(n − 1) − i` above, held to `[0, n − 1]`.
 
 **Half-size image** (`cpu_preview_debayer`, the view of `RgbView::from_cfa_half`; Lean
@@ -359,7 +359,7 @@ code by reading only.
 
 - **The Auto search** (4.2) and the networks (3.5): specified separately, in #211.
 - **Where the passes run.** On a CUDA build with a device the search's previews and clip passes run
-  on the GPU (`gpu_passes.cu`), through the same per-pixel functions of the colour pipeline part of `negicc_core.h`; the
+  on the GPU (`render_gpu.cu`), through the same per-pixel functions of the colour pipeline part of `negicc_core.h`; the
   specification is over the real numbers and covers both, but the vectors are computed on the CPU
   (the generator runs without a device), so the GPU's last-place rounding of `powf`, `tanhf` and
   `cbrtf` is not checked.

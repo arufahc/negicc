@@ -535,7 +535,7 @@ headroom at white, the shoulder rolls each channel off smoothly to a ceiling jus
 starts is chosen per frame so that the brightest 0.5 % of the picture lands near sRGB 242. Prints take no shoulder: the
 paper's own curve rolls the highlights off.
 
-Code: `color_chain.h` (`convert_pixel`), `pipeline.cc`, `gpu_passes.cu`.
+Code: `color_chain.h` (`convert_pixel`), `pipeline.cc`, `render_gpu.cu`.
 
 ## 4.2 The Auto search
 

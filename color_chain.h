@@ -45,7 +45,8 @@
 //      convert_pixel: the output code value in [0, 1]
 //
 // A backend that adds a stage writes it here as a NEGICC_HD function and calls it from these convert_pixel_* functions;
-// per-pixel kernels (CPU loops: rgb_view.cc; CUDA kernels: gpu_passes.cu and the companion application) only call them.
+// per-pixel kernels (CPU loops: render_cpu.cc; CUDA kernels: render_gpu.cu and the companion application) only call
+// them.
 
 #if defined(__CUDACC__)
 #define NEGICC_HD __host__ __device__ __forceinline__

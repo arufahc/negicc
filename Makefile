@@ -259,8 +259,8 @@ USE_CUDA ?= $(if $(NVCC),1,0)
 # device's compute capability (CUDA_ARCH, the major and minor digits: 87 for the Jetson Orin, 86 for an RTX 30 card, 89
 # for an RTX 40), with PTX beside the code so a newer device compiles it when the program starts; an older one does not
 # run them, and the passes stay on the CPU with a warning (gpu_device_available). --fmad=false as the host's
-# -ffp-contract=off, so both round the pipeline's stages alike (render_gpu.h gpu_render; without CUDA rgb_view.cc has
-# stubs).
+# -ffp-contract=off, so both round the pipeline's stages alike (render_gpu.h gpu_render; without CUDA render_cpu.cc and
+# debayer.cc have stubs).
 CUDA_ARCH ?= 87
 TRT_INC ?= -I/usr/include/$(ARCH)-linux-gnu
 TRT_LIBS ?= -L/usr/lib/$(ARCH)-linux-gnu -lnvinfer
