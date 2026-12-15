@@ -512,7 +512,25 @@ static int prepare_density(const Options& o, Setup& s) {
   return 0;
 }
 
-// --print: the print's profiles and ICCs, made relative to the paper's white, and the print's continuum.
+// A picture's print, s.print as print_profile made it: its search's view and what the sidecar records of it.
+static void set_picture_print(Setup& s) {
+  s.print_a = NAN;   // the print's search sets it (or a reused run's)
+  s.print_in = continuous_print(s.print.continuum, s.print.gains_held);
+  s.print_id = s.print.id;
+  s.print_name = s.print.name;
+  s.print_file = s.print.file;
+  s.print_file_sha256 = s.print.file_sha256;
+  s.print_value = s.print.value;
+  s.print_settings = s.print.settings;
+  if (s.print.neutral) s.print_greys_not_held = s.print.neutral->not_held;
+  s.print_greys_own = s.print.own_greys;
+  log_info("Print: %s (%s), the print ICC computed for the bundle: with a picture output the print's own search "
+           "runs on the print profile (no chart profile) and the conversion renders the print\n",
+           control_escaped(s.print.name).c_str(), control_escaped(s.print.id).c_str());
+}
+
+// --print, or the default print of a picture output: the print's profiles and ICCs, made relative to the paper's
+// white, and the print's continuum.
 static int prepare_print(const Options& o, Setup& s) {
   ProfileBundle& bundle = s.bundle;
   // --print. With a picture output the print's own search (A, g, b) runs on the print profile, with no chart profile,
@@ -545,20 +563,27 @@ static int prepare_print(const Options& o, Setup& s) {
         log_error("--print %s: %s\n", control_escaped(print).c_str(), why.c_str());
         return 1;
       }
-      s.print_a = NAN;   // the print's search sets it (or a reused run's)
-      s.print_in = continuous_print(s.print.continuum, s.print.gains_held);
-      s.print_id = s.print.id;
-      s.print_name = s.print.name;
-      s.print_file = s.print.file;
-      s.print_file_sha256 = s.print.file_sha256;
-      s.print_value = s.print.value;
-      s.print_settings = s.print.settings;
-      if (s.print.neutral) s.print_greys_not_held = s.print.neutral->not_held;
-      s.print_greys_own = s.print.own_greys;
-      log_info("Print: %s (%s), the print ICC computed for the bundle: with a picture output the print's own search "
-               "runs on the print profile (no chart profile) and the conversion renders the print\n",
-               control_escaped(s.print.name).c_str(), control_escaped(s.print.id).c_str());
+      set_picture_print(s);
     }
+  }
+  // The default print of a picture output (no --print, no --scene): kDefaultPrintMaterial, as --print gives it, where
+  // the profile can print; else the scene picture, said once, and recorded (Setup::print_not_made).
+  if (o.print_default) {
+    std::string why;
+    if (!s.is_bundle) {
+      why = s.has_profile ? "a single ICC profile (-p) cannot print: a print is computed for a profile bundle's film"
+                          : "there is no film profile to print from (--film_stock and --light_source, or -p a bundle)";
+    } else if (!print_profile(bundle, o.default_print, s.print, why)) {
+      s.print = PrintProfile();
+    }
+    if (!why.empty()) {
+      log_warn("this profile cannot print on %s, the default print with -P %s: %s. The scene picture is written; "
+               "--scene states that choice\n", kDefaultPrintMaterial, control_escaped(o.colorspace).c_str(),
+               why.c_str());
+      s.print_not_made = why;
+      return 0;
+    }
+    set_picture_print(s);
   }
   return 0;
 }
@@ -780,9 +805,10 @@ static int plan_search(const Options& o, Setup& s) {
     return 1;
   }
   // --fit_curves auto or on: the curve fit wherever it applies (on has checked above that it does), nothing
-  // elsewhere; off: none. --tone_stage likewise, after every bundle search with -P srgb.
+  // elsewhere; off: none. A print takes no curve fit: --print (a density output's CLF too) and the default print of a
+  // picture output (print_id). --tone_stage likewise, after every bundle search with -P srgb.
   s.fit_curves_active = o.fit_curves != Options::kFitCurvesOff && s.is_bundle && s.white_light && !s.has_crosstalk &&
-                        fit_encoding_ok && s.bundle_search && o.print.material.empty();   // a print takes no curve fit
+                        fit_encoding_ok && s.bundle_search && o.print.material.empty() && s.print_id.empty();
   s.tone_active = tone_wanted && s.is_bundle && s.bundle_search;
   return 0;
 }
@@ -3766,6 +3792,14 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.print_settings = s.print_settings;
   sc.print_id = s.print_id;
   sc.print_name = s.print_name;
+  sc.scene = s.print_id.empty() && !s.density;
+  if (!o.colorspace.empty() && !s.density) {
+    sc.picture = s.print_id.empty() ? "scene" : "print";
+    sc.picture_choice = !o.print.material.empty() ? "--print"
+                        : o.scene                 ? "--scene"
+                        : s.print_not_made.empty() ? "default"
+                                                  : "scene: the profile cannot print (" + s.print_not_made + ")";
+  }
   sc.print_file = s.print_file;
   sc.print_file_sha256 = s.print_file_sha256;
   if (s.is_bundle) sc.bundle_files = bundle_side_files(s.bundle);

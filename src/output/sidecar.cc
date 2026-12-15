@@ -1015,6 +1015,9 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
       if (sc.warmth != 0.0f) cli.insert(cli.end(), {"--warmth", num_str(sc.warmth, "%.9g")});
     }
   }
+  // The scene's render: --scene, so that the replay (given values, which a print does not take) renders the scene and
+  // not the default print of a picture output.
+  if (sc.scene) cli.insert(cli.begin(), "--scene");
   // The format the film base's frame detection looked for, given or --roi auto's default (35mm): an explicit --roi
   // without it looks for every format, which may place the base's patch elsewhere. None when the base's detection
   // looked for every format (the CFA path's, which runs again for the base), as its replay does.
@@ -1185,6 +1188,10 @@ static void put_output(ordered_json& j, const Sidecar& sc) {
                                                  : ordered_json::parse(sc.density_json, nullptr, false);
   const int out_bits = density.is_object() && density.contains("encoding") ? density["encoding"].value("bits", 16) : 16;
   j["output"] = {{"path", sc.output_path}, {"colorspace", sc.colorspace}, {"bits", out_bits}};
+  if (!sc.picture.empty()) {
+    j["output"]["picture"] = sc.picture;
+    j["output"]["picture_choice"] = sc.picture_choice;
+  }
   if (density.is_object()) j["density"] = density;
 }
 

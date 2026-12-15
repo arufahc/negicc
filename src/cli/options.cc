@@ -348,7 +348,8 @@ static const std::vector<OptionSpec>& option_specs() {
           "bracket unless --target gives it, the gains unless given), and the curve fit (white light) and the tone "
           "stage run on the result as after an unpinned search, without re-metering E. Given with an ICC profile, "
           "the single-bracket solver keeps it and solves only the gains; not given there, 1. --brightness moves the "
-          "result, a given E too."),
+          "result, a given E too. With a picture output it sets the scene picture and needs --scene (the default is "
+          "the print)."),
       flag_option({"--no-metadata"},
           "Disable automatic JSON metadata sidecar generation."),
       float_option({"--gain_g"}, 1.0f,
@@ -357,7 +358,8 @@ static const std::vector<OptionSpec>& option_specs() {
           "the rest; with -E, --target and --gain_b given too there is nothing to search, and the search runs only for "
           "the curve fit (white light) and the tone stage (--tone_stage off, with --fit_curves off on white light, "
           "converts with the given values alone). Given with an ICC profile, it turns the "
-          "parameter search off. --tint and --warmth move the result, a given gain too."),
+          "parameter search off. --tint and --warmth move the result, a given gain too. With a picture output it sets "
+          "the scene picture and needs --scene (the default is the print)."),
       float_option({"--gain_b"}, 1.0f,
           "Gain of the B channel relative to R (with a bundle, 1 renders the film base "
           "neutral). Defaults to 1.0. Given, as --gain_g."),
@@ -417,8 +419,11 @@ static const std::vector<OptionSpec>& option_specs() {
           "other than auto is refused."),
       string_option({"--print"},
           "Print the frame on a print material: one built in, or the path of a spektrafilm print profile (a .json "
-          "file), with its settings: --print <material>,<key>=<value>,... With -P srgb (or another picture output) "
-          "the output is the print: Auto searches "
+          "file), with its settings: --print <material>,<key>=<value>,... With -P srgb (or another picture output: "
+          "srgb-g10, prophoto, an ICC profile) the output is the print, and without --print and --scene it is the "
+          "print on kodak_portra_endura (Kodak Portra Endura), the default, as --print kodak_portra_endura gives it "
+          "(the sidecar's cli_equivalent names it); a profile that cannot print (an ICC profile, a bundle without "
+          "grey_balance_curves) writes the scene picture then, with a warning. Auto searches "
           "the print itself (its mid grey A as a continuous printing exposure, E held, then g and b; DESIGN.md, \"The "
           "print's search\") and the conversion renders it there; a print is made by its own search, so --target, -E, "
           "--gain_g and --gain_b are refused with it, and re-running reproduces it. It needs the bundle's "
@@ -427,8 +432,15 @@ static const std::vector<OptionSpec>& option_specs() {
           "that print, as sRGB (<output>.clf): one print per density file. "
           "The print is searched as for a picture output, and the CLF "
           "carries that print's A, g and b. On a white-light bundle the print takes no curve fit. Give --print once. "
-          "Without a name, --print lists the print materials built in and their keys. Without --print the brackets' "
-          "chart profiles render the scene. ").help_tail(print_settings_help).repeatable(),
+          "Without a name, --print lists the print materials built in and their keys. ").help_tail(print_settings_help)
+          .repeatable(),
+      flag_option({"--scene"},
+          "The scene picture in place of the print a picture output (-P srgb, srgb-g10, prophoto, an ICC profile) "
+          "makes by default: the brackets' chart profiles render the scene, with the scene's search, curve fit and "
+          "tone stage. The options of the scene picture alone (--target, -E, --gain_g, --gain_b, a --fit_curves "
+          "other than auto, a --tone_stage other than auto) need it with a picture output. Not with --print. A "
+          "density output (-P statusm, rp180, apd) and no -P take it and are unchanged: they make no print without "
+          "--print."),
       strings_option({"--roi"}, 1, 7,
           "ROI crop in sensor coordinates: x y w h [rot_cw [hflip [vflip]]], or 'auto [h|v]'. 'auto' reads the film "
           "base around a negative's frame; a positive (slide) scan has none, so it usually falls back to the full "
@@ -473,7 +485,8 @@ static const std::vector<OptionSpec>& option_specs() {
           "auto. "
           "A recorded curve (a sidecar's cli_equivalent) is replayed with --target, -E, --gain_g and --gain_b, "
           "without searching or predicting; one outside the stage's limits (black -15 to 15, white 80 to 110, gamma "
-          "0.7 to 1.45, contrast 0.7 to 1.5) is refused."),
+          "0.7 to 1.45, contrast 0.7 to 1.5) is refused. With a picture output, a value other than auto sets the scene "
+          "picture and needs --scene (the default is the print, whose tone is the material's)."),
       string_option({"--dino_backend"}, "auto",
           "DINOv3 inference backend: auto (the default), cpu, or gpu (USE_CUDA=1 builds). cpu keeps everything on "
           "the CPU: the network, the search's passes over the frame, and the full-size debayer, pixel-shift merge "
@@ -515,12 +528,14 @@ static const std::vector<OptionSpec>& option_specs() {
       string_option({"--target", "--bundle_target"}, "",
           "Target index (0-based) or target name in JSON profile bundle. The bundle search runs on that bracket alone "
           "and everything else is as without --target: E and the gains are solved (unless given), and the curve fit "
-          "(white light) and the tone stage run. The clip fallback, which only changes the bracket, is left out."),
+          "(white light) and the tone stage run. The clip fallback, which only changes the bracket, is left out. With "
+          "a picture output it sets the scene picture and needs --scene (the default is the print)."),
       // Fitted G/B input curves (the input curves part of negicc.h).
       string_option({"--fit_curves"}, "auto",
           "auto (default), off, on, or recorded curves: ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB (one value, comma-"
           "separated; ten numbers, with u_loG,u_loB appended, for a curve held below u_lo). auto: as on wherever on "
-          "applies (a white-light bundle search with -P srgb, prophoto or srgb-g10, whether or not --target, -E, "
+          "applies (a white-light bundle search of a scene picture with -P srgb, prophoto or srgb-g10, whether or not "
+          "--target, -E, "
           "--gain_g or "
           "--gain_b pin part of it), and nothing elsewhere (TriLED, whose curves are the measured ones and are not "
           "fitted; another or no -P), so it can be passed for every scan. on: after the bundle search, fit g, b and G "
@@ -532,7 +547,8 @@ static const std::vector<OptionSpec>& option_specs() {
           "needs a white-light bundle and -P srgb, prophoto or srgb-g10. A given g or b is held by the fit and a "
           "given E is "
           "not re-metered; with --target, -E, --gain_g and --gain_b all given only the curves are fitted. off: "
-          "no fit, on a white-light bundle (refused where no fit can run: TriLED, an ICC profile, --print; the tone "
+          "no fit, on a white-light bundle (refused where no fit can run: TriLED, an ICC profile, --print, the "
+          "default print of a picture output, which needs --scene for it; the tone "
           "stage has its own flag, --tone_stage); a sidecar's cli_equivalent carries it, with "
           "--tone_stage off, when neither ran, so its given values replay as recorded. Recorded curves: "
           "convert through the --target bracket's combined profile with them at the given -E, --gain_g and --gain_b, "
@@ -605,7 +621,10 @@ static int run_listing_options(int ac, char* av[]) {
         std::string keys;
         for (const PrintKey& key : kind->keys) keys += (keys.empty() ? "" : ", ") + std::string(key.name);
         for (const PrintMaterial& m : kind->built_in(nullptr, "")) {
-          log_info("--print %s  (%s; keys: %s)\n", m.id.c_str(), m.name.c_str(), keys.c_str());
+          log_info("--print %s  (%s; keys: %s)%s\n", m.id.c_str(), m.name.c_str(), keys.c_str(),
+                   m.id == kDefaultPrintMaterial
+                       ? "  the default print of a picture output (--scene: the scene picture)"
+                       : "");
         }
       }
       return -1;
@@ -1071,6 +1090,47 @@ static bool validate_density(const argparse::ArgumentParser& parser, Options& o)
   return true;
 }
 
+// --scene, or the default print: a picture output (-P srgb, srgb-g10, prophoto or an ICC profile) without --print or
+// --scene prints on kDefaultPrintMaterial (prepare_print writes the scene picture, with a warning, where the profile
+// cannot print). The scene picture's own options are refused there rather than switching the output: they need
+// --scene.
+static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
+  o.scene = parser.get<bool>("--scene");
+  if (o.scene && !o.print.material.empty()) {
+    log_error("--scene and --print exclude each other: --scene writes the scene picture, --print the print\n");
+    return false;
+  }
+  const bool picture = !o.colorspace.empty() && !o.density;
+  if (o.scene || !o.print.material.empty() || !picture) return true;
+  const bool tone_set = parser.is_used("--tone_stage") && parser.get<std::string>("--tone_stage") != "auto";
+  const struct { const char* flag; bool used; } scene_only[] = {
+      {"--target", o.target_given},
+      {"-E", o.exposure_given},
+      {"--gain_g", o.gain_g_given},
+      {"--gain_b", o.gain_b_given},
+      {"--fit_curves with recorded curves", o.input_curves_given},
+      // As with --print, a print takes no curve fit: off and on set the scene's.
+      {"--fit_curves off", o.fit_curves == Options::kFitCurvesOff},
+      {"--fit_curves on", o.fit_curves == Options::kFitCurvesOn},
+      {"--tone_stage", tone_set},
+  };
+  for (const auto& r : scene_only) {
+    if (r.used) {
+      log_error("%s applies to the scene picture: give --scene (without it -P %s prints on %s, the default; --print "
+                "names another material)\n",
+                r.flag, control_escaped(o.colorspace).c_str(), kDefaultPrintMaterial);
+      return false;
+    }
+  }
+  std::string why;
+  if (!split_print_value(kDefaultPrintMaterial, o.default_print, why)) {
+    log_error("The default print %s: %s\n", kDefaultPrintMaterial, why.c_str());
+    return false;
+  }
+  o.print_default = true;
+  return true;
+}
+
 int parse_options(int ac, char* av[], Options& o) {
   if (const int r = run_listing_options(ac, av)) return r;
   argparse::ArgumentParser parser("neg_process", neg_process_version());
@@ -1105,7 +1165,10 @@ int parse_options(int ac, char* av[], Options& o) {
   o.output = parser.get<std::string>("--output");
   if (parser.is_used("--colorspace")) o.colorspace = parser.get<std::string>("--colorspace");
   o.no_metadata = parser.get<bool>("--no-metadata");
-  if (!validate_film_base(parser, o) || !validate_print(parser, o) || !validate_density(parser, o)) return 1;
+  if (!validate_film_base(parser, o) || !validate_print(parser, o) || !validate_density(parser, o) ||
+      !validate_scene(parser, o)) {
+    return 1;
+  }
   return 0;
 }
 
