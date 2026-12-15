@@ -403,7 +403,7 @@ bool raw_levels_valid(const LibRaw& proc, const std::string& fn) {
   // type, and the result differs by machine (a negative level wraps on x86-64, where a sum of two can wrap back into
   // range, and becomes 0 on ARM64), so the integer does not show what the file held.
   const auto& D = C.dng_levels;
-  const auto a_sample = [sample_max](float v) {
+  const auto a_sample = [](float v) {
     const double r = std::floor((double)v + 0.5);
     return r >= 0.0 && r <= (double)sample_max;   // false for a NaN
   };
