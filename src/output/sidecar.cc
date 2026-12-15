@@ -290,13 +290,13 @@ static ordered_json input_curves_json(const Sidecar& sc) {
   // Whether the export renders through curves. Not when the fit fell back (fallback: clip, shape or intent_lightness,
   // as remeter.fallback): the bracket's own tables, so no channels and no hold.
   const bool applied = c.active();
-  const WhiteLightFitResult* fr = sc.curve_fit;
+  const CurveFitResult* fr = sc.curve_fit;
   j["applied"] = applied;
   j["fallback"] = fr && fr->fallback ? ordered_json(fr->fallback) : ordered_json(nullptr);
   j["channels"] = applied ? ch : ordered_json(nullptr);
   // below u_lo the curve keeps its offset (InputCurves::hold); replay needs u_lo then
   j["hold"] = applied ? ordered_json(c.hold) : ordered_json(nullptr);
-  if (const WhiteLightFitResult* f = sc.curve_fit) {
+  if (const CurveFitResult* f = sc.curve_fit) {
     // The options the fit ran with, all of them.
     const negicc::CurveFitOptions& op = f->options;
     j["bound"] = n9(op.curve_bound);

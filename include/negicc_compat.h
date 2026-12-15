@@ -295,21 +295,21 @@ using negicc::trained_cells_lab;
 using negicc::apply_input_curves;
 using negicc::ClipFallbackOutcome;
 using negicc::ConversionParams;
-using negicc::fit_white_light_curves;
+using negicc::CurveFitData;
+using negicc::CurveFitResult;
+using negicc::CurveFitRolloff;
+using negicc::fit_scene_curves;
 using negicc::FixedPointResult;
 using negicc::FixedPointStatus;
 using negicc::kIntentMaxL;
 using negicc::kIntentMinL;
 using negicc::ParamSearchResult;
 using negicc::reanchor_input_curves;
-using negicc::run_white_light_fit;
+using negicc::run_curve_fit;
 using negicc::ScreeningResult;
 using negicc::search_conversion_params;
 using negicc::ShadowAlternative;
 using negicc::ShadowBracketRow;
-using negicc::WhiteLightFitData;
-using negicc::WhiteLightFitResult;
-using negicc::WhiteLightRolloff;
 
 // search/print_search.h
 using negicc::continuous_print;

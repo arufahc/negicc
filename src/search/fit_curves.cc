@@ -1093,13 +1093,13 @@ inline float solve_e_for_median_L(PipelineConfig cfg, const CurveFrame& f, const
 
 namespace {
 
-// The curve fit on plain data (fit_white_light_curves): the steps after the frame and its intent field are
+// The curve fit on plain data (fit_scene_curves): the steps after the frame and its intent field are
 // known, in the order run() takes them, and the state they share. neg_process's SceneCurveFit and the companion
 // application both run it.
 class SceneCurveFitCore {
  public:
-  SceneCurveFitCore(const WhiteLightFitData& d, const negicc::CurveFitOptions& fit_opts,
-                    const WhiteLightRolloff& rolloff, WhiteLightFitResult& out)
+  SceneCurveFitCore(const CurveFitData& d, const negicc::CurveFitOptions& fit_opts,
+                    const CurveFitRolloff& rolloff, CurveFitResult& out)
       : d_(d), fit_opts_(fit_opts), rolloff_(rolloff), out_(out) {}
 
   bool run() {
@@ -1436,10 +1436,10 @@ class SceneCurveFitCore {
     }
   }
 
-  const WhiteLightFitData& d_;
+  const CurveFitData& d_;
   negicc::CurveFitOptions fit_opts_;  // the caller's, with the pins applied (run)
-  const WhiteLightRolloff& rolloff_;
-  WhiteLightFitResult& out_;
+  const CurveFitRolloff& rolloff_;
+  CurveFitResult& out_;
   ::ProfileData base_;                // the bracket's own profile (its tables are the caller's)
   std::vector<float> mu_, sigma_, neutral_p_;
   negicc::CurveFrame cf_;
@@ -1459,7 +1459,7 @@ class SceneCurveFitCore {
   negicc::JointFitField field_;         // the intent field the fit's fifth residual reads
 };
 
-// neg_process's curve fit (run_white_light_fit) on the frame the search ran on: the search's intent field
+// neg_process's curve fit (run_curve_fit) on the frame the search ran on: the search's intent field
 // (predicted again where the search moved its result afterwards), the fit on that data (SceneCurveFitCore), the
 // bracket's tables composed with the curves in place, and the tone stage's plan.
 class SceneCurveFit {
@@ -1467,7 +1467,7 @@ class SceneCurveFit {
   SceneCurveFit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
                 double scan_iso, const ParamSearchOptions& opts, const ParamSearchResult& res,
                 const negicc::CurveFitOptions& fit_opts, int encoding, const ToneHead* tone_head,
-                WhiteLightFitResult& out, ClutFitResult* clut_fit)
+                CurveFitResult& out, ClutFitResult* clut_fit)
       : bundle_(bundle), frame_(frame), scan_shutter_s_(scan_shutter_s), scan_iso_(scan_iso), opts_(opts), res_(res),
         fit_opts_(fit_opts), encoding_(encoding), tone_head_(tone_head), out_(out), clut_fit_(clut_fit),
         fr_(bundle, engine, opts.verbose, opts.max_steps, scratch_) {}
@@ -1500,7 +1500,7 @@ class SceneCurveFit {
     out_.params_before = res_.params;
 
     // The fit's data. The search's matrix and E: white-light bundles search on M_frame with E in this frame's units.
-    WhiteLightFitData d;
+    CurveFitData d;
     ParsedFilmProfile& prof = bundle_.targets[idx].film_prof;
     d.prof = &prof.data;
     d.merged = fr_.input_matrix();
@@ -1551,12 +1551,12 @@ class SceneCurveFit {
       }
     }
     // The export's roll-off, as neg_process measures every conversion's.
-    const WhiteLightRolloff rolloff = [&](const negicc::ProfileData& p, const negicc::InputCurves&, float e, float g,
-                                          float b, float* q995) {
+    const CurveFitRolloff rolloff = [&](const negicc::ProfileData& p, const negicc::InputCurves&, float e, float g,
+                                        float b, float* q995) {
       return measure_rolloff_x_hi(bundle_, p, frame_, scan_shutter_s_, scan_iso_, e, g, b, opts_.crop_ratio, q995,
                                   opts_.film_base_rgb_d, opts_.renderer);
     };
-    if (!fit_white_light_curves(d, fit_opts_, rolloff, out_)) return false;
+    if (!fit_scene_curves(d, fit_opts_, rolloff, out_)) return false;
     // The CLUT fit's cells before the fit (its s), and q: the neutral head's p^2 on the cells the fit weighs (those
     // it takes on a fallback crop, 2 < L* < 92 in its render of the grid at the search's result), where the fit made
     // curves.
@@ -1627,7 +1627,7 @@ class SceneCurveFit {
   const negicc::CurveFitOptions fit_opts_;
   const int encoding_;
   const ToneHead* tone_head_;
-  WhiteLightFitResult& out_;
+  CurveFitResult& out_;
   ClutFitResult* clut_fit_;   // the CLUT fit's (null: it does not run)
   ParamSearchResult scratch_;  // the inferences and timings of the frame below; not reported
   SearchFrame fr_;
@@ -1635,16 +1635,16 @@ class SceneCurveFit {
 
 }  // namespace
 
-bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFitOptions& fit_opts,
-                            const WhiteLightRolloff& rolloff, WhiteLightFitResult& out) {
+bool fit_scene_curves(const CurveFitData& data, const negicc::CurveFitOptions& fit_opts,
+                      const CurveFitRolloff& rolloff, CurveFitResult& out) {
   return SceneCurveFitCore(data, fit_opts, rolloff, out).run();
 }
 
-bool run_white_light_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
-                         double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                         const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
-                         int encoding, const ToneHead* tone_head,
-                         WhiteLightFitResult& out, ClutFitResult* clut_fit) {
+bool run_curve_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                   double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                   const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
+                   int encoding, const ToneHead* tone_head,
+                   CurveFitResult& out, ClutFitResult* clut_fit) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
   return SceneCurveFit(bundle, engine, frame, scan_shutter_s, scan_iso, opts, res, fit_opts, encoding, tone_head, out,
                        clut_fit)
@@ -1717,10 +1717,10 @@ float print_grid_median_L(const PrintContinuum& pc, const ::ProfileData& prof, c
 
 }  // namespace
 
-bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, WhiteLightFitResult& out,
+bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, CurveFitResult& out,
                       PrintSceneCurve& curve, double& a, float& g, float& b) {
   const Clock::time_point t0 = Clock::now();
-  out = WhiteLightFitResult{};
+  out = CurveFitResult{};
   curve = PrintSceneCurve{};
   const size_t n = (size_t)std::max(d.n, 0);
   if (!d.continuum || !d.prof || !d.merged || !d.grid || n == 0 || d.grid_w < 1 || n % (size_t)d.grid_w != 0 ||

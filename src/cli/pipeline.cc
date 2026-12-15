@@ -1785,7 +1785,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
 // What the print's own curve fit did (ContinuousPrintResult::fit; nothing when it did not run).
 static void log_print_fit(const ContinuousPrintResult& cr) {
   if (!cr.fit) return;
-  const WhiteLightFitResult& f = *cr.fit;
+  const CurveFitResult& f = *cr.fit;
   const negicc::JointCurveFit& j = f.fit;
   if (f.fallback) {
     log_info("Print curves: none, the search's print (fallback: %s; %d steps, %s)\n", f.fallback, j.iterations,
@@ -2170,9 +2170,9 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
     ParamSearchOptions fit_search_opts = opts;
     set_fit_frame(o, s, scan, fit_search_opts);
     const bool clut_fit = s.fit_clut_active && s.scene_picture;
-    if (!run_white_light_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
-                             fit_opts, export_encoding, tone_head, scan.cand.curve_fit,
-                             clut_fit ? &scan.cand.clut_fit : nullptr)) {
+    if (!run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
+                       fit_opts, export_encoding, tone_head, scan.cand.curve_fit,
+                       clut_fit ? &scan.cand.clut_fit : nullptr)) {
       log_error("Fitting the input curves failed\n");
       return false;
     }
@@ -2228,7 +2228,7 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   if (!stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
   capture_candidate(s, scan, a);
   bundle.targets[ia].film_prof = a.prof0;
-  scan.cand.curve_fit = WhiteLightFitResult{};
+  scan.cand.curve_fit = CurveFitResult{};
   scan.cand.clut_fit = negicc::ClutFitResult{};
   scan.cand.tone_stage = ToneStagePlan{};
   scan.cand.tone_stage_ran = false;

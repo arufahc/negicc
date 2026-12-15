@@ -207,7 +207,7 @@ struct ParamSearchOptions {
   // as without them, with the bracket restricted to pin_target (when >= 0) and E, g or b (pin_mask: PIN_E, PIN_G and
   // PIN_B of the DINOv3 part above) held at pin_e, pin_g and pin_b (E in ParamSearchResult::params' units). A pinned
   // bracket leaves out the clip fallback, which only changes the bracket; a pinned E leaves out the highlight
-  // pullback, which only moves E or the bracket. The curve fit (run_white_light_fit) holds the pinned g and b at the
+  // pullback, which only moves E or the bracket. The curve fit (run_curve_fit) holds the pinned g and b at the
   // search's and does not re-meter a pinned E.
   int pin_target = -1;
   unsigned pin_mask = 0;

@@ -727,7 +727,7 @@ corrected towards green.
 uniform cast, but less of one that changes between shadows and highlights, and deep shadows have few grey cells to go
 by.
 
-Code: `src/search/fit_curves.cc` (`run_white_light_fit`), `src/search/fit_curves.h`.
+Code: `src/search/fit_curves.cc` (`run_curve_fit`), `src/search/fit_curves.h`.
 
 ## 4.4 The CLUT fit
 

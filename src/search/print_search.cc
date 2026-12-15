@@ -469,7 +469,7 @@ bool fit_print_at_kept(PrintSearchState& ps) {
   d.g = v.p.g;
   d.b = v.p.b;
   d.verbose = opts.verbose;
-  ps.cr.fit = std::make_shared<WhiteLightFitResult>();
+  ps.cr.fit = std::make_shared<CurveFitResult>();
   double a = v.a;
   float g = v.p.g, b = v.p.b;
   if (!fit_print_curves(d, negicc::CurveFitOptions(), *ps.cr.fit, ps.cr.curve, a, g, b)) return false;

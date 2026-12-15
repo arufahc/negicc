@@ -103,7 +103,7 @@ struct ContinuousPrintResult {
   bool gains_held = false;            // g and b were held at 1 (ContinuousPrint::gains_held)
   // The print's own curve fit (ContinuousPrint::fit_curves): what it did (null: it did not run) and its curves, which
   // the result's A, g and b print with (inactive: none, also on a fallback, where the result is the search's).
-  std::shared_ptr<WhiteLightFitResult> fit;
+  std::shared_ptr<CurveFitResult> fit;
   PrintSceneCurve curve;
   // The CLUT fit (ContinuousPrint::fit_clut; null: it did not run): its cells as recorded, the field it was built
   // with (n x 3, as recorded), and the print's table with it composed (the print profile's cLUT), which the result's
@@ -140,7 +140,7 @@ struct PrintCurveFitData {
   int n = 0, grid_w = 0;
   bool has_film_base = false;                 // the film base the search used (the grid's units); else the brightest
   float film_base[3] = {0.0f, 0.0f, 0.0f};    // grid cell per channel
-  bool fallback_crop = false, film_base_is_rebate = false;   // as WhiteLightFitData
+  bool fallback_crop = false, film_base_is_rebate = false;   // as CurveFitData
   std::vector<float> mu, sigma, neutral_p;    // the step kept's field (n x 3, L* held) and p (n, or empty: no head)
   double a = 0.0, a_lo = 0.0, a_hi = 0.0;     // the step kept's A and the range A is searched in
   float g = 1.0f, b = 1.0f;                   // the step kept's gains
@@ -161,7 +161,7 @@ struct PrintCurveFitData {
 //      and out.fit.converged is false.
 // out records it in the scene fit's form: its E slots hold the print's E, 1; A is the print's own record. curve: the
 // curves anchored at E 1 and the result's g and b, k = (1, g, b). a, g, b: in the step kept's, out the result's.
-bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, WhiteLightFitResult& out,
+bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, CurveFitResult& out,
                       PrintSceneCurve& curve, double& a, float& g, float& b);
 
 // What the print's search record says when it held g and b at 1 (PrintMaterial::gains_held).

@@ -276,7 +276,7 @@ void apply_input_curves(ParsedFilmProfile& prof, const ParsedFilmProfile& base, 
 // curves (anchored at from = {E, g, b}) re-anchored at to = {E, g, b} on frame, for the knobs, which move E, g and b
 // after the curves were fitted or recorded: ref, u_med and u_lo moved by what the frame's film base and grid move
 // between anchor_curves at from and at to, so with to == from the result is curves unchanged, bit for bit. frame,
-// scan_shutter_s, scan_iso and opts (its film base and crop) as run_white_light_fit took them; engine gives
+// scan_shutter_s, scan_iso and opts (its film base and crop) as run_curve_fit took them; engine gives
 // the grid's size only (it need not be loaded). Where the re-anchored curves leave the shape over the bracket's input
 // table (curve_shape_ok at max_dev_stops), each channel's a and k are scaled down by the largest factor that keeps it
 // (scale[0], scale[1]; 1: not needed). False (reported) on a bundle with a crosstalk matrix or a bad bracket.
@@ -290,8 +290,8 @@ bool reanchor_input_curves(const ProfileBundle& bundle, const DinoV3Engine& engi
 constexpr float kIntentMinL = 18.0f;
 constexpr float kIntentMaxL = 85.0f;
 
-// What run_white_light_fit did.
-struct WhiteLightFitResult {
+// What run_curve_fit did.
+struct CurveFitResult {
   // The joint fit of the last pass: its curves (with ref and u_med), g, b and E, its data losses, evaluations, grid
   // renders for E and steps, whether it settled, and its never-greener guard.
   negicc::JointCurveFit fit;
@@ -352,10 +352,10 @@ struct WhiteLightFitResult {
   double time_ms = 0.0;
 };
 
-// The curve fit on plain data: what run_white_light_fit does after the frame and its intent field are known,
+// The curve fit on plain data: what run_curve_fit does after the frame and its intent field are known,
 // for callers with their own frame and search (the companion application). Every pointer is the caller's and
 // outlives the call.
-struct WhiteLightFitData {
+struct CurveFitData {
   const negicc::ProfileData* prof = nullptr;  // the bracket's own profile (un-curved tables)
   const float* merged = nullptr;              // the 3x3 input matrix before the gains, E in the frame's units
   const uint16_t* grid = nullptr;             // n cells of 16-bit camera-linear RGB (the frame's statistics grid)
@@ -377,13 +377,13 @@ struct WhiteLightFitData {
 };
 // The export's roll-off x_hi (and its 99.5% point) at (e, g, b) on the bracket's tables composed with curves
 // (combined holds them composed; curves inactive: the bracket's own), measured as the caller's conversion measures it.
-using WhiteLightRolloff = std::function<float(const negicc::ProfileData& combined, const negicc::InputCurves& curves,
-                                              float e, float g, float b, float* q995)>;
-// Steps 1 and 2 of run_white_light_fit below and its record: out.fit.curves anchored at out.params, which the caller
+using CurveFitRolloff = std::function<float(const negicc::ProfileData& combined, const negicc::InputCurves& curves,
+                                            float e, float g, float b, float* q995)>;
+// Steps 1 and 2 of run_curve_fit below and its record: out.fit.curves anchored at out.params, which the caller
 // composes into its profile (apply_input_curves, or compose_input_table per channel). out.params_before, out.tone and
 // out.time_ms are the caller's. False (reported) when the data do not fit together.
-bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFitOptions& fit_opts,
-                            const WhiteLightRolloff& rolloff, WhiteLightFitResult& out);
+bool fit_scene_curves(const CurveFitData& data, const negicc::CurveFitOptions& fit_opts,
+                      const CurveFitRolloff& rolloff, CurveFitResult& out);
 
 // The station's ConversionSession.set_fit_curves on the bracket a finished search chose (res), for white-light
 // bundles, on the same frame as the search (the SceneCurveFit steps in fit_curves.cc):
@@ -399,7 +399,7 @@ bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFi
 //   2. E re-metered on the real combined tables around the fit's E, so the grid's median L* at the fitted g and b
 //      equals Auto's (no DINOv3 pass), each channel's curve scaled down where its shape fails at the re-metered
 //      anchor; when the re-metered E leaves the bounds, or the shape still fails, Auto's own result with no curves
-//      (WhiteLightFitResult::fallback). Steps 1 and 2 repeat (up to three fits) while the re-metered roll-off differs
+//      (CurveFitResult::fallback). Steps 1 and 2 repeat (up to three fits) while the re-metered roll-off differs
 //      from the one the fit ran with;
 //   3. the bracket's G and B input tables composed with the curves, anchored at the result, in place
 //      (apply_input_curves on bundle.targets[res.target_idx]);
@@ -409,11 +409,11 @@ bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFi
 // Every step renders the grid as the export renders it (encoding: the export's OutputEncoding, ENCODE_SRGB or
 // ENCODE_SRGB_LINEAR, which is what the fit models), with the roll-off measured as the export measures it.
 // False (reported) on a bundle with a crosstalk matrix, a search without an intent field, or a failed inference.
-bool run_white_light_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
-                         double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                         const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
-                         int encoding, const ToneHead* tone_head, WhiteLightFitResult& out,
-                         ClutFitResult* clut_fit = nullptr);
+bool run_curve_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                   double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                   const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
+                   int encoding, const ToneHead* tone_head, CurveFitResult& out,
+                   ClutFitResult* clut_fit = nullptr);
 // With clut_fit (--fit_clut), between steps 3 and 4: the CLUT fit on the picture the curves make, composed into the
 // bracket's table (scene_clut_fit_at), s from the search's result before the fit and q (the neutral head's p^2 on the
 // fit's cells) where the fit made curves.
@@ -429,7 +429,7 @@ bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negic
 // or prof no table to take it.
 bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
                       ParsedFilmProfile& prof, ClutFit& m);
-// The CLUT fit on a scene picture, composed into the bracket's table prof (run_white_light_fit's and
+// The CLUT fit on a scene picture, composed into the bracket's table prof (run_curve_fit's and
 // run_scene_clut_fit's; fit_clut.cc).
 bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
                        const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,

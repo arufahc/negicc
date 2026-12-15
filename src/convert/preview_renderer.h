@@ -30,7 +30,7 @@ namespace negicc {
 // The passes over the frame the bundle search renders: the preview of the inner crop and the clip statistics (the
 // roll-off's 99.5 % point, white-clip shares). The defaults are negicc::cpu_render and negicc::cpu_highlight_clip; a
 // caller that renders the same pipeline elsewhere (the station's GPU) overrides them. search_conversion_params,
-// search_print_continuous, run_white_light_fit (the curve fit, its roll-off and its tone plan) and
+// search_print_continuous, run_curve_fit (the curve fit, its roll-off and its tone plan) and
 // plan_auto_tone_stage send every pass of theirs through it (reanchor_input_curves renders nothing); the passes are
 // serial, called from the caller's thread one at a time.
 //
@@ -51,9 +51,9 @@ namespace negicc {
 // A renderer may refuse a frame it cannot read (a CFA view with its private flat-field mapping, say) by throwing from
 // bind_frame. A failed pass throws: the exception leaves the search, the fit, the tone plan or the roll-off measurement
 // to the caller (none of them catches it), so a caller can tell a render failure from every other one and run the
-// search again on the CPU. The bundle is then as it was given: run_white_light_fit restores the bracket's own input
+// search again on the CPU. The bundle is then as it was given: run_curve_fit restores the bracket's own input
 // tables when a pass throws after it has composed its curves into them. The result structures (ParamSearchResult,
-// WhiteLightFitResult, ToneStagePlan) are then partly filled, and a caller must not read them.
+// CurveFitResult, ToneStagePlan) are then partly filled, and a caller must not read them.
 //
 // neg_process --check_renderer runs a conversion with a pass-through renderer (PassThroughRenderer) and counts any
 // pass that runs outside it (PassAudit), on any thread, and fails when a pass ran outside it or none ran at all; with a

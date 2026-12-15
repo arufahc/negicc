@@ -168,7 +168,7 @@ struct Setup {
   // The print's own curve fit (print_fit_curves; print_fit_ran once it ran): its curves are in print.continuum.scene
   // when they are active (a density output's in its PrintSearch), and the print's A, g and b are its result.
   bool print_fit_ran = false;
-  WhiteLightFitResult print_fit;
+  CurveFitResult print_fit;
   std::optional<DensityRecord::PrintSearch> density_print_search;   // a density run's --print: its print search
   bool print_searched = false;
   bool has_crosstalk = false;
@@ -318,7 +318,7 @@ struct CandidateState {
   // half-size decode is analysed and gone).
   bool has_rolloff = false;
   float rolloff_x_hi = 1.0f, rolloff_q995 = 0.0f;
-  WhiteLightFitResult curve_fit;
+  CurveFitResult curve_fit;
   // A scene picture's CLUT fit (--fit_clut; cells null: none), composed into the bracket's table after the curve
   // fit and before the tone stage's plan.
   negicc::ClutFitResult clut_fit;

@@ -308,7 +308,7 @@ static void fit_on_synthetic_print() {
   {
     const SyntheticPrint sp(16, 12);
     const std::vector<Lab> field = sp.render(a0, g0, b0, PrintSceneCurve{});
-    WhiteLightFitResult out;
+    CurveFitResult out;
     PrintSceneCurve curve;
     double a = a0;
     float g = g0, b = b0;
@@ -326,7 +326,7 @@ static void fit_on_synthetic_print() {
   {
     const SyntheticPrint sp(4, 1);
     const std::vector<Lab> field = sp.render(a0, g0, b0, PrintSceneCurve{});
-    WhiteLightFitResult out;
+    CurveFitResult out;
     PrintSceneCurve curve;
     double a = a0;
     float g = g0, b = b0;
