@@ -206,6 +206,8 @@ static void plan_tone_on_render(SearchFrame& fr, const ProfileData& pd, const Co
 
 namespace negicc {
 
+namespace {
+
 // ---- The joint fit -------------------------------------------------------------------------------------------
 //
 // g, b and the G and B curves' bend a_G, a_B (k is 0) in one Levenberg-Marquardt solve, with E tied to the lightness
@@ -790,6 +792,8 @@ inline JointMoments joint_moments(const std::vector<Lab>& labs, const std::vecto
   return m;
 }
 
+}  // namespace
+
 // The joint fit: g, b, a_G and a_B in one Levenberg-Marquardt solve, E tied to Auto's median L*, on five residuals
 // and the curve damping (see the section comment above). ok false: fewer than 8 cells in range, or no feasible start;
 // the caller then keeps Auto's colour. The fit runs without the never-greener guard first; when its result is greener
@@ -1007,6 +1011,8 @@ JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame
   return out;
 }
 
+namespace {
+
 // The grid's median L* through cfg at (e, g, b) (nearest rank over the cells).
 inline float grid_median_L(const PipelineConfig& cfg, const float* merged, float e, float g, float b,
                            const uint16_t* grid, int n) {
@@ -1058,6 +1064,8 @@ inline float solve_e_for_median_L(PipelineConfig cfg, const CurveFrame& f, const
   }
   return std::sqrt(lo * hi);
 }
+
+}  // namespace
 
 }  // namespace negicc
 

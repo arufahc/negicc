@@ -1419,10 +1419,14 @@ void intent_loss(const SolverConfig& cfg, const float* merged, const uint16_t* g
   }
 }
 
+namespace {
+
 // Search state in double, as the reference's Python scalars; candidates are rounded to float only at intent_loss.
 struct GainsD {
   double e, g, b;
 };
+
+}  // namespace
 
 static inline double compute_penalties(double e, float hi_clip, double e_center, double& pen_clip, double& pen_e) {
   const double clip_excess = std::max(0.0, (double)hi_clip - 2.5) / 2.0;

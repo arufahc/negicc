@@ -424,8 +424,8 @@ bool file_fingerprint(const std::string& path, uintmax_t& size, uint32_t& crc) {
 // edited in place gives another size or CRC-32.
 // bundle_files: the files a bundle given as a file reads besides itself (its brackets' and prints' ICC profiles,
 // bundle_side_files), which no argument names.
-ordered_json option_files_json(int argc, char** argv, const std::vector<std::string>& inputs,
-                               const std::string& output, const std::vector<std::string>& bundle_files) {
+static ordered_json option_files_json(int argc, char** argv, const std::vector<std::string>& inputs,
+                                      const std::string& output, const std::vector<std::string>& bundle_files) {
   ordered_json out = ordered_json::array();
   std::vector<std::string> seen;
   auto consider = [&](const std::string& p) {
