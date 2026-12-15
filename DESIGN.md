@@ -569,10 +569,10 @@ matrix to linear ProPhoto and encoded with ProPhoto's power curve (`gamma` 1.800
 from the table straight to that profile through Little-CMS, with no curve fit (on a fresh run), shoulder or tone curve;
 omitting `-P` writes the corrected RGB after the soft knee with the film profile embedded.
 
-**The highlight shoulder.** A profile maps chart white to 0.75 and holds neutral headroom up to linear sRGB 1.0 (a third
-above chart white), while bright saturated colours outside the sRGB gamut can exceed 1.0. To keep highlights from
-crowding or clipping at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code
-252, ramped down from 255 for mild roll-offs). Where it starts is chosen per frame so that the brightest 0.5 % of the
+**The highlight shoulder.** A profile renders the chart's white at linear sRGB 1.0 (its input curves put it at 0.75 of
+their range, 3.2) and holds colour up to about a third above it (about 1.33 on the grey axis). Rather than clip that
+headroom at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code 252, ramped
+down from 255 for mild roll-offs). Where it starts is chosen per frame so that the brightest 0.5 % of the
 picture lands near sRGB 242 (and is left off when it already sits at or below 242, or capped at `x_hi = 2.5`). Prints
 take no shoulder: the paper's own curve rolls the highlights off.
 
