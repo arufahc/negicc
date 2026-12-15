@@ -86,6 +86,15 @@ struct CachedSidecar {
   // into the new sidecar so the knobs' output still records them.
   bool has_curves = false;
   negicc::InputCurves curves;
+  // A print's curves (on a print the curves are carried by the print, not composed into a bracket): the E, g and b
+  // they are anchored at (input_curves.remeter), for PrintSceneCurve::k.
+  float curves_e = 1.0f, curves_g = 1.0f, curves_b = 1.0f;
+  // A colour morph (the sidecar's fit_clut block; null: none recorded) and the field it was built with (its
+  // intent_field's mu_lab and sigma_lab, n x 3); a scene picture's with the shoulder and encoding it was composed for.
+  std::shared_ptr<negicc::ColourMorphCells> morph_cells;
+  std::vector<float> morph_mu, morph_sigma;
+  float morph_x_hi = 1.0f;
+  int morph_encoding = 0;
   std::string curves_source;
   std::string input_curves_json_str;
   std::string intent_field_json_str;
@@ -94,6 +103,14 @@ struct CachedSidecar {
   bool has_tone = false;
   ToneCurve tone_curve;
 };
+
+// Whether the colour morph runs on a picture (--fit_clut), a print or a scene picture: on, on any picture under either
+// light; auto, on every white-light picture (every print, SP-3000 looks included, and --scene) and not on an RGB-LED
+// one; off, none. The one place this is decided (plan_search applies it where there is a picture and a search).
+bool fit_clut_runs(Options::FitClutMode fit_clut, bool white_light);
+// Whether a picture whose colour morph finds no usable cell on a fresh run is written without it, with a warning (auto),
+// rather than refused (on): no default turns into a failed conversion.
+bool fit_clut_skips_no_cell(Options::FitClutMode fit_clut);
 
 // What the profile and the options decide before the scan is read.
 struct Setup {
@@ -114,6 +131,19 @@ struct Setup {
   // The bundle's search with --target, -E, --gain_g or --gain_b held (either light): Auto with those pinned.
   bool pinned_search = false;
   bool fit_curves_active = false;        // the curve fit runs (--fit_curves auto or on, where it applies)
+  // A white-light print (a picture or a density output's) with --fit_curves auto or on, not on a material whose greys
+  // are its own: the print fits its own curves after its search (fit_print_curves).
+  bool print_fit_curves = false;
+  // The colour morph runs (--fit_clut; fit_clut_runs in pipeline.cc): on a print after its search and curve fit, on a
+  // scene picture after the search and the curve fit, before the tone stage.
+  bool fit_clut_active = false;
+  bool scene_picture = false;   // a scene picture on a bundle with -P (no print, not a density output)
+  // The colour morph the print was made with (its search's, or a reused run's; null: none): its cells and the morph.
+  std::shared_ptr<const negicc::ColourMorphCells> morph_cells;
+  std::shared_ptr<const negicc::ColourMorph> morph;
+  double morph_ms = 0.0;
+  float morph_x_hi = 1.0f;   // a reused scene picture's: the roll-off and encoding its morph was composed for
+  int morph_encoding = 0;
   bool tone_active = false;              // the tone stage runs (--tone_stage auto or on, where it applies)
   bool has_cached_sidecar = false;       // <output>.json matched and supplies the base parameters
   CachedSidecar cached_sidecar;
@@ -134,6 +164,10 @@ struct Setup {
   ContinuousPrint print_in;           // the search's view of it
   double print_a = NAN;               // the print's mid grey A: the search's or a reused run's (NaN until then)
   ContinuousPrintResult print_res;    // the print's search
+  // The print's own curve fit (print_fit_curves; print_fit_ran once it ran): its curves are in print.continuum.scene
+  // when they are active (a density output's in its PrintSearch), and the print's A, g and b are its result.
+  bool print_fit_ran = false;
+  WhiteLightFitResult print_fit;
   std::optional<DensityRecord::PrintSearch> density_print_search;   // a density run's --print: its print search
   bool print_searched = false;
   bool has_crosstalk = false;
@@ -284,6 +318,9 @@ struct CandidateState {
   bool has_rolloff = false;
   float rolloff_x_hi = 1.0f, rolloff_q995 = 0.0f;
   WhiteLightFitResult curve_fit;
+  // A scene picture's colour morph (--fit_clut; cells null: none), composed into the bracket's table after the curve
+  // fit and before the tone stage's plan.
+  negicc::ColourMorphResult morph;
   // This run's tone stage: the heads' plan (the curve fit's on its result, or plan_auto_tone_stage's on the search's
   // own result where no fit runs) and the curve solved from it (when tone_stage.planned). tone_stage_ran: a plan was
   // attempted this run (the sidecar then says what came of it).

@@ -17,12 +17,16 @@
 #define NEGICC_DENSITY_H
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
+#include "print/print_icc.h"
 #include "profiles/profile_bundle.h"
 
 namespace negicc {
+
+class ColourMorph;   // search/white_light_fit.h
 
 // ====================================================================================================================
 // Print: declarations
@@ -131,6 +135,10 @@ struct DensityRecord {
     double knob_base_a = 0.0, knob_base_g = 1.0, knob_base_b = 1.0;
     double knob_given[3] = {0, 0, 0};
     double knob_grey_lab[3] = {0, 0, 0};
+    // On white light, the print's own fitted curves (PrintSceneCurve; inactive: none), which its CLF carries
+    PrintSceneCurve scene;
+    // The print's colour morph (--fit_clut; null: none), which its CLF's cube carries after the colours
+    std::shared_ptr<const ColourMorph> morph;
   };
   std::optional<PrintSearch> print_search;
 };

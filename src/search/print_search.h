@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "search/dinov3_engine.h"
@@ -37,13 +38,14 @@ inline const double kStopDensity = std::log10(2.0);
 // the search's reference units (the negative's own density above base, as the brackets were measured): A0 metered once
 // (the A at which the frame's log-average cell prints at L* 50, as the scene's search meters a bracket); the lightness
 // target from the mean field of the renders at A0 - boot_h, A0, A0 + boot_h (A0 alone when boot_h is 0), held; g and b
-// screened at A0 on the optimiser's wide grids; then the fixed point over (A, g, b): each step renders the print at its
-// A, measures the optimiser's correction, predicts a* b* (L* is the lightness target) and solves A (bracketed by steps
-// of 0.1 APD downhill from the current A, then golden section to 0.001, each A with g and b by the optimiser, E
+// screened at A0 on the optimiser's wide grids; then the fixed point over (A, g, b): each step renders the print at
+// its A, measures the optimiser's correction, predicts a* b* (L* is the lightness target) and solves A (bracketed by
+// steps of 0.1 APD downhill from the current A, then golden section to 0.001, each A with g and b by the optimiser, E
 // pinned). The scene loop's thresholds stop it (A counted in stops, dA / log10 2). The step kept is the lowest-residual
 // one among the visited steps whose share of the inner crop clipped at either end (a channel black-clipped plus a
 // channel white-clipped, from one clip pass per step) is within kToneClipAllowance of the least visited. No
-// tournament, no bracket fallback, no highlight pullback.
+// tournament, no bracket fallback, no highlight pullback. On white light with ContinuousPrint::fit_curves the print's
+// own curve fit follows at the step kept (fit_print_curves), and the result is the fitted print.
 // ParamSearchResult::target_idx is the bracket whose A_mid is nearest A.
 // The print's film base held no darker than the picture's thinnest film, for a base that is not a capture (the
 // scan's rebate or statistics, or the bundle's): a base darker than the thinnest film would push thin film past the
@@ -69,6 +71,15 @@ struct ContinuousPrint {
   std::vector<double> a_mid;         // per bundle.targets
   double boot_h = kStopDensity / 2;  // half a stop of printing exposure (the bootstrap's spread)
   bool gains_held = false;           // g and b held at 1, only A searched (PrintMaterial::gains_held)
+  // The print itself (continuous_print sets it): the print's own curve fit renders its cells through it.
+  const PrintContinuum* continuum = nullptr;
+  // The print's own curve fit after the search (white light, not on a material whose gains are held; fit_print_curves),
+  // with the scene fit's objective and options.
+  bool fit_curves = false;
+  // The colour morph after it (--fit_clut; white_light_fit.h ColourMorph), composed into the print's table.
+  bool fit_clut = false;
+  // Given as --fit_clut on: a frame with no usable cell is an error (auto: the print without the morph, a warning).
+  bool fit_clut_required = false;
 };
 struct ContinuousPrintResult {
   double a = 0.0, a0 = 0.0;
@@ -90,6 +101,17 @@ struct ContinuousPrintResult {
   const char* stopped_by = "steps";   // "parameters" (the move within TOL_PARAM), "residual" (its change within
                                       // TOL_REL_ERR), "steps"
   bool gains_held = false;            // g and b were held at 1 (ContinuousPrint::gains_held)
+  // The print's own curve fit (ContinuousPrint::fit_curves): what it did (null: it did not run) and its curves, which
+  // the result's A, g and b print with (inactive: none, also on a fallback, where the result is the search's).
+  std::shared_ptr<WhiteLightFitResult> fit;
+  PrintSceneCurve curve;
+  // The colour morph (ContinuousPrint::fit_clut; null: it did not run): its cells as recorded, the field it was built
+  // with (n x 3, as recorded), and the print's table with it composed (the print profile's cLUT), which the result's
+  // A, g and b print with. morph_ms: its time, the cells and the table.
+  std::shared_ptr<ColourMorphCells> morph_cells;
+  std::vector<float> morph_mu, morph_sigma;
+  std::vector<float> morph_table;
+  double morph_ms = 0.0;
 };
 // One print material's search: print_base is a print profile of the bundle (its table and output curves; its input
 // curves are rewritten at each A, with g and b in them for every render and optimiser pass, the matrix at E alone, as
@@ -107,6 +129,40 @@ bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSea
 // The bracket that names a print at mid grey a: the one whose own A_mid is nearest a (the first of equals, in the
 // bundle's order). The search names its result's this way, and a print the knobs moved is named by its moved A.
 int nearest_bracket(const std::vector<double>& a_mid, double a);
+
+// The white-light print's own curve fit (DESIGN.md 5.5) on plain data: the print's search's step kept, its grid, and
+// its intent field and the neutral head's p on that step's render, all held. Every pointer is the caller's.
+struct PrintCurveFitData {
+  const PrintContinuum* continuum = nullptr;  // the print, its curves rewritten at each A (its own curves unused)
+  const ::ProfileData* prof = nullptr;        // the print profile: its table and output curves
+  const float* merged = nullptr;              // the search's matrix (white light: M_frame, E = 1)
+  const uint16_t* grid = nullptr;             // n cells of 16-bit camera-linear RGB (the frame's statistics grid)
+  int n = 0, grid_w = 0;
+  bool has_film_base = false;                 // the film base the search used (the grid's units); else the brightest
+  float film_base[3] = {0.0f, 0.0f, 0.0f};    // grid cell per channel
+  bool fallback_crop = false, film_base_is_rebate = false;   // as WhiteLightFitData
+  std::vector<float> mu, sigma, neutral_p;    // the step kept's field (n x 3, L* held) and p (n, or empty: no head)
+  double a = 0.0, a_lo = 0.0, a_hi = 0.0;     // the step kept's A and the range A is searched in
+  float g = 1.0f, b = 1.0f;                   // the step kept's gains
+  int encoding = negicc::ENCODE_SRGB;         // recorded only: the print keeps no roll-off
+  bool verbose = false;
+};
+// The print's own fit:
+//   1. g, b and the G and B slopes a_G, a_B (k = 0, held past the densest cell: InputCurves::hold) in one
+//      Levenberg-Marquardt solve (the scene fit's solver, constants and bounds: CurveFitOptions), each candidate at the
+//      A that keeps the grid's median L* at the step kept's, its cells rendered through the print's own tables at A, g
+//      and b with the curves on the light signal (PrintContinuum::value_at), the matrix at E = 1; the residuals the scene
+//      fit's (DESIGN.md 4.3): the neutral head's cells grey at every lightness, the intent field a second opinion on
+//      the overall magenta-green balance, shrunk by the evidence;
+//   2. A re-metered on the print's real tables so the grid's median L* is the step kept's again;
+//   3. a fit that found too few cells or no feasible point, failed the curves' shape or whose A would leave
+//      [a_lo, a_hi] falls back: out.fallback says why ("cells", "start", "shape" or "clip"), curve is inactive and a,
+//      g and b are the step kept's. A fit whose solver stops without settling is kept, as the scene's fit keeps it,
+//      and out.fit.converged is false.
+// out records it in the scene fit's form: its E slots hold the print's E, 1; A is the print's own record. curve: the
+// curves anchored at E 1 and the result's g and b, k = (1, g, b). a, g, b: in the step kept's, out the result's.
+bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, WhiteLightFitResult& out,
+                      PrintSceneCurve& curve, double& a, float& g, float& b);
 
 // What the print's search record says when it held g and b at 1 (PrintMaterial::gains_held).
 constexpr const char* kPrintGainsHeld =

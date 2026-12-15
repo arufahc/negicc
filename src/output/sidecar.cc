@@ -255,8 +255,11 @@ static ordered_json intent_field_json(const std::vector<float>& mu, const std::v
                 {"negicc", NEGICC_GIT_VERSION}};
   ordered_json m = ordered_json::array(), s = ordered_json::array();
   for (size_t i = 0; i < n; ++i) {
-    m.push_back({num(mu[i * 3], "%.2f"), num(mu[i * 3 + 1], "%.2f"), num(mu[i * 3 + 2], "%.2f")});
-    s.push_back({num(sigma[i * 3], "%.4g"), num(sigma[i * 3 + 1], "%.4g"), num(sigma[i * 3 + 2], "%.4g")});
+    // The colour morph is built from these numbers as written (negicc::as_recorded), so a reused sidecar builds it
+    // again.
+    const char *fm = negicc::kFieldMuFormat, *fs = negicc::kFieldSigmaFormat;
+    m.push_back({num(mu[i * 3], fm), num(mu[i * 3 + 1], fm), num(mu[i * 3 + 2], fm)});
+    s.push_back({num(sigma[i * 3], fs), num(sigma[i * 3 + 1], fs), num(sigma[i * 3 + 2], fs)});
   }
   j["mu_lab"] = m;
   j["sigma_lab"] = s;
@@ -971,7 +974,10 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // A print is made by its own search (no given values with --print): its replay is the frame, the print and the knobs
   // if any, and re-running it re-runs the search (deterministic, with --dino, --dino_iters and --dino_backend when
   // given: the last keeps the passes where they ran), then the same knobs on its result.
-  if (!sc.print_id.empty() && sc.density_json.empty()) {
+  // A scene picture with a colour morph likewise: the morph is built from the search's field, which given values do not
+  // reproduce, so its replay runs the search again (with its --fit_curves off and --tone_stage if given).
+  const bool rerun_scene = sc.morph_scene && sc.morph_cells && sc.print_id.empty() && sc.density_json.empty();
+  if ((!sc.print_id.empty() || rerun_scene) && sc.density_json.empty()) {
     cli.clear();
     if (sc.has_roi) {
       cli.push_back("--roi");
@@ -981,6 +987,10 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
     if (!sc.dino_arg.empty()) cli.insert(cli.end(), {"--dino", sc.dino_arg});
     if (sc.dino_iters_given) cli.insert(cli.end(), {"--dino_iters", std::to_string(sc.dino_iters)});
     if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
+    if (sc.print_fit_off) cli.insert(cli.end(), {"--fit_curves", "off"});   // the print fitted no curves
+    if (rerun_scene && sc.scene_fit_off) cli.insert(cli.end(), {"--fit_curves", "off"});
+    if (rerun_scene && sc.scene_tone_arg) cli.insert(cli.end(), {"--tone_stage", sc.scene_tone_arg});
+    if (sc.fit_clut_arg) cli.insert(cli.end(), {"--fit_clut", sc.fit_clut_arg});
     if (sc.has_knobs) {
       if (sc.brightness != 0.0f) cli.insert(cli.end(), {"--brightness", num_str(sc.brightness, "%.9g")});
       if (sc.tint != 0.0f) cli.insert(cli.end(), {"--tint", num_str(sc.tint, "%.9g")});
@@ -991,7 +1001,8 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // not their defaults (print_settings_value).
   if (!sc.print_id.empty()) cli.insert(cli.end(), {"--print", sc.print_value});
   // A density output takes no exposure, gains or bracket: its replay is the frame, --fit_curves off when a white-light
-  // run without --print turned the fit off (for its suggested balance), and the --print value and any knobs on its CLF
+  // run turned the fit off (for its suggested balance and its print's curves), and the --print value and any knobs on
+  // its CLF
   // as given: with --print the base not a capture is raised to the picture's thinnest film
   // (raise_base_to_print_floor) and the densities are written against it, so the replay needs --print to write the
   // same file and its CLFs.
@@ -1003,6 +1014,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
         cli.push_back(std::to_string(v));
     }
     if (sc.density_fit_off) cli.insert(cli.end(), {"--fit_curves", "off"});
+    if (sc.fit_clut_arg) cli.insert(cli.end(), {"--fit_clut", sc.fit_clut_arg});
     // The search's model, iterations and backend, as on a print: the recorded balance and each print's search depend
     // on them.
     if (!sc.dino_arg.empty()) cli.insert(cli.end(), {"--dino", sc.dino_arg});
@@ -1075,6 +1087,52 @@ static void put_search_records(ordered_json& j, const Sidecar& sc) {
     j["input_curves"] = ordered_json::parse(sc.cached_input_curves_json_str);
   else
     j["input_curves"] = sc.input_curves ? input_curves_json(sc) : ordered_json(nullptr);
+}
+
+// The colour morph (fit_clut; absent without one): its constants, s, the picture's mean a* and b* it is taken about,
+// and per grid cell, in the order of intent_field (whose mu_lab and sigma_lab it is built with), the render's L*, a*
+// and b* ("null" for a cell left out) and the neutral head's q (null where the curve fit made no curves). Each column
+// is one text of numbers separated by spaces, so the record stays a few lines long. On a scene picture, the roll-off
+// and encoding the morph was composed for. A run that reuses this sidecar (the knobs) builds the same morph from it.
+static std::string morph_column(const negicc::ColourMorphCells& c, int k, const char* fmt) {
+  std::string out;
+  char buf[32];
+  for (int i = 0; i < c.n; ++i) {
+    const double v = k < 3 ? c.lab[3 * (size_t)i + k] : c.q[(size_t)i];
+    if (std::isfinite(v)) snprintf(buf, sizeof buf, fmt, v);
+    else snprintf(buf, sizeof buf, "null");
+    if (i) out += ' ';
+    out += buf;
+  }
+  return out;
+}
+
+static void put_fit_clut(ordered_json& j, const Sidecar& sc) {
+  if (!sc.morph_cells || !sc.morph) return;
+  const negicc::ColourMorphCells& c = *sc.morph_cells;
+  const char* f = negicc::kMorphLabFormat;
+  j["fit_clut"] = {
+      {"version", 1},
+      {"what", "the picture's colours moved in a* and b* toward the intent field (mu_lab, sigma_lab), L* kept, "
+               "composed into its colour table (DESIGN.md 4.4)"},
+      {"width_L", negicc::kMorphWidthL},
+      {"width_ab", negicc::kMorphWidthAb},
+      {"prior_cells", negicc::kMorphPrior},
+      {"scale_width_L", negicc::kMorphScaleWidthL},
+      {"s", num(c.s, negicc::kMorphScaleFormat)},
+      {"s_used", num(sc.morph->s_used, "%.6g")},
+      {"picture_mean_ab", {num(sc.morph->rbar[0], "%.4f"), num(sc.morph->rbar[1], "%.4f")}},
+      {"cells_used", sc.morph->cells()},
+      {"q_sum", num(sc.morph->q_sum, "%.4g")},
+      {"composed_for", sc.morph_scene ? ordered_json{{"roll_off_x_hi", num(sc.morph_x_hi, "%.9g")},
+                                                     {"encoding", sc.morph_encoding == ENCODE_SRGB ? "srgb"
+                                                                                                   : "srgb-linear"}}
+                                      : ordered_json(nullptr)},
+      {"cells_n", c.n},
+      {"L", morph_column(c, 0, f)},
+      {"a", morph_column(c, 1, f)},
+      {"b", morph_column(c, 2, f)},
+      {"q", c.q.empty() ? ordered_json(nullptr) : ordered_json(morph_column(c, 3, negicc::kMorphQFormat))}};
 }
 
 // --brightness, --tint and --warmth and what they moved (knobs).
@@ -1231,6 +1289,7 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   put_matrix(j, sc);
   put_cli_equivalent(j, sc);
   put_search_records(j, sc);
+  put_fit_clut(j, sc);
   put_knobs(j, sc);
   put_tone(j, sc);
   put_output(j, sc);
@@ -1366,6 +1425,78 @@ static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, c
   return true;
 }
 
+// A previous run's colour morph (fit_clut) and the field it was built with (intent_field's mu_lab and sigma_lab), as
+// written; none (morph_cells null) when either is absent or does not read as the block put_fit_clut writes.
+static void read_cached_morph(const nlohmann::ordered_json& j, CachedSidecar& c) {
+  c.morph_cells.reset();
+  if (!j.contains("fit_clut") || !j["fit_clut"].is_object() || !j.contains("intent_field") ||
+      !j["intent_field"].is_object())
+    return;
+  const auto& f = j["fit_clut"];
+  const auto& fi = j["intent_field"];
+  if (!f.contains("cells_n") || !f["cells_n"].is_number_integer() || !f.contains("s") || !f["s"].is_number() ||
+      !fi.contains("mu_lab") || !fi["mu_lab"].is_array() || !fi.contains("sigma_lab") || !fi["sigma_lab"].is_array())
+    return;
+  const long long n = f["cells_n"].get<long long>();
+  if (n <= 0 || fi["mu_lab"].size() != (size_t)n || fi["sigma_lab"].size() != (size_t)n) return;
+  // A column of n numbers ("null": NaN), or false.
+  auto column = [&](const char* key, std::vector<double>& out) {
+    if (!f.contains(key) || !f[key].is_string()) return false;
+    const std::string text = f[key].get<std::string>();
+    out.clear();
+    const char* p = text.c_str();
+    while (*p) {
+      while (*p == ' ') ++p;
+      if (!*p) break;
+      if (std::strncmp(p, "null", 4) == 0) {
+        out.push_back(NAN);
+        p += 4;
+        continue;
+      }
+      char* end = nullptr;
+      const double v = std::strtod(p, &end);
+      if (end == p || !std::isfinite(v)) return false;
+      out.push_back(v);
+      p = end;
+    }
+    return out.size() == (size_t)n;
+  };
+  std::vector<double> L, a, b, q;
+  if (!column("L", L) || !column("a", a) || !column("b", b)) return;
+  const bool has_q = f.contains("q") && !f["q"].is_null();
+  if (has_q && !column("q", q)) return;
+  auto cells = std::make_shared<negicc::ColourMorphCells>();
+  cells->n = (int)n;
+  cells->s = f["s"].get<double>();
+  cells->q = q;
+  std::vector<float> mu((size_t)n * 3), sigma((size_t)n * 3);
+  auto triple = [](const nlohmann::ordered_json& v) {
+    return v.is_array() && v.size() == 3 && v[0].is_number() && v[1].is_number() && v[2].is_number();
+  };
+  for (size_t i = 0; i < (size_t)n; ++i) {
+    cells->lab.insert(cells->lab.end(), {L[i], a[i], b[i]});
+    const auto &m = fi["mu_lab"][i], &sg = fi["sigma_lab"][i];
+    if (!triple(m) || !triple(sg)) return;
+    for (int k = 0; k < 3; ++k) {
+      mu[3 * i + k] = (float)m[k].get<double>();
+      sigma[3 * i + k] = (float)sg[k].get<double>();
+    }
+  }
+  c.morph_x_hi = 1.0f;
+  c.morph_encoding = ENCODE_SRGB;
+  if (f.contains("composed_for") && f["composed_for"].is_object()) {
+    const auto& cf = f["composed_for"];
+    if (!cf.contains("roll_off_x_hi") || !cf["roll_off_x_hi"].is_number() || !cf.contains("encoding") ||
+        !cf["encoding"].is_string())
+      return;
+    c.morph_x_hi = (float)cf["roll_off_x_hi"].get<double>();
+    c.morph_encoding = cf["encoding"].get<std::string>() == "srgb" ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+  }
+  c.morph_cells = cells;
+  c.morph_mu = std::move(mu);
+  c.morph_sigma = std::move(sigma);
+}
+
 // A previous run's print, for a run that reuses its sidecar: profile.print's A and its search's record; a knob run's
 // sidecar records the A before the knobs (knobs.base.a), which the reusing run starts from.
 static void read_cached_print(const nlohmann::ordered_json& j, CachedSidecar& c) {
@@ -1379,6 +1510,7 @@ static void read_cached_print(const nlohmann::ordered_json& j, CachedSidecar& c)
   const auto& knobs = j.contains("knobs") && j["knobs"].is_object() ? j["knobs"] : none;
   const auto& base = knobs.is_object() && knobs.contains("base") && knobs["base"].is_object() ? knobs["base"] : none;
   if (base.is_object() && base.contains("a") && base["a"].is_number()) c.print_a = base["a"].get<double>();
+  read_cached_morph(j, c);
 }
 
 // Recorded G and B input curves (--fit_curves ref:..., or a previous run's sidecar) on the bracket profile pd they are
@@ -1599,15 +1731,22 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
   const bool no_curves = j.contains("input_curves") && j["input_curves"].is_object() &&
                          j["input_curves"].value("applied", true) == false &&
                          j["input_curves"].value("channels", nlohmann::ordered_json()).is_null();
-  // The re-metered values replace the checked ones: checked again (a remeter.e of -1 aborted solve_grey_knobs).
+  // The re-metered values replace the checked ones: checked again (a remeter.e of -1 aborted solve_grey_knobs). On a
+  // print they are where its curves are anchored (CachedSidecar::curves_e), and the base stays its own search's.
+  const bool print = !s.print_id.empty();
   auto read_remeter = [&](const nlohmann::ordered_json& ic) {
     if (!ic.contains("remeter") || !ic["remeter"].is_object()) return true;
     const auto& rm = ic["remeter"];
-    s.cached_sidecar.base_e = rm.value("e", base_e);
-    s.cached_sidecar.base_g = rm.value("g", base_g);
-    s.cached_sidecar.base_b = rm.value("b", base_b);
-    return positive(s.cached_sidecar.base_e) && positive(s.cached_sidecar.base_g) &&
-           positive(s.cached_sidecar.base_b);
+    float* to[3] = {&s.cached_sidecar.base_e, &s.cached_sidecar.base_g, &s.cached_sidecar.base_b};
+    if (print) {
+      to[0] = &s.cached_sidecar.curves_e;
+      to[1] = &s.cached_sidecar.curves_g;
+      to[2] = &s.cached_sidecar.curves_b;
+    }
+    *to[0] = rm.value("e", base_e);
+    *to[1] = rm.value("g", base_g);
+    *to[2] = rm.value("b", base_b);
+    return positive(*to[0]) && positive(*to[1]) && positive(*to[2]);
   };
   if (no_curves) {
     s.cached_sidecar.input_curves_json_str = j["input_curves"].dump();
@@ -1780,6 +1919,12 @@ bool try_load_cached_sidecar(const Options& o, Setup& s) {
     if (ok && !s.print_id.empty() &&
         !(s.cached_sidecar.print_a >= pc.a_lo() && s.cached_sidecar.print_a <= pc.a_hi())) {
       why = "it records no print mid grey A (profile.print.a) within this print's range";
+      ok = false;
+    }
+    // The colour morph is replayed from its record exactly when this run makes one (--fit_clut).
+    if (ok && s.fit_clut_active != (s.cached_sidecar.morph_cells != nullptr)) {
+      why = s.fit_clut_active ? "it records no colour morph (fit_clut) that this run can build"
+                              : "it records a colour morph (fit_clut) that this run does not make";
       ok = false;
     }
   }

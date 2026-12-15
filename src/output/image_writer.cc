@@ -598,7 +598,8 @@ int write_print_clf(const DensityRecord& rec, const DensityPrints& prints, const
   // A table material's cube (the SP-3000 looks, sp3000_looks.cc) is written at its table's size, so the CLF carries
   // its nodes.
   const PrintMaterial& m = prints.material;
-  const std::string nodes = print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube);
+  const std::string nodes =
+      print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube, prints.frame.morph.get());
   if (nodes.empty()) {
     log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
               control_escaped(m.id).c_str());
