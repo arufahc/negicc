@@ -27,6 +27,8 @@
 
 #include "negicc.h"
 
+namespace negicc {
+
 namespace {
 
 // ---- The settings' rules --------------------------------------------------------------------------------------------
@@ -356,3 +358,5 @@ const PrintKind& sp3000_print_kind() {
       look_clf_tables};
   return kind;
 }
+
+}  // namespace negicc

@@ -32,6 +32,8 @@
 #include "search/tone_stage.h"
 #include "search/white_light_fit.h"
 
+namespace negicc {
+
 // ====================================================================================================================
 // Parameter search: the conversion parameter search, its renderers, the curve fit and the tone stage's plan
 // ====================================================================================================================
@@ -418,5 +420,7 @@ bool run_white_light_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negi
                          double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                          const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
                          int encoding, const ToneHead* tone_head, WhiteLightFitResult& out);
+
+}  // namespace negicc
 
 #endif  // NEGICC_SCENE_SEARCH_H

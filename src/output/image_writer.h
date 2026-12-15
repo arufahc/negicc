@@ -24,6 +24,7 @@
 #include "convert/color_chain.h"
 #include "print/density.h"
 #include "print/print_clf.h"
+#include "negicc_compat.h"
 
 // ====================================================================================================================
 // Output: declarations

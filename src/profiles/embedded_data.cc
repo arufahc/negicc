@@ -17,6 +17,8 @@
 #include <cctype>
 #include <cstring>
 
+namespace negicc {
+
 // Defined by bin_out/embedded_data.S, which the Makefile writes; it passes the symbol names as EMBED_TABLE and
 // EMBED_COUNT.
 #if !defined(EMBED_TABLE) || !defined(EMBED_COUNT)
@@ -185,3 +187,5 @@ bool load_embedded_bundle(const std::string& key, ProfileBundle& bundle) {
                                   bundle);
   return true;
 }
+
+}  // namespace negicc

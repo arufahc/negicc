@@ -26,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+namespace negicc {
+
 // ---- The preview renderers and the pass audit (negicc.h PreviewRenderer, PassAudit) ----
 //
 // The renderers the bundle search's passes go through: PassThroughRenderer (the CPU passes, counted for
@@ -443,3 +445,5 @@ std::string CompareRenderer::summary() const {
   if (nonfinite) s << "; " << nonfinite << " values not finite";
   return s.str();
 }
+
+}  // namespace negicc

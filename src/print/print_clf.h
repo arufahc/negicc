@@ -23,6 +23,8 @@
 #include "print/density.h"
 #include "print/print_material.h"
 
+namespace negicc {
+
 // The material as CLF nodes, to follow a Matrix that gives its printing density: Matrix (density -> log exposure) /
 // Range / LUT1D (the curve of each layer) / Matrix / LUT3D (dye amounts -> linear sRGB, cube points a side) /
 // Exponent (the sRGB curve). The text ends before </ProcessList>; empty when a value is not a finite number.
@@ -98,5 +100,7 @@ struct DensityPrints {
 // it and the CLF to write, named after the whole output as the sidecar is (<output>.clf: a CLF fits one file, its
 // code scale, measure and channel factors). One print per density file.
 DensityPrints density_prints(const DensityRecord& rec, const std::string& output, const PrintChoice& print);
+
+}  // namespace negicc
 
 #endif  // NEGICC_PRINT_CLF_H

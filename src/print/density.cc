@@ -23,6 +23,8 @@
 
 #include "nlohmann/json.hpp"
 
+namespace negicc {
+
 // ---- Density (DESIGN.md 5.2) ----------------------------------------------------------------------------------------
 
 void density_encode_in_place(uint16_t* pixels, int width, int height, int channels, const float merged[9],
@@ -157,3 +159,5 @@ bool density_balance_offset(const DensityRecord& rec, double offset[3], double* 
   if (mean_out) *mean_out = mean;
   return true;
 }
+
+}  // namespace negicc

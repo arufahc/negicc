@@ -31,6 +31,8 @@
 #include "search/search_common.h"
 #include "search/tone_stage.h"
 
+namespace negicc {
+
 namespace {
 
 using negicc::compute_inner_crop;
@@ -158,7 +160,7 @@ bool reanchor_input_curves(const ProfileBundle& bundle, const DinoV3Engine& engi
   // u_med carry over exactly where nothing moves.
   const negicc::InputCurves a0 = negicc::anchor_curves(curves, cf, from[0], from[1], from[2]);
   const negicc::InputCurves a1 = negicc::anchor_curves(curves, cf, to[0], to[1], to[2]);
-  const ProfileData& pd = bundle.targets[target_idx].film_prof.data;
+  const ::ProfileData& pd = bundle.targets[target_idx].film_prof.data;
   for (int ch = 0; ch < 2; ++ch) {
     if (a0.ref[ch] > 0.0f && a1.ref[ch] > 0.0f) out.ref[ch] = curves.ref[ch] * (a1.ref[ch] / a0.ref[ch]);
     out.u_med[ch] = curves.u_med[ch] + (a1.u_med[ch] - a0.u_med[ch]);
@@ -179,12 +181,12 @@ bool reanchor_input_curves(const ProfileBundle& bundle, const DinoV3Engine& engi
 // The tone stage's plan on the render the conversion exports: the preview of profile pd at params (the search's units)
 // at DINOv3's size, one inference on it for the tone heads' input, and the heads' predictions. features holds the
 // search's own tone features on entry (read only if that inference fails) and the ones the heads read on return.
-static void plan_tone_on_render(SearchFrame& fr, const ProfileData& pd, const ConversionParams& params,
+static void plan_tone_on_render(SearchFrame& fr, const ::ProfileData& pd, const ConversionParams& params,
                                 const ToneHead* tone_head, int encoding, std::vector<float>& features,
                                 ToneStagePlan& tp) {
   std::vector<uint8_t> pv;
   int pw = 0, ph = 0;
-  if (tone_head && encoding == ENCODE_SRGB) {
+  if (tone_head && encoding == ::ENCODE_SRGB) {
     fr.render_net_preview(pd, params, pv, pw, ph);
     std::vector<float> mu_f, sg_f, tf;
     if (fr.predict_net(pv, pw, ph, mu_f, sg_f, tf) && tf.size() == (size_t)ToneHead::kInDim) {
@@ -194,7 +196,7 @@ static void plan_tone_on_render(SearchFrame& fr, const ProfileData& pd, const Co
   }
   if (!tone_head) {
     tp.skipped = "off";
-  } else if (encoding != ENCODE_SRGB) {
+  } else if (encoding != ::ENCODE_SRGB) {
     tp.skipped = "encoding";
   } else if (features.size() != (size_t)ToneHead::kInDim ||
              !tone_head->run(features.data(), tp.pred_mean, tp.pred_sd)) {
@@ -204,7 +206,7 @@ static void plan_tone_on_render(SearchFrame& fr, const ProfileData& pd, const Co
   }
 }
 
-namespace negicc {
+namespace {
 
 // ---- The joint fit -------------------------------------------------------------------------------------------
 //
@@ -790,6 +792,8 @@ inline JointMoments joint_moments(const std::vector<Lab>& labs, const std::vecto
   return m;
 }
 
+}  // namespace
+
 // The joint fit: g, b, a_G and a_B in one Levenberg-Marquardt solve, E tied to Auto's median L*, on five residuals
 // and the curve damping (see the section comment above). ok false: fewer than 8 cells in range, or no feasible start;
 // the caller then keeps Auto's colour. The fit runs without the never-greener guard first; when its result is greener
@@ -1007,6 +1011,8 @@ JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame
   return out;
 }
 
+namespace {
+
 // The grid's median L* through cfg at (e, g, b) (nearest rank over the cells).
 inline float grid_median_L(const PipelineConfig& cfg, const float* merged, float e, float g, float b,
                            const uint16_t* grid, int n) {
@@ -1059,7 +1065,7 @@ inline float solve_e_for_median_L(PipelineConfig cfg, const CurveFrame& f, const
   return std::sqrt(lo * hi);
 }
 
-}  // namespace negicc
+}  // namespace
 
 namespace {
 
@@ -1092,7 +1098,7 @@ class WhiteLightFitCore {
   // conversion measures it (sRGB only).
   float rolloff_at(const negicc::ProfileData& p, const negicc::InputCurves& c, float e, float g, float b,
                    float* q995) const {
-    if (d_.encoding != ENCODE_SRGB) return 1.0f;
+    if (d_.encoding != ::ENCODE_SRGB) return 1.0f;
     return rolloff_(p, c, e, g, b, q995);
   }
 
@@ -1383,7 +1389,7 @@ class WhiteLightFitCore {
     comb_final_.build(base_, out_.fit.curves);
     out_.x_hi = x_;  // measured on this profile at these parameters (step 2), or Auto's on the fallback
     out_.x_hi_q995 = q995_;
-    out_.rolloff_measured = d_.encoding == ENCODE_SRGB;
+    out_.rolloff_measured = d_.encoding == ::ENCODE_SRGB;
   }
 
   // ---- 4. Record: the export's parameters, lightness, losses and neutral statistics ----
@@ -1410,7 +1416,7 @@ class WhiteLightFitCore {
   negicc::CurveFitOptions fit_opts_;  // the caller's, with the pins applied (run)
   const WhiteLightRolloff& rolloff_;
   WhiteLightFitResult& out_;
-  ProfileData base_;                  // the bracket's own profile (its tables are the caller's)
+  ::ProfileData base_;                // the bracket's own profile (its tables are the caller's)
   std::vector<float> mu_, sigma_, neutral_p_;
   negicc::CurveFrame cf_;
   std::vector<uint16_t> kept_grid_;
@@ -1606,11 +1612,11 @@ bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const neg
   }
   const FrameScale scale = frame_scale(bundle, (float)scan_shutter_s, (float)scan_iso, opts);
   fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
-  const ProfileData& pd = bundle.targets[idx].film_prof.data;
+  const ::ProfileData& pd = bundle.targets[idx].film_prof.data;
   // The export's roll-off at the search's result, as the conversion measures it (only the sRGB encoding applies one).
   ConversionParams p = res.params;
   float q995 = 0.0f;
-  p.shoulder = encoding == ENCODE_SRGB
+  p.shoulder = encoding == ::ENCODE_SRGB
                    ? measure_rolloff_x_hi(bundle, pd, frame, scan_shutter_s, scan_iso, p.e, p.g, p.b, opts.crop_ratio,
                                           &q995, opts.film_base_rgb_d, opts.renderer)
                    : 1.0f;
@@ -1621,3 +1627,5 @@ bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const neg
   plan_tone_on_render(fr, pd, p, &tone_head, encoding, features, out);
   return true;
 }
+
+}  // namespace negicc

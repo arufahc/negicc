@@ -38,6 +38,8 @@
 #include "profiles/profile_bundle.h"
 #include "preprocess/rgb_view.h"
 
+namespace negicc {
+
 // --------------------------------------------------------------------------------------------------------------------
 // Geometry
 // --------------------------------------------------------------------------------------------------------------------
@@ -246,6 +248,8 @@ void detect_frame_or_fallback(const FilmImage& mosaic, const FrameDetectionParam
 // RAW decoding
 // --------------------------------------------------------------------------------------------------------------------
 
+namespace {
+
 inline bool str_contains_ci(const std::string& str, const std::string& sub) {
   auto it = std::search(
     str.begin(), str.end(),
@@ -254,6 +258,8 @@ inline bool str_contains_ci(const std::string& str, const std::string& sub) {
   );
   return it != str.end();
 }
+
+}  // namespace
 
 // 4-shot pixel shift merge is only available with Sony A7RM4 camera.
 bool is_sony_a7rm4(LibRaw* proc) {
@@ -748,6 +754,8 @@ static bool prepare_white_light_mosaic(LibRaw* proc, double& clip_fraction, cons
   return true;
 }
 
+namespace {
+
 struct LibRawRgb : LibRaw {
   using LibRaw::calloc;
   using LibRaw::convert_to_rgb;
@@ -763,6 +771,8 @@ struct LibRawRgb : LibRaw {
     (proc->*(&LibRawRgb::convert_to_rgb))();
   }
 };
+
+}  // namespace
 
 // Demosaics the mosaic prepare_white_light_mosaic prepared to linear Rec.2020 in imgdata.image (half: half-size
 // decode—LibRaw's half-size readout on Bayer, raw2image_ex + shrink_xtrans + convert_to_rgb on X-Trans, or a 2x2
@@ -1391,3 +1401,5 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
   }
   return true;
 }
+
+}  // namespace negicc

@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+namespace negicc {
+
 // ====================================================================================================================
 // Embedded data: the data files built into neg_process
 // ====================================================================================================================
@@ -74,5 +76,7 @@ const EmbeddedFile* find_embedded_backbone(bool trt_engine);
 struct ProfileBundle;  // the profile bundle part of negicc.h
 // Loads the built-in profile bundle with this key (embedded_bundle_key). False when none has that key.
 bool load_embedded_bundle(const std::string& key, ProfileBundle& bundle);
+
+}  // namespace negicc
 
 #endif  // NEGICC_EMBEDDED_DATA_H

@@ -53,8 +53,6 @@ inline constexpr int kDefaultThreadCap = 16;
 int default_thread_count();
 int apply_default_thread_count();
 
-}  // namespace negicc
-
 // ====================================================================================================================
 // Interpolation
 // ====================================================================================================================
@@ -153,5 +151,7 @@ __attribute__((format(printf, 1, 2))) inline void log_error(const char* fmt, ...
   vfprintf(stderr, fmt, ap);
   va_end(ap);
 }
+
+}  // namespace negicc
 
 #endif  // NEGICC_COMMON_H

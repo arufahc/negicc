@@ -28,6 +28,8 @@
 #include "preprocess/flat_field.h"
 #include "preprocess/frame_detector.h"
 
+namespace negicc {
+
 // ====================================================================================================================
 // White-light balance: the film-base balance of the white-light decode (LibRaw)
 // ====================================================================================================================
@@ -35,8 +37,6 @@
 // The film-base balance of the white-light decode: gains on the camera's own channels, applied to the mosaic before
 // the camera matrix. Defined inline here; neg_process (raw_input.cc, load_raw) and the companion application (its
 // CapturedImage decode) balance a scan the same way because both use this code.
-
-namespace negicc {
 
 // The gains for the camera channels that put the film base |base| (linear Rec.2020, as the white-light decode of proc
 // gives it) on the profile's film base |profile_base|: K = (M^-1 profile_base) / (M^-1 base) per channel, M the camera
@@ -127,8 +127,6 @@ inline void scale_white_light_mosaic(LibRaw* proc, const float k[3]) {
     }
   }
 }
-
-}  // namespace negicc
 
 // ====================================================================================================================
 // Inputs: geometry, RAW decoding with LibRaw, TIFF and JPEG files, multi-file inputs
@@ -357,5 +355,7 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
                                         const double* expected_base, const int profile_base[3], double scan_shutter_s,
                                         double scan_iso, FilmBaseCapture& out, double balanced_decode_rgb[3],
                                         double balanced_rgb[3], std::string& err);
+
+}  // namespace negicc
 
 #endif  // NEGICC_RAW_INPUT_H
