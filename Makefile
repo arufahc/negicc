@@ -15,6 +15,22 @@
 PYTHON ?= python3
 CMAKE ?= cmake
 
+# The host system. macOS (Darwin) builds with Apple's clang, OpenMP from Homebrew's libomp (Apple's clang has no
+# -fopenmp of its own, so the preprocessor is given it and the program links libomp) and a prebuilt ONNX Runtime
+# (ORT_DIR). macOS's make is 3.81: build with GNU make 4 or later (Homebrew's gmake).
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+    LIBOMP_PREFIX ?= $(shell brew --prefix libomp 2>/dev/null)
+    ifeq ($(wildcard $(LIBOMP_PREFIX)/include/omp.h),)
+        $(error OpenMP not found: brew install libomp, or give LIBOMP_PREFIX=<folder with include/omp.h>)
+    endif
+    OPENMP_CFLAGS = -Xpreprocessor -fopenmp -I$(LIBOMP_PREFIX)/include
+    OPENMP_LDFLAGS = -L$(LIBOMP_PREFIX)/lib -lomp
+else
+    OPENMP_CFLAGS = -fopenmp
+    OPENMP_LDFLAGS = -fopenmp
+endif
+
 .PHONY: all lib libraw deps onnxruntime neg_process dinov3_model dinov3_engine clean clean_lib test \
         clean_all release_notices
 all: neg_process
@@ -44,7 +60,7 @@ LIBRAW_DEFS = -DUSE_ZLIB $(if $(filter 1,$(LIBRAW_JPEG)),-DUSE_JPEG -DUSE_JPEG8)
 LIBRAW_LDLIBS = $(if $(filter 1,$(LIBRAW_JPEG)),-ljpeg)
 # Thread-safe build (no LIBRAW_NOTHREADS), with OpenMP as distribution packages build it. -ffp-contract=off as the
 # rest of negicc, so aarch64 (where GCC fuses multiply-adds by default) decodes as x86 does.
-LIBRAW_CXXFLAGS = -O3 -w -fPIC -fopenmp -ffp-contract=off $(LIBRAW_INC) $(ZLIB_INC) $(LIBRAW_DEFS)
+LIBRAW_CXXFLAGS = -O3 -w -fPIC $(OPENMP_CFLAGS) -ffp-contract=off $(LIBRAW_INC) $(ZLIB_INC) $(LIBRAW_DEFS)
 
 bin_out/libraw/%.o: %.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
 	@mkdir -p bin_out/libraw
@@ -89,6 +105,9 @@ LCMS2_OBJS = $(patsubst $(LCMS2_DIR)/src/%.c,bin_out/lcms2/%.o,$(wildcard $(LCMS
 ZLIB_OBJS = $(addprefix bin_out/zlib/,adler32.o compress.o crc32.o deflate.o gzclose.o gzlib.o gzread.o gzwrite.o \
                                      infback.o inffast.o inflate.o inftrees.o trees.o uncompr.o zutil.o)
 DEP_CFLAGS = -O2 -fPIC -ffp-contract=off -w
+# zlib 1.3's zutil.h defines fdopen away on macOS (TARGET_OS_MAC), which breaks the SDK's <stdio.h>: defined as itself,
+# it is left as it is (fixed in zlib 1.3.1).
+ZLIB_DEFS = $(if $(filter Darwin,$(UNAME_S)),-Dfdopen=fdopen)
 
 bin_out/lcms2/%.o: $(LCMS2_DIR)/src/%.c
 	@mkdir -p bin_out/lcms2
@@ -96,7 +115,7 @@ bin_out/lcms2/%.o: $(LCMS2_DIR)/src/%.c
 
 bin_out/zlib/%.o: $(ZLIB_DIR)/%.c
 	@mkdir -p bin_out/zlib
-	$(CC) $(DEP_CFLAGS) -D_LARGEFILE64_SOURCE=1 -DHAVE_HIDDEN $(ZLIB_INC) -c $< -o $@
+	$(CC) $(DEP_CFLAGS) -D_LARGEFILE64_SOURCE=1 -DHAVE_HIDDEN $(ZLIB_DEFS) $(ZLIB_INC) -c $< -o $@
 
 $(LCMS2_LIB): $(LCMS2_OBJS)
 	rm -f $@
@@ -176,13 +195,18 @@ ORT_CMAKE_TARGETS = onnxruntime_session onnxruntime_optimizer onnxruntime_provid
                     onnxruntime_common onnxruntime_flatbuffers model_package \
                     onnx onnx_proto libprotobuf-lite re2 flatbuffers cpuinfo
 
-ifeq ($(ORT_DIR),)
+ifeq ($(ORT_DIR)$(UNAME_S),Darwin)
+    $(error On macOS give ORT_DIR=<folder>, a prebuilt ONNX Runtime for macOS (onnxruntime-osx-arm64-<version> from \
+            ONNX Runtime's GitHub releases, the version 3rd_party/README.md pins))
+else ifeq ($(ORT_DIR),)
     ORT_INC = -isystem $(ORT_SRC_DIR)/include/onnxruntime/core/session
     ORT_DEPS = $(ORT_STATIC_LIB)
     ORT_LDFLAGS = $(ORT_STATIC_LIB) -ldl -lpthread -lrt -Wl,--gc-sections -Wl,-z,noexecstack
 else
     ORT_INC = -isystem $(ORT_DIR)/include
-    ifeq ($(ARCH),aarch64)
+    ifeq ($(UNAME_S),Darwin)
+        ORT_LIB_DIR ?= $(ORT_DIR)/lib
+    else ifeq ($(ARCH),aarch64)
         ORT_LIB_DIR ?= $(ORT_DIR)/lib/aarch64
     else
         ORT_LIB_DIR ?= $(ORT_DIR)/lib/x86_64
@@ -191,7 +215,7 @@ else
     ifneq ($(filter /%,$(ORT_LIB_DIR)),)
         ORT_RPATH = -Wl,-rpath,'$(ORT_LIB_DIR)'
     else
-        ORT_RPATH = -Wl,-rpath,'$$ORIGIN/../$(ORT_LIB_DIR)'
+        ORT_RPATH = -Wl,-rpath,'$(if $(filter Darwin,$(UNAME_S)),@loader_path,$$ORIGIN)/../$(ORT_LIB_DIR)'
     endif
     ORT_DEPS =
     ORT_LDFLAGS = -L$(ORT_LIB_DIR) -lonnxruntime $(ORT_RPATH)
@@ -202,11 +226,13 @@ endif
 # the link takes libgomp.a in place of -fopenmp's libgomp.so. --exclude-libs keeps the runtimes' symbols out of the
 # binary's dynamic symbol table, so that a shared ONNX Runtime (ORT_DIR) binds only to the system's libstdc++ and
 # libgcc_s and never to the copies linked in here.
-ifeq ($(STATIC),1)
+ifeq ($(STATIC)$(UNAME_S),1Darwin)
+    $(error STATIC=1 is not supported on macOS)
+else ifeq ($(STATIC),1)
     NP_LINK_OPENMP = $(shell $(CXX) -print-file-name=libgomp.a) -pthread -static-libstdc++ -static-libgcc \
                      -Wl,--exclude-libs,ALL
 else ifeq ($(STATIC),0)
-    NP_LINK_OPENMP = -fopenmp
+    NP_LINK_OPENMP = $(OPENMP_LDFLAGS)
 else
     $(error STATIC must be 0 or 1, got '$(STATIC)')
 endif
@@ -291,7 +317,7 @@ $(BUILD_STAMP): | $(if $(ORT_DIR),,$(ORT_SRC))
 	rm -f bin_out/.use_cuda_*
 	touch $@
 
-DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude \
+DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC $(OPENMP_CFLAGS) -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude \
                   $(LCMS2_INC) $(LIBRAW_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
 
 # The headers, for the rules' prerequisites: the stage headers that need only the standard library (CORE_HDRS), and
@@ -420,10 +446,15 @@ lib: bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(LCMS2_LIB) $(ZLIB_LIB) $(TIFF_LI
 # The library links by itself: every symbol its objects use is defined in it or in the libraries it is linked with
 # (LibRaw, libtiff, libjpeg, Little-CMS, zlib, ONNX Runtime), never only in neg_process's own sources, which the
 # companion application does not link. An empty program links the whole archive; the stamp records that it linked.
+ifeq ($(UNAME_S),Darwin)
+    WHOLE_ARCHIVE = -Wl,-force_load,bin_out/libnegicc_dinov3.a
+else
+    WHOLE_ARCHIVE = -Wl,--whole-archive bin_out/libnegicc_dinov3.a -Wl,--no-whole-archive
+endif
 bin_out/.lib_links_alone: bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) \
                           $(ORT_DEPS)
 	echo 'int main() { return 0; }' | $(CXX) -x c++ - -x none -o bin_out/lib_links_alone \
-	    -Wl,--whole-archive bin_out/libnegicc_dinov3.a -Wl,--no-whole-archive $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) \
+	    $(WHOLE_ARCHIVE) $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) \
 	    $(LCMS2_LIB) $(ZLIB_LIB) $(LIBRAW_LDLIBS) $(NP_LINK_OPENMP) $(ORT_LDFLAGS) $(DINOV3_EXTRA_LIBS)
 	rm -f bin_out/lib_links_alone
 	touch $@
@@ -442,13 +473,13 @@ $(shell mkdir -p bin_out; printf '%s\n' '$(GIT_VERSION)' > $(VERSION_STAMP).tmp;
 # The film frame detector.
 bin_out/frame_detector.o: src/preprocess/frame_detector.cc $(CORE_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc \
+	$(CXX) -std=c++17 -O3 -fPIC $(OPENMP_CFLAGS) -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc \
 	    -c src/preprocess/frame_detector.cc -o $@
 
 # The film base detector.
 bin_out/film_base.o: src/preprocess/film_base.cc $(CORE_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc \
+	$(CXX) -std=c++17 -O3 -fPIC $(OPENMP_CFLAGS) -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc \
 	    -c src/preprocess/film_base.cc -o $@
 
 # The tone stage's curve, plan and clip check (neg_process and the companion application).
@@ -493,10 +524,24 @@ define newline
 
 endef
 
+# The sections and symbol names of the object format: ELF on Linux, Mach-O on macOS (where C symbols take a leading
+# underscore and there is no GNU stack note).
+ifeq ($(UNAME_S),Darwin)
+    ASM_RODATA = __TEXT,__const
+    ASM_RELRO = __DATA,__const
+    ASM_SYM = _
+    ASM_STACK_NOTE =
+else
+    ASM_RODATA = .rodata
+    ASM_RELRO = .data.rel.ro, "aw"
+    ASM_SYM =
+    ASM_STACK_NOTE = .section .note.GNU-stack, "", %progbits
+endif
+
 # Embeds file $(3) as entry $(2) of table $(1): its bytes, a NUL byte after them (so text files parse in place) and its
 # path, which is its name in the table.
 define EMBED_FILE_ASM
-    .section .rodata
+    .section $(ASM_RODATA)
     .balign 16
 $(1)_data_$(2):
     .incbin "$(3)"
@@ -510,16 +555,16 @@ endef
 # The files $(3) as table $(1), with their count as $(2): each file's entry, then the table.
 define EMBED_TABLE_ASM
 $(foreach i,$(shell seq 1 $(words $(3))),$(call EMBED_FILE_ASM,$(1),$(i),$(word $(i),$(3))))
-    .section .data.rel.ro, "aw"
+    .section $(ASM_RELRO)
     .balign 8
-    .globl $(1)
-$(1):
+    .globl $(ASM_SYM)$(1)
+$(ASM_SYM)$(1):
 $(foreach i,$(shell seq 1 $(words $(3))),    .quad $(1)_name_$(i), $(1)_data_$(i), \
                                    $(1)_end_$(i) - $(1)_data_$(i)$(newline))
-    .globl $(2)
-$(2):
+    .globl $(ASM_SYM)$(2)
+$(ASM_SYM)$(2):
     .quad $(words $(3))
-    .section .note.GNU-stack, "", %progbits
+    $(ASM_STACK_NOTE)
 endef
 
 bin_out:
@@ -556,7 +601,7 @@ bin_out/embedded_data.o: src/profiles/embedded_data.cc $(NEGICC_HDRS) Makefile $
 # pipeline.cc, and raw_input.cc and rgb_input.cc, its inputs and the film base capture (which the companion application
 # compiles too). Not in the library the companion application links. Compiled alike, and with the library's
 # -fsigned-char, so moving code between them, or between them and the library, leaves its meaning as it was.
-NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude -I3rd_party \
+NP_CXXFLAGS = -O3 -std=c++17 $(OPENMP_CFLAGS) -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude -I3rd_party \
               $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
 NP_SRCS = src/input/raw_input.cc src/input/rgb_input.cc src/output/image_writer.cc src/output/sidecar.cc \
           src/cli/options.cc src/cli/pipeline.cc
@@ -670,7 +715,7 @@ release_notices: $(ORT_STATIC_LIB)
 # neg_process and the library embed (embedded_data_files.o, print_data_files.o) hold no code and are linked as built.
 # ----------------------------------------------------------------------
 TEST_OUT = bin_out/tests
-TEST_CXXFLAGS_NOSAN = -std=c++17 -O2 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude \
+TEST_CXXFLAGS_NOSAN = -std=c++17 -O2 $(OPENMP_CFLAGS) -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude \
                       -I3rd_party $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC)
 TEST_CXXFLAGS = $(TEST_CXXFLAGS_NOSAN) -fsanitize=address,undefined
 TEST_SRCS = $(filter-out src/cli/main.cc,$(wildcard src/*/*.cc))
@@ -680,6 +725,13 @@ TEST_LIBS = bin_out/embedded_data_files.o bin_out/print_data_files.o $(LIBRAW_LI
             $(LCMS2_LIB) $(ZLIB_LIB) $(ORT_DEPS)
 TEST_LDFLAGS = $(filter-out $(ORT_DEPS),$(TEST_LIBS)) $(LIBRAW_LDLIBS) $(ORT_LDFLAGS)
 TESTS = $(patsubst tests/%.cc,%,$(wildcard tests/*_test.cc))
+TEST_AR_FLAGS = rcsT
+# macOS: its ar has no thin archives, OpenMP is linked by name, and ort_worker_reserve_test reads Linux's /proc.
+ifeq ($(UNAME_S),Darwin)
+    TEST_AR_FLAGS = rcs
+    TEST_LDFLAGS += $(OPENMP_LDFLAGS)
+    TESTS := $(filter-out ort_worker_reserve_test,$(TESTS))
+endif
 vpath %.cc $(sort $(dir $(TEST_SRCS)))
 
 $(TEST_OUT)/obj/%.o: %.cc $(NP_HDRS) $(BUILD_STAMP)
@@ -689,7 +741,7 @@ $(TEST_OUT)/obj/%.o: %.cc $(NP_HDRS) $(BUILD_STAMP)
 
 $(TEST_LIB): $(TEST_OBJS)
 	rm -f $@
-	ar rcsT $@ $^
+	ar $(TEST_AR_FLAGS) $@ $^
 
 $(TEST_OUT)/%_test: tests/%_test.cc $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
 	$(CXX) $(TEST_CXXFLAGS) $< $(TEST_LIB) $(TEST_LDFLAGS) -o $@

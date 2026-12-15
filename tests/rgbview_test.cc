@@ -49,7 +49,7 @@ static void test_from_cfa_half_validation_and_g1() {
     FilmImage fimg;
     const bool ok = film_image_from_cfa(
         cfa.data(), 16, 12, 16, 2,
-        [rggb](int row, int col) { return bayer_color_at(row, col, rggb); },
+        [](int row, int col) { return bayer_color_at(row, col, rggb); },
         black, 65535.0f, fimg);
     assert(ok && fimg.step == 2);
     for (int y = 0; y < v.height; ++y) {

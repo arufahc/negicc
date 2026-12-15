@@ -134,3 +134,56 @@ jobs:
                 --title "${TITLE}" --notes "${NOTES}"
             fi
           fi
+
+  macos:
+    # The macOS (Apple Silicon) build, as README.md describes it, with a prebuilt ONNX Runtime. It publishes nothing.
+    runs-on: macos-15
+    permissions:
+      contents: read
+    env:
+      ORT_VERSION: 1.30.0
+      ORT_SHA256: 6ebb5062a934537c352937821f9fe9718e7de1a2db1122a93dd363ffd53a7012
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the dependencies
+        run: |
+          git submodule update --init --depth 1 3rd_party/libraw 3rd_party/lcms2 3rd_party/zlib 3rd_party/argparse \
+              3rd_party/json 3rd_party/libtiff 3rd_party/libjpeg-turbo
+          brew install make libomp
+          mkdir -p bin_out
+          name="onnxruntime-osx-arm64-${ORT_VERSION}"
+          curl -fsSL -o bin_out/ort.tgz \
+              "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/${name}.tgz"
+          echo "${ORT_SHA256}  bin_out/ort.tgz" | shasum -a 256 -c -
+          tar -xzf bin_out/ort.tgz -C bin_out
+          echo "ORT_DIR=${PWD}/bin_out/${name}" >> "$GITHUB_ENV"
+
+      - name: Build neg_process and the library
+        run: |
+          time gmake neg_process lib ORT_DIR="${ORT_DIR}" GIT_VERSION="${GITHUB_SHA::7}" -j"$(sysctl -n hw.ncpu)"
+          ./bin_out/neg_process --version
+          ./bin_out/neg_process --list_profiles
+
+      - name: Convert a picture
+        # A synthetic negative, 600 x 400 at 16 bits, through the automatic settings (the DINOv3 network) to a TIFF.
+        run: |
+          python3 - <<'EOF'
+          import struct
+          w, h = 600, 400
+          px = bytearray()
+          for y in range(h):
+              for x in range(w):
+                  t = 0.1 + 0.8 * x / w if (y // 50) % 2 else 0.9 - 0.8 * ((x // 60) % 10) / 10
+                  px += struct.pack('<3H', int(42000 * t), int(21000 * t), int(12000 * t))
+          tags = [(256, 3, 1, w), (257, 3, 1, h), (258, 3, 3, 8 + 2), (259, 3, 1, 1), (262, 3, 1, 2), (273, 4, 1, 16),
+                  (277, 3, 1, 3), (278, 3, 1, h), (279, 4, 1, len(px))]
+          ifd = struct.pack('<H', len(tags)) + b''.join(struct.pack('<HHII', *t) for t in tags) + struct.pack('<I', 0)
+          with open('bin_out/in.tif', 'wb') as f:
+              f.write(struct.pack('<2sHI', b'II', 42, 16 + len(px)) + b'\0\0' + struct.pack('<3H', 16, 16, 16) + px + ifd)
+          EOF
+          ./bin_out/neg_process --film_stock portra400 --light_source tri -o bin_out/out.tif bin_out/in.tif
+          test -s bin_out/out.tif
+
+      - name: Unit tests
+        run: time gmake test ORT_DIR="${ORT_DIR}" GIT_VERSION="${GITHUB_SHA::7}" -j"$(sysctl -n hw.ncpu)"
