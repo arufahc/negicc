@@ -981,6 +981,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
     if (!sc.dino_arg.empty()) cli.insert(cli.end(), {"--dino", sc.dino_arg});
     if (sc.dino_iters_given) cli.insert(cli.end(), {"--dino_iters", std::to_string(sc.dino_iters)});
     if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
+    if (sc.print_fit_off) cli.insert(cli.end(), {"--fit_curves", "off"});   // the print fitted no curves
     if (sc.has_knobs) {
       if (sc.brightness != 0.0f) cli.insert(cli.end(), {"--brightness", num_str(sc.brightness, "%.9g")});
       if (sc.tint != 0.0f) cli.insert(cli.end(), {"--tint", num_str(sc.tint, "%.9g")});
@@ -991,7 +992,8 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // not their defaults (print_settings_value).
   if (!sc.print_id.empty()) cli.insert(cli.end(), {"--print", sc.print_value});
   // A density output takes no exposure, gains or bracket: its replay is the frame, --fit_curves off when a white-light
-  // run without --print turned the fit off (for its suggested balance), and the --print value and any knobs on its CLF
+  // run turned the fit off (for its suggested balance and its print's curves), and the --print value and any knobs on
+  // its CLF
   // as given: with --print the base not a capture is raised to the picture's thinnest film
   // (raise_base_to_print_floor) and the densities are written against it, so the replay needs --print to write the
   // same file and its CLFs.
@@ -1599,15 +1601,22 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
   const bool no_curves = j.contains("input_curves") && j["input_curves"].is_object() &&
                          j["input_curves"].value("applied", true) == false &&
                          j["input_curves"].value("channels", nlohmann::ordered_json()).is_null();
-  // The re-metered values replace the checked ones: checked again (a remeter.e of -1 aborted solve_grey_knobs).
+  // The re-metered values replace the checked ones: checked again (a remeter.e of -1 aborted solve_grey_knobs). On a
+  // print they are where its curves are anchored (CachedSidecar::curves_e), and the base stays its own search's.
+  const bool print = !s.print_id.empty();
   auto read_remeter = [&](const nlohmann::ordered_json& ic) {
     if (!ic.contains("remeter") || !ic["remeter"].is_object()) return true;
     const auto& rm = ic["remeter"];
-    s.cached_sidecar.base_e = rm.value("e", base_e);
-    s.cached_sidecar.base_g = rm.value("g", base_g);
-    s.cached_sidecar.base_b = rm.value("b", base_b);
-    return positive(s.cached_sidecar.base_e) && positive(s.cached_sidecar.base_g) &&
-           positive(s.cached_sidecar.base_b);
+    float* to[3] = {&s.cached_sidecar.base_e, &s.cached_sidecar.base_g, &s.cached_sidecar.base_b};
+    if (print) {
+      to[0] = &s.cached_sidecar.curves_e;
+      to[1] = &s.cached_sidecar.curves_g;
+      to[2] = &s.cached_sidecar.curves_b;
+    }
+    *to[0] = rm.value("e", base_e);
+    *to[1] = rm.value("g", base_g);
+    *to[2] = rm.value("b", base_b);
+    return positive(*to[0]) && positive(*to[1]) && positive(*to[2]);
   };
   if (no_curves) {
     s.cached_sidecar.input_curves_json_str = j["input_curves"].dump();

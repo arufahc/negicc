@@ -26,6 +26,7 @@
 #include "convert/color_chain.h"
 #include "print/print_material.h"
 #include "profiles/profile_bundle.h"
+#include "search/white_light_fit.h"
 
 namespace negicc {
 
@@ -89,10 +90,24 @@ void curve_grey(const ProfileBundle& bundle, const DensityBracket& bracket, doub
 void curve_slopes(const ProfileBundle& bundle, const DensityBracket& bracket, double slopes[3]);
 // Paper_c on kPaperAlphaStart + kPaperAlphaStep i.
 PrintCurves paper_curve(const PrintMaterial& m, const double p_apd[9]);
+// A white-light print's fitted G and B curves, in the scene fit's form (InputCurves), on the print's light signal
+// (DESIGN.md 5.5): on u (unknee(x), before the print's gains) the curves read v = knee(k_c u), map it as the scene's
+// combined profile maps its signal (input_curve, anchored at the E, g and b in k), and the print reads
+// u' = unknee(v') / k_c. The print's own fit (fit_print_curves) anchors them at its E, 1 on white light, and its g and
+// b: k = (1, g, b), so x = log2(v / ref) is the print's light signal in stops below its base at those gains. Red is the
+// reference: unchanged. Inactive (the identity) when the curves are (no fit, a fit that fell back, or TriLED).
+struct PrintSceneCurve {
+  InputCurves curves;
+  double k[3] = {1.0, 1.0, 1.0};
+  bool active() const { return curves.active(); }
+  double apply(int c, double u) const;
+};
 // A bracket's input curves on x = i / (kPrintIccPoints - 1), held non-decreasing (a 1e-9 ramp). gains (r, g, b): the
-// print's gains as a density offset after the knee, dL_c = -log10(unknee(x) g_c / n0) (null: none).
+// print's gains as a density offset after the knee, dL_c = -log10(f_c(unknee(x)) g_c / n0) (null: none); f_c the
+// fitted curves (scene, PrintSceneCurve::apply; null or inactive: the identity).
 PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0,
-                                 const double tilt[3], const double gains[3] = nullptr);
+                                 const double tilt[3], const double gains[3] = nullptr,
+                                 const PrintSceneCurve* scene = nullptr);
 // The print's greys held neutral along the tone ramp (DESIGN.md 5.4): a correction of tilted alpha, the table's own
 // axes, toward the alpha that prints each grey neutral, its share falling with the colour's chroma.
 //   N_c       one curve per channel on Paper_c's alpha grid, solved through the whole print chain: for each grid
@@ -165,7 +180,12 @@ struct PrintContinuum {
   double n0 = 1.0;
   std::vector<double> a_mid;                  // per bundle.targets, in its order
   std::vector<std::array<double, 3>> tilt;    // per bundle.targets
+  PrintSceneCurve scene;                      // the print's fitted curves (inactive: none)
   void tilt_at(double a, double t[3]) const;  // print_tilt_at over these brackets
+  // Channel c's input curve at the input value v in [0, 1] (not on the table's points), at A with the tilt t
+  // (tilt_at(A)), the gain and the curves (null or inactive: none): the value the table's entries sample, before they
+  // are held non-decreasing and coded. The print's own fit renders its grid cells with it.
+  double value_at(double a, const double t[3], double gain, int c, double v, const PrintSceneCurve* curve) const;
   // gains (r, g, b): the print's gains in its curves, after the knee (null: none).
   PrintCurves curves_at(double a, const double gains[3] = nullptr) const;
   void set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3] = nullptr) const;

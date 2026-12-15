@@ -190,7 +190,7 @@ frames (which default to the identity crosstalk matrix) also work.
 | `--flat` | A flat field (`.npz`) measured on the empty gate. |
 | `--target N`, `-E`, `--gain_g`, `--gain_b` | With `--scene`: fix the bracket, exposure or gains; the rest stays automatic. |
 | `--brightness`, `--tint`, `--warmth` | Adjust the result after the search. |
-| `--fit_curves auto\|off\|on` | The white-light curve fit of the scene (other than auto: with `--scene`); a print has none. |
+| `--fit_curves auto\|off\|on` | The white-light curve fit: of the scene with `--scene`, else the print's own green and blue curves (off: none). |
 | `--tone_stage auto\|off\|on\|highlights_first\|least_total` | The scene's tone curve that sets the contrast (other than auto: with `--scene`). |
 | `--rot`, `--hflip`, `--vflip` | Orientation of the output. |
 | `-q`, `--quality` | Demosaic: −1 automatic (grain-aware on Sony RGB LED, else AHD 3), or a LibRaw quality (0 bilinear, 4 DCB, 12 AAHD). |

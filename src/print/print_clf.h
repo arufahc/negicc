@@ -77,6 +77,9 @@ struct FramePrint {
   // table on alpha after the grey balance curve (print_curve_nodes). Null: none (a table material, whose greys are its
   // own).
   std::shared_ptr<const PrintNeutral> neutral;
+  // The print's own fitted curves (DensityRecord::PrintSearch::scene): with its own print search the CLF's
+  // grey balance curve node carries them, on the light signal before the curve (print_curve_nodes). Inactive: none.
+  PrintSceneCurve scene;
 };
 // False, with why in err, when the bundle has nothing for the bracket or the material has no matrix for the measure.
 bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FramePrint& out, std::string& err);

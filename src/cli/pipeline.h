@@ -86,6 +86,9 @@ struct CachedSidecar {
   // into the new sidecar so the knobs' output still records them.
   bool has_curves = false;
   negicc::InputCurves curves;
+  // A print's curves (on a print the curves are carried by the print, not composed into a bracket): the E, g and b
+  // they are anchored at (input_curves.remeter), for PrintSceneCurve::k.
+  float curves_e = 1.0f, curves_g = 1.0f, curves_b = 1.0f;
   std::string curves_source;
   std::string input_curves_json_str;
   std::string intent_field_json_str;
@@ -114,6 +117,9 @@ struct Setup {
   // The bundle's search with --target, -E, --gain_g or --gain_b held (either light): Auto with those pinned.
   bool pinned_search = false;
   bool fit_curves_active = false;        // the curve fit runs (--fit_curves auto or on, where it applies)
+  // A white-light print (a picture or a density output's) with --fit_curves auto or on, not on a material whose greys
+  // are its own: the print fits its own curves after its search (fit_print_curves).
+  bool print_fit_curves = false;
   bool tone_active = false;              // the tone stage runs (--tone_stage auto or on, where it applies)
   bool has_cached_sidecar = false;       // <output>.json matched and supplies the base parameters
   CachedSidecar cached_sidecar;
@@ -134,6 +140,10 @@ struct Setup {
   ContinuousPrint print_in;           // the search's view of it
   double print_a = NAN;               // the print's mid grey A: the search's or a reused run's (NaN until then)
   ContinuousPrintResult print_res;    // the print's search
+  // The print's own curve fit (print_fit_curves; print_fit_ran once it ran): its curves are in print.continuum.scene
+  // when they are active (a density output's in its PrintSearch), and the print's A, g and b are its result.
+  bool print_fit_ran = false;
+  WhiteLightFitResult print_fit;
   std::optional<DensityRecord::PrintSearch> density_print_search;   // a density run's --print: its print search
   bool print_searched = false;
   bool has_crosstalk = false;

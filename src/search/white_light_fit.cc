@@ -26,7 +26,9 @@
 #include "common.h"
 #include "search/dinov3_engine.h"
 #include "convert/preview_renderer.h"
+#include "print/print_icc.h"
 #include "profiles/profile_bundle.h"
+#include "search/print_search.h"
 #include "search/scene_search.h"
 #include "search/search_common.h"
 #include "search/tone_stage.h"
@@ -252,8 +254,10 @@ class JointCurveModel {
                 f.merged[3 * r + 2] * f.film_base[2]) / 65535.0f;
   }
 
+  virtual ~JointCurveModel() = default;
+
   // The curves of shape (its a and k) anchored at (e, g, b), as anchor_curves anchors them.
-  InputCurves anchored(const InputCurves& shape, float e, float g, float b) {
+  virtual InputCurves anchored(const InputCurves& shape, float e, float g, float b) {
     InputCurves c = shape;
     const float refs[2] = {knee_compress(e * g * fb_[1], f_.knee), knee_compress(e * b * fb_[2], f_.knee)};
     for (int i = 0; i < f_.n; ++i) {
@@ -272,7 +276,7 @@ class JointCurveModel {
   }
 
   // One cell through the pipeline with the curves applied to its G and B value (c anchored).
-  Lab cell_lab(int i, float e, float g, float b, const InputCurves& c) const {
+  virtual Lab cell_lab(int i, float e, float g, float b, const InputCurves& c) const {
     Rgb v = {knee_compress(e * rows_[3 * i], f_.knee), knee_compress(e * g * rows_[3 * i + 1], f_.knee),
              knee_compress(e * b * rows_[3 * i + 2], f_.knee)};
     v.g = clamp01(input_curve(v.g, c.ref[0], c.u_med[0], c.a[0], c.k[0], c.u_hold(0)));
@@ -363,6 +367,43 @@ class JointCurveModel {
 
   // set_scene_neutral found anchors (the head's p, with some evidence).
   bool has_anchors() const { return has_anchors_; }
+
+  // The anchors' statistics (as neutral_stats_on) on this model's own render at (e, g, b) with the curves of shape.
+  NeutralStats neutral_stats_model(float e, float g, float b, const InputCurves& shape) {
+    NeutralStats st;
+    st.m = (int)neu_idx_.size();
+    if (st.m <= 0) return st;
+    const InputCurves c = anchored(shape, e, g, b);
+    std::vector<Lab> labs(st.m);
+    double sL = 0.0, sa = 0.0, sb = 0.0;
+    for (int k = 0; k < st.m; ++k) {
+      const double w = neu_w_[k];
+      labs[k] = cell_lab(neu_idx_[k], e, g, b, c);
+      sL += w * labs[k].L;
+      sa += w * labs[k].a;
+      sb += w * labs[k].b;
+    }
+    return compute_neutral_moments(labs, sL, sa, sb, st);
+  }
+
+  // The intent loss's parts (grid_intent_loss_parts) on this model's own render at (e, g, b) with the curves of shape.
+  LossParts loss_parts_model(float e, float g, float b, const InputCurves& shape, const float* mu, const float* sigma) {
+    LossParts s;
+    const InputCurves c = anchored(shape, e, g, b);
+    for (int i = 0; i < f_.n; ++i) {
+      const Lab lab = cell_lab(i, e, g, b, c);
+      const float dL = (lab.L - mu[i * 3]) / std::max(sigma[i * 3], kSigmaFloor);
+      const float da = (lab.a - mu[i * 3 + 1]) / std::max(sigma[i * 3 + 1], kSigmaFloor);
+      const float db = (lab.b - mu[i * 3 + 2]) / std::max(sigma[i * 3 + 2], kSigmaFloor);
+      s.L += static_cast<double>(dL) * dL;
+      s.ab += static_cast<double>(da) * da + static_cast<double>(db) * db;
+    }
+    if (f_.n > 0) {
+      s.L /= f_.n;
+      s.ab /= f_.n;
+    }
+    return s;
+  }
 
   NeutralStats neutral_stats_on(const PipelineConfig& cfg, float e, float g, float b) const {
     NeutralStats st;
@@ -458,7 +499,7 @@ class JointCurveModel {
     return true;
   }
 
- private:
+ protected:
   NeutralStats compute_neutral_moments(const std::vector<Lab>& labs, double sL, double sa, double sb,
                                        NeutralStats& st) const {
     double vL = 0.0, sLa = 0.0, sLb = 0.0;
@@ -798,13 +839,14 @@ inline JointMoments joint_moments(const std::vector<Lab>& labs, const std::vecto
 // and the curve damping (see the section comment above). ok false: fewer than 8 cells in range, or no feasible start;
 // the caller then keeps Auto's colour. The fit runs without the never-greener guard first; when its result is greener
 // than Auto's (deep shadows exempt) it runs again from the start with the guard's hinges.
-JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame& f, const JointFitField& fi, float e0,
-                                     float g0, float b0, float target_L, const int table_n[2], const CurveFitOptions& o,
-                                     float e_lo, float e_hi) {
+//
+// The same solve on any model (the print's own fit renders its cells through the print: PrintCellModel).
+static JointCurveFit joint_fit_on(JointCurveModel& model, const CurveFrame& f, const JointFitField& fi, float e0,
+                                  float g0, float b0, float target_L, const int table_n[2], const CurveFitOptions& o,
+                                  float e_lo, float e_hi) {
   JointCurveFit out;
   out.ok = false;
   const int n = f.n;
-  JointCurveModel model(cfg, f);
   if (!(e_lo > 0.0f)) e_lo = e0 * 0.25f;
   if (!(e_hi > e_lo)) e_hi = std::max(e_lo, e0 * 4.0f);
   JointLM lm{&model, g0, b0, e0, target_L, e_lo, e_hi, table_n, o};
@@ -1009,6 +1051,13 @@ JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame
   out.e = e;
   out.curves = model.anchored(lm.shape_of(p), e, p[0], p[1]);
   return out;
+}
+
+JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame& f, const JointFitField& fi, float e0,
+                                     float g0, float b0, float target_L, const int table_n[2], const CurveFitOptions& o,
+                                     float e_lo, float e_hi) {
+  JointCurveModel model(cfg, f);
+  return joint_fit_on(model, f, fi, e0, g0, b0, target_L, table_n, o, e_lo, e_hi);
 }
 
 namespace {
@@ -1583,6 +1632,220 @@ bool run_white_light_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negi
   return WhiteLightFit(bundle, engine, frame, scan_shutter_s, scan_iso, opts, res, fit_opts, encoding, tone_head, out)
       .run();
 }
+// ---- The print's own curve fit (white light) -----------------------------------------------------------------------
+//
+// The joint fit (joint_fit_on) on the print: each candidate's cells rendered through the print's own tables at its A,
+// g and b with the G and B curves on the print's light signal (PrintSceneCurve, k = (1, g, b)), the matrix at E = 1
+// and no roll-off, as the conversion renders the print. The curves are the scene fit's form anchored at E 1 and the
+// candidate's g and b (JointCurveModel::anchored), so they do not move with A. The model's e is 10^A: E's place in the
+// solver, larger rendering darker as a larger A does.
+
+namespace {
+
+class PrintCellModel : public JointCurveModel {
+ public:
+  PrintCellModel(const PipelineConfig& cfg, const CurveFrame& f, const PrintContinuum& pc)
+      : JointCurveModel(cfg, f), pc_(pc), prof_(cfg.profile), x_(3 * (size_t)f.n) {
+    // The cells' table inputs: the matrix at E = 1 and the knee (the gains are in the print's curves, after it).
+    for (int i = 0; i < f.n; ++i)
+      for (int c = 0; c < 3; ++c) x_[3 * (size_t)i + c] = knee_compress(rows_[3 * i + c], f.knee);
+    // The profile after its input curves, which cell_lab computes at the cell's own input (PrintContinuum::value_at).
+    for (int c = 0; c < 3; ++c) {
+      prof_.in_trc[c] = nullptr;
+      prof_.in_trc_size[c] = 0;
+    }
+  }
+
+  InputCurves anchored(const InputCurves& shape, float, float g, float b) override {
+    return JointCurveModel::anchored(shape, 1.0f, g, b);
+  }
+
+  Lab cell_lab(int i, float e, float g, float b, const InputCurves& c) const override {
+    const double a = std::log10((double)e);
+    double t[3] = {0.0, 0.0, 0.0};
+    if (!pc_.a_mid.empty()) pc_.tilt_at(a, t);
+    PrintSceneCurve curve;
+    curve.curves = c;
+    curve.k[1] = g;
+    curve.k[2] = b;
+    const double gains[3] = {1.0, g, b};
+    double v[3];
+    for (int ch = 0; ch < 3; ++ch) v[ch] = pc_.value_at(a, t, gains[ch], ch, x_[3 * (size_t)i + ch], &curve);
+    const Rgb pcs = apply_profile(prof_, Rgb{(float)v[0], (float)v[1], (float)v[2]});
+    return linear_srgb_to_lab(to_display(cfg_, pcs_to_linear_srgb_pre_shoulder(pcs)));
+  }
+
+ private:
+  const PrintContinuum& pc_;
+  ProfileData prof_;
+  std::vector<float> x_;
+};
+
+// The grid's median L* (nearest rank) through the print's real tables at A, the gains (1, g, b) and its curves
+// (pc.scene), the matrix at E = 1: what the conversion renders.
+float print_grid_median_L(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, double a,
+                          float g, float b) {
+  std::vector<float> trc[3];
+  const double gains[3] = {1.0, g, b};
+  pc.trc_at(a, gains, trc);
+  ::ProfileData p = prof;
+  for (int c = 0; c < 3; ++c) {
+    p.in_trc[c] = trc[c].data();
+    p.in_trc_size[c] = (int)trc[c].size();
+  }
+  return grid_median_L(make_pipeline_config(p, AUTO_KNEE, 1.0f), f.merged, 1.0f, 1.0f, 1.0f, f.grid, f.n);
+}
+
+}  // namespace
+
+bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, WhiteLightFitResult& out,
+                      PrintSceneCurve& curve, double& a, float& g, float& b) {
+  const Clock::time_point t0 = Clock::now();
+  out = WhiteLightFitResult{};
+  curve = PrintSceneCurve{};
+  const size_t n = (size_t)std::max(d.n, 0);
+  if (!d.continuum || !d.prof || !d.merged || !d.grid || n == 0 || d.grid_w < 1 || n % (size_t)d.grid_w != 0 ||
+      d.mu.size() != n * 3 || d.sigma.size() != n * 3 || !(d.a_hi > d.a_lo)) {
+    std::cerr << "ERROR! The print's curve fit: its field does not match the frame's grid" << std::endl;
+    return false;
+  }
+  out.options = o;
+  out.encoding = d.encoding;
+  const double a0 = a;
+  const float g0 = g, b0 = b;
+  out.params_before = {1.0f, g0, b0, 1.0f};
+
+  // The cells, as the scene's fit takes them (WhiteLightFitCore::prepare): on a fallback crop those that are not
+  // picture are left out, with their field and p.
+  CurveFrame cf;
+  cf.merged = d.merged;
+  cf.knee = AUTO_KNEE;
+  if (d.has_film_base) {
+    for (int c = 0; c < 3; ++c) cf.film_base[c] = d.film_base[c];
+  } else {
+    for (size_t i = 0; i < n; ++i)
+      for (int c = 0; c < 3; ++c) cf.film_base[c] = std::max(cf.film_base[c], (float)d.grid[i * 3 + c]);
+  }
+  std::vector<size_t> kept;
+  if (d.fallback_crop) kept = fallback_picture_cells(d.grid, n, cf.film_base, d.film_base_is_rebate);
+  const size_t nf = kept.empty() ? n : kept.size();
+  std::vector<uint16_t> kept_grid;
+  std::vector<float> mu, sigma, p;
+  JointFitField field;
+  for (size_t k = 0; k < nf; ++k) {
+    const size_t i = kept.empty() ? k : kept[k];
+    if (!kept.empty()) kept_grid.insert(kept_grid.end(), d.grid + i * 3, d.grid + i * 3 + 3);
+    mu.insert(mu.end(), d.mu.begin() + i * 3, d.mu.begin() + i * 3 + 3);
+    sigma.insert(sigma.end(), d.sigma.begin() + i * 3, d.sigma.begin() + i * 3 + 3);
+    if (d.neutral_p.size() == n) p.push_back(d.neutral_p[i]);
+    field.bx.push_back((int)(i % d.grid_w) / 4);
+    field.by.push_back((int)(i / d.grid_w) / 4);
+  }
+  field.nbx = (d.grid_w + 3) / 4;
+  field.mu = mu.data();
+  field.sigma = sigma.data();
+  cf.grid = kept.empty() ? d.grid : kept_grid.data();
+  cf.n = (int)nf;
+  cf.neutral_p = p.size() == nf ? p.data() : nullptr;
+  out.cells_total = (int)n;
+  out.cells_excluded = (int)(n - nf);
+
+  const PipelineConfig cfg = make_pipeline_config(*d.prof, AUTO_KNEE, 1.0f);
+  PrintCellModel model(cfg, cf, *d.continuum);
+  const InputCurves none{};
+  const float e0 = (float)std::pow(10.0, a0);
+  const float target_L = model.median_L(e0, g0, b0, none);
+  out.parts_auto = model.loss_parts_model(e0, g0, b0, none, mu.data(), sigma.data());
+  model.set_scene_neutral(e0, g0, b0);
+  out.neutral_auto = model.neutral_stats_model(e0, g0, b0, none);
+  out.neutral_anchors = model.has_anchors();
+  out.e_lo = out.e_hi = 1.0f;   // E is held at 1; A moves in [a_lo, a_hi]
+  const int table_n[2] = {kPrintIccPoints, kPrintIccPoints};
+
+  // 1. The fit, each candidate at the A that keeps target_L.
+  out.fit_passes = 1;
+  out.fit = joint_fit_on(model, cf, field, e0, g0, b0, target_L, table_n, o, (float)std::pow(10.0, d.a_lo),
+                         (float)std::pow(10.0, d.a_hi));
+  const char* why = nullptr;
+  // A fit whose solver stops without settling is kept, as the scene's fit keeps it: out.fit.converged records it.
+  if (!out.fit.ok) why = out.fit.skipped;
+  const float gf = out.fit.ok ? out.fit.g : g0, bf = out.fit.ok ? out.fit.b : b0;
+  const double a_fit = out.fit.ok ? std::log10((double)out.fit.e) : a0;
+  const InputCurves fitted = out.fit.ok ? model.anchored(out.fit.curves, 1.0f, gf, bf) : none;
+  if (!why) {
+    for (int ch = 0; ch < 2; ++ch)
+      if (!curve_shape_ok(fitted.a[ch], fitted.k[ch], fitted.u_med[ch], fitted.ref[ch], table_n[ch], o.max_dev_stops,
+                          fitted.u_hold(ch)))
+        why = "shape";
+  }
+  if (out.fit.ok) out.parts_fit = model.loss_parts_model(out.fit.e, gf, bf, fitted, mu.data(), sigma.data());
+
+  // 2. A re-metered on the print's real tables with the curves: the grid's median L* back at the step kept's, on the
+  // same tables (bisection in A over its range; L* falls as A rises).
+  PrintContinuum pc = *d.continuum;
+  pc.scene = PrintSceneCurve{};
+  const float target_real = print_grid_median_L(pc, *d.prof, cf, a0, g0, b0);
+  double a_new = a0;
+  out.remeter_passes = 1;
+  out.remeter_converged = false;
+  if (!why) {
+    pc.scene.curves = fitted;
+    pc.scene.k[1] = gf;
+    pc.scene.k[2] = bf;
+    double lo = d.a_lo, hi = d.a_hi;
+    const float L_lo = print_grid_median_L(pc, *d.prof, cf, lo, gf, bf);
+    const float L_hi = print_grid_median_L(pc, *d.prof, cf, hi, gf, bf);
+    if (L_lo < target_real || L_hi > target_real) {
+      why = "clip";
+    } else {
+      for (int it = 0; it < 48 && hi - lo > 1e-9; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (print_grid_median_L(pc, *d.prof, cf, mid, gf, bf) > target_real) lo = mid;
+        else hi = mid;
+      }
+      a_new = 0.5 * (lo + hi);
+      out.remeter_converged = true;
+    }
+  }
+
+  // 3. The result, or the step kept on a fallback.
+  out.target_median_L = target_real;
+  out.fallback = why;
+  if (why) {
+    out.fit.curves = none;
+    out.shape_scale_ch[0] = out.shape_scale_ch[1] = out.shape_scale = 0.0f;
+    out.params = out.params_before;
+    out.median_L = target_real;
+    out.parts_export = out.parts_auto;
+    out.neutral_export = out.neutral_auto;
+  } else {
+    out.fit.curves = fitted;
+    a = a_new;
+    g = gf;
+    b = bf;
+    curve = pc.scene;
+    out.params = {1.0f, g, b, 1.0f};
+    out.median_L = print_grid_median_L(pc, *d.prof, cf, a, g, b);
+    const float e_new = (float)std::pow(10.0, a);
+    out.parts_export = model.loss_parts_model(e_new, g, b, fitted, mu.data(), sigma.data());
+    out.neutral_export = model.neutral_stats_model(e_new, g, b, fitted);
+  }
+  out.fit.e = 1.0f;   // the record's E: the print's
+  out.loss_export = out.parts_export.total();
+  if (d.verbose) {
+    std::cout << "Print curves: G a "
+              << fixed(out.fit.curves.a[0], 4) << ", B a " << fixed(out.fit.curves.a[1], 4) << "; g " << fixed(gf, 4)
+              << " b " << fixed(bf, 4) << ", loss " << fixed((float)out.fit.loss_before, 3) << " -> "
+              << fixed((float)out.fit.loss_after, 3) << " (" << out.fit.iterations << " steps, " << out.fit.evaluations
+              << " evaluations, " << (out.fit.converged ? "converged" : "not converged") << "); A " << fixed(a0, 4)
+              << " -> " << fixed(a_fit, 4) << " (fit) -> " << fixed(a_new, 4) << " (re-metered; grid median L* "
+              << fixed(out.median_L, 2) << ", the search's " << fixed(target_real, 2) << ")"
+              << (why ? "; fallback (" : "") << (why ? why : "") << (why ? "): the search's print" : "") << "\n";
+  }
+  out.time_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+  return true;
+}
+
 bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                           double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                           const ParamSearchResult& res, int encoding, const ToneHead& tone_head, ToneStagePlan& out) {

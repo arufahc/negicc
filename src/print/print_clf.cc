@@ -144,6 +144,7 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
     p.a = own->a;
     p.gain_g = own->g;
     p.gain_b = own->b;
+    p.scene = own->scene;
     p.converged = own->converged;
     p.steps = own->steps;
     for (int c = 0; c < 3; ++c) p.last_move[c] = own->last_move[c];
@@ -237,7 +238,10 @@ static bool print_balance(const DensityRecord& rec, const FramePrint& print, dou
 //      d_c = (M_m^-1 D)_c - log10 E - log10 gain_c (D the measure's density, M_m the measure's matrix; E and the gains
 //      the print search's), scaled from the curve's range [start, start + step (n - 1)] onto the LUT1D's [0, 1].
 //   2. LUT1D "grey balance curve", 4096 points on that range: alpha_c = (G_c(d_c) - A)(1 + t_c(A)). Outside the range
-//      the LUT1D holds its end values, as on_grid does for the picture's curves.
+//      the LUT1D holds its end values, as on_grid does for the picture's curves. With the print's fitted curves
+//      (print.scene active, white light) green and blue take G_c(d'_c), d'_c = -log10(f_c(n0 10^-d_c / gain_c)
+//      gain_c / n0), f_c the curve on the print's light signal (PrintSceneCurve::apply), as the picture's input curves
+//      take them.
 //   3. The frame's matrix on alpha: printing density = grey_density + P M_a (psi alpha), M_a the bundle's APD matrix,
 //      P the material's APD print matrix, psi = M_a^-1 (1, 1, 1): its slope form with slopes 1 and grey 0.
 // Empty when M_m or M_a cannot be inverted.
@@ -250,6 +254,7 @@ static std::string print_curve_nodes(const DensityRecord& rec, const FramePrint&
   for (int c = 1; c < 3; ++c) n = std::min(n, g.apd[c].size());
   const double lo = g.start, hi = g.start + g.step * (double)(n - 1), span = hi - lo;
   const double gains[3] = {1.0, print.gain_g, print.gain_b};
+  const double n0 = bundle.normalization_target / 65535.0;
   // 1. code -> light density, scaled.
   double minv[9], m1[9], b1[3];
   if (!invert3(rec.matrix->m, minv)) return {};
@@ -268,7 +273,12 @@ static std::string print_curve_nodes(const DensityRecord& rec, const FramePrint&
   std::vector<double> lut((size_t)points * 3);
   for (int i = 0; i < points; ++i) {
     const double d = lo + span * (double)i / (points - 1);
-    for (int c = 0; c < 3; ++c) lut[(size_t)i * 3 + c] = (on_grid(g.apd[c], g.start, g.step, d) - print.a) * (1.0 + t[c]);
+    for (int c = 0; c < 3; ++c) {
+      double dc = d;
+      if (c > 0 && print.scene.active())
+        dc = -std::log10(std::max(print.scene.apply(c, n0 * std::pow(10.0, -d) / gains[c]) * gains[c], 1e-7) / n0);
+      lut[(size_t)i * 3 + c] = (on_grid(g.apd[c], g.start, g.step, dc) - print.a) * (1.0 + t[c]);
+    }
   }
   // 3. the first matrix on alpha.
   const double* mapd = bundle.density_matrix[kDensityApd].m;
@@ -396,7 +406,11 @@ std::string frame_print_clf(const DensityRecord& rec, const FramePrint& print, c
          xml(print.bracket) + "). The Matrix \"light density\" takes the file's code values to each light channel's "
          "density as the print reads it, with that exposure and those gains, scaled onto the film's grey balance "
          "curve's range; the LUT1D \"grey balance curve\" is that curve at A, times one plus the brackets' tilt at A "
-         "(grey_relative.b, linear in A between the brackets); " +
+         "(grey_relative.b, linear in A between the brackets)" +
+         (print.scene.active() ? std::string(", on the light density after the print's own fitted green and blue "
+                                             "curves (its white-light curve fit's)")
+                               : std::string()) +
+         "; " +
          // A table material's greys are its own: its CLF has no correction (print_curve_nodes).
          (print.neutral ? std::string("the Range \"alpha range\" and the LUT3D \"neutral greys\" correct that alpha so "
                                       "that the print's greys are neutral along the whole tone ramp, by less as a "

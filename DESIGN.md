@@ -137,6 +137,7 @@ correction, the film base scaling and the exposure and balance are multiplied in
 | Crosstalk correction (3×3 matrix, merged; 2.4) | LibRaw's demosaic with the camera's colour matrix (3×3 matrix; 2.1) |
 | | The curve fit: `E`, `g`, `b` and the slopes of the green and blue input curves (reshapes the per-channel table; 4.3) |
 | | A density file's suggested balance comes from the curve fit, without `--print` (5.9) |
+| | A print fits its own green and blue curves (inside the per-channel table; 5.5) |
 | | An SP-3000 look reads the Portra Endura paper's printing density (inside the 3D LUT on a picture, or the frame matrix in a CLF; 6) |
 
 The scene picture's other outputs (`--scene`): `-P prophoto` keeps linear sRGB values below 0 (skipping the lower sRGB
@@ -689,8 +690,9 @@ The curve fit corrects this after the search. It uses the neutral head (3.5) to 
 be grey, adjusts the green and blue gains and the slopes of the green and blue input curves until those parts come out
 grey at every lightness, and re-meters `E` (and the highlight shoulder) on the combined profile to keep the search's
 median lightness. It runs on white light for scene pictures (`--scene`) with `-P srgb`, `prophoto` or `srgb-g10`
-(`srgb-linear`), and for a white-light density file only to suggest a balance; it does not run for a custom ICC output,
-omitted `-P`, or a print, the default picture included.
+(`srgb-linear`), and for a white-light density file without `--print` only to suggest a balance; it does not run for a
+custom ICC output or omitted `-P`. A white-light print, the default picture included, fits its own curves the same way,
+on its own render (5.5).
 
 **What it adjusts.** The gains move the colour of every tone alike, and `E` is solved to preserve the median lightness.
 The slopes steepen or flatten the green and blue curves, measured in stops from the film base (held back to slope 1
@@ -970,6 +972,28 @@ changes, only the three input curves are computed again; the table stays.
 The colour balance `g` and `b` is applied in the curves too, after the soft knee, so film at the base's density never
 passes the knee whatever the balance. The input matrix carries the exposure `E` alone (held at 1 in the frame's units).
 
+**The print's own curves on white light.** A white-light print has the crossover the curve fit takes out of a scene
+(4.3): its `g` and `b` shift each channel's whole density range alike, so they cannot take out a cast that changes from
+shadows to highlights. So after its search (5.6) the print fits a slope on its green and blue light signal, on its own
+render, in the curve fit's form and with its constants (4.3): in stops below the film base, the light at the print's
+`E` (1) and its own `g` and `b`, a slope `1 + a` (`k` is 0), held past the frame's densest grid cell; red is the
+reference and has no curve, and at and above the base the curve is the identity. The curve is the first thing the
+print's curves do to the light: before the print's gains, the grey balance curve, `A` and the tilt, so moving `A` does
+not move it. For example, a blue slope `a` of −0.2 takes a blue value 2 stops below the base 0.4 stops back up.
+
+The fit takes nothing from the scene's search or fit. It reads, at the search's result, the frame's grid cells through
+the print's own tables at its `A`, `g` and `b`, the print's intent field there (its lightness held from the search) and
+the neutral head on the same render; both are held, not predicted again for each trial. It solves the two slopes with
+`g` and `b` in one solve, each trial at the `A` that keeps the grid's median lightness at the search's, by the curve
+fit's rule: the cells the neutral head finds neutral come out grey at every lightness, pulled by the weight of that
+evidence, and the intent field is a second opinion on the overall magenta-green balance (4.3). `A` is then metered again
+on the print's real tables, to the same median lightness. A fit that finds too few cells or no start, breaks the
+curve's shape or needs an `A` outside its range falls back to the search's print, and its record says why. A fit whose
+solver stops without settling is kept, as the scene's fit keeps it, and its record says it did not converge. SP-3000 looks take
+no curve: their greys are their own (6.1). With `--fit_curves off`, a fallback or on TriLED the print is the search's.
+The print ICC carries the curve in its input curves, and a density file's CLF in its grey balance curve node (5.9). The
+print sidecar's `input_curves` block records it in the curve fit's form, its exposure the print's `E`, 1.
+
 **Pre-flash** (`pre_flash=f`, 0 to 0.10) is a uniform exposure on the paper before the picture, `f` times the exposure
 that prints mid grey. It lifts the lightest tones off the paper's white and lowers the physical paper white a little
 (before media-relative scaling maps it back to display white). For example, with `f` = 0.05, a part of the print that
@@ -995,21 +1019,25 @@ and colour balance `g`, `b`:
    steps.
 6. **The step kept.** Of the steps whose clipping (at black and at white together) is within half a percent of the
    least, the one with the best score is kept.
+7. **The print's own curves** (white light, not an SP-3000 look): the green and blue slopes fitted at the step kept,
+   with its `g` and `b`, and `A` metered again (5.5).
 
 There is no tournament, clip fallback or highlight pullback: there is no bracket to change, and the print's white is the
 paper's. The conversion then renders the print with no shoulder and no tone stage, since the paper's curve gives the
 tone.
 
-A print is made by its own search: `--target`, `-E`, `--gain_g`, `--gain_b`, `--fit_curves` (other than `auto`),
-`--tone_stage on` and a recorded tone curve (or any `--tone_stage` other than `auto` on a density output) are refused
-with `--print`, and running the recorded command again reproduces it. The default print of a picture output (no
-`--print`, no `--scene`) is the same print on `kodak_portra_endura`, and its recorded command names the material. There
-these options, and any `--tone_stage` other than `auto`, are refused with a message that they need `--scene`: they set
-the scene picture, and do not switch the output to it. A scene picture's recorded command gives `--scene`.
-`--brightness` moves the print's `A`, and `--tint` and `--warmth` its colour balance, solved on the print profile. A
-setting that changes the table (`saturation`, `vividness`, `pre_flash`) has the search run again on the changed print.
+A print is made by its own search: `--target`, `-E`, `--gain_g`, `--gain_b`, `--tone_stage on`, a recorded tone curve
+(or any `--tone_stage` other than `auto` on a density output) and recorded `--fit_curves` curves are refused with
+`--print`, and running the recorded command again (the print's curve fit included) reproduces it. `--fit_curves off`
+leaves a white-light print without its own curves. The default print of a picture output (no `--print`, no `--scene`) is
+the same print on `kodak_portra_endura`, its curve fit included, and its recorded command names the material. There the
+scene picture's own options, and any `--tone_stage` other than `auto`, are refused with a message that they need
+`--scene`: they set the scene picture, and do not switch the output to it. A scene picture's recorded command gives
+`--scene`. `--brightness` moves the print's `A`, and `--tint` and `--warmth` its colour balance, solved on the print
+profile with its curves. A setting that changes the table (`saturation`, `vividness`, `pre_flash`) has the search run
+again on the changed print.
 
-Code: `src/search/print_search.cc` (`search_print_continuous`).
+Code: `src/search/print_search.cc` (`search_print_continuous`), `src/search/white_light_fit.cc` (`fit_print_curves`).
 
 ## 5.7 The print's white
 
@@ -1062,10 +1090,10 @@ the measure matrix, and 10-bit DPX codes saturate below that (at density 1.856 f
 2.017 and 1.954 for APD green and blue).
 
 **The CLF** (`<output>.clf`) renders the density file as the print in any program that reads CLF through OpenColorIO. It
-carries the same chain as the print ICC: the grey balance curve (with tilt) at the search's exposure and balance, the
-neutral-greys correction (not on an SP-3000 look), the print matrix, and the material's curves and colour as a 1D and a
-3D table. (Only on a bundle without grey balance curves does it fall back to a single frame matrix carrying per-channel
-contrast slopes.)
+carries the same chain as the print ICC: the grey balance curve (with tilt) at the search's exposure and balance (on
+white light after the print's own fitted curves; 5.5), the neutral-greys correction (not on an SP-3000 look), the print
+matrix, and the material's curves and colour as a 1D and a 3D table. (Only on a bundle without grey balance curves does
+it fall back to a single frame matrix carrying per-channel contrast slopes.)
 
 Each CLF fits the one file it is named after. To print lighter or darker, add a constant to the three offsets of its
 frame matrix: a positive constant raises the printing density, so each layer gets less light and less dye and the print
@@ -1095,8 +1123,8 @@ Nothing of the white lamp or the camera is measured spectrally, so linear Rec.20
 the CIE observer under D65.
 
 The matrix from light density to the film's dyes is fitted for that; the rest of the chain, from the grey balance curve
-on, is computed from the white-light reading of the chart, as for TriLED. There is no crosstalk correction and no curve
-fit on a print.
+on, is computed from the white-light reading of the chart, as for TriLED. There is no crosstalk correction; the print
+fits its own green and blue curves (5.5).
 
 **Limits.** The result is only as good as the camera's colour matrix. Read under both lights, the same chart patches
 differ by 0.03 to 0.09 in APD (root mean square), 1.5 to 2 times the best a 3×3 fitted to the chart could do.

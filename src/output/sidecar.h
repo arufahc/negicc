@@ -157,8 +157,9 @@ struct Sidecar {
   // Empty: none.
   std::string density_json;
   std::string used_json;                 // what the conversion used (conversion_used in pipeline.cc)
-  bool density_fit_off = false;      // a white-light density run without --print, with --fit_curves off: its replay
-                                     // keeps it
+  bool density_fit_off = false;      // a white-light density run with --fit_curves off: its replay keeps it
+  bool print_fit_off = false;        // a white-light print with a picture output and --fit_curves off: likewise
+                                     // (the print fitted no curves of its own)
   // --print, on a picture or a density output: the value its replay gives (print_settings_value), so a density run's
   // base floor (raised only with --print) and its CLF are made again. Empty: no --print.
   std::string print_value;

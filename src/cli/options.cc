@@ -414,9 +414,10 @@ static const std::vector<OptionSpec>& option_specs() {
           "--warmth are refused too, except with --print, where they change no density but move the print's "
           "search, and so its CLF (they need the bundle's grey_balance_curves). The colour balance the search "
           "finds is recorded in the file, not applied. "
-          "On white light without --print the curve fit runs (--fit_curves off turns it off); it changes no pixel and "
-          "gives the file's suggested balance. With --print, and on a TriLED bundle, no fit runs, and a --fit_curves "
-          "other than auto is refused."),
+          "On white light without --print the curve fit runs (--fit_curves off turns it off); it changes no pixel "
+          "and gives the file's suggested balance. With --print on white light the print searched for the CLF fits "
+          "its own green and blue curves instead (--fit_curves off: none), and the CLF carries them. On a TriLED "
+          "bundle no fit runs, and a --fit_curves other than auto is refused."),
       string_option({"--print"},
           "Print the frame on a print material: one built in, or the path of a spektrafilm print profile (a .json "
           "file), with its settings: --print <material>,<key>=<value>,... With -P srgb (or another picture output: "
@@ -431,14 +432,16 @@ static const std::vector<OptionSpec>& option_specs() {
           "output (-P statusm, rp180 or apd) the density file is written, and beside it a CLF that renders it as "
           "that print, as sRGB (<output>.clf): one print per density file. "
           "The print is searched as for a picture output, and the CLF "
-          "carries that print's A, g and b. On a white-light bundle the print takes no curve fit. Give --print once. "
+          "carries that print's A, g and b. On a white-light bundle the print fits its own green and blue curves "
+          "after its search (--fit_curves auto or on; off: none; DESIGN.md 5.5), on its own render, jointly with its "
+          "g and b, then re-meters A; an SP-3000 look takes no curve. Give --print once. "
           "Without a name, --print lists the print materials built in and their keys. ").help_tail(print_settings_help)
           .repeatable(),
       flag_option({"--scene"},
           "The scene picture in place of the print a picture output (-P srgb, srgb-g10, prophoto, an ICC profile) "
           "makes by default: the brackets' chart profiles render the scene, with the scene's search, curve fit and "
-          "tone stage. The options of the scene picture alone (--target, -E, --gain_g, --gain_b, a --fit_curves "
-          "other than auto, a --tone_stage other than auto) need it with a picture output. Not with --print. A "
+          "tone stage. The options of the scene picture alone (--target, -E, --gain_g, --gain_b, recorded "
+          "--fit_curves curves, a --tone_stage other than auto) need it with a picture output. Not with --print. A "
           "density output (-P statusm, rp180, apd) and no -P take it and are unchanged: they make no print without "
           "--print."),
       strings_option({"--roi"}, 1, 7,
@@ -547,13 +550,14 @@ static const std::vector<OptionSpec>& option_specs() {
           "needs a white-light bundle and -P srgb, prophoto or srgb-g10. A given g or b is held by the fit and a "
           "given E is "
           "not re-metered; with --target, -E, --gain_g and --gain_b all given only the curves are fitted. off: "
-          "no fit, on a white-light bundle (refused where no fit can run: TriLED, an ICC profile, --print, the "
-          "default print of a picture output, which needs --scene for it; the tone "
+          "no fit, on a white-light bundle (refused where no fit can run: TriLED, an ICC profile; the tone "
           "stage has its own flag, --tone_stage); a sidecar's cli_equivalent carries it, with "
           "--tone_stage off, when neither ran, so its given values replay as recorded. Recorded curves: "
           "convert through the --target bracket's combined profile with them at the given -E, --gain_g and --gain_b, "
           "without fitting or searching (a sidecar's input_curves; its cli_equivalent writes them in this form with "
-          "the bracket, E, g and b); needs --target, -E, --gain_g and --gain_b. The form leads with the refs, which "
+          "the bracket, E, g and b); needs --target, -E, --gain_g and --gain_b, and is refused with --print. With "
+          "--print on white light, auto and on fit the print's own green and blue curves on its own render after its "
+          "search, and no scene fit runs (DESIGN.md 5.5; refused, with on, on an SP-3000 look). The form leads with the refs, which "
           "are positive, because the parser takes a value starting with '-' for an option. The older order "
           "aG,kG,aB,kB,refG,refB,u_medG,u_medB[,u_loG,u_loB] (no prefix) is still read when aG is not negative. "
           "White-light (d65) bundles and -P only."),
@@ -1052,9 +1056,9 @@ static bool validate_density(const argparse::ArgumentParser& parser, Options& o)
     return false;
   }
   // Density is the negative as measured: no given bracket, exposure or gains, no curves, no tone stage and no look.
-  // --fit_curves off, auto or on is taken here (pipeline.cc refuses it on a TriLED bundle and with
-  // --print): on white light without --print the fit gives the file's suggested balance, not its pixels. Recorded
-  // curves replay a bracket, E and gains, which a density output does not take.
+  // --fit_curves off, auto or on is taken here (pipeline.cc refuses it on a TriLED bundle): on white light without
+  // --print the fit gives the file's suggested balance, not its pixels; with --print the print fits its own curves. Recorded curves replay a
+  // bracket, E and gains, which a density output does not take.
   {
     struct Refused { const char* flag; bool used; };
     const bool fit_set = o.input_curves_given;
@@ -1083,8 +1087,8 @@ static bool validate_density(const argparse::ArgumentParser& parser, Options& o)
   // The conversion takes the film base's merged matrix as it is (convert in pipeline.cc: exposure and gains
   // of 1). The parameter search still runs, as for a picture: its exposure and gains are not applied, they are recorded
   // in the file as a suggested balance (DensityRecord::has_balance in the print part of negicc.h). On a white-light
-  // bundle without --print the curve fit runs too (--fit_curves stays auto): its curves are not applied, and its E, g
-  // and b are the suggested balance. With --print the print's own search gives its CLF, with no fit. A
+  // bundle the curve fit runs too (--fit_curves stays auto): its curves are not applied to the density, and its E, g
+  // and b are the suggested balance. With --print the print's own search, and its own curve fit, give its CLF. A
   // narrow-band bundle has no curve fit.
   o.tone_stage = Options::kToneStageOff;
   return true;
@@ -1108,10 +1112,8 @@ static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
       {"-E", o.exposure_given},
       {"--gain_g", o.gain_g_given},
       {"--gain_b", o.gain_b_given},
+      // --fit_curves off and on apply to the default print as to --print: the print's own curve fit.
       {"--fit_curves with recorded curves", o.input_curves_given},
-      // As with --print, a print takes no curve fit: off and on set the scene's.
-      {"--fit_curves off", o.fit_curves == Options::kFitCurvesOff},
-      {"--fit_curves on", o.fit_curves == Options::kFitCurvesOn},
       {"--tone_stage", tone_set},
   };
   for (const auto& r : scene_only) {

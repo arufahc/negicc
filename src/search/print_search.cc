@@ -106,16 +106,18 @@ namespace {
 
 // A step of the print's loop (run_print_loop): its A, parameters, residual, predicted field and its shares clipped at
 // black and at white.
-struct Visited { double a; ConversionParams p; float err, black, white; std::vector<float> mu, sg; };
+// The neutral head's p of its render (empty without the head), which the print's own curve fit reads.
+struct Visited { double a; ConversionParams p; float err, black, white; std::vector<float> mu, sg, neutral_p; };
 
 // What the steps of the print's search (search_print_material) share: the print profile and its curves at the
 // current A, the search frame, set before the first step, and what each step hands on to the next.
 struct PrintSearchState {
   PrintSearchState(PrintFrame& pf_in, const ProfileBundle& bundle_in, const ContinuousPrint& in_in,
                    const negicc::RgbView& frame_in, const ParamSearchOptions& opts_in, ParamSearchResult& out_in,
-                   ContinuousPrintResult& cr_in, ParsedFilmProfile& prof_in, double& cur_a_in, SearchFrame& fr_in)
+                   ContinuousPrintResult& cr_in, ParsedFilmProfile& prof_in, double& cur_a_in,
+                   const PrintContinuum*& fitted_in, SearchFrame& fr_in)
       : pf(pf_in), bundle(bundle_in), in(in_in), frame(frame_in), opts(opts_in), out(out_in), cr(cr_in),
-        prof(prof_in), cur_a(cur_a_in), fr(fr_in), e_norm(fr_in.e_norm()) {}
+        prof(prof_in), cur_a(cur_a_in), fitted(fitted_in), fr(fr_in), e_norm(fr_in.e_norm()) {}
 
   PrintFrame& pf;
   const ProfileBundle& bundle;
@@ -126,6 +128,10 @@ struct PrintSearchState {
   ContinuousPrintResult& cr;
   ParsedFilmProfile& prof;
   double& cur_a;  // the A of the curves in prof (set_curves_at), which the gain curves read
+  // After the print's own curve fit, the print with its curves (fitted_print), which every later render reads; null
+  // until then (in.trc_at).
+  const PrintContinuum*& fitted;
+  PrintContinuum fitted_print;
   SearchFrame& fr;
   const float e_norm;
 
@@ -146,7 +152,8 @@ struct PrintSearchState {
   // The print at A: its input tables at A (cur_a), without gains, in prof.
   void set_curves_at(double a) {
     cur_a = a;
-    in.trc_at(a, nullptr, prof.in_trc);
+    if (fitted) fitted->trc_at(a, nullptr, prof.in_trc);
+    else in.trc_at(a, nullptr, prof.in_trc);
     for (int c = 0; c < 3; ++c) prof.data.in_trc_size[c] = (int)prof.in_trc[c].size();
     prof.rebind_pointers();
   }
@@ -328,7 +335,7 @@ bool run_print_loop(PrintSearchState& ps) {
     // The step's shares of the inner crop with a channel black-clipped and with a channel white-clipped, from one clip
     // pass (percent).
     const ClipStats cs = fr.highlight_clip(0, {curr}, kCeil)[0];
-    visited.push_back({a, curr, err, cs.black_any, cs.white_clip, mu, sg});
+    visited.push_back({a, curr, err, cs.black_any, cs.white_clip, mu, sg, fr.last_neutral_p()});
     if (opts.verbose) {
       std::cout << "  continuous step " << it + 1 << ": A " << a << " g " << curr.g << " b " << curr.b << " residual "
                 << err << " black " << cs.black_any << " % white " << cs.white_clip << " %\n";
@@ -433,6 +440,50 @@ void select_best_print_step(PrintSearchState& ps) {
   ps.kept = kept;
 }
 
+// The print's own curve fit at the step kept (fit_print_curves), on the frame's grid with that step's field and the
+// neutral head's p: on a result, the step kept becomes the fitted print (its A, g and b), and every later render reads
+// the print with its curves (PrintSearchState::fitted). A fallback leaves the step kept as it was.
+bool fit_print_at_kept(PrintSearchState& ps) {
+  const ContinuousPrint& in = ps.in;
+  const ParamSearchOptions& opts = ps.opts;
+  const FrameStats& st = ps.fr.stats();
+  Visited& v = ps.visited[ps.kept];
+  PrintCurveFitData d;
+  d.continuum = in.continuum;
+  d.prof = &ps.prof.data;
+  d.merged = ps.fr.input_matrix();
+  d.grid = st.grid.data();
+  d.n = (int)(st.grid.size() / 3);
+  d.grid_w = st.grid_w;
+  d.has_film_base = opts.film_base_rgb_d || opts.film_base_rgb;
+  for (int c = 0; c < 3 && d.has_film_base; ++c)
+    d.film_base[c] = opts.film_base_rgb_d ? (float)opts.film_base_rgb_d[c] : opts.film_base_rgb[c];
+  d.fallback_crop = opts.fallback_crop;
+  d.film_base_is_rebate = opts.film_base_is_rebate;
+  d.mu = v.mu;
+  d.sigma = v.sg;
+  d.neutral_p = v.neutral_p;
+  d.a = v.a;
+  d.a_lo = in.a_lo;
+  d.a_hi = in.a_hi;
+  d.g = v.p.g;
+  d.b = v.p.b;
+  d.verbose = opts.verbose;
+  ps.cr.fit = std::make_shared<WhiteLightFitResult>();
+  double a = v.a;
+  float g = v.p.g, b = v.p.b;
+  if (!fit_print_curves(d, negicc::CurveFitOptions(), *ps.cr.fit, ps.cr.curve, a, g, b)) return false;
+  if (ps.cr.curve.active()) {
+    ps.fitted_print = *in.continuum;
+    ps.fitted_print.scene = ps.cr.curve;
+    ps.fitted = &ps.fitted_print;
+    v.a = a;
+    v.p.g = g;
+    v.p.b = b;
+  }
+  return true;
+}
+
 // --probe_intent: what the network predicts from the print at the result's g, b and A moved by each probe stop
 // (stops of printing exposure, A + stop log10 2); written beside the search, which goes on to convert. Each record's
 // e is the search's E, in its units as the scene probe's: e_norm on TriLED (the base at n0), 1 on white light, where
@@ -522,9 +573,11 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   // render and optimiser pass at (A, g, b) puts g and b into the tables at cur_a, after the knee, with the matrix at E
   // alone (gain_curves), as the conversion renders the print, so the search scores the picture the conversion writes.
   double cur_a = 0.0;
+  const PrintContinuum* fitted = nullptr;   // the print with its own fitted curves, once fitted (fit_print_at_kept)
   const GainCurves gain_curves = [&](float g, float b, std::vector<float> trc[3]) {
     const double gains[3] = {1.0, g, b};
-    in.trc_at(cur_a, gains, trc);
+    if (fitted) fitted->trc_at(cur_a, gains, trc);
+    else in.trc_at(cur_a, gains, trc);
   };
   out = ParamSearchResult{};
   SearchFrame fr(pb, engine, opts.verbose, opts.max_steps, out);
@@ -543,11 +596,13 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
         (scale.fb[r] > 0 ? (pb.normalization_target / scale.fb[r]) * scale.ratio_frame : 1.0f) / e_norm,
         "a row's scale");
   }
-  PrintSearchState ps(pf, bundle, in, frame, opts, out, cr, prof, cur_a, fr);
+  PrintSearchState ps(pf, bundle, in, frame, opts, out, cr, prof, cur_a, fitted, fr);
   if (!meter_print_exposure(ps)) return false;
   if (!bootstrap_print_lightness(ps)) return false;
   if (!run_print_loop(ps)) return false;
   select_best_print_step(ps);
+  // White light: the print's own curve fit at the step kept (not on a material whose gains are held).
+  if (ps.white_light && in.fit_curves && in.continuum && !in.gains_held && !fit_print_at_kept(ps)) return false;
   const ConversionParams best = ps.visited[ps.kept].p;
   const double best_a = ps.visited[ps.kept].a;
   const float best_err = ps.visited[ps.kept].err;

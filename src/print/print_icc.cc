@@ -194,18 +194,27 @@ PrintCurves paper_curve(const PrintMaterial& m, const double p_apd[9]) {
 
 namespace {
 
-// Entry i of channel c's input curve before it is held non-decreasing: Paper_c at the alpha of x = i / (points - 1).
-// The knee's inverse caps atanh's argument at 0.998, and the light density floors u g_c at 1e-7 before the log, so
-// both stay finite.
-double print_curve_entry(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0, double tilt,
-                         double gain, int c, int i) {
+// The knee's inverse, its atanh argument capped at 0.998 so that it stays finite.
+double print_unknee(double v) {
   const double d = 1.0 - kPrintKnee;
-  const double v = (double)i / (kPrintIccPoints - 1);
-  const double u =
-      v <= kPrintKnee ? v : kPrintKnee + d * std::atanh(std::min(std::max((v - kPrintKnee) / d, 0.0), 0.998));
+  return v <= kPrintKnee ? v : kPrintKnee + d * std::atanh(std::min(std::max((v - kPrintKnee) / d, 0.0), 0.998));
+}
+
+// Channel c's input curve at x = v: Paper_c at the alpha of v, with the fitted curves on the light signal when they are
+// active. The light density floors u g_c at 1e-7 before the log, so it stays finite.
+double print_curve_value(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0, double tilt,
+                         double gain, int c, double v, const PrintSceneCurve* scene) {
+  double u = print_unknee(v);
+  if (scene && scene->active()) u = scene->apply(c, u);
   const double dl = -std::log10(std::max(u * gain, 1e-7) / n0);
   const double alpha = (on_grid(g.apd[c], g.start, g.step, dl) - a_mid) * (1.0 + tilt);
   return on_grid(paper[c], kPaperAlphaStart, kPaperAlphaStep, alpha);
+}
+
+// Entry i of channel c's input curve before it is held non-decreasing: the curve at x = i / (points - 1).
+double print_curve_entry(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0, double tilt,
+                         double gain, int c, int i, const PrintSceneCurve* scene) {
+  return print_curve_value(g, paper, a_mid, n0, tilt, gain, c, (double)i / (kPrintIccPoints - 1), scene);
 }
 
 // A 16-bit code of an input table, as an ICC holds it, as a float (code / 65535).
@@ -213,15 +222,23 @@ float print_trc_code(double v) { return (float)std::lround(std::min(std::max(v, 
 
 }  // namespace
 
+double PrintSceneCurve::apply(int c, double u) const {
+  if (c == 0 || !curves.active()) return u;
+  const int i = c - 1;
+  const float v = negicc::knee_compress((float)(k[c] * u), (float)kPrintKnee);
+  const float w = negicc::input_curve(v, curves.ref[i], curves.u_med[i], curves.a[i], curves.k[i], curves.u_hold(i));
+  return w == v ? u : print_unknee(w) / k[c];   // above the base (or no curve in this channel): u itself
+}
+
 PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0,
-                                 const double tilt[3], const double gains[3]) {
+                                 const double tilt[3], const double gains[3], const PrintSceneCurve* scene) {
   // The 1e-9 i ramp keeps each curve strictly increasing.
   PrintCurves out;
   for (int c = 0; c < 3; ++c) {
     out[c].resize(kPrintIccPoints);
     double run = -INFINITY;
     for (int i = 0; i < kPrintIccPoints; ++i) {
-      run = std::max(run, print_curve_entry(g, paper, a_mid, n0, tilt[c], gains ? gains[c] : 1.0, c, i));
+      run = std::max(run, print_curve_entry(g, paper, a_mid, n0, tilt[c], gains ? gains[c] : 1.0, c, i, scene));
       out[c][i] = run + 1e-9 * i;
     }
   }
@@ -830,6 +847,7 @@ ContinuousPrint continuous_print(const PrintContinuum& pc, bool gains_held) {
   in.a_hi = pc.a_hi();
   in.a_mid = pc.a_mid;
   in.gains_held = gains_held;
+  in.continuum = p;
   return in;
 }
 
@@ -840,10 +858,15 @@ void PrintContinuum::tilt_at(double a, double t[3]) const { print_tilt_at(a_mid,
 
 PrintCurves PrintContinuum::curves_at(double a, const double gains[3]) const {
   static const double zero[3] = {0.0, 0.0, 0.0};
-  if (a_mid.empty()) return bracket_print_curves(g, paper, a, n0, zero, gains);
+  if (a_mid.empty()) return bracket_print_curves(g, paper, a, n0, zero, gains, &scene);
   double t[3];
   tilt_at(a, t);
-  return bracket_print_curves(g, paper, a, n0, t, gains);
+  return bracket_print_curves(g, paper, a, n0, t, gains, &scene);
+}
+
+double PrintContinuum::value_at(double a, const double t[3], double gain, int c, double v,
+                                const PrintSceneCurve* curve) const {
+  return print_curve_value(g, paper, a, n0, t[c], gain, c, v, curve);
 }
 
 void PrintContinuum::trc_at(double a, const double gains[3], std::vector<float> trc[3]) const {
@@ -862,15 +885,17 @@ void PrintContinuum::trc_entries_at(double a, const double gains[3], const int k
     // The curve is held non-decreasing by a running maximum from its first entry (bracket_print_curves). With the
     // grey balance curve's column rising, Paper_c falling and 1 + tilt not below 0, as every built-in bundle and
     // material has them, each entry is already its running maximum, so two entries are computed; otherwise every
-    // entry up to them. (A tilt below -1 turns alpha around, so the entries fall from the first.)
+    // entry up to them. (A tilt below -1 turns alpha around, so the entries fall from the first.) The fitted curves
+    // are monotonic, but the knee's round trip in float can step back by a last bit where a curve meets the identity
+    // at the base: with them, every entry.
     const std::vector<double>& gc = g.apd[c];
     const std::vector<double>& pc = paper[c];
-    bool rising = 1.0 + t[c] >= 0.0;
+    bool rising = 1.0 + t[c] >= 0.0 && !(c > 0 && scene.active());
     for (size_t i = 1; i < gc.size() && rising; ++i) rising = gc[i] >= gc[i - 1];
     for (size_t i = 1; i < pc.size() && rising; ++i) rising = pc[i] <= pc[i - 1];
     double run = -INFINITY;
     for (int i = rising ? k[c] : 0; i <= k[c] + 1; ++i) {
-      run = std::max(run, print_curve_entry(g, paper, a, n0, t[c], gain, c, i));
+      run = std::max(run, print_curve_entry(g, paper, a, n0, t[c], gain, c, i, &scene));
       if (i >= k[c]) out[c][i - k[c]] = print_trc_code(run + 1e-9 * i);
     }
   }

@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 
+#include "print/print_icc.h"
 #include "profiles/profile_bundle.h"
 
 namespace negicc {
@@ -131,6 +132,8 @@ struct DensityRecord {
     double knob_base_a = 0.0, knob_base_g = 1.0, knob_base_b = 1.0;
     double knob_given[3] = {0, 0, 0};
     double knob_grey_lab[3] = {0, 0, 0};
+    // On white light, the print's own fitted curves (PrintSceneCurve; inactive: none), which its CLF carries
+    PrintSceneCurve scene;
   };
   std::optional<PrintSearch> print_search;
 };

@@ -3,11 +3,11 @@
 // 1. A picture output (-P srgb, srgb-g10, prophoto, an ICC profile) without --print or --scene prints by default on
 //    kodak_portra_endura, split as --print's value is; --print keeps its own material and --scene the scene picture.
 // 2. --scene with --print is refused.
-// 3. The scene picture's own options (--target, -E, --gain_g, --gain_b, a --fit_curves other than auto, a --tone_stage
+// 3. The scene picture's own options (--target, -E, --gain_g, --gain_b, recorded --fit_curves curves, a --tone_stage
 //    other than auto) are refused with a picture output unless --scene is given; with --scene they are taken.
 // 4. A density output (-P statusm, rp180, apd) and no -P have no default print; --scene is taken there and changes
 //    nothing.
-// 5. The knobs and --fit_curves auto are taken with the default print, as with --print.
+// 5. The knobs and --fit_curves auto, off and on are taken with the default print, as with --print.
 // 6. --scene is part of the arguments a sidecar is matched by (result_args).
 // 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too).
 #include "cli/options.h"
@@ -87,8 +87,6 @@ int main() {
       {"--gain_g", "1.1"},
       {"--gain_b", "0.9"},
       {"--fit_curves", "ref:0.5,0.5,0.1,0.1,0,0,0,0"},
-      {"--fit_curves", "off"},
-      {"--fit_curves", "on"},
       {"--tone_stage", "off"},
       {"--tone_stage", "on"},
       {"--tone_stage", "least_total"},
@@ -121,8 +119,10 @@ int main() {
     check(parse({"-P", "srgb", k, "0.5"}, o) == 0 && o.print_default,
           std::string(k) + ": taken with the default print");
   }
-  check(parse({"-P", "srgb", "--fit_curves", "auto"}, o) == 0 && o.print_default,
-        "--fit_curves auto: taken with the default print");
+  for (const char* m : {"auto", "off", "on"}) {
+    check(parse({"-P", "srgb", "--fit_curves", m}, o) == 0 && o.print_default && !o.scene,
+          std::string("--fit_curves ") + m + ": taken with the default print, as with --print (its own curve fit)");
+  }
 
   // 6. --scene is a result argument.
   check(result_args({"neg_process", "--scene", "-P", "srgb", "x"}) !=
