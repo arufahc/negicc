@@ -78,6 +78,8 @@ struct ContinuousPrint {
   bool fit_curves = false;
   // The colour morph after it (--fit_clut; white_light_fit.h ColourMorph), composed into the print's table.
   bool fit_clut = false;
+  // Given as --fit_clut on: a frame with no usable cell is an error (auto: the print without the morph, a warning).
+  bool fit_clut_required = false;
 };
 struct ContinuousPrintResult {
   double a = 0.0, a0 = 0.0;

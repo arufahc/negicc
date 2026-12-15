@@ -1518,6 +1518,11 @@ bool scene_morph_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std
   }
   out.x_hi = p1.shoulder;
   out.encoding = encoding;
+  if (!ColourMorph().build(*cells, out.mu.data(), out.sigma.data())) {
+    out = ColourMorphResult{};
+    out.no_cell = true;   // nothing composed: the picture as it is
+    return true;
+  }
   auto morph = std::make_shared<ColourMorph>();
   if (!compose_colour_morph(*cells, out.mu.data(), out.sigma.data(), out.x_hi, out.encoding, prof, *morph)) return false;
   out.cells = cells;

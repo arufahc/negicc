@@ -687,8 +687,7 @@ static int prepare_crosstalk(const Options& o, Setup& s) {
   return 0;
 }
 
-// What runs after decoding: the curve fit, the tone stage and the parameter search, and the option combinations
-// refused because one of them cannot run.
+// The rules print_takes_curves and fit_clut_runs (pipeline.h).
 bool print_takes_curves(Options::FitCurvesMode fit_curves, bool own_greys) {
   return fit_curves == Options::kFitCurvesOn || !own_greys;
 }
@@ -698,6 +697,10 @@ bool fit_clut_runs(Options::FitClutMode fit_clut, bool white_light) {
   return fit_clut == Options::kFitClutOn || white_light;
 }
 
+bool fit_clut_skips_no_cell(Options::FitClutMode fit_clut) { return fit_clut != Options::kFitClutOn; }
+
+// What runs after decoding: the curve fit, the tone stage and the parameter search, and the option combinations
+// refused because one of them cannot run.
 static int plan_search(const Options& o, Setup& s) {
   // Fitted G/B input curves (the input curves part of negicc.h): white light only. A TriLED
   // bundle's curves are measured under the light the scan was made with, so fitting them per frame has no basis; the
@@ -1825,6 +1828,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   ContinuousPrint in = continuous_print(pc, prints.gains_held);
   in.fit_curves = s.print_fit_curves && print_takes_curves(o.fit_curves, prints.own_greys);
   in.fit_clut = s.fit_clut_active;
+  in.fit_clut_required = !fit_clut_skips_no_cell(o.fit_clut);
   ParamSearchResult res;
   ContinuousPrintResult cr;
   if (!search_print_continuous(bundle, {&prof, &in, &res, &cr}, s.engine, frame, scan_shutter_s, scan_iso, opts))
@@ -1904,6 +1908,7 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
     return search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res);
   s.print_in.fit_curves = s.print_fit_curves;
   s.print_in.fit_clut = s.fit_clut_active;
+  s.print_in.fit_clut_required = !fit_clut_skips_no_cell(o.fit_clut);
   const PrintMaterialSearch print_search{&s.print.prof, &s.print_in, &scan.cand.auto_res, &s.print_res};
   if (!search_print_continuous(bundle, print_search, s.engine, frame, scan_shutter_s, scan_iso, opts)) {
     return false;
@@ -2110,14 +2115,23 @@ static void balance(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   log_info("Film-base balance before the camera matrix: camera channel gains %.6f %.6f %.6f\n", k[0], k[1], k[2]);
 }
 
-// What follows a finished bundle search, on either decode path: on white light the curve fit (with the tone stage's
-// plan on its result), elsewhere the tone stage's plan on the search's own result.
-static void log_scene_morph(const negicc::ColourMorphResult& m) {
-  if (!m.cells || !m.morph) return;
+// A scene picture's colour morph, said in the log. One that found no usable cell leaves the picture as it is: a warning
+// under --fit_clut auto, an error (false) under on.
+static bool scene_morph_done(const Options& o, const negicc::ColourMorphResult& m) {
+  if (m.no_cell) {
+    if (!fit_clut_skips_no_cell(o.fit_clut)) {
+      log_error("The colour morph has no cell to fit (--fit_clut off converts without it)\n");
+      return false;
+    }
+    log_warn("the colour morph has no cell to fit; the picture is written without it\n");
+    return true;
+  }
+  if (!m.cells || !m.morph) return true;
   log_info("Colour morph: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; composed "
            "for the roll-off %.4f; %.0f ms\n",
            m.morph->cells(), m.cells->s, m.morph->s_used, m.morph->rbar[0], m.morph->rbar[1], m.morph->q_sum,
            m.cells->q.empty() ? " (no curve fit: none)" : "", m.x_hi, m.ms);
+  return true;
 }
 
 // A scene picture's colour morph with no curve fit (TriLED, --fit_curves off): on the search's result at the roll-off
@@ -2137,10 +2151,11 @@ static bool scene_morph_unfitted(const Options& o, Setup& s, Scan& scan, const n
     return false;
   }
   scan.cand.morph.q995 = q995;
-  log_scene_morph(scan.cand.morph);
-  return true;
+  return scene_morph_done(o, scan.cand.morph);
 }
 
+// What follows a finished bundle search, on either decode path: on white light the curve fit (with the tone stage's
+// plan on its result), elsewhere the tone stage's plan on the search's own result; the colour morph before the plan.
 static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
                                 double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
   ProfileBundle& bundle = s.bundle;
@@ -2163,7 +2178,7 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
       log_error("Fitting the input curves failed\n");
       return false;
     }
-    if (morph) log_scene_morph(scan.cand.morph);
+    if (morph && !scene_morph_done(o, scan.cand.morph)) return false;
     scan.cand.tone_stage = std::move(scan.cand.curve_fit.tone);
     solve_tone_plan(scan, fit_search_opts.verbose);
     if (!scan.cand.curve_fit.neutral_anchors) {

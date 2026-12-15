@@ -423,9 +423,11 @@ bool morph_profile_table(const ColourMorph& m, const negicc::ProfileData& p, std
 
 // What a colour morph did (--fit_clut), on a print or a scene picture; cells null: it did not run. The cells and the
 // field as recorded (the sidecar's fit_clut block and intent_field), the morph built from them, and on a scene the
-// shoulder and encoding of the picture it was composed for (x_hi 1: none, a print's).
+// shoulder and encoding of the picture it was composed for (x_hi 1: none, a print's). no_cell: it ran and found no
+// usable cell, so nothing was composed (the caller warns under --fit_clut auto, refuses under on).
 struct ColourMorphResult {
   std::shared_ptr<const ColourMorphCells> cells;
+  bool no_cell = false;
   std::shared_ptr<const ColourMorph> morph;
   std::vector<float> mu, sigma;
   float x_hi = 1.0f, q995 = 0.0f;

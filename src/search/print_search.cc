@@ -575,7 +575,14 @@ bool morph_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0
     }
   }
   ColourMorph morph;
-  morph.build(*cells, mu.data(), sg.data());
+  if (!morph.build(*cells, mu.data(), sg.data())) {
+    if (in.fit_clut_required) {
+      std::cerr << "ERROR! The colour morph has no cell to fit (--fit_clut off converts without it)" << std::endl;
+      return false;
+    }
+    log_warn("the colour morph has no cell to fit; the print is written without it\n");
+    return true;
+  }
   if (!morph_profile_table(morph, ps.prof.data, ps.prof.clut)) {
     std::cerr << "ERROR! The colour morph: the print profile has no table it can be composed into" << std::endl;
     return false;

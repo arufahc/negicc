@@ -108,9 +108,13 @@ struct CachedSidecar {
 // curve fit applies): every print with on; with auto every print but a material whose greys are its own (an SP-3000
 // look). The one place this is decided.
 bool print_takes_curves(Options::FitCurvesMode fit_curves, bool own_greys);
-// Whether the colour morph runs on a print (--fit_clut): on, on any print under either light; auto, on every
-// white-light print (SP-3000 looks included) and not on an RGB-LED print; off, none. The one place this is decided.
+// Whether the colour morph runs on a picture (--fit_clut), a print or a scene picture: on, on any picture under either
+// light; auto, on every white-light picture (every print, SP-3000 looks included, and --scene) and not on an RGB-LED
+// one; off, none. The one place this is decided (plan_search applies it where there is a picture and a search).
 bool fit_clut_runs(Options::FitClutMode fit_clut, bool white_light);
+// Whether a picture whose colour morph finds no usable cell on a fresh run is written without it, with a warning (auto),
+// rather than refused (on): no default turns into a failed conversion.
+bool fit_clut_skips_no_cell(Options::FitClutMode fit_clut);
 
 // What the profile and the options decide before the scan is read.
 struct Setup {

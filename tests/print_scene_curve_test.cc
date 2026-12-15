@@ -27,6 +27,8 @@
 //    - L* is kept: the moved colour's L* is the colour's within 1e-6;
 //    - a cell the neutral head finds grey (q = 1) is moved to grey whatever the field;
 //    - the numbers the morph is built from are those the sidecar records (as_recorded);
+//    - a frame with no usable cell (every cell's colour unknown) builds no morph: build is false, and nothing moves
+//      (the conversion then writes the picture without it under --fit_clut auto, print_default_test 8);
 //    - composed for a picture with a highlight shoulder (a scene picture's), a colour the shoulder rolls off is moved
 //      as the picture shows it: through the shoulder, the moved value shows the shown colour moved by the morph's
 //      delta (a* and b* within 0.01, L* within 0.01; the deltas are over 1).
@@ -386,6 +388,17 @@ static void rgb_of(const double lab[3], double rgb[3]) {
 static void colour_morph() {
   ColourMorphCells c;
   std::vector<float> mu, sg;
+  // No usable cell.
+  {
+    morph_cells(c, mu, sg, 2.0, -3.0);
+    for (double& v : c.lab) v = std::nan("");
+    ColourMorph m;
+    double d[2] = {1.0, 1.0};
+    const bool built = m.build(c, mu.data(), sg.data());
+    m.delta(50.0, 0.0, 10.0, d);
+    std::printf("morph, no usable cell: built %d, delta %.3g %.3g\n", (int)built, d[0], d[1]);
+    check(!built && !m.active() && d[0] == 0.0 && d[1] == 0.0, "a morph with no usable cell builds or moves");
+  }
   // Nothing to fit.
   {
     morph_cells(c, mu, sg, 0.0, 0.0);
