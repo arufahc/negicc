@@ -186,8 +186,8 @@ ordinary demosaic follows are mostly grain.
 
 The debayer therefore interpolates red and blue as ratios to green, weights the green estimates gently so that grain
 barely steers them, and falls back to plain interpolation near white. A set of four Sony A7R IV pixel-shift captures is
-merged instead (refusing `-q 0` or higher), and other cameras' RAWs go through LibRaw (defaulting to AAHD, `-q 12`).
-With `-q 0` or higher, LibRaw demosaics at that quality on either light (`0` is bilinear, `4` is DCB, `12` is AAHD).
+merged instead (refusing `-q 0` or higher), and other cameras' RAWs go through LibRaw (defaulting to AHD, `-q 3`).
+With `-q 0` or higher, LibRaw demosaics at that quality on either light (`0` is bilinear, `3` is AHD, `4` is DCB, `12` is AAHD).
 
 **The demosaic against a pixel-shift capture.** Single-shot RGB-LED scans on a Sony RGGB sensor, each compared with a
 4-shot pixel-shift capture of the same frame:
@@ -209,7 +209,7 @@ better than bilinear and 0.5 dB better than DCB.
 *Two crops of a Kodak Portra 160 645 scan through each demosaic, at 4× pixel zoom. Each inset shows the difference from
 the 4-shot ground truth, magnified 6×.*
 
-Under the **white light**, LibRaw decodes a RAW (defaulting to AAHD, `-q 12`) or a linear DNG (`d65` only) to linear
+Under the **white light**, LibRaw decodes a RAW (defaulting to AHD, `-q 3`) or a linear DNG (`d65` only) to linear
 Rec.2020 through the camera's colour matrix, after the channels have been balanced so that this scan's film base matches
 the profile's (2.3). A TIFF or JPEG is converted to linear Rec.2020 through its embedded profile, or taken as sRGB
 (8-bit) or linear Rec.2020 (16-bit) without one; a TIFF whose Adobe Camera Raw XMP metadata indicates a baked-in
