@@ -32,6 +32,9 @@
 #include <vector>
 
 #include <sys/mman.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <unistd.h>
 
 #include "common.h"
@@ -113,7 +116,15 @@ bool extract_roi_and_transform(LibRaw* proc, int rx, int ry, int rw, int rh,
   if (swap_dims && rw != rh) {
     const int64_t m = rh, nn = rw;
     const int64_t c = std::gcd(m, nn), a = m / c, b = nn / c;
+#ifdef _SC_LEVEL1_DCACHE_LINESIZE
     long line = sysconf(_SC_LEVEL1_DCACHE_LINESIZE);
+#elif defined(__APPLE__)
+    long line = 0;
+    size_t line_size = sizeof line;
+    if (sysctlbyname("hw.cachelinesize", &line, &line_size, nullptr, 0) != 0) line = 0;
+#else
+    long line = 0;
+#endif
     const int64_t block = std::max<int64_t>(1, (line > 0 ? line : (long)sizeof(*img)) / (long)sizeof(*img));
     const int threads = omp_get_max_threads();
     const int64_t per = std::max(m * block + block, nn);   // a column block and its j mod m, or a row
