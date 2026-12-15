@@ -27,6 +27,8 @@
 #include "print/print_material.h"
 #include "profiles/profile_bundle.h"
 
+namespace negicc {
+
 // ---- The print ICC: a frame printed as the picture conversion renders it --------------------------------------------
 //
 // With --print and a picture output on a profile bundle, the print's own search runs on the print profile
@@ -225,5 +227,7 @@ bool to_paper_white(ParsedFilmProfile& p, double* paper_xyz = nullptr);
 // null when it has none (apd_print_matrix).
 double on_grid(const std::vector<double>& ys, double start, double step, double x);
 const double* apd_print_matrix(const ProfileBundle& bundle, const PrintMaterial& m);
+
+}  // namespace negicc
 
 #endif  // NEGICC_PRINT_ICC_H

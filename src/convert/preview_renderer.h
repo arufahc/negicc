@@ -25,6 +25,8 @@
 #include "convert/render_cpu.h"
 #include "preprocess/rgb_view.h"
 
+namespace negicc {
+
 // The passes over the frame the bundle search renders: the preview of the inner crop and the clip statistics (the
 // roll-off's 99.5 % point, white-clip shares). The defaults are negicc::cpu_render and negicc::cpu_highlight_clip; a
 // caller that renders the same pipeline elsewhere (the station's GPU) overrides them. search_conversion_params,
@@ -159,5 +161,7 @@ struct CompareRenderer : PassThroughRenderer {
   std::vector<Pass> passes;
   GpuRenderer gpu;
 };
+
+}  // namespace negicc
 
 #endif  // NEGICC_PREVIEW_RENDERER_H

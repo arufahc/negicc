@@ -23,6 +23,8 @@
 
 #include "convert/color_chain.h"
 
+namespace negicc {
+
 // ====================================================================================================================
 // Tone stage: the tone stage's curve, plan and clip check
 // ====================================================================================================================
@@ -197,5 +199,7 @@ struct ToneStagePlan {
   // highlight move on the final image where it would clip (tone_plan_for_image), solving it again at a smaller share.
   std::vector<uint8_t> preview;
 };
+
+}  // namespace negicc
 
 #endif  // NEGICC_TONE_STAGE_H

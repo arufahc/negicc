@@ -22,6 +22,8 @@
 #include <string>
 #include <vector>
 
+namespace negicc {
+
 // ====================================================================================================================
 // Frame detector: the frame, the strip, the sprocket holes and a film base patch
 // ====================================================================================================================
@@ -189,8 +191,6 @@ bool detect_film_frame_given_base(const FilmImage& mosaic, FrameDetectionParams&
 // base patch on the image the caller converts (e.g. the decoded crop in its own colour space; shift the patch's
 // centre by the crop's origin, and halve it for a half-size decode).
 bool film_sample_patch(const FilmImage& image, const FilmRect& patch, float rgb[3], float* std_d);
-
-namespace negicc {
 
 // Square dilation by r pixels (separable distance scans). m is left as it is when r <= 0, W or H <= 0, or m holds
 // fewer than W x H pixels.

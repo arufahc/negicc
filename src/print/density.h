@@ -22,6 +22,8 @@
 
 #include "profiles/profile_bundle.h"
 
+namespace negicc {
+
 // ====================================================================================================================
 // Print: declarations
 // ====================================================================================================================
@@ -140,5 +142,7 @@ std::string density_metadata_json(const DensityRecord& rec, int indent = -1);
 // of what g and b do to the density is offset + mean in every channel: the zero-sum part is the colour, the mean is
 // level. False, and zeros, when the record has no balance.
 bool density_balance_offset(const DensityRecord& rec, double offset[3], double* mean = nullptr);
+
+}  // namespace negicc
 
 #endif  // NEGICC_DENSITY_H

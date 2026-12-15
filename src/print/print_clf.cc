@@ -30,6 +30,8 @@
 #include "print/print_icc.h"
 #include "search/print_search.h"
 
+namespace negicc {
+
 // ---- The density file's print CLF (DESIGN.md 5.9) -------------------------------------------------------------------
 
 std::string print_clf_nodes(const PrintMaterial& m, int curve_points, int cube) {
@@ -556,3 +558,5 @@ DensityPrints density_prints(const DensityRecord& rec, const std::string& output
   out.metadata_json = j.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
   return out;
 }
+
+}  // namespace negicc

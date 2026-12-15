@@ -23,13 +23,13 @@
 #include "preprocess/frame_detector.h"
 #include "input/raw_input.h"
 
+namespace negicc {
+
 // --------------------------------------------------------------------------------------------------------------------
 // TIFF and JPEG files
 // Non-RAW inputs of neg_process: TIFF (libtiff) and JPEG (libjpeg-turbo) files read into 16-bit samples, and their
 // conversion to the linear Rec.2020 a rec2020_linear (d65) bundle converts (Little-CMS).
 // --------------------------------------------------------------------------------------------------------------------
-
-namespace negicc {
 
 // A decoded TIFF or JPEG: width x height pixels of `channels` interleaved samples (1, grey, or 3, RGB; a TIFF's
 // extra samples such as alpha are dropped), scaled to 0..65535 (8-bit samples times 257).
@@ -57,8 +57,6 @@ bool read_jpeg(const std::string& path, RgbImage& out, std::string& err);
 // profile; without one, 8-bit data is taken as sRGB and 16-bit data as already linear Rec.2020 (left as it is).
 // Returns how the image was taken ("icc", "srgb" or "linear") in `source`.
 bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err);
-
-}  // namespace negicc
 
 // --------------------------------------------------------------------------------------------------------------------
 // Inputs besides one RAW
@@ -92,5 +90,7 @@ LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bo
                               bool crop, const int* roi,
                               const HalfSizeAnalysis& analyse, FrameDetection* frame_det,
                               const FrameDetectionParams& det_params, std::string& source);
+
+}  // namespace negicc
 
 #endif  // NEGICC_RGB_INPUT_H

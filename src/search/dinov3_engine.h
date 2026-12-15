@@ -25,6 +25,8 @@
 #include <string>
 #include <vector>
 
+namespace negicc {
+
 // ====================================================================================================================
 // DINOv3: the intent model and the Auto search that runs on it
 // ====================================================================================================================
@@ -497,5 +499,7 @@ private:
     int max_size_ = 512;
     int patch_size_ = 16;
 };
+
+}  // namespace negicc
 
 #endif  // NEGICC_DINOV3_ENGINE_H

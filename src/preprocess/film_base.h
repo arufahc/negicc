@@ -23,6 +23,8 @@
 #include "preprocess/frame_detector.h"
 #include "preprocess/rgb_view.h"
 
+namespace negicc {
+
 // ====================================================================================================================
 // Film base detector: the film base read from the scan itself
 // ====================================================================================================================
@@ -115,8 +117,6 @@ struct FilmBaseCapture {
   // exposure), for the frame detector; 0 when the base came from the capture's statistics (no region).
   double unflat_decode_rgb[3] = {0.0, 0.0, 0.0};
 };
-
-namespace negicc {
 
 constexpr double kBasePatchInset = 0.15;  // fraction of the patch's box dropped on each side (its edges blend)
 constexpr int kBaseMinSamples = 32;       // pixels the inner box must hold

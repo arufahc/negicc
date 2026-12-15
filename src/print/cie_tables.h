@@ -16,6 +16,8 @@
 #ifndef NEGICC_CIE_TABLES_H
 #define NEGICC_CIE_TABLES_H
 
+namespace negicc {
+
 // ---- BEGIN CIE TABLES (written by the companion profiling tools, not in this repository) ----
 // The CIE 1931 2 degree standard observer and the relative spectral power of CIE illuminants D50, D55 and D65,
 // on 380-780 nm at 1 nm, as colour-science 0.4.7 gives them (D50, D55 and D65 interpolated from the CIE's 5 nm
@@ -351,5 +353,7 @@ constexpr double kCieD65[kCieSamples] = {
     66.1209, 65.7786, 65.4364, 65.0941, 64.7518, 64.4096, 64.0673, 63.7251,
     63.3828};
 // ---- END CIE TABLES ----
+
+}  // namespace negicc
 
 #endif  // NEGICC_CIE_TABLES_H

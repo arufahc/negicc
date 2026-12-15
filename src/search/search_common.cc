@@ -35,6 +35,8 @@
 #include "print/print_icc.h"
 #include "search/scene_search.h"
 
+namespace negicc {
+
 namespace {
 
 // The scene's range is taken between its SCENE_TAIL and 1 - SCENE_TAIL points.
@@ -484,7 +486,7 @@ namespace {
 // The highlight clipping of img's crop rendered with each conversion matrix (9 floats per candidate in matrices).
 std::vector<ClipStats> measure_highlight_clip(const negicc::RgbView& img, const InnerCrop& crop_in,
                                               const std::vector<float>& matrices, float knee,
-                                              const ProfileData& prof, const float ceil_rgb[3],
+                                              const ::ProfileData& prof, const float ceil_rgb[3],
                                               float shoulder = 1.0f, uint64_t* max_hist = nullptr,
                                               PreviewRenderer* renderer = nullptr) {
   const size_t n = matrices.size() / 9;
@@ -695,7 +697,7 @@ void SearchFrame::set_lightness_target(const std::vector<float>& mu, const std::
   }
 }
 
-void SearchFrame::render_net_preview(const ProfileData& pd, const ConversionParams& params, std::vector<uint8_t>& out,
+void SearchFrame::render_net_preview(const ::ProfileData& pd, const ConversionParams& params, std::vector<uint8_t>& out,
                                      int& net_w, int& net_h) {
   const Clock::time_point t0 = Clock::now();
   float m[9];
@@ -1064,7 +1066,7 @@ float measure_rolloff_x_hi(const ProfileBundle& bundle, const negicc::ProfileDat
                            const negicc::RgbView& frame,
                            double scan_shutter_s, double scan_iso, float e, float g, float b, float crop_ratio,
                            float* q995, const double* film_base_rgb, PreviewRenderer* renderer) {
-  ProfileData prof;
+  ::ProfileData prof;
   static_cast<negicc::ProfileData&>(prof) = prof_in;
   ParamSearchOptions base_opts;
   base_opts.film_base_rgb_d = film_base_rgb;
@@ -1091,8 +1093,8 @@ static float lstar_after_stops(float L, float stops) {
   return (float)(Y > negicc::kLabEpsilon ? 116.0 * std::cbrt(Y) - 16.0 : negicc::kLabKappa * Y);
 }
 
-bool solve_grey_knobs(const ProfileData& prof, float base_e, float base_g, float base_b, float brightness_stops,
-                      float tint_a, float warmth_b, KnobSolveResult& out, const ProfileData* grey_prof) {
+bool solve_grey_knobs(const ::ProfileData& prof, float base_e, float base_g, float base_b, float brightness_stops,
+                      float tint_a, float warmth_b, KnobSolveResult& out, const ::ProfileData* grey_prof) {
   out.e = base_e;
   out.g = base_g;
   out.b = base_b;
@@ -1257,7 +1259,7 @@ bool solve_print_knobs(const std::function<void(double a, double g, double b, Pa
     k[c] = k[c] < 0 ? 0 : (k[c] > n - 2 ? n - 2 : k[c]);
   }
   std::vector<float> trc[3] = {prof.in_trc[0], prof.in_trc[1], prof.in_trc[2]};
-  ProfileData at = prof.data;
+  ::ProfileData at = prof.data;
   for (int c = 0; c < 3; ++c) at.in_trc[c] = trc[c].data();
   auto render = [&](double a, double lg, double lb, float lab[3]) {
     float e[3][2];
@@ -1368,7 +1370,7 @@ bool solve_print_knobs(const std::function<void(double a, double g, double b, Pa
   return true;
 }
 
-bool knob_grey_lab(const ProfileData& grey_prof, const ProfileData& prof, const float base[3], const float egb[3],
+bool knob_grey_lab(const ::ProfileData& grey_prof, const ::ProfileData& prof, const float base[3], const float egb[3],
                    float lab_out[3]) {
   for (int c = 0; c < 3; ++c)
     if (!(base[c] > 0.0f) || !std::isfinite(base[c]) || !(egb[c] > 0.0f) || !std::isfinite(egb[c])) return false;
@@ -1408,3 +1410,5 @@ bool write_probe_file(const std::string& path, const nlohmann::json& doc, size_t
   if (verbose) std::cout << "Auto: probe: " << n_renders << " renders written to " << control_escaped(path) << "\n";
   return true;
 }
+
+}  // namespace negicc

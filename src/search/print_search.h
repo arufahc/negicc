@@ -27,6 +27,8 @@
 #include "search/scene_search.h"
 #include "search/search_common.h"
 
+namespace negicc {
+
 // A stop of exposure in density, log10 2: the print search's unit of A.
 inline const double kStopDensity = std::log10(2.0);
 
@@ -122,5 +124,7 @@ ContinuousPrint continuous_print(const PrintContinuum& pc, bool gains_held);
 // print has no profile or the solve fails.
 bool solve_print_knobs(const PrintProfile& print, double a0, float g0, float b0, float brightness_stops, float tint_a,
                        float warmth_b, PrintKnobResult& out);
+
+}  // namespace negicc
 
 #endif  // NEGICC_PRINT_SEARCH_H

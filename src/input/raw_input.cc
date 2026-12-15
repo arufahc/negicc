@@ -38,6 +38,8 @@
 #include "profiles/profile_bundle.h"
 #include "preprocess/rgb_view.h"
 
+namespace negicc {
+
 // --------------------------------------------------------------------------------------------------------------------
 // Geometry
 // --------------------------------------------------------------------------------------------------------------------
@@ -1399,3 +1401,5 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
   }
   return true;
 }
+
+}  // namespace negicc

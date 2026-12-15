@@ -295,14 +295,15 @@ DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char 
                   $(LCMS2_INC) $(LIBRAW_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
 
 # The headers, for the rules' prerequisites: the stage headers that need only the standard library (CORE_HDRS), and
-# include/negicc.h with the rest of the library's (NEGICC_HDRS) and neg_process's own (NP_HDRS, below).
+# include/negicc.h and include/negicc_compat.h with the rest of the library's (NEGICC_HDRS) and neg_process's own
+# (NP_HDRS, below).
 # debayer.cu and render_gpu.cu include only the headers of their passes (GPU_PASSES_HDRS).
 GPU_PASSES_HDRS = src/convert/color_chain.h src/common.h src/preprocess/debayer.h src/preprocess/flat_field.h \
                   src/preprocess/frame_detector.h src/preprocess/gpu_common.h src/convert/render_cpu.h \
                   src/convert/render_gpu.h src/preprocess/rgb_view.h
 CORE_HDRS = $(GPU_PASSES_HDRS) src/search/white_light_fit.h src/search/tone_stage.h src/preprocess/film_base.h \
             src/profiles/embedded_data.h
-NEGICC_HDRS = include/negicc.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
+NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
               src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
               src/search/search_common.h src/search/scene_search.h src/search/print_search.h src/print/density.h \
               src/print/print_material.h src/print/print_clf.h src/print/print_icc.h

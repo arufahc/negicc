@@ -18,6 +18,8 @@
 #include <functional>
 #include <vector>
 
+namespace negicc {
+
 // ---- Stage 4, the tone stage (the tone stage part of negicc.h) ----
 //
 // One monotone L* curve applied in the conversion kernel (negicc.h apply_tone), holding the mid-tones. It
@@ -447,3 +449,5 @@ ToneCurve tone_plan_for_image(const ToneDescriptors& render, double pred_L2, dou
     *targets = tts[k];
     return curves[k];
 }
+
+}  // namespace negicc

@@ -43,6 +43,9 @@
 //   print/print_clf.h             a frame's print and its CLF
 //   print/print_icc.h             the print ICC
 //
+// Its names are in namespace negicc. Last, negicc_compat.h brings the names that were in the global namespace before
+// back into it, for code not yet changed (temporary).
+//
 // neg_process's own declarations (src/cli/options.h, src/output/image_writer.h, src/output/sidecar.h and
 // src/cli/pipeline.h) are not part of it: its program sources include them themselves.
 
@@ -100,5 +103,7 @@
 #include "print/print_material.h"
 #include "print/print_clf.h"
 #include "print/print_icc.h"
+
+#include "negicc_compat.h"
 
 #endif  // NEGICC_H

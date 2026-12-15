@@ -83,6 +83,8 @@
 
 #include "common.h"
 
+namespace negicc {
+
 namespace {
 
 constexpr float kPi = 3.14159265358979f;   // pi in single precision
@@ -529,7 +531,7 @@ void components(const std::vector<uint8_t>& mask, const std::vector<uint8_t>& in
 // Square dilation by r pixels (separable distance scans). Allocates: two canvas byte masks.
 }  // namespace
 
-void negicc::dilate(std::vector<uint8_t>& m, int W, int H, int r) {
+void dilate(std::vector<uint8_t>& m, int W, int H, int r) {
   // Nothing to dilate: no radius, no image, or a mask smaller than the image it is said to cover.
   if (r <= 0 || W <= 0 || H <= 0 || m.size() < (size_t)W * H) return;
   // A radius past the image's larger side reaches every pixel as that side does; the clamp keeps the sentinels below,
@@ -3452,3 +3454,5 @@ bool detect_film_frame(const FilmImage& im, const FrameDetectionParams& params, 
   out.ok = true;
   return true;
 }
+
+}  // namespace negicc

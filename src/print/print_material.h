@@ -24,6 +24,8 @@
 #include "profiles/embedded_data.h"
 #include "profiles/profile_bundle.h"
 
+namespace negicc {
+
 // ---- The print of a density file ------------------------------------------------------------------------------------
 //
 // Beside a density file goes, for each print material --print names, a CLF that prints it: density -> the print
@@ -244,5 +246,7 @@ constexpr double kBradford[9] = {0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.036
 double interp(const std::vector<double>& xs, const std::vector<double>& ys, double x);
 bool invert3(const double m[9], double out[9]);
 void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]);
+
+}  // namespace negicc
 
 #endif  // NEGICC_PRINT_MATERIAL_H

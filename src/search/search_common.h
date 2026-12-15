@@ -34,6 +34,8 @@
 #include "profiles/profile_bundle.h"
 #include "preprocess/rgb_view.h"
 
+namespace negicc {
+
 // ====================================================================================================================
 // Auto solver
 // Takes the frame (an RgbView in camera RGB), its profile and matrix, and the engine; gives the (E, g, b) the intent
@@ -63,7 +65,7 @@ struct IntentLoss {
 using GainCurves = std::function<void(float g, float b, std::vector<float> trc[3])>;
 
 struct SolverConfig {
-  const ProfileData* prof = nullptr;
+  const ::ProfileData* prof = nullptr;
   // When set, a candidate's g and b go into prof's input curves, after the knee, and its matrix carries E alone, as
   // the print's conversion renders it; intent_cells and intent_loss (the search's optimiser) read it.
   const GainCurves* gain_curves = nullptr;
@@ -259,8 +261,8 @@ struct KnobSolveResult {
 // the companion application's knobs. grey_prof, when given, is the profile whose neutral
 // L* 50 defines the grey (the bracket's profile before re-anchored curves changed it), rendered through prof. False
 // when base is not positive and finite, when a knob is not finite, or when no grey is found (out.grey_miss).
-bool solve_grey_knobs(const ProfileData& prof, float base_e, float base_g, float base_b, float brightness_stops,
-                      float tint_a, float warmth_b, KnobSolveResult& out, const ProfileData* grey_prof = nullptr);
+bool solve_grey_knobs(const ::ProfileData& prof, float base_e, float base_g, float base_b, float brightness_stops,
+                      float tint_a, float warmth_b, KnobSolveResult& out, const ::ProfileData* grey_prof = nullptr);
 struct PrintKnobResult {
   double a = 0.0;                           // the print's mid grey A after the knobs
   float g = 1.0f, b = 1.0f;                 // its gains (in the print's curves)
@@ -282,7 +284,7 @@ bool solve_print_knobs(const std::function<void(double a, double g, double b, Pa
                        bool gains_held = false);
 // The Lab through prof at gains egb of the grey that base renders as neutral L* 50 through grey_prof. False when base
 // or egb is not positive and finite, or when no grey is found.
-bool knob_grey_lab(const ProfileData& grey_prof, const ProfileData& prof, const float base[3], const float egb[3],
+bool knob_grey_lab(const ::ProfileData& grey_prof, const ::ProfileData& prof, const float base[3], const float egb[3],
                    float lab_out[3]);
 // How far, in stops of luminance, a grey rendered at L* grey_L lies from the L* brightness_stops asks for.
 float knob_grey_miss_stops(float brightness_stops, float grey_L);
@@ -349,7 +351,7 @@ class GreyPoint {
  public:
   // steady: for the knobs' solves, a reference grey that the solve misses is sought again (reference_grey). The
   // bootstrap's check of each bracket goes without it, so the brackets Auto meters do not depend on it.
-  explicit GreyPoint(const ProfileData& prof, bool steady = false) : prof_(prof), steady_(steady) {}
+  explicit GreyPoint(const ::ProfileData& prof, bool steady = false) : prof_(prof), steady_(steady) {}
 
   // Lab of inputs t (n x 3), the scale going through E so the 16-bit inputs sit near 0.9.
   void lab(const float (*t)[3], int n, float (*out)[3]) const;
@@ -414,7 +416,7 @@ class GreyPoint {
   // and keeps the Newton direction.
   float newton(const float target[3], float log_t[3], int iters, bool control = false) const;
 
-  const ProfileData& prof_;
+  const ::ProfileData& prof_;
   const bool steady_;
 };
 
@@ -524,7 +526,7 @@ class SearchFrame {
 
   // The inner crop rendered to 8-bit sRGB through the tables pd (a bracket's profile with changed input tables) at
   // params, then resampled to DINOv3's input size as the engine resamples it (net_w x net_h pixels).
-  void render_net_preview(const ProfileData& pd, const ConversionParams& params, std::vector<uint8_t>& out,
+  void render_net_preview(const ::ProfileData& pd, const ConversionParams& params, std::vector<uint8_t>& out,
                           int& net_w, int& net_h);
 
   // The intent field DINOv3 predicts from a preview already at its input size (render_net_preview), on the
@@ -632,5 +634,7 @@ FrameScale frame_scale(const ProfileBundle& bundle, float scan_shutter_s, float 
 
 // For --probe_intent: the mean of a flat (c0, c1, c2) cell vector per channel (and write_probe_file, search_common.cc).
 std::vector<double> probe_mean3(const std::vector<float>& v);
+
+}  // namespace negicc
 
 #endif  // NEGICC_SEARCH_COMMON_H

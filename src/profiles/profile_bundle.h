@@ -31,20 +31,24 @@
 #include "convert/color_chain.h"
 #include "convert/render_cpu.h"
 
+namespace negicc {
+
 // ====================================================================================================================
 // Profile bundle: the film profile as the host holds it, the bundles and their brackets (LittleCMS)
 // ====================================================================================================================
 
 struct SolverConfig;  // the DINOv3 part below
 
+}  // namespace negicc
+
 // --------------------------------------------------------------------------------------------------------------------
 // The film profile as the host holds it (the parsed tables and the pointers into them), the output encodings and the
 // shared pipeline's configuration built from a profile. Every pixel stage lives once, in the colour pipeline part of
 // negicc.h (namespace negicc); these are what the host needs around it.
+//
+// OutputEncoding and ProfileData stay in the global namespace: each extends the namespace negicc type of the same name
+// (convert/color_chain.h), so they cannot sit beside it.
 // --------------------------------------------------------------------------------------------------------------------
-
-using Rgb = negicc::Rgb;
-using Lab = negicc::Lab;
 
 // neg_process's output encodings: the two the shared pipeline encodes, and two that bypass its encoding stage.
 enum OutputEncoding : int {
@@ -63,6 +67,8 @@ struct ProfileData : negicc::ProfileData {
                             {1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, 0}, nullptr, {0, 0, 0}} {}
 };
 
+namespace negicc {
+
 // A parsed film profile: the tables ProfileData points into. data always points at this object's own tables: every copy
 // and move points it at the copy's, so a profile (and a BundleTarget, ProfileBundle or anything else holding one) can
 // be copied, moved, assigned, returned and kept in a container like any value, and read through data wherever it is.
@@ -70,7 +76,7 @@ struct ProfileData : negicc::ProfileData {
 // assignment makes the copy's tables before it changes this object: if one cannot be made (std::bad_alloc), this
 // object is as it was.
 struct ParsedFilmProfile {
-  ProfileData data;
+  ::ProfileData data;
   std::vector<float> in_trc[3];
   std::vector<float> out_trc[3];
   std::vector<float> clut;
@@ -98,7 +104,7 @@ struct ParsedFilmProfile {
     clut = std::move(o.clut);
     o.clut.clear();
     rebind_pointers();
-    o.data = ProfileData{};
+    o.data = ::ProfileData{};
     return *this;
   }
 
@@ -115,8 +121,8 @@ struct ParsedFilmProfile {
 
 // The shared pipeline's configuration for a profile, knee and shoulder. Built once per conversion or search
 // iteration, never per pixel: set_shoulder() solves the shoulder's knee.
-inline negicc::PipelineConfig make_pipeline_config(const ProfileData& prof, float knee, float shoulder_x_hi = 1.0f,
-                                                   int encoding = ENCODE_SRGB) {
+inline negicc::PipelineConfig make_pipeline_config(const ::ProfileData& prof, float knee, float shoulder_x_hi = 1.0f,
+                                                   int encoding = ::ENCODE_SRGB) {
   negicc::PipelineConfig cfg{};
   cfg.profile = prof;
   cfg.knee = knee;
@@ -402,5 +408,7 @@ void adjust_correction_matrix(const std::vector<float>& r_coef, const std::vecto
                               const std::vector<float>& b_coef, float global_exposure_comp, float gain_g,
                               float gain_b, const std::vector<int>& profile_film_base_rgb,
                               const std::vector<int>& film_base_rgb, float* merged_matrix);
+
+}  // namespace negicc
 
 #endif  // NEGICC_PROFILE_BUNDLE_H
