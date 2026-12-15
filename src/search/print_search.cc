@@ -517,7 +517,7 @@ std::vector<double> preview_cells_lab(PrintSearchState& ps, double a, const Conv
   return std::vector<double>(lab.begin(), lab.end());
 }
 
-// The colour morph at the step kept (ContinuousPrint::fit_clut; white_light_fit.h ColourMorph), after the print's own
+// The colour morph at the step kept (ContinuousPrint::fit_clut; fit_clut.h ColourMorph), after the print's own
 // curve fit where it ran. Its cells are the step kept's preview cells (preview_cells_lab), on which the field was
 // predicted: s from them before the fit (cells0), the render r after it. The neutral head's q (its p^2) where the fit
 // made a curve, on the cells the fit weighs (those it takes on a fallback crop, 2 < L* < 92 in its own render through

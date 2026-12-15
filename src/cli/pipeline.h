@@ -44,7 +44,8 @@
 #include "search/search_common.h"
 #include "output/sidecar.h"
 #include "search/tone_stage.h"
-#include "search/white_light_fit.h"
+#include "search/fit_clut.h"
+#include "search/fit_curves.h"
 
 // ====================================================================================================================
 // Pipeline: declarations

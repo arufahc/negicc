@@ -30,7 +30,8 @@
 #include "preprocess/rgb_view.h"
 #include "search/search_common.h"
 #include "search/tone_stage.h"
-#include "search/white_light_fit.h"
+#include "search/fit_clut.h"
+#include "search/fit_curves.h"
 
 namespace negicc {
 
@@ -351,14 +352,6 @@ struct WhiteLightFitResult {
   double time_ms = 0.0;
 };
 
-// The tone stage's plan after a search with no curve fit (TriLED bundles, and white light with --fit_curves off): the
-// heads' predictions and the preview of the search's own result, res.params on the bracket's profile at the roll-off
-// the conversion measures there. Nothing of the search's result changes. False (reported) on a bad bracket; a plan
-// that could not be made says why in out.skipped.
-bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
-                          double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                          const ParamSearchResult& res, int encoding, const ToneHead& tone_head, ToneStagePlan& out);
-
 // The white-light fit on plain data: what run_white_light_fit does after the frame and its intent field are known,
 // for callers with their own frame and search (the companion application). Every pointer is the caller's and
 // outlives the call.
@@ -393,7 +386,7 @@ bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFi
                             const WhiteLightRolloff& rolloff, WhiteLightFitResult& out);
 
 // The station's ConversionSession.set_fit_curves on the bracket a finished search chose (res), for white-light
-// bundles, on the same frame as the search (the WhiteLightFit steps in white_light_fit.cc):
+// bundles, on the same frame as the search (the WhiteLightFit steps in fit_curves.cc):
 //   0. prepare: the search's intent field (predicted again at the search's final parameters when the pullback or the
 //      clip fallback moved them after its preview), the cells the fit uses (a fallback crop leaves out cells at the
 //      film base's level or holder-dark), Auto's render and grid median L*, E's bounds (the bracket's calibrated range
@@ -436,6 +429,11 @@ bool run_scene_morph(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::
 // or prof no table to take it.
 bool compose_colour_morph(const ColourMorphCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
                           ParsedFilmProfile& prof, ColourMorph& m);
+// The colour morph on a scene picture, composed into the bracket's table prof (run_white_light_fit's and
+// run_scene_morph's; fit_clut.cc).
+bool scene_morph_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
+                    const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
+                    const std::vector<double>& q, int encoding, Clock::time_point t0, ColourMorphResult& out);
 
 }  // namespace negicc
 

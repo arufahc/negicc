@@ -28,8 +28,8 @@
 #include "common.h"
 #include "nlohmann/json.hpp"
 #include "print/print_icc.h"
+#include "search/fit_clut.h"
 #include "search/print_search.h"
-#include "search/white_light_fit.h"
 
 namespace negicc {
 

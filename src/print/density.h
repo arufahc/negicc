@@ -26,7 +26,7 @@
 
 namespace negicc {
 
-class ColourMorph;   // search/white_light_fit.h
+class ColourMorph;   // search/fit_clut.h
 
 // ====================================================================================================================
 // Print: declarations

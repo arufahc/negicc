@@ -23,7 +23,8 @@
 //   convert/render_gpu.h          the search's passes on a CUDA device
 //   preprocess/debayer.h          the debayers and the pixel-shift merge
 //   common.h                      what every part shares: the thread count, the Akima interpolant and the messages
-//   search/white_light_fit.h      the white-light input curves and their joint fit
+//   search/fit_curves.h           the white-light input curves and their joint fit
+//   search/fit_clut.h             the colour morph
 //   search/tone_stage.h           the tone stage
 //   preprocess/film_base.h        the film base detector
 //   profiles/embedded_data.h      the index of the embedded data
@@ -86,7 +87,8 @@
 #include "convert/render_gpu.h"
 #include "preprocess/debayer.h"
 #include "common.h"
-#include "search/white_light_fit.h"
+#include "search/fit_curves.h"
+#include "search/fit_clut.h"
 #include "search/tone_stage.h"
 #include "preprocess/film_base.h"
 #include "profiles/embedded_data.h"

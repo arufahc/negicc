@@ -76,7 +76,7 @@ struct ContinuousPrint {
   // The print's own curve fit after the search (white light, not on a material whose gains are held; fit_print_curves),
   // with the scene fit's objective and options.
   bool fit_curves = false;
-  // The colour morph after it (--fit_clut; white_light_fit.h ColourMorph), composed into the print's table.
+  // The colour morph after it (--fit_clut; fit_clut.h ColourMorph), composed into the print's table.
   bool fit_clut = false;
   // Given as --fit_clut on: a frame with no usable cell is an error (auto: the print without the morph, a warning).
   bool fit_clut_required = false;

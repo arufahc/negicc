@@ -1,5 +1,5 @@
 // A white-light print's fitted curves (PrintSceneCurve, print_icc.cc) and its own curve fit (fit_print_curves,
-// white_light_fit.cc; DESIGN.md 5.5).
+// fit_curves.cc; DESIGN.md 5.5).
 //
 // 1. Inactive curves (no fit, a fit that fell back) leave the print's input curves as they are without them, to the
 //    bit: bracket_print_curves with an inactive PrintSceneCurve equals it without one, and a PrintContinuum's trc_at
@@ -18,7 +18,7 @@
 //    - at the A where the grid's median L* is 50, with the field the print's own render and no neutral head, the fit
 //      converges and leaves the print as it is (slopes within 0.02, A and the gains within 1e-3);
 //    - with fewer than 8 cells it falls back ("cells"): no curve, and A, g and b as given.
-// 7. The colour morph (ColourMorph, white_light_fit.cc; DESIGN.md 4.4) on synthetic cells over L* 10 .. 90 with a
+// 7. The colour morph (ColourMorph, fit_clut.cc; DESIGN.md 4.4) on synthetic cells over L* 10 .. 90 with a
 //    spread of a* and b*:
 //    - with nothing to fit (the field is the render, s = 1) it moves nothing: every delta is 0 and a colour table
 //      composed with it is the same to the bit;

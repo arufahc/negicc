@@ -26,7 +26,7 @@
 #include "convert/color_chain.h"
 #include "print/print_material.h"
 #include "profiles/profile_bundle.h"
-#include "search/white_light_fit.h"
+#include "search/fit_curves.h"
 
 namespace negicc {
 

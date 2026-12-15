@@ -28,7 +28,8 @@
 #include "search/scene_search.h"
 #include "search/search_common.h"
 #include "search/tone_stage.h"
-#include "search/white_light_fit.h"
+#include "search/fit_clut.h"
+#include "search/fit_curves.h"
 #include "negicc_compat.h"
 
 // What the sidecar records.

@@ -727,7 +727,7 @@ corrected towards green.
 uniform cast, but less of one that changes between shadows and highlights, and deep shadows have few grey cells to go
 by.
 
-Code: `src/search/white_light_fit.cc` (`run_white_light_fit`), `src/search/white_light_fit.h`.
+Code: `src/search/fit_curves.cc` (`run_white_light_fit`), `src/search/fit_curves.h`.
 
 ## 4.4 The colour morph
 
@@ -779,7 +779,7 @@ weight are stated values, not derived. Colours the shoulder rolls off past
 its ceiling and channels below black are moved by the change itself, not through the curve. The move near black follows
 the field's dark cells, which can leave the deepest shadows slightly tinted.
 
-Code: `src/search/white_light_fit.cc` (`ColourMorph`, `morph_profile_table`, `compose_colour_morph`),
+Code: `src/search/fit_clut.cc` (`ColourMorph`, `morph_profile_table`, `compose_colour_morph`),
 `src/search/print_search.cc` (`morph_print_at_kept`).
 
 ## 4.5 The tone stage
@@ -1097,7 +1097,7 @@ scene picture's own options, and any `--tone_stage` other than `auto`, are refus
 profile with its curves. A setting that changes the table (`saturation`, `vividness`, `pre_flash`) has the search run
 again on the changed print.
 
-Code: `src/search/print_search.cc` (`search_print_continuous`), `src/search/white_light_fit.cc` (`fit_print_curves`).
+Code: `src/search/print_search.cc` (`search_print_continuous`), `src/search/fit_curves.cc` (`fit_print_curves`).
 
 ## 5.7 The print's white
 
