@@ -124,6 +124,8 @@ struct Setup {
   // part of negicc.h). Auto searches the print itself (search_print_continuous); the conversion renders the print at
   // its mid grey A (print_a: the search's, or the reused run's). Empty (print_id) without.
   std::string print_id, print_name;
+  // The default print (Options::print_default) where the profile cannot print: why; the scene picture is written.
+  std::string print_not_made;
   std::string print_file, print_file_sha256;  // a spektrafilm print profile given by its path: the path and its SHA-256
   std::string print_value, print_settings;    // print_settings_value and print_settings_record (PrintProfile)
   std::string print_greys_not_held;      // why the print's greys are not held neutral (PrintNeutral::not_held)

@@ -1,0 +1,171 @@
+// neg_process's print default and --scene (options.cc, validate_scene; sidecar.cc, put_cli_equivalent).
+//
+// 1. A picture output (-P srgb, srgb-g10, prophoto, an ICC profile) without --print or --scene prints by default on
+//    kodak_portra_endura, split as --print's value is; --print keeps its own material and --scene the scene picture.
+// 2. --scene with --print is refused.
+// 3. The scene picture's own options (--target, -E, --gain_g, --gain_b, a --fit_curves other than auto, a --tone_stage
+//    other than auto) are refused with a picture output unless --scene is given; with --scene they are taken.
+// 4. A density output (-P statusm, rp180, apd) and no -P have no default print; --scene is taken there and changes
+//    nothing.
+// 5. The knobs and --fit_curves auto are taken with the default print, as with --print.
+// 6. --scene is part of the arguments a sidecar is matched by (result_args).
+// 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too).
+#include "cli/options.h"
+#include "negicc.h"
+#include "output/sidecar.h"
+
+#include <unistd.h>
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+
+using namespace negicc;
+namespace fs = std::filesystem;
+
+static int g_fail = 0;
+
+static void check(bool ok, const std::string& what) {
+  if (!ok) {
+    std::printf("FAIL %s\n", what.c_str());
+    g_fail = 1;
+  }
+}
+
+// parse_options on "neg_process <args> -o out.tif in.tif" (in.tif need not exist: the options are only parsed).
+static int parse(std::initializer_list<const char*> args, Options& o, const char* output = "out.tif") {
+  static std::vector<std::vector<std::string>> keep;   // argv outlives the call (Options keeps it)
+  keep.emplace_back();
+  std::vector<std::string>& a = keep.back();
+  a.push_back("neg_process");
+  for (const char* s : args) a.push_back(s);
+  a.insert(a.end(), {"-o", output, "in.tif"});
+  static std::vector<std::vector<char*>> keep_argv;
+  keep_argv.emplace_back();
+  for (std::string& s : a) keep_argv.back().push_back(s.data());
+  o = Options();
+  return parse_options((int)a.size(), keep_argv.back().data(), o);
+}
+
+static std::string joined(std::initializer_list<const char*> args) {
+  std::string s;
+  for (const char* a : args) s += (s.empty() ? "" : " ") + std::string(a);
+  return s;
+}
+
+int main() {
+  Options o;
+  // 1. The default print, and the choices that replace it.
+  for (const char* p : {"srgb", "srgb-g10", "prophoto", "my.icc"}) {
+    const std::string w = std::string("-P ") + p;
+    check(parse({"-P", p}, o) == 0, w + ": parses");
+    check(o.print_default && o.default_print.material == "kodak_portra_endura" && o.default_print.given.empty(),
+          w + ": prints on kodak_portra_endura by default");
+    check(o.print.material.empty() && !o.scene, w + ": no --print, no --scene");
+  }
+  check(parse({"-P", "srgb", "--print", "kodak_2383"}, o) == 0 && !o.print_default && o.print.material == "kodak_2383",
+        "--print kodak_2383: its own material, no default");
+  check(parse({"-P", "srgb", "--print", "kodak_portra_endura"}, o) == 0 && !o.print_default &&
+            o.print.material == "kodak_portra_endura",
+        "--print kodak_portra_endura: given, not the default");
+  check(parse({"-P", "srgb", "--scene"}, o) == 0 && o.scene && !o.print_default && o.print.material.empty(),
+        "--scene: the scene picture, no print");
+
+  // 2. --scene with --print.
+  check(parse({"-P", "srgb", "--scene", "--print", "kodak_2383"}, o) == 1, "--scene with --print: refused");
+  check(parse({"-P", "apd", "--scene", "--print", "kodak_2383"}, o) == 1, "--scene with --print, density: refused");
+
+  // 3. The scene picture's own options.
+  const std::initializer_list<const char*> scene_only[] = {
+      {"--target", "3"},
+      {"-E", "1.2"},
+      {"--exposure_comp", "1.2"},
+      {"--gain_g", "1.1"},
+      {"--gain_b", "0.9"},
+      {"--fit_curves", "ref:0.5,0.5,0.1,0.1,0,0,0,0"},
+      {"--fit_curves", "off"},
+      {"--fit_curves", "on"},
+      {"--tone_stage", "off"},
+      {"--tone_stage", "on"},
+      {"--tone_stage", "least_total"},
+      {"--tone_stage", "curve:0,100,1,1"},
+  };
+  for (const auto& opt : scene_only) {
+    std::vector<const char*> v(opt);
+    const std::string w = joined(opt);
+    Options q;
+    if (v.size() == 2) {
+      check(parse({"-P", "srgb", v[0], v[1]}, q) == 1, w + " -P srgb without --scene: refused");
+      check(parse({"-P", "srgb", "--scene", v[0], v[1]}, q) == 0 && q.scene, w + " with --scene: taken");
+      check(parse({v[0], v[1]}, q) == 0 && !q.print_default, w + " without -P: taken, no print");
+    }
+  }
+  check(parse({"-P", "srgb", "--tone_stage", "auto"}, o) == 0 && o.print_default, "--tone_stage auto: taken");
+
+  // 4. A density output and no -P.
+  for (const char* p : {"statusm", "rp180", "apd"}) {
+    const std::string w = std::string("-P ") + p;
+    check(parse({"-P", p}, o) == 0 && !o.print_default && o.print.material.empty(), w + ": no default print");
+    check(parse({"-P", p, "--scene"}, o) == 0 && o.scene && !o.print_default, w + " --scene: taken");
+    check(parse({"-P", p, "-E", "1.2"}, o) == 1, w + " -E: refused as before (density)");
+  }
+  check(parse({}, o) == 0 && !o.print_default, "no -P: no default print");
+  check(parse({"--scene"}, o) == 0 && o.scene && !o.print_default, "no -P, --scene: taken");
+
+  // 5. The knobs and --fit_curves auto with the default print.
+  for (const char* k : {"--brightness", "--tint", "--warmth"}) {
+    check(parse({"-P", "srgb", k, "0.5"}, o) == 0 && o.print_default,
+          std::string(k) + ": taken with the default print");
+  }
+  check(parse({"-P", "srgb", "--fit_curves", "auto"}, o) == 0 && o.print_default,
+        "--fit_curves auto: taken with the default print");
+
+  // 6. --scene is a result argument.
+  check(result_args({"neg_process", "--scene", "-P", "srgb", "x"}) !=
+            result_args({"neg_process", "-P", "srgb", "x"}),
+        "result_args: --scene and the default print differ");
+
+  // 7. The cli_equivalent. A scene picture (given values) gives --scene; a print gives its material.
+  const std::string path =
+      (fs::temp_directory_path() / ("print_default_test_" + std::to_string(::getpid()) + ".json")).string();
+  static const float merged[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  auto cli_of = [&](Sidecar& sc) {
+    sc.merged_matrix = merged;   // the sidecar records the matrix (put_matrix)
+    std::vector<std::string> cli;
+    if (!write_json_sidecar(sc, path)) return cli;
+    std::ifstream f(path);
+    const nlohmann::ordered_json j = nlohmann::ordered_json::parse(f, nullptr, false);
+    std::remove(path.c_str());
+    if (j.is_object() && j.contains("cli_equivalent"))
+      for (const auto& a : j["cli_equivalent"]) cli.push_back(a.get<std::string>());
+    return cli;
+  };
+  auto has = [](const std::vector<std::string>& cli, const std::string& a, const std::string& b = "") {
+    for (size_t i = 0; i < cli.size(); ++i)
+      if (cli[i] == a && (b.empty() || (i + 1 < cli.size() && cli[i + 1] == b))) return true;
+    return false;
+  };
+  {
+    Sidecar sc;
+    sc.is_bundle = true;
+    sc.scene = true;
+    const std::vector<std::string> cli = cli_of(sc);
+    check(has(cli, "--scene") && has(cli, "-E"), "cli_equivalent of a scene picture: --scene and its values");
+  }
+  {
+    Sidecar sc;
+    sc.is_bundle = true;
+    sc.print_id = "kodak_portra_endura";
+    sc.print_value = "kodak_portra_endura";
+    const std::vector<std::string> cli = cli_of(sc);
+    check(has(cli, "--print", "kodak_portra_endura") && !has(cli, "--scene") && !has(cli, "-E"),
+          "cli_equivalent of the default print: --print kodak_portra_endura, no --scene, no values");
+  }
+
+  if (!g_fail) std::printf("print_default_test: all assertions passed.\n");
+  return g_fail;
+}

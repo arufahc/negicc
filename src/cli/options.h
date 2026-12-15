@@ -131,8 +131,20 @@ struct Options {
   // (split_print_value): with a picture output the print the conversion renders; with a density output the print of
   // the CLF written beside the file. An empty material: no --print.
   PrintChoice print;
+  // A picture output (-P srgb, srgb-g10, prophoto or an ICC profile) prints by default: on kDefaultPrintMaterial, as
+  // --print with it does, when neither --print nor --scene is given (print_default, with the material in
+  // default_print). A profile that cannot print (an ICC profile, a bundle without grey_balance_curves) writes the scene
+  // picture instead, with a warning (prepare, cli/pipeline.h). --scene: the scene picture, through the brackets' chart
+  // profiles; the scene's own options (--target, -E, the gains, recorded curves, --tone_stage) need it with a picture
+  // output.
+  bool scene = false;                          // --scene
+  bool print_default = false;                  // the print is the default one (o.print stays empty)
+  PrintChoice default_print;                   // kDefaultPrintMaterial, split as --print's value is
   bool no_metadata = false;
 };
+
+// The print material a picture output prints on when neither --print nor --scene is given.
+inline constexpr const char* kDefaultPrintMaterial = "kodak_portra_endura";
 
 // Parses and checks the command line into o: 0 to convert, 1 on an error (reported), -1 when there is nothing more to
 // do (--list_profiles, which it prints after loading each built-in bundle; one that cannot be read is an error).

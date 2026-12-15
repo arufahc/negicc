@@ -25,12 +25,14 @@ it (right).*
 `neg_process` reads one scan of a negative (a camera RAW, a TIFF, a JPEG or a linear DNG, or three separate R, G and B
 captures under an RGB LED) and writes one of three things:
 
-- **a picture of the scene** (`-P srgb`, `prophoto`, `srgb-g10` / `srgb-linear` or an ICC profile; omitting `-P` writes
-  the corrected camera-linear RGB with the film profile embedded): the negative inverted through a film profile;
-- **a print** (`--print <material>` with `-P srgb` or another picture output): the negative as it would look printed on
-  a paper, a print film or a built-in SP-3000 look;
+- **a print** (`-P srgb`, `prophoto`, `srgb-g10` / `srgb-linear` or an ICC profile): the negative as it would look
+  printed on a paper, a print film or a built-in SP-3000 look; Kodak Portra Endura (`kodak_portra_endura`) unless
+  `--print <material>` names another;
+- **a picture of the scene** (`--scene` with the same outputs; omitting `-P` writes the corrected camera-linear RGB with
+  the film profile embedded): the negative inverted through a film profile. A profile that cannot print (a single ICC
+  profile, a bundle without grey balance curves) writes the scene, with a warning;
 - **a density file** (`-P statusm`, `rp180` or `apd`): the negative's density in a standard measure. With `--print`, a
-  CLF file beside it renders the density file as that print in other programs.
+  CLF file beside it renders the density file as that print in other programs; without it there is no print.
 
 The scan is made under one of two lights. The **RGB LED light** (`--light_source tri`, "TriLED") has three narrow bands,
 red, green and blue, and the camera's raw channels are used as they are. The **white light** (`--light_source d65`) is
@@ -137,15 +139,15 @@ correction, the film base scaling and the exposure and balance are multiplied in
 | | A density file's suggested balance comes from the curve fit, without `--print` (5.9) |
 | | An SP-3000 look reads the Portra Endura paper's printing density (inside the 3D LUT on a picture, or the frame matrix in a CLF; 6) |
 
-The other outputs: `-P prophoto` keeps linear sRGB values below 0 (skipping the lower sRGB clamp while keeping the upper
-clamp at 1 after the shoulder), applies a 3×3 matrix to linear ProPhoto and encodes with a power curve (`gamma` 1.8008);
-`-P srgb-g10` (or `srgb-linear`) writes linear sRGB with no shoulder, tone curve or output curve; an ICC output goes
-from the colour table's PCS colour through Little-CMS, with no curve fit (on a fresh run), shoulder or tone curve;
-omitting `-P` writes corrected RGB after the soft knee with the profile embedded.
+The scene picture's other outputs (`--scene`): `-P prophoto` keeps linear sRGB values below 0 (skipping the lower sRGB
+clamp while keeping the upper clamp at 1 after the shoulder), applies a 3×3 matrix to linear ProPhoto and encodes with a
+power curve (`gamma` 1.8008); `-P srgb-g10` (or `srgb-linear`) writes linear sRGB with no shoulder, tone curve or output
+curve; an ICC output goes from the colour table's PCS colour through Little-CMS, with no curve fit (on a fresh run),
+shoulder or tone curve; omitting `-P` writes corrected RGB after the soft knee with the profile embedded.
 
 | Output | Encodings a pixel passes through, in order (RGB LED) |
 |---|---|
-| Scene picture (`-P srgb`) | formula (debayer) → gain grid → 3×3 matrix → formula (knee) → per-channel table (4096) → 3D LUT (45³) → 3×3 matrix → formula (shoulder, per channel) → one table (8193) with a formula → formula (sRGB curve) |
+| Scene picture (`--scene -P srgb`) | formula (debayer) → gain grid → 3×3 matrix → formula (knee) → per-channel table (4096) → 3D LUT (45³) → 3×3 matrix → formula (shoulder, per channel) → one table (8193) with a formula → formula (sRGB curve) |
 | Print (`-P srgb`) | formula (debayer) → gain grid → 3×3 matrix → formula (knee) → per-channel table (4096) → 3D LUT (45³) → 3×3 matrix → formula (sRGB curve) |
 | Density file | formula (debayer) → gain grid → 3×3 matrix → formula (log) → 3×3 matrix → formula (code) |
 | Its CLF | 3×3 matrix → per-channel table (4096) → formula (range) → 3D LUT (45³, neutral greys) → 3×3 matrix → 3×3 matrix → formula (range) → per-channel table (4096) → 3×3 matrix (scale) → 3D LUT (45³) → formula (sRGB curve) |
@@ -527,7 +529,8 @@ Code: `src/search/dinov3_engine.h`, and the Auto solver in `src/search/search_co
 
 ## 4.1 The per-pixel conversion
 
-This is the one chain every pixel of a scene picture goes through. The searches before it only choose its numbers.
+This is the one chain every pixel of a scene picture (`--scene`) goes through. The searches before it only choose its
+numbers.
 
 ```mermaid
 flowchart TB
@@ -667,8 +670,8 @@ flowchart TB
    stage's clip check (4.4) later decides which of the two is written.
 
 On a profile bundle, `--target`, `-E`, `--gain_g` and `--gain_b` each fix one value, and the rest is still searched (on
-a single ICC profile, giving `--gain_g` or `--gain_b` turns the search off). `--brightness`, `--tint` and `--warmth`
-move the result afterwards without searching again.
+a single ICC profile, giving `--gain_g` or `--gain_b` turns the search off); with a picture output they need `--scene`.
+`--brightness`, `--tint` and `--warmth` move the result afterwards without searching again.
 
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
 brackets are wide enough, when the fallback and the pullback act, the tolerances of 3.3) are stated values, not derived.
@@ -685,8 +688,9 @@ between shadows and highlights.
 The curve fit corrects this after the search. It uses the neutral head (3.5) to find the parts of the frame that should
 be grey, adjusts the green and blue gains and the slopes of the green and blue input curves until those parts come out
 grey at every lightness, and re-meters `E` (and the highlight shoulder) on the combined profile to keep the search's
-median lightness. It runs on white light for `-P srgb`, `prophoto` and `srgb-g10` (`srgb-linear`) pictures, and for a
-white-light density file only to suggest a balance; it does not run for a custom ICC output, omitted `-P`, or a print.
+median lightness. It runs on white light for scene pictures (`--scene`) with `-P srgb`, `prophoto` or `srgb-g10`
+(`srgb-linear`), and for a white-light density file only to suggest a balance; it does not run for a custom ICC output,
+omitted `-P`, or a print, the default picture included.
 
 **What it adjusts.** The gains move the colour of every tone alike, and `E` is solved to preserve the median lightness.
 The slopes steepen or flatten the green and blue curves, measured in stops from the film base (held back to slope 1
@@ -998,9 +1002,12 @@ tone.
 
 A print is made by its own search: `--target`, `-E`, `--gain_g`, `--gain_b`, `--fit_curves` (other than `auto`),
 `--tone_stage on` and a recorded tone curve (or any `--tone_stage` other than `auto` on a density output) are refused
-with `--print`, and running the recorded command again reproduces it. `--brightness` moves the print's `A`, and
-`--tint` and `--warmth` its colour balance, solved on the print profile. A setting that changes the table (`saturation`,
-`vividness`, `pre_flash`) has the search run again on the changed print.
+with `--print`, and running the recorded command again reproduces it. The default print of a picture output (no
+`--print`, no `--scene`) is the same print on `kodak_portra_endura`, and its recorded command names the material. There
+these options, and any `--tone_stage` other than `auto`, are refused with a message that they need `--scene`: they set
+the scene picture, and do not switch the output to it. A scene picture's recorded command gives `--scene`.
+`--brightness` moves the print's `A`, and `--tint` and `--warmth` its colour balance, solved on the print profile. A
+setting that changes the table (`saturation`, `vividness`, `pre_flash`) has the search run again on the changed print.
 
 Code: `src/search/print_search.cc` (`search_print_continuous`).
 
@@ -1101,7 +1108,7 @@ average, and by about 3 on the grey steps.
 made with, serve as white-light examples:
 
 - [Fête du Travail](https://discuss.pixls.us/t/45538/1), posted by jonathanBieler (Canon EOS R), converted as a scene
-  with `--film_stock portra400 --light_source d65 --roi auto -P srgb`;
+  with `--film_stock portra400 --light_source d65 --roi auto --scene -P srgb`;
 - [Negative inversion challenge! Skin tones and greens](https://discuss.pixls.us/t/59155/1), posted by DanielE (Nikon
   D810), printed on Kodak Portra Endura (`--print kodak_portra_endura -P srgb`) and, through a density file and its CLF,
   on Kodak Vision 2383 (`-P apd --print kodak_2383`, then `oiiotool scan.tif --ociofiletransform scan.tif.clf`).
