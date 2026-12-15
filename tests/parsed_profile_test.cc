@@ -14,6 +14,8 @@
 #include <utility>
 #include "negicc.h"
 
+using namespace negicc;
+
 // Every allocation of at least g_fail_from bytes throws std::bad_alloc while g_fail_from is non-zero (check 2).
 static std::size_t g_fail_from = 0;
 void* operator new(std::size_t n) {
@@ -30,7 +32,7 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 // A profile with tables of its own: n-entry curves (a power t^g, g per channel) and a dim^3 clut.
 static ParsedFilmProfile make_profile(int n, int dim, float g) {
   ParsedFilmProfile p;
-  p.data = ProfileData{};
+  p.data = ::ProfileData{};
   p.data.has_profile = 1;
   for (int c = 0; c < 3; ++c) {
     p.in_trc[c].resize(n);
@@ -60,7 +62,7 @@ static bool same(negicc::Rgb a, negicc::Rgb b) { return a.r == b.r && a.g == b.g
 
 // The empty profile: has_profile 0, every size and pointer 0, no tables; a value passes through unchanged.
 static bool is_empty(const ParsedFilmProfile& p) {
-  const ProfileData& d = p.data;
+  const ::ProfileData& d = p.data;
   bool ok = d.has_profile == 0 && d.has_matrix == 0 && d.clut == nullptr && p.clut.empty();
   for (int c = 0; c < 3; ++c)
     ok = ok && d.in_trc[c] == nullptr && d.out_trc[c] == nullptr && d.in_trc_size[c] == 0 &&

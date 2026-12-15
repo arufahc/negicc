@@ -24,6 +24,8 @@
 #include <thread>
 #include <vector>
 
+using namespace negicc;
+
 #define CHECK(cond, ...)                                                       \
   do {                                                                         \
     if (!(cond)) {                                                             \

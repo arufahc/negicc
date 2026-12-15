@@ -14,6 +14,8 @@
 #include <vector>
 #include "negicc.h"
 
+using namespace negicc;
+
 // The tree's files, from its root (where make test runs the test).
 #define NEGICC_TEST_BUNDLE "profiles/Portra400-A7R4-TriLED"
 #define NEGICC_TEST_BACKBONE "models/dinov3-small/backbone.onnx"

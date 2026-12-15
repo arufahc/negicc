@@ -27,6 +27,8 @@
 #include <initializer_list>
 #include <utility>
 
+using namespace negicc;
+
 // The tree's profile bundles, from its root (where make test runs the test).
 #define NEGICC_TEST_PROFILES "profiles"
 

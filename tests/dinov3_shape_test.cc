@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+using namespace negicc;
+
 // negicc's built-in models, from the tree's root (where make test runs the test).
 static const std::string kModels = "models";
 

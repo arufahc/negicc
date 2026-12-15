@@ -34,6 +34,8 @@
 #include <unistd.h>
 #include <vector>
 
+using namespace negicc;
+
 // Undefined behaviour the sanitizer finds ends the test: by default it would only be printed.
 extern "C" const char* __ubsan_default_options() { return "halt_on_error=1:print_stacktrace=1"; }
 

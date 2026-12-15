@@ -5,6 +5,8 @@
 
 #include "negicc.h"
 
+using namespace negicc;
+
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAILED line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 
 static void group(PixelShiftTags t[4], unsigned id, int n, const int nums[4]) {

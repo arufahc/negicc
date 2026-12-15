@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 
+using namespace negicc;
+
 // options.cc's (sidecar.cc links it; nothing here calls it).
 std::vector<std::string> result_args(const std::vector<std::string>& argv) { return argv; }
 

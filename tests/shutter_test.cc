@@ -13,6 +13,8 @@
 #include <nlohmann/json.hpp>
 #include <unistd.h>
 
+using namespace negicc;
+
 // Undefined behaviour (a signed shift, a float-to-int cast out of range) ends the test instead of being reported only.
 extern "C" const char* __ubsan_default_options() { return "halt_on_error=1:print_stacktrace=1"; }
 
