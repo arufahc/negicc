@@ -26,7 +26,7 @@
 #include "convert/color_chain.h"
 #include "print/print_material.h"
 #include "profiles/profile_bundle.h"
-#include "search/white_light_fit.h"
+#include "search/fit_curves.h"
 
 namespace negicc {
 
@@ -226,7 +226,7 @@ struct PrintProfile {
                                                 // table material, whose greys are its own
 };
 
-// The print's table replaced by table (the same size, PCS over kPcsScale as its cLUT holds it; the colour morph
+// The print's table replaced by table (the same size, PCS over kPcsScale as its cLUT holds it; the CLUT fit
 // composed into it): in prof, and in the ICC an output embeds, whose codes each move by the node's change. False when
 // the sizes differ (nothing changed).
 bool set_print_table(PrintProfile& p, const std::vector<float>& table);

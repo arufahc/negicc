@@ -23,7 +23,20 @@
 
 #include "convert/color_chain.h"
 
+struct ProfileData;   // profile_bundle.h
+
 namespace negicc {
+
+// The types the plans on a search's result take, from the headers that include this one (search_common.h,
+// scene_search.h and the rest of negicc.h).
+class DinoV3Engine;
+class SearchFrame;
+class ToneHead;
+struct ConversionParams;
+struct ParamSearchOptions;
+struct ParamSearchResult;
+struct ProfileBundle;
+struct RgbView;
 
 // ====================================================================================================================
 // Tone stage: the tone stage's curve, plan and clip check
@@ -199,6 +212,20 @@ struct ToneStagePlan {
   // highlight move on the final image where it would clip (tone_plan_for_image), solving it again at a smaller share.
   std::vector<uint8_t> preview;
 };
+
+// The tone stage's plan on the render the conversion exports: the preview of profile pd at params (the search's units)
+// at DINOv3's size, one inference on it for the tone heads' input, and the heads' predictions. features holds the
+// search's own tone features on entry (read only if that inference fails) and the ones the heads read on return.
+void plan_tone_on_render(SearchFrame& fr, const ::ProfileData& pd, const ConversionParams& params,
+                         const ToneHead* tone_head, int encoding, std::vector<float>& features, ToneStagePlan& tp);
+
+// The tone stage's plan after a search with no curve fit (TriLED bundles, and white light with --fit_curves off): the
+// heads' predictions and the preview of the search's own result, res.params on the bracket's profile at the roll-off
+// the conversion measures there. Nothing of the search's result changes. False (reported) on a bad bracket; a plan
+// that could not be made says why in out.skipped.
+bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                          double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                          const ParamSearchResult& res, int encoding, const ToneHead& tone_head, ToneStagePlan& out);
 
 }  // namespace negicc
 

@@ -28,7 +28,8 @@
 #include "search/scene_search.h"
 #include "search/search_common.h"
 #include "search/tone_stage.h"
-#include "search/white_light_fit.h"
+#include "search/fit_clut.h"
+#include "search/fit_curves.h"
 #include "negicc_compat.h"
 
 // What the sidecar records.
@@ -120,7 +121,7 @@ struct Sidecar {
   // (--fit_curves on, with curve_fit), "auto" (likewise) or "cli" (recorded curves given to --fit_curves); empty: none.
   std::string input_curves_source;
   const negicc::InputCurves* input_curves = nullptr;
-  const WhiteLightFitResult* curve_fit = nullptr;
+  const CurveFitResult* curve_fit = nullptr;
   // The models the search ran with: the intent adapter, the neutral head and the tone heads ("[built-in] <name>" or
   // the path --dino gave, with the file's size and CRC-32; empty: not loaded). A run that reused a previous sidecar
   // keeps that run's record (cached_heads_json_str).
@@ -162,17 +163,17 @@ struct Sidecar {
                                      // (the print fitted no curves of its own)
   // --fit_clut other than auto ("on" or "off"), on a print: its replay keeps it. Null: auto.
   const char* fit_clut_arg = nullptr;
-  // The print's colour morph (--fit_clut; null: none): its cells as built, the morph and its time (0: a reused run's).
-  const negicc::ColourMorphCells* morph_cells = nullptr;
-  const negicc::ColourMorph* morph = nullptr;
-  double morph_ms = 0.0;
-  bool morph_scene = false;          // a scene picture's: composed for this roll-off and encoding
-  // A scene picture with a colour morph replays as a print does (its search run again): --fit_curves off and the
+  // The print's CLUT fit (--fit_clut; null: none): its cells as built, the CLUT fit and its time (0: a reused run's).
+  const negicc::ClutFitCells* clut_fit_cells = nullptr;
+  const negicc::ClutFit* clut_fit = nullptr;
+  double clut_fit_ms = 0.0;
+  bool clut_fit_scene = false;          // a scene picture's: composed for this roll-off and encoding
+  // A scene picture with a CLUT fit replays as a print does (its search run again): --fit_curves off and the
   // --tone_stage given (null: auto) are kept.
   bool scene_fit_off = false;
   const char* scene_tone_arg = nullptr;
-  float morph_x_hi = 1.0f;
-  int morph_encoding = 0;
+  float clut_fit_x_hi = 1.0f;
+  int clut_fit_encoding = 0;
   // --print, on a picture or a density output: the value its replay gives (print_settings_value), so a density run's
   // base floor (raised only with --print) and its CLF are made again. Empty: no --print.
   std::string print_value;

@@ -700,7 +700,7 @@ bool fit_clut_skips_no_cell(Options::FitClutMode fit_clut) { return fit_clut != 
 static int plan_search(const Options& o, Setup& s) {
   // Fitted G/B input curves (the input curves part of negicc.h): white light only. A TriLED
   // bundle's curves are measured under the light the scan was made with, so fitting them per frame has no basis; the
-  // white-light fit corrects for a lamp and camera the profiles were not made with. The output must apply the film
+  // curve fit corrects for a lamp and camera the profiles were not made with. The output must apply the film
   // profile (-P): without it the TIFF is the corrected camera RGB with the bracket's own ICC profile, which does not
   // carry the curves.
   const bool fit_on = o.fit_curves == Options::kFitCurvesOn;
@@ -824,19 +824,19 @@ static int plan_search(const Options& o, Setup& s) {
   s.fit_curves_active = fit_applies && !printing;
   s.print_fit_curves = fit_applies && printing;
   s.tone_active = tone_wanted && s.is_bundle && s.bundle_search;
-  // --fit_clut: the colour morph on a picture (fit_clut_runs): a print's after its search and its curve fit, a scene
+  // --fit_clut: the CLUT fit on a picture (fit_clut_runs): a print's after its search and its curve fit, a scene
   // picture's after the search and the curve fit. on where there is no picture, or no search to give it a field, is
   // refused rather than ignored.
   s.scene_picture = s.is_bundle && !printing && !s.density && !o.colorspace.empty();
   if (o.fit_clut == Options::kFitClutOn && !printing && !s.scene_picture) {
-    log_error("--fit_clut on needs a picture: the colour morph is composed into the picture's colour table, and %s "
+    log_error("--fit_clut on needs a picture: the CLUT fit is composed into the picture's colour table, and %s "
               "has none\n",
               s.density ? "a density output without --print" : "this conversion (no profile bundle or no -P)");
     return 1;
   }
   if (o.fit_clut == Options::kFitClutOn && !s.bundle_search) {
     log_error("--fit_clut on runs after the search, which does not run for these arguments (it gives the intent field "
-              "the morph moves the colours toward)\n");
+              "the CLUT fit moves the colours toward)\n");
     return 1;
   }
   s.fit_clut_active = (printing || s.scene_picture) && s.bundle_search && fit_clut_runs(o.fit_clut, s.white_light);
@@ -911,21 +911,21 @@ static void set_print_curves(PrintContinuum& pc, const negicc::InputCurves& c, f
   pc.scene.k[2] = (double)e * b;
 }
 
-// The colour morph a print was made with (its search's, or a reused run's), kept for its record and a density output's
-// CLF: its cells and field as recorded, and the morph built from them. False (said) when it has no cell.
-static bool keep_morph(Setup& s, const negicc::ColourMorphCells& cells, const std::vector<float>& mu,
-                       const std::vector<float>& sigma, double ms) {
-  auto m = std::make_shared<negicc::ColourMorph>();
+// The CLUT fit a print was made with (its search's, or a reused run's), kept for its record and a density output's
+// CLF: its cells and field as recorded, and the CLUT fit built from them. False (said) when it has no cell.
+static bool keep_clut_fit(Setup& s, const negicc::ClutFitCells& cells, const std::vector<float>& mu,
+                          const std::vector<float>& sigma, double ms) {
+  auto m = std::make_shared<negicc::ClutFit>();
   if (mu.size() != (size_t)cells.n * 3 || sigma.size() != mu.size() || !m->build(cells, mu.data(), sigma.data())) {
-    log_error("The colour morph has no cell to fit (--fit_clut off converts without it)\n");
+    log_error("The CLUT fit has no usable cell (--fit_clut off converts without it)\n");
     return false;
   }
-  s.morph_cells = std::make_shared<const negicc::ColourMorphCells>(cells);
-  s.morph = m;
-  s.morph_ms = ms;
-  log_info("Colour morph: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; %.0f ms\n",
-           m->cells(), cells.s, m->s_used, m->rbar[0], m->rbar[1], m->q_sum, cells.q.empty() ? " (no curve fit: none)" : "",
-           ms);
+  s.clut_fit_cells = std::make_shared<const negicc::ClutFitCells>(cells);
+  s.clut_fit = m;
+  s.clut_fit_ms = ms;
+  log_info("CLUT fit: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; %.0f ms\n",
+           m->cells(), cells.s, m->s_used, m->rbar[0], m->rbar[1], m->q_sum,
+           cells.q.empty() ? " (no curve fit: none)" : "", ms);
   return true;
 }
 
@@ -948,17 +948,18 @@ static int load_search_networks(const Options& o, Setup& s) {
       const CachedSidecar& cs = s.cached_sidecar;
       set_print_curves(s.print.continuum, cs.curves, cs.curves_e, cs.curves_g, cs.curves_b);
     }
-    // A print's colour morph, built from its record (the reuse checked that it has one exactly when it runs) and
+    // A print's CLUT fit, built from its record (the reuse checked that it has one exactly when it runs) and
     // composed into the print's table, as the search composed it.
-    if (s.fit_clut_active && s.cached_sidecar.morph_cells && !s.print_id.empty()) {
+    if (s.fit_clut_active && s.cached_sidecar.clut_fit_cells && !s.print_id.empty()) {
       const CachedSidecar& cs = s.cached_sidecar;
-      negicc::ColourMorph m;
+      negicc::ClutFit m;
       std::vector<float> table = s.print.prof.clut;
-      if (cs.morph_mu.size() != (size_t)cs.morph_cells->n * 3 || cs.morph_sigma.size() != cs.morph_mu.size() ||
-          !m.build(*cs.morph_cells, cs.morph_mu.data(), cs.morph_sigma.data()) ||
-          !negicc::morph_profile_table(m, s.print.prof.data, table) || !set_print_table(s.print, table) ||
-          !keep_morph(s, *cs.morph_cells, cs.morph_mu, cs.morph_sigma, 0.0)) {
-        log_error("The reused colour morph cannot be built\n");
+      if (cs.clut_fit_mu.size() != (size_t)cs.clut_fit_cells->n * 3 ||
+          cs.clut_fit_sigma.size() != cs.clut_fit_mu.size() ||
+          !m.build(*cs.clut_fit_cells, cs.clut_fit_mu.data(), cs.clut_fit_sigma.data()) ||
+          !negicc::clut_fit_profile_table(m, s.print.prof.data, table) || !set_print_table(s.print, table) ||
+          !keep_clut_fit(s, *cs.clut_fit_cells, cs.clut_fit_mu, cs.clut_fit_sigma, 0.0)) {
+        log_error("The reused CLUT fit cannot be built\n");
         return 1;
       }
     }
@@ -969,21 +970,23 @@ static int load_search_networks(const Options& o, Setup& s) {
       s.input_curves = s.cached_sidecar.curves;
       s.input_curves_source = s.cached_sidecar.curves_source;
     }
-    // A scene picture's colour morph, built from its record and composed into the bracket's table for the picture it
+    // A scene picture's CLUT fit, built from its record and composed into the bracket's table for the picture it
     // was composed for (its roll-off and encoding), as the run composed it after its curves.
-    if (s.fit_clut_active && s.cached_sidecar.morph_cells && s.print_id.empty()) {
+    if (s.fit_clut_active && s.cached_sidecar.clut_fit_cells && s.print_id.empty()) {
       const CachedSidecar& cs = s.cached_sidecar;
-      negicc::ColourMorph m;
+      negicc::ClutFit m;
       if (cs.target_idx < 0 || cs.target_idx >= (int)bundle.targets.size() ||
-          cs.morph_mu.size() != (size_t)cs.morph_cells->n * 3 || cs.morph_sigma.size() != cs.morph_mu.size() ||
-          !negicc::compose_colour_morph(*cs.morph_cells, cs.morph_mu.data(), cs.morph_sigma.data(), cs.morph_x_hi,
-                                        cs.morph_encoding, bundle.targets[cs.target_idx].film_prof, m) ||
-          !keep_morph(s, *cs.morph_cells, cs.morph_mu, cs.morph_sigma, 0.0)) {
-        log_error("The reused colour morph cannot be built\n");
+          cs.clut_fit_mu.size() != (size_t)cs.clut_fit_cells->n * 3 ||
+          cs.clut_fit_sigma.size() != cs.clut_fit_mu.size() ||
+          !negicc::compose_clut_fit(*cs.clut_fit_cells, cs.clut_fit_mu.data(), cs.clut_fit_sigma.data(),
+                                    cs.clut_fit_x_hi, cs.clut_fit_encoding, bundle.targets[cs.target_idx].film_prof,
+                                    m) ||
+          !keep_clut_fit(s, *cs.clut_fit_cells, cs.clut_fit_mu, cs.clut_fit_sigma, 0.0)) {
+        log_error("The reused CLUT fit cannot be built\n");
         return 1;
       }
-      s.morph_x_hi = cs.morph_x_hi;
-      s.morph_encoding = cs.morph_encoding;
+      s.clut_fit_x_hi = cs.clut_fit_x_hi;
+      s.clut_fit_encoding = cs.clut_fit_encoding;
     }
     s.fit_curves_active = false;  // the curves (or none) come from the previous run
     s.tone_active = false;        // and so does the tone curve (or none)
@@ -1782,7 +1785,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
 // What the print's own curve fit did (ContinuousPrintResult::fit; nothing when it did not run).
 static void log_print_fit(const ContinuousPrintResult& cr) {
   if (!cr.fit) return;
-  const WhiteLightFitResult& f = *cr.fit;
+  const CurveFitResult& f = *cr.fit;
   const negicc::JointCurveFit& j = f.fit;
   if (f.fallback) {
     log_info("Print curves: none, the search's print (fallback: %s; %d steps, %s)\n", f.fallback, j.iterations,
@@ -1827,7 +1830,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   ContinuousPrintResult cr;
   if (!search_print_continuous(bundle, {&prof, &in, &res, &cr}, s.engine, frame, scan_shutter_s, scan_iso, opts))
     return false;
-  // The print's own curves, which its knobs and its CLF print with, and its colour morph, in its table (the knobs) and
+  // The print's own curves, which its knobs and its CLF print with, and its CLUT fit, in its table (the knobs) and
   // in its CLF's.
   prints.continuum.scene = cr.curve;
   if (cr.fit) {
@@ -1835,9 +1838,9 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
     s.print_fit = *cr.fit;
   }
   log_print_fit(cr);
-  if (cr.morph_cells) {
-    if (!set_print_table(prints, cr.morph_table) ||
-        !keep_morph(s, *cr.morph_cells, cr.morph_mu, cr.morph_sigma, cr.morph_ms))
+  if (cr.clut_fit_cells) {
+    if (!set_print_table(prints, cr.clut_fit_table) ||
+        !keep_clut_fit(s, *cr.clut_fit_cells, cr.clut_fit_mu, cr.clut_fit_sigma, cr.clut_fit_ms))
       return false;
   }
   DensityRecord::PrintSearch ps;
@@ -1854,7 +1857,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   ps.stopped_by = cr.stopped_by;
   ps.gains_held = cr.gains_held;
   ps.scene = pc.scene;
-  ps.morph = s.morph;
+  ps.clut_fit = s.clut_fit;
   ps.a0 = cr.a0;
   ps.target_l = cr.target_mean_l;
   for (int c = 0; c < 3; ++c) {
@@ -1913,11 +1916,12 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
     s.print_fit_ran = true;
     s.print_fit = *s.print_res.fit;
   }
-  // The colour morph, composed into the print's table (its profile and its ICC), which the knobs and the conversion
+  // The CLUT fit, composed into the print's table (its profile and its ICC), which the knobs and the conversion
   // read.
-  if (s.print_res.morph_cells) {
-    if (!set_print_table(s.print, s.print_res.morph_table) ||
-        !keep_morph(s, *s.print_res.morph_cells, s.print_res.morph_mu, s.print_res.morph_sigma, s.print_res.morph_ms))
+  if (s.print_res.clut_fit_cells) {
+    if (!set_print_table(s.print, s.print_res.clut_fit_table) ||
+        !keep_clut_fit(s, *s.print_res.clut_fit_cells, s.print_res.clut_fit_mu, s.print_res.clut_fit_sigma,
+                       s.print_res.clut_fit_ms))
       return false;
   }
   s.print_a = s.print_res.a;
@@ -2109,47 +2113,47 @@ static void balance(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   log_info("Film-base balance before the camera matrix: camera channel gains %.6f %.6f %.6f\n", k[0], k[1], k[2]);
 }
 
-// A scene picture's colour morph, said in the log. One that found no usable cell leaves the picture as it is: a warning
+// A scene picture's CLUT fit, said in the log. One that found no usable cell leaves the picture as it is: a warning
 // under --fit_clut auto, an error (false) under on.
-static bool scene_morph_done(const Options& o, const negicc::ColourMorphResult& m) {
+static bool scene_clut_fit_done(const Options& o, const negicc::ClutFitResult& m) {
   if (m.no_cell) {
     if (!fit_clut_skips_no_cell(o.fit_clut)) {
-      log_error("The colour morph has no cell to fit (--fit_clut off converts without it)\n");
+      log_error("The CLUT fit has no usable cell (--fit_clut off converts without it)\n");
       return false;
     }
-    log_warn("the colour morph has no cell to fit; the picture is written without it\n");
+    log_warn("the CLUT fit has no usable cell; the picture is written without it\n");
     return true;
   }
-  if (!m.cells || !m.morph) return true;
-  log_info("Colour morph: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; composed "
+  if (!m.cells || !m.clut_fit) return true;
+  log_info("CLUT fit: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; composed "
            "for the roll-off %.4f; %.0f ms\n",
-           m.morph->cells(), m.cells->s, m.morph->s_used, m.morph->rbar[0], m.morph->rbar[1], m.morph->q_sum,
-           m.cells->q.empty() ? " (no curve fit: none)" : "", m.x_hi, m.ms);
+           m.clut_fit->cells(), m.cells->s, m.clut_fit->s_used, m.clut_fit->rbar[0], m.clut_fit->rbar[1],
+           m.clut_fit->q_sum, m.cells->q.empty() ? " (no curve fit: none)" : "", m.x_hi, m.ms);
   return true;
 }
 
-// A scene picture's colour morph with no curve fit (TriLED, --fit_curves off): on the search's result at the roll-off
-// the conversion measures there (as solve_knobs_and_rolloff measures it, before the morph), composed into the
+// A scene picture's CLUT fit with no curve fit (TriLED, --fit_curves off): on the search's result at the roll-off
+// the conversion measures there (as solve_knobs_and_rolloff measures it, before the CLUT fit), composed into the
 // bracket's table before the tone stage's plan.
-static bool scene_morph_unfitted(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
-                                 double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
+static bool scene_clut_fit_unfitted(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
+                                    double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
   const ParamSearchResult& res = scan.cand.auto_res;
   const int encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
   float q995 = 0.0f;
   const float x_hi = measure_rolloff_x_hi(s.bundle, res.target_idx, frame, scan_shutter_s, scan_iso, res.params.e,
                                           res.params.g, res.params.b, ParamSearchOptions{}.crop_ratio, &q995,
                                           scan.film_base_rgb(), search_renderer(o, s));
-  if (!run_scene_morph(s.bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, res, encoding, x_hi,
-                       scan.cand.morph)) {
-    log_error("The colour morph failed\n");
+  if (!run_scene_clut_fit(s.bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, res, encoding, x_hi,
+                          scan.cand.clut_fit)) {
+    log_error("The CLUT fit failed\n");
     return false;
   }
-  scan.cand.morph.q995 = q995;
-  return scene_morph_done(o, scan.cand.morph);
+  scan.cand.clut_fit.q995 = q995;
+  return scene_clut_fit_done(o, scan.cand.clut_fit);
 }
 
 // What follows a finished bundle search, on either decode path: on white light the curve fit (with the tone stage's
-// plan on its result), elsewhere the tone stage's plan on the search's own result; the colour morph before the plan.
+// plan on its result), elsewhere the tone stage's plan on the search's own result; the CLUT fit before the plan.
 static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
                                 double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
   ProfileBundle& bundle = s.bundle;
@@ -2165,14 +2169,14 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
     scan.cand.curves_base_prof = bundle.targets[scan.cand.curves_base_idx].film_prof;
     ParamSearchOptions fit_search_opts = opts;
     set_fit_frame(o, s, scan, fit_search_opts);
-    const bool morph = s.fit_clut_active && s.scene_picture;
-    if (!run_white_light_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
-                             fit_opts, export_encoding, tone_head, scan.cand.curve_fit,
-                             morph ? &scan.cand.morph : nullptr)) {
+    const bool clut_fit = s.fit_clut_active && s.scene_picture;
+    if (!run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
+                       fit_opts, export_encoding, tone_head, scan.cand.curve_fit,
+                       clut_fit ? &scan.cand.clut_fit : nullptr)) {
       log_error("Fitting the input curves failed\n");
       return false;
     }
-    if (morph && !scene_morph_done(o, scan.cand.morph)) return false;
+    if (clut_fit && !scene_clut_fit_done(o, scan.cand.clut_fit)) return false;
     scan.cand.tone_stage = std::move(scan.cand.curve_fit.tone);
     solve_tone_plan(scan, fit_search_opts.verbose);
     if (!scan.cand.curve_fit.neutral_anchors) {
@@ -2183,8 +2187,8 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
     scan.cand.input_curves_source = o.fit_curves == Options::kFitCurvesOn ? "fit" : "auto";
     scan.cand.has_curve_params = true;
     scan.cand.curve_params = scan.cand.curve_fit.params;
-  } else if (s.fit_clut_active && s.scene_picture && !scene_morph_unfitted(o, s, scan, frame, scan_shutter_s, scan_iso,
-                                                                           opts)) {
+  } else if (s.fit_clut_active && s.scene_picture &&
+             !scene_clut_fit_unfitted(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) {
     return false;
   }
   if (!s.fit_curves_active && tone_head) {
@@ -2224,8 +2228,8 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   if (!stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
   capture_candidate(s, scan, a);
   bundle.targets[ia].film_prof = a.prof0;
-  scan.cand.curve_fit = WhiteLightFitResult{};
-  scan.cand.morph = negicc::ColourMorphResult{};
+  scan.cand.curve_fit = CurveFitResult{};
+  scan.cand.clut_fit = negicc::ClutFitResult{};
   scan.cand.tone_stage = ToneStagePlan{};
   scan.cand.tone_stage_ran = false;
   scan.cand.tone_plan = TonePlanCurve{};
@@ -3982,14 +3986,14 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.fit_clut_arg = (!any_print && !s.scene_picture) || o.fit_clut == Options::kFitClutAuto ? nullptr
                     : o.fit_clut == Options::kFitClutOn                                     ? "on"
                                                                                             : "off";
-  // The colour morph: a scene picture's from its stages (scan.cand), else the print's or a reused run's (s).
-  const negicc::ColourMorphResult& cm = scan.cand.morph;
-  sc.morph_scene = s.print_id.empty() && !s.density && (cm.cells || s.morph_cells);
-  sc.morph_cells = cm.cells ? cm.cells.get() : s.morph_cells.get();
-  sc.morph = cm.cells ? cm.morph.get() : s.morph.get();
-  sc.morph_ms = cm.cells ? cm.ms : s.morph_ms;
-  sc.morph_x_hi = cm.cells ? cm.x_hi : s.morph_x_hi;
-  sc.morph_encoding = cm.cells ? cm.encoding : s.morph_encoding;
+  // The CLUT fit: a scene picture's from its stages (scan.cand), else the print's or a reused run's (s).
+  const negicc::ClutFitResult& cm = scan.cand.clut_fit;
+  sc.clut_fit_scene = s.print_id.empty() && !s.density && (cm.cells || s.clut_fit_cells);
+  sc.clut_fit_cells = cm.cells ? cm.cells.get() : s.clut_fit_cells.get();
+  sc.clut_fit = cm.cells ? cm.clut_fit.get() : s.clut_fit.get();
+  sc.clut_fit_ms = cm.cells ? cm.ms : s.clut_fit_ms;
+  sc.clut_fit_x_hi = cm.cells ? cm.x_hi : s.clut_fit_x_hi;
+  sc.clut_fit_encoding = cm.cells ? cm.encoding : s.clut_fit_encoding;
   sc.scene_fit_off = s.scene_picture && s.white_light && o.fit_curves == Options::kFitCurvesOff;
   sc.scene_tone_arg = o.tone_stage == Options::kToneStageOff                ? "off"
                       : o.tone_stage == Options::kToneStageOn               ? "on"

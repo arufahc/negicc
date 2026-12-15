@@ -994,7 +994,7 @@ void find_shadow_alternative(SceneSearchState& ss) {
 // again as the render changes, L* held to the frame's lightness target), moves to a denser bracket or pulls E back
 // where the chosen one clips, and freezes the highlight shoulder. It hands on the bracket, (E, g, b, x_hi) and the
 // winning inference's intent field, neutral-patch probabilities and tone features to the white-light stages
-// (run_white_light_fit). Its steps are those of DESIGN.md 4.2, one function each above.
+// (run_curve_fit). Its steps are those of DESIGN.md 4.2, one function each above.
 bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                               double scan_shutter_s_in, double scan_iso_in, const ParamSearchOptions& opts,
                               ParamSearchResult& out) {

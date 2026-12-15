@@ -5,7 +5,7 @@
 // - compute_inner_crop on a crop ratio that is not a number
 // - prepare_white_light_mosaic on a daylight balance that is not finite (raw_input.cc is compiled in for it, its
 //   function being file-local)
-// - the knob solvers on knobs and bases that are not finite; the white-light fit on a grid width below 1; the roll-off
+// - the knob solvers on knobs and bases that are not finite; the curve fit on a grid width below 1; the roll-off
 //   measure on a bracket outside the bundle and on a scan exposure that is not finite
 // - read_film_base_capture on a base scaled past a double's range (#361 item 4)
 // - the decode of an ROI: the same pixels whatever ROI around them is asked for, and an X-Trans ROI under 512 pixels
@@ -159,7 +159,7 @@ static void test_search_entry_arguments() {
 
   std::vector<uint16_t> grid(16 * 3, 8000);
   const float merged[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  WhiteLightFitData d;
+  CurveFitData d;
   d.prof = &pd;
   d.merged = merged;
   d.grid = grid.data();
@@ -167,12 +167,12 @@ static void test_search_entry_arguments() {
   d.grid_w = 0;
   d.mu.assign(48, 50.0f);
   d.sigma.assign(48, 5.0f);
-  WhiteLightFitResult res;
+  CurveFitResult res;
   auto roll = [](const negicc::ProfileData&, const negicc::InputCurves&, float, float, float, float* q) {
     if (q) *q = 0.5f;
     return 1.0f;
   };
-  assert(!fit_white_light_curves(d, CurveFitOptions(), roll, res));
+  assert(!fit_scene_curves(d, CurveFitOptions(), roll, res));
 
   std::vector<uint16_t> px(64 * 48 * 3, 9000);
   const RgbView frame = RgbView::from_interleaved_rgb(px.data(), 64, 48);

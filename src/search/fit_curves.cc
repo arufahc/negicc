@@ -12,7 +12,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
-#include "search/white_light_fit.h"
+#include "search/fit_curves.h"
 
 #include <algorithm>
 #include <chrono>
@@ -27,6 +27,7 @@
 
 #include "common.h"
 #include "search/dinov3_engine.h"
+#include "search/fit_clut.h"
 #include "convert/preview_renderer.h"
 #include "print/print_icc.h"
 #include "profiles/profile_bundle.h"
@@ -77,7 +78,7 @@ void apply_input_curves(ParsedFilmProfile& prof, const ParsedFilmProfile& base, 
 // base) are not picture. The indices of the cells kept, when that leaves enough picture (at least 16 cells and a
 // quarter of the grid, enough to constrain the curve fit's four numbers) and drops some; else none (the whole grid).
 // Both limits are assumptions: that the base varies by less than a quarter stop, and that no picture is 9 stops below
-// it. The curve fit (WhiteLightFitCore::prepare) and the knobs' re-anchoring (reanchor_input_curves) both take them.
+// it. The curve fit (SceneCurveFitCore::prepare) and the knobs' re-anchoring (reanchor_input_curves) both take them.
 std::vector<size_t> fallback_picture_cells(const uint16_t* grid, size_t n, const float film_base[3],
                                            bool base_is_rebate) {
   constexpr float kBaseCellStops = 0.25f, kHolderCellStops = 9.0f;
@@ -180,34 +181,6 @@ bool reanchor_input_curves(const ProfileBundle& bundle, const DinoV3Engine& engi
     out.k[ch] *= scale[ch];
   }
   return true;
-}
-
-// The tone stage's plan on the render the conversion exports: the preview of profile pd at params (the search's units)
-// at DINOv3's size, one inference on it for the tone heads' input, and the heads' predictions. features holds the
-// search's own tone features on entry (read only if that inference fails) and the ones the heads read on return.
-static void plan_tone_on_render(SearchFrame& fr, const ::ProfileData& pd, const ConversionParams& params,
-                                const ToneHead* tone_head, int encoding, std::vector<float>& features,
-                                ToneStagePlan& tp) {
-  std::vector<uint8_t> pv;
-  int pw = 0, ph = 0;
-  if (tone_head && encoding == ::ENCODE_SRGB) {
-    fr.render_net_preview(pd, params, pv, pw, ph);
-    std::vector<float> mu_f, sg_f, tf;
-    if (fr.predict_net(pv, pw, ph, mu_f, sg_f, tf) && tf.size() == (size_t)ToneHead::kInDim) {
-      features.swap(tf);
-      tp.features = "final";
-    }
-  }
-  if (!tone_head) {
-    tp.skipped = "off";
-  } else if (encoding != ::ENCODE_SRGB) {
-    tp.skipped = "encoding";
-  } else if (features.size() != (size_t)ToneHead::kInDim ||
-             !tone_head->run(features.data(), tp.pred_mean, tp.pred_sd)) {
-    tp.skipped = "features";
-  } else {
-    tp.preview.swap(pv);
-  }
 }
 
 namespace {
@@ -1120,13 +1093,13 @@ inline float solve_e_for_median_L(PipelineConfig cfg, const CurveFrame& f, const
 
 namespace {
 
-// The white-light fit on plain data (fit_white_light_curves): the steps after the frame and its intent field are
-// known, in the order run() takes them, and the state they share. neg_process's WhiteLightFit and the companion
+// The curve fit on plain data (fit_scene_curves): the steps after the frame and its intent field are
+// known, in the order run() takes them, and the state they share. neg_process's SceneCurveFit and the companion
 // application both run it.
-class WhiteLightFitCore {
+class SceneCurveFitCore {
  public:
-  WhiteLightFitCore(const WhiteLightFitData& d, const negicc::CurveFitOptions& fit_opts,
-                    const WhiteLightRolloff& rolloff, WhiteLightFitResult& out)
+  SceneCurveFitCore(const CurveFitData& d, const negicc::CurveFitOptions& fit_opts,
+                    const CurveFitRolloff& rolloff, CurveFitResult& out)
       : d_(d), fit_opts_(fit_opts), rolloff_(rolloff), out_(out) {}
 
   bool run() {
@@ -1463,10 +1436,10 @@ class WhiteLightFitCore {
     }
   }
 
-  const WhiteLightFitData& d_;
+  const CurveFitData& d_;
   negicc::CurveFitOptions fit_opts_;  // the caller's, with the pins applied (run)
-  const WhiteLightRolloff& rolloff_;
-  WhiteLightFitResult& out_;
+  const CurveFitRolloff& rolloff_;
+  CurveFitResult& out_;
   ::ProfileData base_;                // the bracket's own profile (its tables are the caller's)
   std::vector<float> mu_, sigma_, neutral_p_;
   negicc::CurveFrame cf_;
@@ -1486,62 +1459,17 @@ class WhiteLightFitCore {
   negicc::JointFitField field_;         // the intent field the fit's fifth residual reads
 };
 
-// The colour morph on a scene picture (--fit_clut; DESIGN.md 4.4), composed into the bracket's table prof: the
-// intent grid's cells of the preview at p1 on prof as it is (the curves composed, the morph not yet), with the shoulder
-// p1.shoulder, as the search reads its previews (SearchFrame::patch_lab); s from cells0, the same before the curve fit;
-// q (n, or empty) the neutral head's; the field held. All at the precision the sidecar records them. The table is
-// composed for the picture the export shows (encoding, with the shoulder p1.shoulder), so that picture is moved as the
-// cells were. False (said) when the morph has no cell or the table cannot take it.
-bool scene_morph_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
-                    const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
-                    const std::vector<double>& q, int encoding, Clock::time_point t0, ColourMorphResult& out) {
-  out = ColourMorphResult{};
-  const size_t n = mu_in.size() / 3;
-  std::vector<uint8_t> preview;
-  fr.render_preview(idx, p1, preview);
-  const std::vector<float> lab1 = fr.patch_lab(preview);
-  if (n == 0 || sigma_in.size() != n * 3 || cells0.size() != n * 3 || lab1.size() != n * 3 ||
-      (!q.empty() && q.size() != n)) {
-    std::cerr << "ERROR! The colour morph: the preview's cells do not match the intent field" << std::endl;
-    return false;
-  }
-  auto cells = std::make_shared<ColourMorphCells>();
-  cells->n = (int)n;
-  cells->s = as_recorded(morph_chroma_scale((int)n, cells0.data(), mu_in.data(), sigma_in.data()), kMorphScaleFormat);
-  for (float v : lab1) cells->lab.push_back(as_recorded(v, kMorphLabFormat));
-  for (double v : q) cells->q.push_back(as_recorded(v, kMorphQFormat));
-  out.mu = mu_in;
-  out.sigma = sigma_in;
-  for (size_t k = 0; k < n * 3; ++k) {
-    out.mu[k] = (float)as_recorded(out.mu[k], kFieldMuFormat);
-    out.sigma[k] = (float)as_recorded(out.sigma[k], kFieldSigmaFormat);
-  }
-  out.x_hi = p1.shoulder;
-  out.encoding = encoding;
-  if (!ColourMorph().build(*cells, out.mu.data(), out.sigma.data())) {
-    out = ColourMorphResult{};
-    out.no_cell = true;   // nothing composed: the picture as it is
-    return true;
-  }
-  auto morph = std::make_shared<ColourMorph>();
-  if (!compose_colour_morph(*cells, out.mu.data(), out.sigma.data(), out.x_hi, out.encoding, prof, *morph)) return false;
-  out.cells = cells;
-  out.morph = morph;
-  out.ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-  return true;
-}
-
-// neg_process's white-light fit (run_white_light_fit) on the frame the search ran on: the search's intent field
-// (predicted again where the search moved its result afterwards), the fit on that data (WhiteLightFitCore), the
+// neg_process's curve fit (run_curve_fit) on the frame the search ran on: the search's intent field
+// (predicted again where the search moved its result afterwards), the fit on that data (SceneCurveFitCore), the
 // bracket's tables composed with the curves in place, and the tone stage's plan.
-class WhiteLightFit {
+class SceneCurveFit {
  public:
-  WhiteLightFit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
+  SceneCurveFit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
                 double scan_iso, const ParamSearchOptions& opts, const ParamSearchResult& res,
                 const negicc::CurveFitOptions& fit_opts, int encoding, const ToneHead* tone_head,
-                WhiteLightFitResult& out, ColourMorphResult* morph)
+                CurveFitResult& out, ClutFitResult* clut_fit)
       : bundle_(bundle), frame_(frame), scan_shutter_s_(scan_shutter_s), scan_iso_(scan_iso), opts_(opts), res_(res),
-        fit_opts_(fit_opts), encoding_(encoding), tone_head_(tone_head), out_(out), morph_(morph),
+        fit_opts_(fit_opts), encoding_(encoding), tone_head_(tone_head), out_(out), clut_fit_(clut_fit),
         fr_(bundle, engine, opts.verbose, opts.max_steps, scratch_) {}
 
   bool run() {
@@ -1572,7 +1500,7 @@ class WhiteLightFit {
     out_.params_before = res_.params;
 
     // The fit's data. The search's matrix and E: white-light bundles search on M_frame with E in this frame's units.
-    WhiteLightFitData d;
+    CurveFitData d;
     ParsedFilmProfile& prof = bundle_.targets[idx].film_prof;
     d.prof = &prof.data;
     d.merged = fr_.input_matrix();
@@ -1623,18 +1551,18 @@ class WhiteLightFit {
       }
     }
     // The export's roll-off, as neg_process measures every conversion's.
-    const WhiteLightRolloff rolloff = [&](const negicc::ProfileData& p, const negicc::InputCurves&, float e, float g,
-                                          float b, float* q995) {
+    const CurveFitRolloff rolloff = [&](const negicc::ProfileData& p, const negicc::InputCurves&, float e, float g,
+                                        float b, float* q995) {
       return measure_rolloff_x_hi(bundle_, p, frame_, scan_shutter_s_, scan_iso_, e, g, b, opts_.crop_ratio, q995,
                                   opts_.film_base_rgb_d, opts_.renderer);
     };
-    if (!fit_white_light_curves(d, fit_opts_, rolloff, out_)) return false;
-    // The colour morph's cells before the fit (its s), and q: the neutral head's p^2 on the cells the fit weighs (those
+    if (!fit_scene_curves(d, fit_opts_, rolloff, out_)) return false;
+    // The CLUT fit's cells before the fit (its s), and q: the neutral head's p^2 on the cells the fit weighs (those
     // it takes on a fallback crop, 2 < L* < 92 in its render of the grid at the search's result), where the fit made
     // curves.
-    const Clock::time_point t_morph0 = Clock::now();
+    const Clock::time_point t_clut_fit0 = Clock::now();
     std::vector<double> cells0, q;
-    if (morph_) {
+    if (clut_fit_) {
       std::vector<uint8_t> preview;
       fr_.render_preview(idx, res_.params, preview);
       const std::vector<float> c0 = fr_.patch_lab(preview);
@@ -1664,9 +1592,10 @@ class WhiteLightFit {
     const std::vector<float> own_g = prof.in_trc[1], own_b = prof.in_trc[2];
     const std::vector<float> own_clut = prof.clut;
     apply_input_curves(prof, out_.fit.curves);
-    // The colour morph on the picture the curves make, composed into the bracket's table before the tone stage is
+    // The CLUT fit on the picture the curves make, composed into the bracket's table before the tone stage is
     // planned, so the stage's decision is made on the picture it finishes.
-    if (morph_ && !scene_morph_at(fr_, prof, idx, cells0, out_.params, d.mu, d.sigma, q, encoding_, t_morph0, *morph_)) {
+    if (clut_fit_ && !scene_clut_fit_at(fr_, prof, idx, cells0, out_.params, d.mu, d.sigma, q, encoding_, t_clut_fit0,
+                                        *clut_fit_)) {
       prof.in_trc[1] = own_g;
       prof.in_trc[2] = own_b;
       prof.clut = own_clut;
@@ -1698,63 +1627,30 @@ class WhiteLightFit {
   const negicc::CurveFitOptions fit_opts_;
   const int encoding_;
   const ToneHead* tone_head_;
-  WhiteLightFitResult& out_;
-  ColourMorphResult* morph_;   // the colour morph's (null: it does not run)
+  CurveFitResult& out_;
+  ClutFitResult* clut_fit_;   // the CLUT fit's (null: it does not run)
   ParamSearchResult scratch_;  // the inferences and timings of the frame below; not reported
   SearchFrame fr_;
 };
 
 }  // namespace
 
-bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFitOptions& fit_opts,
-                            const WhiteLightRolloff& rolloff, WhiteLightFitResult& out) {
-  return WhiteLightFitCore(data, fit_opts, rolloff, out).run();
+bool fit_scene_curves(const CurveFitData& data, const negicc::CurveFitOptions& fit_opts,
+                      const CurveFitRolloff& rolloff, CurveFitResult& out) {
+  return SceneCurveFitCore(data, fit_opts, rolloff, out).run();
 }
 
-bool run_white_light_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
-                         double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                         const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
-                         int encoding, const ToneHead* tone_head,
-                         WhiteLightFitResult& out, ColourMorphResult* morph) {
+bool run_curve_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                   double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                   const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
+                   int encoding, const ToneHead* tone_head,
+                   CurveFitResult& out, ClutFitResult* clut_fit) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
-  return WhiteLightFit(bundle, engine, frame, scan_shutter_s, scan_iso, opts, res, fit_opts, encoding, tone_head, out,
-                       morph)
+  return SceneCurveFit(bundle, engine, frame, scan_shutter_s, scan_iso, opts, res, fit_opts, encoding, tone_head, out,
+                       clut_fit)
       .run();
 }
 
-bool run_scene_morph(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
-                     double scan_iso, const ParamSearchOptions& opts, const ParamSearchResult& res, int encoding,
-                     float x_hi, ColourMorphResult& out) {
-  const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
-  const Clock::time_point t0 = Clock::now();
-  const int idx = res.target_idx;
-  if (idx < 0 || idx >= (int)bundle.targets.size()) {
-    std::cerr << "ERROR! The colour morph needs the bracket of a finished search" << std::endl;
-    return false;
-  }
-  ParamSearchResult scratch;
-  SearchFrame fr(bundle, engine, opts.verbose, opts.max_steps, scratch);
-  fr.set_renderer(opts.renderer);
-  fr.set_shoulder(1.0f, true);
-  fr.set_frame(frame, opts.crop_ratio);
-  const FrameScale scale = frame_scale(bundle, (float)scan_shutter_s, (float)scan_iso, opts);
-  fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
-  const FrameStats& stats = fr.stats();
-  const size_t n = stats.grid.size() / 3;
-  if (res.intent_grid_w != stats.grid_w || res.intent_grid_h != stats.grid_h || res.intent_mu.size() != n * 3 ||
-      res.intent_sigma.size() != n * 3 || n == 0) {
-    std::cerr << "ERROR! The search's intent field does not match the frame's grid" << std::endl;
-    return false;
-  }
-  ConversionParams p = res.params;
-  p.shoulder = x_hi;
-  std::vector<uint8_t> preview;
-  fr.render_preview(idx, p, preview);
-  const std::vector<float> c0 = fr.patch_lab(preview);
-  const std::vector<double> cells0(c0.begin(), c0.end());
-  return scene_morph_at(fr, bundle.targets[idx].film_prof, idx, cells0, p, res.intent_mu, res.intent_sigma, {},
-                        encoding, t0, out);
-}
 // ---- The print's own curve fit (white light) -----------------------------------------------------------------------
 //
 // The joint fit (joint_fit_on) on the print: each candidate's cells rendered through the print's own tables at its A,
@@ -1821,10 +1717,10 @@ float print_grid_median_L(const PrintContinuum& pc, const ::ProfileData& prof, c
 
 }  // namespace
 
-bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, WhiteLightFitResult& out,
+bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, CurveFitResult& out,
                       PrintSceneCurve& curve, double& a, float& g, float& b) {
   const Clock::time_point t0 = Clock::now();
-  out = WhiteLightFitResult{};
+  out = CurveFitResult{};
   curve = PrintSceneCurve{};
   const size_t n = (size_t)std::max(d.n, 0);
   if (!d.continuum || !d.prof || !d.merged || !d.grid || n == 0 || d.grid_w < 1 || n % (size_t)d.grid_w != 0 ||
@@ -1838,7 +1734,7 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   const float g0 = g, b0 = b;
   out.params_before = {1.0f, g0, b0, 1.0f};
 
-  // The cells, as the scene's fit takes them (WhiteLightFitCore::prepare): on a fallback crop those that are not
+  // The cells, as the scene's fit takes them (SceneCurveFitCore::prepare): on a fallback crop those that are not
   // picture are left out, with their field and p.
   CurveFrame cf;
   cf.merged = d.merged;
@@ -1969,332 +1865,5 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   return true;
 }
 
-bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
-                          double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                          const ParamSearchResult& res, int encoding, const ToneHead& tone_head, ToneStagePlan& out) {
-  const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
-  const int idx = res.target_idx;
-  if (idx < 0 || idx >= (int)bundle.targets.size()) {
-    std::cerr << "ERROR! The tone stage needs the bracket of a finished search" << std::endl;
-    return false;
-  }
-  out = ToneStagePlan{};
-  ParamSearchResult scratch;  // the inference and timings of the frame below; not reported
-  SearchFrame fr(bundle, engine, opts.verbose, opts.max_steps, scratch);
-  fr.set_renderer(opts.renderer);
-  fr.set_shoulder(1.0f, true);
-  {
-    // The frame statistics: the search's own (ParamSearchResult::frame_stats), when it computed them from this same
-    // view, crop ratio and network size; computed here otherwise.
-    const bool same = res.frame_stats && res.frame_stats_view.same_view(frame) &&
-                      res.frame_stats_crop_ratio == opts.crop_ratio && res.frame_stats_max_size == engine.max_size() &&
-                      res.frame_stats_patch == engine.patch_size();
-    if (same) {
-      fr.set_frame(frame, compute_inner_crop(frame.width, frame.height, opts.crop_ratio),
-                   *std::static_pointer_cast<const FrameStats>(res.frame_stats));
-    } else {
-      fr.set_frame(frame, opts.crop_ratio);
-    }
-  }
-  const FrameScale scale = frame_scale(bundle, (float)scan_shutter_s, (float)scan_iso, opts);
-  fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
-  const ::ProfileData& pd = bundle.targets[idx].film_prof.data;
-  // The export's roll-off at the search's result, as the conversion measures it (only the sRGB encoding applies one).
-  ConversionParams p = res.params;
-  float q995 = 0.0f;
-  p.shoulder = encoding == ::ENCODE_SRGB
-                   ? measure_rolloff_x_hi(bundle, pd, frame, scan_shutter_s, scan_iso, p.e, p.g, p.b, opts.crop_ratio,
-                                          &q995, opts.film_base_rgb_d, opts.renderer)
-                   : 1.0f;
-  // The preview renders in the search's units: a TriLED search runs on M_frame / e_norm with E in the reference's
-  // units, while res.params.e is in this frame's (white light searches in the frame's units).
-  if (bundle.has_crosstalk) p.e = frame_scaled(p.e * fr.e_norm(), "E in the reference's units");
-  std::vector<float> features = res.intent_tone_features;
-  plan_tone_on_render(fr, pd, p, &tone_head, encoding, features, out);
-  return true;
-}
-
-// ---- The colour morph (--fit_clut; white_light_fit.h, DESIGN.md 4.4) ------------------------------------------------
-
-namespace {
-
-// linear_srgb_to_lab's matrix and white in double, and its inverse (the morph moves a colour in that Lab and back).
-constexpr double kMorphRgbToXyz[9] = {0.412453, 0.357580, 0.180423, 0.212671, 0.715160, 0.072169,
-                                      0.019334, 0.119193, 0.950227};
-constexpr double kMorphXn = 0.950456, kMorphZn = 1.088754;
-
-struct MorphMatrices {
-  double xyz_to_rgb[9];   // the inverse of kMorphRgbToXyz
-  double pcs_to_rgb[9];   // the inverse of linear_srgb_to_pcs, in double
-  MorphMatrices() {
-    invert3(kMorphRgbToXyz, xyz_to_rgb);
-    double to_pcs[9];
-    for (int c = 0; c < 3; ++c) {
-      const double e[3] = {c == 0 ? 1.0 : 0.0, c == 1 ? 1.0 : 0.0, c == 2 ? 1.0 : 0.0};
-      double x[3];
-      linear_srgb_to_pcs(e, x);
-      for (int r = 0; r < 3; ++r) to_pcs[r * 3 + c] = x[r];
-    }
-    invert3(to_pcs, pcs_to_rgb);
-  }
-};
-const MorphMatrices& morph_matrices() {
-  static const MorphMatrices m;
-  return m;
-}
-
-double morph_f(double t) { return t > kLabEpsilon ? std::cbrt(t) : (kLabKappa * t + 16.0) / 116.0; }
-double morph_finv(double f) {
-  const double f3 = f * f * f;
-  return f3 > kLabEpsilon ? f3 : (116.0 * f - 16.0) / kLabKappa;
-}
-
-void morph_rgb_to_lab(const double rgb[3], double lab[3]) {
-  const double* m = kMorphRgbToXyz;
-  const double X = (m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2]) / kMorphXn;
-  const double Y = m[3] * rgb[0] + m[4] * rgb[1] + m[5] * rgb[2];
-  const double Z = (m[6] * rgb[0] + m[7] * rgb[1] + m[8] * rgb[2]) / kMorphZn;
-  const double fx = morph_f(X), fy = morph_f(Y), fz = morph_f(Z);
-  lab[0] = Y > kLabEpsilon ? 116.0 * fy - 16.0 : kLabKappa * Y;
-  lab[1] = 500.0 * (fx - fy);
-  lab[2] = 200.0 * (fy - fz);
-}
-
-void morph_lab_to_rgb(const double lab[3], double rgb[3]) {
-  const double fy = (lab[0] + 16.0) / 116.0, fx = fy + lab[1] / 500.0, fz = fy - lab[2] / 200.0;
-  const double xyz[3] = {kMorphXn * morph_finv(fx), morph_finv(fy), kMorphZn * morph_finv(fz)};
-  const double* m = morph_matrices().xyz_to_rgb;
-  for (int r = 0; r < 3; ++r) rgb[r] = m[r * 3] * xyz[0] + m[r * 3 + 1] * xyz[1] + m[r * 3 + 2] * xyz[2];
-}
-
-// The local-linear Gaussian kernel regression over L* of v (two channels, weights w) at Lq: the curve, and the kernel's
-// sum E. Where the cells give no slope (all at one L*), the kernel mean.
-void morph_local_linear(const std::vector<double>& L, const std::vector<double>& w0, const std::vector<double>& w1,
-                        const std::vector<double>& v0, const std::vector<double>& v1, double h, double Lq,
-                        double out[2], double* evidence) {
-  double S[2][3] = {}, T[2][2] = {}, E = 0.0;
-  const double k = -0.5 / (h * h);
-  for (size_t i = 0; i < L.size(); ++i) {
-    const double x = L[i] - Lq;
-    const double K = std::exp(k * x * x);
-    E += K;
-    const double w[2] = {K * w0[i], K * w1[i]}, v[2] = {v0[i], v1[i]};
-    for (int c = 0; c < 2; ++c) {
-      S[c][0] += w[c];
-      S[c][1] += w[c] * x;
-      S[c][2] += w[c] * x * x;
-      T[c][0] += w[c] * v[c];
-      T[c][1] += w[c] * x * v[c];
-    }
-  }
-  for (int c = 0; c < 2; ++c) {
-    const double det = S[c][0] * S[c][2] - S[c][1] * S[c][1];
-    const bool ok = det > 1e-9 * std::max(S[c][0] * S[c][2], 1e-300);
-    out[c] = ok ? (S[c][2] * T[c][0] - S[c][1] * T[c][1]) / det : T[c][0] / std::max(S[c][0], 1e-300);
-  }
-  if (evidence) *evidence = E;
-}
-
-// The cells the morph and its scale read: a finite render, field and a positive, finite sigma in a* and b*.
-bool morph_cell_ok(const double* lab, const float* mu, const float* sigma) {
-  return std::isfinite(lab[0]) && std::isfinite(lab[1]) && std::isfinite(lab[2]) && std::isfinite(mu[1]) &&
-         std::isfinite(mu[2]) && std::isfinite(sigma[1]) && std::isfinite(sigma[2]) && sigma[1] > 0.0f &&
-         sigma[2] > 0.0f;
-}
-
-}  // namespace
-
-double as_recorded(double v, const char* fmt) {
-  if (!std::isfinite(v)) return v;
-  char buf[64];
-  std::snprintf(buf, sizeof buf, fmt, v);
-  return std::strtod(buf, nullptr);
-}
-
-double morph_chroma_scale(int n, const double* lab, const float* mu, const float* sigma) {
-  std::vector<double> L, wa, wb, ra, rb, ma, mb;
-  for (int i = 0; i < n; ++i) {
-    if (!morph_cell_ok(lab + 3 * i, mu + 3 * i, sigma + 3 * i)) continue;
-    L.push_back(lab[3 * i]);
-    ra.push_back(lab[3 * i + 1]);
-    rb.push_back(lab[3 * i + 2]);
-    ma.push_back(mu[3 * i + 1]);
-    mb.push_back(mu[3 * i + 2]);
-    wa.push_back(1.0 / ((double)sigma[3 * i + 1] * sigma[3 * i + 1]));
-    wb.push_back(1.0 / ((double)sigma[3 * i + 2] * sigma[3 * i + 2]));
-  }
-  double num = 0.0, den = 0.0;
-  for (size_t i = 0; i < L.size(); ++i) {
-    double sm[2], sr[2];
-    morph_local_linear(L, wa, wb, ma, mb, kMorphScaleWidthL, L[i], sm, nullptr);
-    morph_local_linear(L, wa, wb, ra, rb, kMorphScaleWidthL, L[i], sr, nullptr);
-    const double u[2] = {ma[i] - sm[0], mb[i] - sm[1]}, v[2] = {ra[i] - sr[0], rb[i] - sr[1]};
-    num += wa[i] * u[0] * v[0] + wb[i] * u[1] * v[1];
-    den += wa[i] * v[0] * v[0] + wb[i] * v[1] * v[1];
-  }
-  return den > 0.0 ? num / std::max(den, 1e-300) : 1.0;
-}
-
-bool ColourMorph::build(const ColourMorphCells& c, const float* mu, const float* sigma) {
-  *this = ColourMorph();
-  std::vector<double> q, ma, mb;
-  for (int i = 0; i < c.n; ++i) {
-    if (!morph_cell_ok(&c.lab[3 * (size_t)i], mu + 3 * i, sigma + 3 * i)) continue;
-    L_.push_back(c.lab[3 * (size_t)i]);
-    a_.push_back(c.lab[3 * (size_t)i + 1]);
-    b_.push_back(c.lab[3 * (size_t)i + 2]);
-    ma.push_back(mu[3 * i + 1]);
-    mb.push_back(mu[3 * i + 2]);
-    wa_.push_back(1.0 / ((double)sigma[3 * i + 1] * sigma[3 * i + 1]));
-    wb_.push_back(1.0 / ((double)sigma[3 * i + 2] * sigma[3 * i + 2]));
-    q.push_back(c.q.empty() ? 0.0 : std::clamp(c.q[(size_t)i], 0.0, 1.0));
-  }
-  double sw[2] = {0.0, 0.0}, swr[2] = {0.0, 0.0};
-  for (size_t i = 0; i < L_.size(); ++i) {
-    sw[0] += wa_[i];
-    sw[1] += wb_[i];
-    swr[0] += wa_[i] * a_[i];
-    swr[1] += wb_[i] * b_[i];
-  }
-  if (L_.empty() || !(sw[0] > 0.0) || !(sw[1] > 0.0)) {
-    *this = ColourMorph();
-    return false;
-  }
-  rbar[0] = swr[0] / sw[0];
-  rbar[1] = swr[1] / sw[1];
-  s_used = std::clamp(std::isfinite(c.s) ? c.s : 1.0, 0.0, 1.0);
-  for (size_t i = 0; i < L_.size(); ++i) {
-    const double ta = ma[i] - a_[i] + (1.0 - s_used) * (a_[i] - rbar[0]);
-    const double tb = mb[i] - b_[i] + (1.0 - s_used) * (b_[i] - rbar[1]);
-    ta_.push_back((1.0 - q[i]) * ta - q[i] * a_[i]);
-    tb_.push_back((1.0 - q[i]) * tb - q[i] * b_[i]);
-    q_sum += q[i];
-  }
-  ra_.resize(L_.size());
-  rb_.resize(L_.size());
-  for (size_t i = 0; i < L_.size(); ++i) {
-    double t[2];
-    tone(L_[i], t);
-    ra_[i] = ta_[i] - t[0];
-    rb_[i] = tb_[i] - t[1];
-  }
-  return true;
-}
-
-void ColourMorph::tone(double L, double out[2]) const {
-  double E = 0.0;
-  morph_local_linear(L_, wa_, wb_, ta_, tb_, kMorphWidthL, L, out, &E);
-  const double k = E / (E + kMorphPrior);
-  out[0] *= k;
-  out[1] *= k;
-}
-
-void ColourMorph::delta(double L, double a, double b, double d[2]) const {
-  d[0] = d[1] = 0.0;
-  if (!active()) return;
-  tone(L, d);
-  const double kl = -0.5 / (kMorphWidthL * kMorphWidthL), kab = -0.5 / (kMorphWidthAb * kMorphWidthAb);
-  double E = 0.0, num[2] = {0.0, 0.0}, den[2] = {0.0, 0.0};
-  for (size_t i = 0; i < L_.size(); ++i) {
-    const double dl = L - L_[i], da = a - a_[i], db = b - b_[i];
-    const double K = std::exp(kl * dl * dl + kab * (da * da + db * db));
-    E += K;
-    num[0] += K * wa_[i] * ra_[i];
-    num[1] += K * wb_[i] * rb_[i];
-    den[0] += K * wa_[i];
-    den[1] += K * wb_[i];
-  }
-  const double k = E / (E + kMorphPrior);
-  d[0] += k * num[0] / std::max(den[0], 1e-300);
-  d[1] += k * num[1] / std::max(den[1], 1e-300);
-}
-
-namespace {
-
-bool morph_shoulder_on(const PipelineConfig* cfg) {
-  return cfg && cfg->encoding == ENCODE_SRGB && cfg->shoulder_x_hi > kShoulderOff;
-}
-
-// The value a channel shows: held at 0, through the shoulder (apply_shoulder_channel), held to [0, 1].
-double morph_show(const PipelineConfig* cfg, double x) {
-  x = std::max(x, 0.0);
-  if (morph_shoulder_on(cfg)) x = apply_shoulder_channel(*cfg, (float)x);
-  return std::clamp(x, 0.0, 1.0);
-}
-
-// The value that shows y: the shoulder's inverse (the identity at and below its knee); NaN where no value shows it
-// (below 0, or at or above the shoulder's ceiling, or 1 without it).
-double morph_unshow(const PipelineConfig* cfg, double y) {
-  if (!(y >= 0.0)) return NAN;
-  if (!morph_shoulder_on(cfg)) return y < 1.0 ? y : NAN;
-  const PipelineConfig& c = *cfg;
-  if (y <= c.shoulder_x_k) return y;
-  if (y >= c.shoulder_y_c) return NAN;
-  const double up = ((double)c.shoulder_c - srgb_encode(y)) / ((double)c.shoulder_c - c.shoulder_s_k);
-  const double u = std::pow(std::max(up, 0.0), 1.0 / c.shoulder_n);
-  return std::exp2(c.shoulder_t_k + (1.0 - u) * ((double)c.shoulder_t_hi - c.shoulder_t_k));
-}
-
-}  // namespace
-
-void ColourMorph::apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* cfg) const {
-  for (int c = 0; c < 3; ++c) out[c] = in[c];
-  const double shown[3] = {morph_show(cfg, in[0]), morph_show(cfg, in[1]), morph_show(cfg, in[2])};
-  double lab[3], d[2];
-  morph_rgb_to_lab(shown, lab);
-  delta(lab[0], lab[1], lab[2], d);
-  if (d[0] == 0.0 && d[1] == 0.0) return;
-  const double moved[3] = {lab[0], lab[1] + d[0], lab[2] + d[1]};
-  double e0[3], e1[3];
-  morph_lab_to_rgb(lab, e0);
-  morph_lab_to_rgb(moved, e1);
-  for (int c = 0; c < 3; ++c) {
-    const double D = e1[c] - e0[c], x = morph_unshow(cfg, shown[c] + D);
-    out[c] = std::isfinite(x) ? x : in[c] + D;
-  }
-}
-
-bool compose_colour_morph(const ColourMorphCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
-                          ParsedFilmProfile& prof, ColourMorph& m) {
-  if (!m.build(cells, mu, sigma)) {
-    std::cerr << "ERROR! The colour morph has no cell to fit (--fit_clut off converts without it)" << std::endl;
-    return false;
-  }
-  const PipelineConfig shown = make_pipeline_config(prof.data, AUTO_KNEE, x_hi, encoding);
-  if (!morph_profile_table(m, prof.data, prof.clut, &shown)) {
-    std::cerr << "ERROR! The colour morph: the profile has no table it can be composed into" << std::endl;
-    return false;
-  }
-  prof.rebind_pointers();
-  return true;
-}
-
-bool morph_profile_table(const ColourMorph& m, const negicc::ProfileData& p, std::vector<float>& clut,
-                         const PipelineConfig* shown) {
-  const size_t nodes = (size_t)std::max(p.clut_dim[0], 0) * std::max(p.clut_dim[1], 0) * std::max(p.clut_dim[2], 0);
-  if (nodes == 0 || clut.size() != nodes * 3) return false;
-  for (int c = 0; c < 3; ++c) {
-    const int n = p.out_trc_size[c];
-    for (int i = 0; p.out_trc[c] && n > 1 && i < n; ++i)
-      if (std::fabs(p.out_trc[c][i] - (float)i / (float)(n - 1)) > 1e-6f) return false;
-  }
-  if (!m.active()) return true;
-  const double* to_rgb = morph_matrices().pcs_to_rgb;
-  // The nodes, shared among the program's threads (OMP_NUM_THREADS; no count of their own); each node is computed
-  // alone and written to its own place, so the table is the same at any thread count.
-  #pragma omp parallel for schedule(dynamic, 64)
-  for (long long k = 0; k < (long long)nodes; ++k) {
-    float* v = &clut[(size_t)k * 3];
-    const double pcs[3] = {(double)v[0] * kPcsScale, (double)v[1] * kPcsScale, (double)v[2] * kPcsScale};
-    double rgb[3], moved[3], out[3];
-    for (int r = 0; r < 3; ++r) rgb[r] = to_rgb[r * 3] * pcs[0] + to_rgb[r * 3 + 1] * pcs[1] + to_rgb[r * 3 + 2] * pcs[2];
-    m.apply_linear_srgb(rgb, moved, shown);
-    if (moved[0] == rgb[0] && moved[1] == rgb[1] && moved[2] == rgb[2]) continue;
-    const double d[3] = {moved[0] - rgb[0], moved[1] - rgb[1], moved[2] - rgb[2]};
-    linear_srgb_to_pcs(d, out);   // linear: the node's PCS moved by the PCS of the change
-    for (int c = 0; c < 3; ++c) v[c] = (float)std::clamp((pcs[c] + out[c]) / kPcsScale, 0.0, 1.0);
-  }
-  return true;
-}
 
 }  // namespace negicc

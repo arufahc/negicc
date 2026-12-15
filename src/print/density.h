@@ -26,7 +26,7 @@
 
 namespace negicc {
 
-class ColourMorph;   // search/white_light_fit.h
+class ClutFit;   // search/fit_clut.h
 
 // ====================================================================================================================
 // Print: declarations
@@ -137,8 +137,8 @@ struct DensityRecord {
     double knob_grey_lab[3] = {0, 0, 0};
     // On white light, the print's own fitted curves (PrintSceneCurve; inactive: none), which its CLF carries
     PrintSceneCurve scene;
-    // The print's colour morph (--fit_clut; null: none), which its CLF's cube carries after the colours
-    std::shared_ptr<const ColourMorph> morph;
+    // The print's CLUT fit (--fit_clut; null: none), which its CLF's cube carries after the colours
+    std::shared_ptr<const ClutFit> clut_fit;
   };
   std::optional<PrintSearch> print_search;
 };

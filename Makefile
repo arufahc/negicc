@@ -327,8 +327,8 @@ DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC $(OPENMP_CFLAGS) -ffp-contract=off -fsign
 GPU_PASSES_HDRS = src/convert/color_chain.h src/common.h src/preprocess/debayer.h src/preprocess/flat_field.h \
                   src/preprocess/frame_detector.h src/preprocess/gpu_common.h src/convert/render_cpu.h \
                   src/convert/render_gpu.h src/preprocess/rgb_view.h
-CORE_HDRS = $(GPU_PASSES_HDRS) src/search/white_light_fit.h src/search/tone_stage.h src/preprocess/film_base.h \
-            src/profiles/embedded_data.h
+CORE_HDRS = $(GPU_PASSES_HDRS) src/search/fit_curves.h src/search/fit_clut.h src/search/tone_stage.h \
+            src/preprocess/film_base.h src/profiles/embedded_data.h
 NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
               src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
               src/search/search_common.h src/search/scene_search.h src/search/print_search.h src/print/density.h \
@@ -340,8 +340,8 @@ NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/ra
 DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/render_cpu.o bin_out/debayer.o \
               bin_out/renderers.o bin_out/frame_detector.o \
               bin_out/film_base.o bin_out/tone_stage.o bin_out/profile_bundle.o \
-              bin_out/search_common.o bin_out/scene_search.o bin_out/white_light_fit.o bin_out/print_search.o \
-              bin_out/density.o bin_out/print_material.o bin_out/print_icc.o bin_out/print_clf.o \
+              bin_out/search_common.o bin_out/scene_search.o bin_out/fit_curves.o bin_out/fit_clut.o \
+              bin_out/print_search.o bin_out/density.o bin_out/print_material.o bin_out/print_icc.o bin_out/print_clf.o \
               bin_out/sp3000_emulation.o bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
@@ -399,9 +399,13 @@ bin_out/scene_search.o: src/search/scene_search.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/search/scene_search.cc -o $@
 
-bin_out/white_light_fit.o: src/search/white_light_fit.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+bin_out/fit_curves.o: src/search/fit_curves.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/search/white_light_fit.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/search/fit_curves.cc -o $@
+
+bin_out/fit_clut.o: src/search/fit_clut.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/search/fit_clut.cc -o $@
 
 bin_out/print_search.o: src/search/print_search.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
@@ -750,8 +754,8 @@ $(TEST_OUT)/%_test: tests/%_test.cc $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
 # compile the search, the bundle loader, the renderers and the tone stage with them, all stopped as well by a float
 # converted to an int out of its range (float-cast-overflow is not in the sanitizer's undefined set).
 TEST_DECODE_SRCS = src/search/dinov3_engine.cc src/search/search_common.cc src/search/scene_search.cc \
-                   src/search/white_light_fit.cc src/search/print_search.cc src/profiles/profile_bundle.cc \
-                   src/convert/preview_renderer.cc src/search/tone_stage.cc
+                   src/search/fit_curves.cc src/search/fit_clut.cc src/search/print_search.cc \
+                   src/profiles/profile_bundle.cc src/convert/preview_renderer.cc src/search/tone_stage.cc
 $(TEST_OUT)/decode_inputs_test: tests/decode_inputs_test.cc $(TEST_DECODE_SRCS) $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
 	$(CXX) $(TEST_CXXFLAGS) -fsanitize=float-cast-overflow $(TIFF_INC) $(JPEG_INC) $< $(TEST_DECODE_SRCS) $(TEST_LIB) \
 	    $(TEST_LDFLAGS) -o $@

@@ -2,7 +2,7 @@
 
 Predicts, for every 16x16 patch of a preview, p(neutral): the probability that the patch should render grey in the
 intended positive, whatever colour cast the current render has. `neg_process` uses it to weight the scene-neutral
-anchors of the white-light joint curve fit (`white_light_fit.cc`, `JointCurveModel::set_scene_neutral`):
+anchors of the white-light joint curve fit (`fit_curves.cc`, `JointCurveModel::set_scene_neutral`):
 every grid cell Auto renders at L* 2..92 is an anchor with weight p^2, with no threshold, no minimum count and no
 balancing between tone ranges, and the sum of p^2 is the fit's evidence m. The fit pulls the anchors toward neutral
 with strength m / (m + 12) and pools them with the search's intent field for the overall magenta-green balance;
