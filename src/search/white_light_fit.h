@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "convert/color_chain.h"
@@ -333,7 +334,7 @@ JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame
                                      float e_hi = 0.0f);
 
 // ====================================================================================================================
-// The colour morph (--fit_clut): the picture's colours moved toward the intent field (DESIGN.md 4.5)
+// The colour morph (--fit_clut): the picture's colours moved toward the intent field (DESIGN.md 4.4)
 // ====================================================================================================================
 //
 // After the search (and the curve fit where it runs), each grid cell i has its render r_i (L*, a*, b* through the
@@ -392,11 +393,12 @@ class ColourMorph {
   // The move in a* and b* at a colour (L*, a*, b*).
   void delta(double L, double a, double b, double d[2]) const;
   // A linear sRGB colour (unclamped, as a table gives it) moved as the picture shows it: the morph reads the colour
-  // the sRGB picture shows (each channel held to [0, 1]) and moves it by D = lin(Lab + delta) - lin(Lab). A channel
-  // within [0, 1] moves by D; one outside it moves by D too while the shown value stays at its end, and otherwise
-  // becomes the shown value it is moved to (an sRGB picture then shows exactly the moved colour; a wider output keeps
-  // what lies outside sRGB unless the morph brings it in). A colour the morph does not move is returned as it is.
-  void apply_linear_srgb(const double in[3], double out[3]) const;
+  // the picture shows, each channel held to [0, 1] after the highlight shoulder of shown (null: no shoulder), and
+  // moves that shown colour by D = lin(Lab + delta) - lin(Lab). Each channel becomes the value that shows the moved
+  // one (through the shoulder's inverse); where the moved value lies beyond what any value shows (below 0, above the
+  // shoulder's ceiling), the channel moves by D from where it is, so a wider output keeps what lies outside sRGB. A
+  // colour the morph does not move is returned as it is.
+  void apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* shown = nullptr) const;
   // What the record shows: the cells used, s as used, rbar and the sum of q.
   int cells() const { return (int)L_.size(); }
   double s_used = 1.0, rbar[2] = {0.0, 0.0}, q_sum = 0.0;
@@ -416,7 +418,20 @@ double morph_chroma_scale(int n, const double* lab, const float* mu, const float
 // its linear sRGB), held to the table's [0, 1]. The nodes are shared among the program's threads (no count of their
 // own); each is computed alone, so the table is the same at any thread count. False (the table unchanged) when the
 // profile has no cLUT or output curves that are not the identity.
-bool morph_profile_table(const ColourMorph& m, const negicc::ProfileData& p, std::vector<float>& clut);
+bool morph_profile_table(const ColourMorph& m, const negicc::ProfileData& p, std::vector<float>& clut,
+                         const PipelineConfig* shown = nullptr);
+
+// What a colour morph did (--fit_clut), on a print or a scene picture; cells null: it did not run. The cells and the
+// field as recorded (the sidecar's fit_clut block and intent_field), the morph built from them, and on a scene the
+// shoulder and encoding of the picture it was composed for (x_hi 1: none, a print's).
+struct ColourMorphResult {
+  std::shared_ptr<const ColourMorphCells> cells;
+  std::shared_ptr<const ColourMorph> morph;
+  std::vector<float> mu, sigma;
+  float x_hi = 1.0f, q995 = 0.0f;
+  int encoding = 0;
+  double ms = 0.0;
+};
 
 }  // namespace negicc
 

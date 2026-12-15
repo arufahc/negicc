@@ -167,6 +167,13 @@ struct Sidecar {
   const negicc::ColourMorphCells* morph_cells = nullptr;
   const negicc::ColourMorph* morph = nullptr;
   double morph_ms = 0.0;
+  bool morph_scene = false;          // a scene picture's: composed for this roll-off and encoding
+  // A scene picture with a colour morph replays as a print does (its search run again): --fit_curves off and the
+  // --tone_stage given (null: auto) are kept.
+  bool scene_fit_off = false;
+  const char* scene_tone_arg = nullptr;
+  float morph_x_hi = 1.0f;
+  int morph_encoding = 0;
   // --print, on a picture or a density output: the value its replay gives (print_settings_value), so a density run's
   // base floor (raised only with --print) and its CLF are made again. Empty: no --print.
   std::string print_value;

@@ -419,7 +419,23 @@ bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFi
 bool run_white_light_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                          double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                          const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
-                         int encoding, const ToneHead* tone_head, WhiteLightFitResult& out);
+                         int encoding, const ToneHead* tone_head, WhiteLightFitResult& out,
+                         ColourMorphResult* morph = nullptr);
+// With morph (--fit_clut), between steps 3 and 4: the colour morph on the picture the curves make, composed into the
+// bracket's table (scene_morph_at), s from the search's result before the fit and q (the neutral head's p^2 on the
+// fit's cells) where the fit made curves.
+
+// The colour morph on a scene picture with no curve fit (TriLED, --fit_curves off): on the search's result res at the
+// roll-off x_hi, s and the render from the same preview, no q; composed into the bracket's table for the export's
+// picture (encoding, the shoulder x_hi). False (said) on a bad bracket, a field that does not match, or no cell.
+bool run_scene_morph(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
+                     double scan_iso, const ParamSearchOptions& opts, const ParamSearchResult& res, int encoding,
+                     float x_hi, ColourMorphResult& out);
+// The morph m built from cells (as recorded, with the field mu and sigma) and composed into prof's table for the
+// picture shown with the shoulder x_hi in encoding (ColourMorph::apply_linear_srgb). False (said) when it has no cell
+// or prof no table to take it.
+bool compose_colour_morph(const ColourMorphCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
+                          ParsedFilmProfile& prof, ColourMorph& m);
 
 }  // namespace negicc
 

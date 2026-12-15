@@ -562,16 +562,18 @@ static const std::vector<OptionSpec>& option_specs() {
           "aG,kG,aB,kB,refG,refB,u_medG,u_medB[,u_loG,u_loB] (no prefix) is still read when aG is not negative. "
           "White-light (d65) bundles and -P only."),
       string_option({"--fit_clut"}, "auto",
-          "auto (default), on or off: the colour morph of a print (DESIGN.md 4.5). After the print's search, and after "
-          "its own curve fit where that runs, the print's colours are moved in a* and b* toward the search's intent "
-          "field, L* kept: each grid cell's colour through the print's final tables against the field held from the "
-          "search's step kept, the field's chroma taken about the picture's own mean, the cells the neutral head finds "
-          "grey (where the curve fit ran) held to grey, smoothed by Gaussian kernels over L* (8) and over L*, a* and "
-          "b* (5), shrunk where the frame has few cells (cells / (cells + 4)). It is composed into the print's colour "
-          "table, so every output of the print carries it: sRGB, ProPhoto, an ICC output, the print ICC and a density "
-          "file's CLF. auto: on every white-light print, SP-3000 looks included, and off on RGB-LED (TriLED) prints. "
-          "on: on any print, under either light; refused where there is no print (--scene, a density output without "
-          "--print). off: none. --brightness, --tint and --warmth act on the print with its morph."),
+          "auto (default), on or off: the colour morph (DESIGN.md 4.4). After the search, and after the curve fit "
+          "where it runs, the picture's colours are moved in a* and b* toward the search's intent field, L* kept: "
+          "each grid cell's colour in the search's preview of the picture against the field held from the search, the "
+          "field's chroma taken about the picture's own mean, the cells the neutral head finds grey (where the curve "
+          "fit made curves) held to grey, smoothed by Gaussian kernels over L* (8) and over L*, a* and b* (5), shrunk "
+          "where the frame has few cells (cells / (cells + 4)). It is composed into the picture's colour table, so "
+          "every output carries it: on a print sRGB, ProPhoto, an ICC output, the print ICC and a density file's CLF; "
+          "on a scene picture (--scene) its output, before the tone stage, which is planned on the moved picture. "
+          "auto: on every white-light picture (every print, SP-3000 looks included, and --scene), off on RGB-LED "
+          "(TriLED) scans. on: on any picture under either light, RGB-LED prints and scene pictures included; refused "
+          "where there is no picture (a density output without --print, no -P) or no search. off: none. "
+          "--brightness, --tint and --warmth act on the picture with its morph."),
       string_option({"--film_base"}, "auto",
           "The film base: auto (default), scan, or a capture of unexposed film, <file>[:x,y,w,h]. scan reads it from "
           "the scan (the rebate, else the thinnest film). auto does the same, unless a previous run to this output "

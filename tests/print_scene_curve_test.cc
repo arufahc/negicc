@@ -26,7 +26,10 @@
 //      moved by the morph is within 0.3 of the field in a* and b*;
 //    - L* is kept: the moved colour's L* is the colour's within 1e-6;
 //    - a cell the neutral head finds grey (q = 1) is moved to grey whatever the field;
-//    - the numbers the morph is built from are those the sidecar records (as_recorded).
+//    - the numbers the morph is built from are those the sidecar records (as_recorded);
+//    - composed for a picture with a highlight shoulder (a scene picture's), a colour the shoulder rolls off is moved
+//      as the picture shows it: through the shoulder, the moved value shows the shown colour moved by the morph's
+//      delta (a* and b* within 0.01, L* within 0.01; the deltas are over 1).
 #include "negicc.h"
 
 #include <algorithm>
@@ -437,6 +440,36 @@ static void colour_morph() {
     m.delta(50.0, -8.0 + 4.0 * 2, 2.0 + 4.0 * 2, d);   // the cell at L* 50, a* 0, b* 10
     std::printf("morph, q = 1: delta at (50, 0, 10) %.3f %.3f\n", d[0], d[1]);
     check(std::fabs(d[0]) < 0.3 && std::fabs(d[1] + 10.0) < 0.6, "the morph does not take a grey cell to grey");
+  }
+  // Through a shoulder.
+  {
+    morph_cells(c, mu, sg, 2.0, -3.0);
+    ColourMorph m;
+    m.build(c, mu.data(), sg.data());
+    ::ProfileData none{};
+    const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ::ENCODE_SRGB);
+    auto show = [&](const double v[3], double lab[3]) {
+      double sh[3];
+      for (int k = 0; k < 3; ++k)
+        sh[k] = std::clamp((double)apply_shoulder_channel(cfg, (float)std::max(v[k], 0.0)), 0.0, 1.0);
+      lab_of(sh, lab);
+    };
+    double worst = 0.0, moved_most = 0.0;
+    const double colours[3][3] = {{0.9, 0.85, 0.7}, {1.1, 0.95, 0.8}, {0.6, 0.62, 0.5}};
+    for (const auto& in : colours) {
+      const double v[3] = {in[0], in[1], in[2]};
+      double shown[3], out[3], moved[3], d[2];
+      show(v, shown);
+      m.delta(shown[0], shown[1], shown[2], d);
+      m.apply_linear_srgb(v, out, &cfg);
+      show(out, moved);
+      moved_most = std::max({moved_most, std::fabs(d[0]), std::fabs(d[1])});
+      worst = std::max({worst, std::fabs(moved[0] - shown[0]), std::fabs(moved[1] - shown[1] - d[0]),
+                        std::fabs(moved[2] - shown[2] - d[1])});
+    }
+    std::printf("morph through a shoulder: largest delta %.3f, largest miss %.4f\n", moved_most, worst);
+    check(moved_most > 1.0, "the morph through a shoulder moves nothing");
+    check(worst < 0.01, "the morph through a shoulder does not move the shown colour by its delta");
   }
   check(as_recorded(1.23456, kMorphLabFormat) == 1.23 && as_recorded(0.123456, kMorphQFormat) == 0.123,
         "as_recorded is not the sidecar's rounding");
