@@ -689,6 +689,15 @@ static int prepare_crosstalk(const Options& o, Setup& s) {
 
 // What runs after decoding: the curve fit, the tone stage and the parameter search, and the option combinations
 // refused because one of them cannot run.
+bool print_takes_curves(Options::FitCurvesMode fit_curves, bool own_greys) {
+  return fit_curves == Options::kFitCurvesOn || !own_greys;
+}
+
+bool fit_clut_runs(Options::FitClutMode fit_clut, bool white_light) {
+  if (fit_clut == Options::kFitClutOff) return false;
+  return fit_clut == Options::kFitClutOn || white_light;
+}
+
 static int plan_search(const Options& o, Setup& s) {
   // Fitted G/B input curves (the input curves part of negicc.h): white light only. A TriLED
   // bundle's curves are measured under the light the scan was made with, so fitting them per frame has no basis; the
@@ -815,13 +824,22 @@ static int plan_search(const Options& o, Setup& s) {
                            !s.has_crosstalk && fit_encoding_ok && s.bundle_search;
   const bool printing = !o.print.material.empty() || !s.print_id.empty();
   s.fit_curves_active = fit_applies && !printing;
-  s.print_fit_curves = fit_applies && printing && !(!s.print_id.empty() && s.print.own_greys);
-  if (fit_on && !s.print_id.empty() && s.print.own_greys) {
-    log_error("--fit_curves on does not apply to the print %s: its greys are its own, and it takes no curve\n",
-              control_escaped(s.print.id).c_str());
+  s.print_fit_curves =
+      fit_applies && printing && (s.print_id.empty() || print_takes_curves(o.fit_curves, s.print.own_greys));
+  s.tone_active = tone_wanted && s.is_bundle && s.bundle_search;
+  // --fit_clut: the colour morph after the print's search and its curve fit (fit_clut_runs). on where there is no
+  // print, or no search to give it a field, is refused rather than ignored.
+  if (o.fit_clut == Options::kFitClutOn && !printing) {
+    log_error("--fit_clut on needs a print: the colour morph is composed into the print's table (a picture output "
+              "without --scene, or --print), and %s makes none\n",
+              o.scene ? "--scene" : s.density ? "a density output without --print" : "this conversion");
     return 1;
   }
-  s.tone_active = tone_wanted && s.is_bundle && s.bundle_search;
+  if (o.fit_clut == Options::kFitClutOn && !s.bundle_search) {
+    log_error("--fit_clut on runs after the print's search, which did not run for these arguments\n");
+    return 1;
+  }
+  s.fit_clut_active = printing && s.bundle_search && fit_clut_runs(o.fit_clut, s.white_light);
   return 0;
 }
 
@@ -893,6 +911,24 @@ static void set_print_curves(PrintContinuum& pc, const negicc::InputCurves& c, f
   pc.scene.k[2] = (double)e * b;
 }
 
+// The colour morph a print was made with (its search's, or a reused run's), kept for its record and a density output's
+// CLF: its cells and field as recorded, and the morph built from them. False (said) when it has no cell.
+static bool keep_morph(Setup& s, const negicc::ColourMorphCells& cells, const std::vector<float>& mu,
+                       const std::vector<float>& sigma, double ms) {
+  auto m = std::make_shared<negicc::ColourMorph>();
+  if (mu.size() != (size_t)cells.n * 3 || sigma.size() != mu.size() || !m->build(cells, mu.data(), sigma.data())) {
+    log_error("The colour morph has no cell to fit (--fit_clut off converts without it)\n");
+    return false;
+  }
+  s.morph_cells = std::make_shared<const negicc::ColourMorphCells>(cells);
+  s.morph = m;
+  s.morph_ms = ms;
+  log_info("Colour morph: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; %.0f ms\n",
+           m->cells(), cells.s, m->s_used, m->rbar[0], m->rbar[1], m->q_sum, cells.q.empty() ? " (no curve fit: none)" : "",
+           ms);
+  return true;
+}
+
 // The search's inputs: a previous run's result for the knobs, or the DINOv3 backbone, the intent adapter and the
 // heads the curve fit and the tone stage read.
 static int load_search_networks(const Options& o, Setup& s) {
@@ -911,7 +947,22 @@ static int load_search_networks(const Options& o, Setup& s) {
       // A print's curves are its own, on its light signal, at the E, g and b they are anchored at.
       const CachedSidecar& cs = s.cached_sidecar;
       set_print_curves(s.print.continuum, cs.curves, cs.curves_e, cs.curves_g, cs.curves_b);
-    } else if (s.cached_sidecar.has_curves && s.input_curves_source.empty()) {
+    }
+    // A print's colour morph, built from its record (the reuse checked that it has one exactly when it runs) and
+    // composed into the print's table, as the search composed it.
+    if (s.fit_clut_active && s.cached_sidecar.morph_cells) {
+      const CachedSidecar& cs = s.cached_sidecar;
+      negicc::ColourMorph m;
+      std::vector<float> table = s.print.prof.clut;
+      if (cs.morph_mu.size() != (size_t)cs.morph_cells->n * 3 || cs.morph_sigma.size() != cs.morph_mu.size() ||
+          !m.build(*cs.morph_cells, cs.morph_mu.data(), cs.morph_sigma.data()) ||
+          !negicc::morph_profile_table(m, s.print.prof.data, table) || !set_print_table(s.print, table) ||
+          !keep_morph(s, *cs.morph_cells, cs.morph_mu, cs.morph_sigma, 0.0)) {
+        log_error("The reused colour morph cannot be built\n");
+        return 1;
+      }
+    }
+    if (s.cached_sidecar.has_curves && s.print_id.empty() && s.input_curves_source.empty()) {
       s.curves_base_idx = s.cached_sidecar.target_idx;
       s.curves_base_prof = bundle.targets[s.cached_sidecar.target_idx].film_prof;
       apply_input_curves(bundle.targets[s.cached_sidecar.target_idx].film_prof, s.cached_sidecar.curves);
@@ -1753,18 +1804,25 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   const ParsedFilmProfile& prof = prints.prof;
   const PrintContinuum& pc = prints.continuum;
   ContinuousPrint in = continuous_print(pc, prints.gains_held);
-  in.fit_curves = s.print_fit_curves && !prints.own_greys;
+  in.fit_curves = s.print_fit_curves && print_takes_curves(o.fit_curves, prints.own_greys);
+  in.fit_clut = s.fit_clut_active;
   ParamSearchResult res;
   ContinuousPrintResult cr;
   if (!search_print_continuous(bundle, {&prof, &in, &res, &cr}, s.engine, frame, scan_shutter_s, scan_iso, opts))
     return false;
-  // The print's own curves, which its knobs and its CLF print with.
+  // The print's own curves, which its knobs and its CLF print with, and its colour morph, in its table (the knobs) and
+  // in its CLF's.
   prints.continuum.scene = cr.curve;
   if (cr.fit) {
     s.print_fit_ran = true;
     s.print_fit = *cr.fit;
   }
   log_print_fit(cr);
+  if (cr.morph_cells) {
+    if (!set_print_table(prints, cr.morph_table) ||
+        !keep_morph(s, *cr.morph_cells, cr.morph_mu, cr.morph_sigma, cr.morph_ms))
+      return false;
+  }
   DensityRecord::PrintSearch ps;
   ps.a = cr.a;
   ps.e = res.params.e;
@@ -1779,6 +1837,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   ps.stopped_by = cr.stopped_by;
   ps.gains_held = cr.gains_held;
   ps.scene = pc.scene;
+  ps.morph = s.morph;
   ps.a0 = cr.a0;
   ps.target_l = cr.target_mean_l;
   for (int c = 0; c < 3; ++c) {
@@ -1825,6 +1884,7 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
   if (s.print_id.empty())   // a density output's print searches after the curve fit (analyse_frame)
     return search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res);
   s.print_in.fit_curves = s.print_fit_curves;
+  s.print_in.fit_clut = s.fit_clut_active;
   const PrintMaterialSearch print_search{&s.print.prof, &s.print_in, &scan.cand.auto_res, &s.print_res};
   if (!search_print_continuous(bundle, print_search, s.engine, frame, scan_shutter_s, scan_iso, opts)) {
     return false;
@@ -1834,6 +1894,13 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
   if (s.print_res.fit) {
     s.print_fit_ran = true;
     s.print_fit = *s.print_res.fit;
+  }
+  // The colour morph, composed into the print's table (its profile and its ICC), which the knobs and the conversion
+  // read.
+  if (s.print_res.morph_cells) {
+    if (!set_print_table(s.print, s.print_res.morph_table) ||
+        !keep_morph(s, *s.print_res.morph_cells, s.print_res.morph_mu, s.print_res.morph_sigma, s.print_res.morph_ms))
+      return false;
   }
   s.print_a = s.print_res.a;
   s.print_searched = true;
@@ -3846,6 +3913,14 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.used_json = used.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
   sc.density_fit_off = s.density && s.white_light && o.fit_curves == Options::kFitCurvesOff;
   sc.print_fit_off = !s.print_id.empty() && s.white_light && o.fit_curves == Options::kFitCurvesOff;
+  const bool any_print = !s.print_id.empty() || (s.density && !o.print.material.empty());
+  sc.print_fit_on = any_print && o.fit_curves == Options::kFitCurvesOn;
+  sc.fit_clut_arg = !any_print || o.fit_clut == Options::kFitClutAuto ? nullptr
+                    : o.fit_clut == Options::kFitClutOn            ? "on"
+                                                                   : "off";
+  sc.morph_cells = s.morph_cells.get();
+  sc.morph = s.morph.get();
+  sc.morph_ms = s.morph_ms;
   sc.print_value = s.print_value;
   sc.print_settings = s.print_settings;
   sc.print_id = s.print_id;

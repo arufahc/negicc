@@ -160,6 +160,13 @@ struct Sidecar {
   bool density_fit_off = false;      // a white-light density run with --fit_curves off: its replay keeps it
   bool print_fit_off = false;        // a white-light print with a picture output and --fit_curves off: likewise
                                      // (the print fitted no curves of its own)
+  bool print_fit_on = false;         // a print (a picture or a density output's) with --fit_curves on: likewise
+  // --fit_clut other than auto ("on" or "off"), on a print: its replay keeps it. Null: auto.
+  const char* fit_clut_arg = nullptr;
+  // The print's colour morph (--fit_clut; null: none): its cells as built, the morph and its time (0: a reused run's).
+  const negicc::ColourMorphCells* morph_cells = nullptr;
+  const negicc::ColourMorph* morph = nullptr;
+  double morph_ms = 0.0;
   // --print, on a picture or a density output: the value its replay gives (print_settings_value), so a density run's
   // base floor (raised only with --print) and its CLF are made again. Empty: no --print.
   std::string print_value;

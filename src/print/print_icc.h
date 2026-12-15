@@ -226,6 +226,11 @@ struct PrintProfile {
                                                 // table material, whose greys are its own
 };
 
+// The print's table replaced by table (the same size, PCS over kPcsScale as its cLUT holds it; the colour morph
+// composed into it): in prof, and in the ICC an output embeds, whose codes each move by the node's change. False when
+// the sizes differ (nothing changed).
+bool set_print_table(PrintProfile& p, const std::vector<float>& table);
+
 // The print on one material, computed from the material with its settings (load_print_material) and the bundle's film:
 // the table once, its ICC with the middle bracket's curves, read back as a profile and made relative to the paper's
 // white. False with why in err, out then as it was.

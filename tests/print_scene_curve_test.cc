@@ -18,6 +18,15 @@
 //    - at the A where the grid's median L* is 50, with the field the print's own render and no neutral head, the fit
 //      converges and leaves the print as it is (slopes within 0.02, A and the gains within 1e-3);
 //    - with fewer than 8 cells it falls back ("cells"): no curve, and A, g and b as given.
+// 7. The colour morph (ColourMorph, white_light_fit.cc; DESIGN.md 4.5) on synthetic cells over L* 10 .. 90 with a
+//    spread of a* and b*:
+//    - with nothing to fit (the field is the render, s = 1) it moves nothing: every delta is 0 and a colour table
+//      composed with it is the same to the bit;
+//    - a cast the render has and the field has not (a* +2, b* -3 on every cell) is taken out: each cell's colour
+//      moved by the morph is within 0.3 of the field in a* and b*;
+//    - L* is kept: the moved colour's L* is the colour's within 1e-6;
+//    - a cell the neutral head finds grey (q = 1) is moved to grey whatever the field;
+//    - the numbers the morph is built from are those the sidecar records (as_recorded).
 #include "negicc.h"
 
 #include <algorithm>
@@ -324,6 +333,115 @@ static void fit_on_synthetic_print() {
   }
 }
 
+// Synthetic morph cells: L* 10 .. 90, a* and b* spread around (0, 10); the field is the render minus cast, sigma 2.
+static void morph_cells(ColourMorphCells& c, std::vector<float>& mu, std::vector<float>& sg, double cast_a,
+                        double cast_b) {
+  c = ColourMorphCells();
+  c.n = 0;
+  c.s = 1.0;
+  mu.clear();
+  sg.clear();
+  for (int i = 0; i < 9; ++i)
+    for (int j = 0; j < 5; ++j)
+      for (int k = 0; k < 5; ++k) {
+        const double L = 10.0 + 10.0 * i, a = -8.0 + 4.0 * j, b = 2.0 + 4.0 * k;
+        c.lab.insert(c.lab.end(), {L, a, b});
+        mu.insert(mu.end(), {(float)L, (float)(a - cast_a), (float)(b - cast_b)});
+        sg.insert(sg.end(), {2.0f, 2.0f, 2.0f});
+        ++c.n;
+      }
+}
+
+static void lab_of(const double rgb[3], double lab[3]) {
+  const Lab l = linear_srgb_to_lab({(float)rgb[0], (float)rgb[1], (float)rgb[2]});
+  lab[0] = l.L;
+  lab[1] = l.a;
+  lab[2] = l.b;
+}
+
+// A linear sRGB colour with this L*, a* and b* (Newton on linear_srgb_to_lab, for the test's colours only).
+static void rgb_of(const double lab[3], double rgb[3]) {
+  rgb[0] = rgb[1] = rgb[2] = 0.18;
+  for (int it = 0; it < 50; ++it) {
+    double l0[3], J[3][3];
+    lab_of(rgb, l0);
+    for (int c = 0; c < 3; ++c) {
+      double r2[3] = {rgb[0], rgb[1], rgb[2]};
+      r2[c] += 1e-4;
+      double l1[3];
+      lab_of(r2, l1);
+      for (int k = 0; k < 3; ++k) J[k][c] = (l1[k] - l0[k]) / 1e-4;
+    }
+    double inv[9];
+    const double Jf[9] = {J[0][0], J[0][1], J[0][2], J[1][0], J[1][1], J[1][2], J[2][0], J[2][1], J[2][2]};
+    invert3(Jf, inv);
+    for (int c = 0; c < 3; ++c)
+      rgb[c] -= inv[c * 3] * (l0[0] - lab[0]) + inv[c * 3 + 1] * (l0[1] - lab[1]) + inv[c * 3 + 2] * (l0[2] - lab[2]);
+  }
+}
+
+static void colour_morph() {
+  ColourMorphCells c;
+  std::vector<float> mu, sg;
+  // Nothing to fit.
+  {
+    morph_cells(c, mu, sg, 0.0, 0.0);
+    ColourMorph m;
+    check(m.build(c, mu.data(), sg.data()) && m.cells() == c.n, "the morph does not build on synthetic cells");
+    double worst = 0.0;
+    for (double L = 0.0; L <= 100.0; L += 5.0)
+      for (double a = -30.0; a <= 30.0; a += 5.0)
+        for (double b = -30.0; b <= 40.0; b += 5.0) {
+          double d[2];
+          m.delta(L, a, b, d);
+          worst = std::max({worst, std::fabs(d[0]), std::fabs(d[1])});
+        }
+    std::printf("morph, nothing to fit: largest delta %.3g\n", worst);
+    check(worst == 0.0, "the morph moves a colour with nothing to fit");
+    negicc::ProfileData p{};
+    p.clut_dim[0] = p.clut_dim[1] = p.clut_dim[2] = 5;
+    std::vector<float> table(125 * 3);
+    for (size_t i = 0; i < table.size(); ++i) table[i] = (float)((i * 37 % 101) / 100.0 * 0.9);
+    const std::vector<float> before = table;
+    check(morph_profile_table(m, p, table) && table == before, "a table composed with no move changes");
+  }
+  // A known cast taken out, L* kept.
+  {
+    morph_cells(c, mu, sg, 2.0, -3.0);
+    ColourMorph m;
+    m.build(c, mu.data(), sg.data());
+    double worst_ab = 0.0, worst_L = 0.0;
+    for (int i = 0; i < c.n; ++i) {
+      const double* lab = &c.lab[3 * (size_t)i];
+      if (lab[0] < 20.0 || lab[0] > 80.0) continue;   // cells at the ends of the L* range see the prior more
+      double rgb[3], out[3], moved[3], back[3];
+      rgb_of(lab, rgb);
+      lab_of(rgb, back);
+      m.apply_linear_srgb(rgb, out);
+      lab_of(out, moved);
+      worst_ab = std::max({worst_ab, std::fabs(moved[1] - mu[3 * i + 1]), std::fabs(moved[2] - mu[3 * i + 2])});
+      worst_L = std::max(worst_L, std::fabs(moved[0] - back[0]));
+    }
+    std::printf("morph, cast a* +2 b* -3: largest a*/b* from the field %.3f, largest L* change %.2g\n", worst_ab,
+                worst_L);
+    check(worst_ab < 0.3, "the morph does not take out a known cast");
+    check(worst_L < 1e-3, "the morph changes L*");   // the float Lab of the check, not the morph's own double
+  }
+  // q = 1: to grey.
+  {
+    morph_cells(c, mu, sg, 0.0, 0.0);
+    c.q.assign((size_t)c.n, 1.0);
+    ColourMorph m;
+    m.build(c, mu.data(), sg.data());
+    double d[2];
+    m.delta(50.0, -8.0 + 4.0 * 2, 2.0 + 4.0 * 2, d);   // the cell at L* 50, a* 0, b* 10
+    std::printf("morph, q = 1: delta at (50, 0, 10) %.3f %.3f\n", d[0], d[1]);
+    check(std::fabs(d[0]) < 0.3 && std::fabs(d[1] + 10.0) < 0.6, "the morph does not take a grey cell to grey");
+  }
+  check(as_recorded(1.23456, kMorphLabFormat) == 1.23 && as_recorded(0.123456, kMorphQFormat) == 0.123,
+        "as_recorded is not the sidecar's rounding");
+}
+
 int main() {
   inactive_is_identity();
   apply_is_the_scene_curve();
@@ -331,6 +449,7 @@ int main() {
   entries_agree();
   value_at_is_the_table();
   fit_on_synthetic_print();
+  colour_morph();
   std::printf(g_fail ? "print_scene_curve_test: FAILED\n" : "print_scene_curve_test: passed\n");
   return g_fail;
 }

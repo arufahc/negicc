@@ -561,6 +561,17 @@ static const std::vector<OptionSpec>& option_specs() {
           "are positive, because the parser takes a value starting with '-' for an option. The older order "
           "aG,kG,aB,kB,refG,refB,u_medG,u_medB[,u_loG,u_loB] (no prefix) is still read when aG is not negative. "
           "White-light (d65) bundles and -P only."),
+      string_option({"--fit_clut"}, "auto",
+          "auto (default), on or off: the colour morph of a print (DESIGN.md 4.5). After the print's search, and after "
+          "its own curve fit where that runs, the print's colours are moved in a* and b* toward the search's intent "
+          "field, L* kept: each grid cell's colour through the print's final tables against the field held from the "
+          "search's step kept, the field's chroma taken about the picture's own mean, the cells the neutral head finds "
+          "grey (where the curve fit ran) held to grey, smoothed by Gaussian kernels over L* (8) and over L*, a* and "
+          "b* (5), shrunk where the frame has few cells (cells / (cells + 4)). It is composed into the print's colour "
+          "table, so every output of the print carries it: sRGB, ProPhoto, an ICC output, the print ICC and a density "
+          "file's CLF. auto: on every white-light print, SP-3000 looks included, and off on RGB-LED (TriLED) prints. "
+          "on: on any print, under either light; refused where there is no print (--scene, a density output without "
+          "--print). off: none. --brightness, --tint and --warmth act on the print with its morph."),
       string_option({"--film_base"}, "auto",
           "The film base: auto (default), scan, or a capture of unexposed film, <file>[:x,y,w,h]. scan reads it from "
           "the scan (the rebate, else the thinnest film). auto does the same, unless a previous run to this output "
@@ -926,6 +937,17 @@ static bool validate_dino(const argparse::ArgumentParser& parser, Options& o) {
 
 // --tone_stage: a mode, or a recorded curve to replay: "curve:" and its four numbers (the prefix keeps a negative first
 // number from reading as an option).
+// --fit_clut: auto, on or off.
+static bool validate_fit_clut(const argparse::ArgumentParser& parser, Options& o) {
+  const std::string v = parser.get<std::string>("--fit_clut");
+  if (v == "auto" || v == "on" || v == "off") {
+    o.fit_clut = v == "on" ? Options::kFitClutOn : v == "off" ? Options::kFitClutOff : Options::kFitClutAuto;
+    return true;
+  }
+  log_error("--fit_clut takes auto, on or off, not '%s'\n", control_escaped(v).c_str());
+  return false;
+}
+
 static bool validate_tone_stage(const argparse::ArgumentParser& parser, Options& o) {
   if (!parser.is_used("--tone_stage")) return true;
   const std::string v = parser.get<std::string>("--tone_stage");
@@ -1161,7 +1183,7 @@ int parse_options(int ac, char* av[], Options& o) {
   if (o.target_given) o.target = parser.get<std::string>("--target");
   if (!validate_fit_curves(parser, o) || !validate_dino(parser, o)) return 1;
   o.dino_backend = parser.get<std::string>("--dino_backend");
-  if (!validate_tone_stage(parser, o)) return 1;
+  if (!validate_tone_stage(parser, o) || !validate_fit_clut(parser, o)) return 1;
   o.quality = parser.get<int>("--quality");
   o.no_crop = parser.get<bool>("--no_crop");
   o.output = parser.get<std::string>("--output");

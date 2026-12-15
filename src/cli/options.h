@@ -109,6 +109,11 @@ struct Options {
   bool input_curves_given = false;             // recorded curves given to --fit_curves (replayed, not fitted)
   negicc::InputCurves input_curves;
 
+  // The colour morph toward the intent field (--fit_clut; white_light_fit.h ColourMorph): auto (the default) on every
+  // white-light print, on does it on any print, off turns it off (pipeline.cc fit_clut_runs).
+  enum FitClutMode { kFitClutAuto, kFitClutOn, kFitClutOff };
+  FitClutMode fit_clut = kFitClutAuto;
+
   // The film base (--film_base): auto (the default: a base capture's values kept in <output>.json by a previous run,
   // else read from the scan), or a capture of unexposed film, with the region to read it over (x y w h in sensor
   // pixels) when given after a colon; without one the region is found on the capture (the film base part of

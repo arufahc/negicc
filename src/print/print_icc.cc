@@ -668,6 +668,28 @@ bool scale_print_icc_table(std::vector<uint8_t>& icc, const double k[3]) {
   return true;
 }
 
+bool set_print_table(PrintProfile& p, const std::vector<float>& table) {
+  if (table.size() != p.prof.clut.size()) return false;
+  const size_t off = a2b0_lut16(p.icc);
+  if (off) {
+    const size_t n_in = (size_t)p.icc[off + 48] << 8 | p.icc[off + 49];
+    const size_t grid = p.icc[off + 10];
+    const size_t at = off + 52 + 6 * n_in;
+    if (grid * grid * grid * 3 != table.size() || at + 2 * table.size() > p.icc.size()) return false;
+    for (size_t i = 0; i < table.size(); ++i) {
+      if (table[i] == p.prof.clut[i]) continue;
+      const size_t q = at + 2 * i;
+      const double code = (double)((long)p.icc[q] << 8 | p.icc[q + 1]);
+      const long c = std::lround(std::clamp(code + 65535.0 * ((double)table[i] - p.prof.clut[i]), 0.0, 65535.0));
+      p.icc[q] = (uint8_t)(c >> 8);
+      p.icc[q + 1] = (uint8_t)(c & 0xff);
+    }
+  }
+  p.prof.clut = table;
+  p.prof.rebind_pointers();
+  return true;
+}
+
 bool set_print_icc_curves(std::vector<uint8_t>& icc, const PrintCurves& curves) {
   const size_t off = a2b0_lut16(icc);
   if (!off) return false;

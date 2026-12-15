@@ -76,6 +76,8 @@ struct ContinuousPrint {
   // The print's own curve fit after the search (white light, not on a material whose gains are held; fit_print_curves),
   // with the scene fit's objective and options.
   bool fit_curves = false;
+  // The colour morph after it (--fit_clut; white_light_fit.h ColourMorph), composed into the print's table.
+  bool fit_clut = false;
 };
 struct ContinuousPrintResult {
   double a = 0.0, a0 = 0.0;
@@ -101,6 +103,13 @@ struct ContinuousPrintResult {
   // the result's A, g and b print with (inactive: none, also on a fallback, where the result is the search's).
   std::shared_ptr<WhiteLightFitResult> fit;
   PrintSceneCurve curve;
+  // The colour morph (ContinuousPrint::fit_clut; null: it did not run): its cells as recorded, the field it was built
+  // with (n x 3, as recorded), and the print's table with it composed (the print profile's cLUT), which the result's
+  // A, g and b print with. morph_ms: its time, the cells and the table.
+  std::shared_ptr<ColourMorphCells> morph_cells;
+  std::vector<float> morph_mu, morph_sigma;
+  std::vector<float> morph_table;
+  double morph_ms = 0.0;
 };
 // One print material's search: print_base is a print profile of the bundle (its table and output curves; its input
 // curves are rewritten at each A, with g and b in them for every render and optimiser pass, the matrix at E alone, as

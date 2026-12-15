@@ -89,6 +89,10 @@ struct CachedSidecar {
   // A print's curves (on a print the curves are carried by the print, not composed into a bracket): the E, g and b
   // they are anchored at (input_curves.remeter), for PrintSceneCurve::k.
   float curves_e = 1.0f, curves_g = 1.0f, curves_b = 1.0f;
+  // A print's colour morph (the sidecar's fit_clut block; null: none recorded) and the field it was built with (its
+  // intent_field's mu_lab and sigma_lab, n x 3).
+  std::shared_ptr<negicc::ColourMorphCells> morph_cells;
+  std::vector<float> morph_mu, morph_sigma;
   std::string curves_source;
   std::string input_curves_json_str;
   std::string intent_field_json_str;
@@ -97,6 +101,14 @@ struct CachedSidecar {
   bool has_tone = false;
   ToneCurve tone_curve;
 };
+
+// Whether a print fits its own green and blue curves after its search (white light, --fit_curves auto or on, where the
+// curve fit applies): every print with on; with auto every print but a material whose greys are its own (an SP-3000
+// look). The one place this is decided.
+bool print_takes_curves(Options::FitCurvesMode fit_curves, bool own_greys);
+// Whether the colour morph runs on a print (--fit_clut): on, on any print under either light; auto, on every
+// white-light print (SP-3000 looks included) and not on an RGB-LED print; off, none. The one place this is decided.
+bool fit_clut_runs(Options::FitClutMode fit_clut, bool white_light);
 
 // What the profile and the options decide before the scan is read.
 struct Setup {
@@ -120,6 +132,12 @@ struct Setup {
   // A white-light print (a picture or a density output's) with --fit_curves auto or on, not on a material whose greys
   // are its own: the print fits its own curves after its search (fit_print_curves).
   bool print_fit_curves = false;
+  // The colour morph runs on the print (--fit_clut; fit_clut_runs in pipeline.cc), after its search and curve fit.
+  bool fit_clut_active = false;
+  // The colour morph the print was made with (its search's, or a reused run's; null: none): its cells and the morph.
+  std::shared_ptr<const negicc::ColourMorphCells> morph_cells;
+  std::shared_ptr<const negicc::ColourMorph> morph;
+  double morph_ms = 0.0;
   bool tone_active = false;              // the tone stage runs (--tone_stage auto or on, where it applies)
   bool has_cached_sidecar = false;       // <output>.json matched and supplies the base parameters
   CachedSidecar cached_sidecar;

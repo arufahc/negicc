@@ -29,12 +29,13 @@
 #include "nlohmann/json.hpp"
 #include "print/print_icc.h"
 #include "search/print_search.h"
+#include "search/white_light_fit.h"
 
 namespace negicc {
 
 // ---- The density file's print CLF (DESIGN.md 5.9) -------------------------------------------------------------------
 
-std::string print_clf_nodes(const PrintMaterial& m, int curve_points, int cube) {
+std::string print_clf_nodes(const PrintMaterial& m, int curve_points, int cube, const ColourMorph* morph) {
   char buf[256];
   std::string s;
   s.reserve((size_t)cube * cube * cube * 40 + (size_t)curve_points * 40 + 4096);
@@ -95,6 +96,11 @@ std::string print_clf_nodes(const PrintMaterial& m, int curve_points, int cube) 
     for (int c = 0; c < 3; ++c) {
       rgb[idx * 3 + c] = m.to_srgb[c * 3] * xyz[0] + m.to_srgb[c * 3 + 1] * xyz[1] + m.to_srgb[c * 3 + 2] * xyz[2];
     }
+    // The print's colour morph, on linear sRGB as the picture's table carries it (morph_profile_table).
+    if (morph) {
+      const double in[3] = {rgb[idx * 3], rgb[idx * 3 + 1], rgb[idx * 3 + 2]};
+      morph->apply_linear_srgb(in, &rgb[idx * 3]);
+    }
   }
   if (!std::all_of(rgb.begin(), rgb.end(), [](double v) { return std::isfinite(v); })) return {};
   for (size_t idx = 0; idx < points; ++idx) {
@@ -145,6 +151,7 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
     p.gain_g = own->g;
     p.gain_b = own->b;
     p.scene = own->scene;
+    p.morph = own->morph;
     p.converged = own->converged;
     p.steps = own->steps;
     for (int c = 0; c < 3; ++c) p.last_move[c] = own->last_move[c];

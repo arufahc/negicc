@@ -27,8 +27,10 @@ namespace negicc {
 
 // The material as CLF nodes, to follow a Matrix that gives its printing density: Matrix (density -> log exposure) /
 // Range / LUT1D (the curve of each layer) / Matrix / LUT3D (dye amounts -> linear sRGB, cube points a side) /
-// Exponent (the sRGB curve). The text ends before </ProcessList>; empty when a value is not a finite number.
-std::string print_clf_nodes(const PrintMaterial& m, int curve_points = 4096, int cube = 45);
+// Exponent (the sRGB curve). The text ends before </ProcessList>; empty when a value is not a finite number. With a
+// colour morph (the print's, --fit_clut), the cube carries it after the colours.
+std::string print_clf_nodes(const PrintMaterial& m, int curve_points = 4096, int cube = 45,
+                            const ColourMorph* morph = nullptr);
 
 // How one frame prints on one print material. Everything is looked up and multiplied; nothing is fitted when a file
 // is written. The bundle gives, for the exposure bracket the picture conversion's search chose (without a search, the
@@ -80,6 +82,9 @@ struct FramePrint {
   // The print's own fitted curves (DensityRecord::PrintSearch::scene): with its own print search the CLF's
   // grey balance curve node carries them, on the light signal before the curve (print_curve_nodes). Inactive: none.
   PrintSceneCurve scene;
+  // Its colour morph (DensityRecord::PrintSearch::morph; null: none), which the cube of its nodes carries
+  // (print_clf_nodes).
+  std::shared_ptr<const ColourMorph> morph;
 };
 // False, with why in err, when the bundle has nothing for the bracket or the material has no matrix for the measure.
 bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FramePrint& out, std::string& err);

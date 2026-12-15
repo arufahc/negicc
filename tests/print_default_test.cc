@@ -10,7 +10,11 @@
 // 5. The knobs and --fit_curves auto, off and on are taken with the default print, as with --print.
 // 6. --scene is part of the arguments a sidecar is matched by (result_args).
 // 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too).
+// 8. --fit_clut takes auto (the default), on and off, and nothing else. Its rule (fit_clut_runs): auto on every
+//    white-light print and not on an RGB-LED print, on on both, off on neither. The print's curve rule
+//    (print_takes_curves): auto leaves a material whose greys are its own (an SP-3000 look) without a curve, on fits it.
 #include "cli/options.h"
+#include "cli/pipeline.h"
 #include "negicc.h"
 #include "output/sidecar.h"
 
@@ -123,6 +127,21 @@ int main() {
     check(parse({"-P", "srgb", "--fit_curves", m}, o) == 0 && o.print_default && !o.scene,
           std::string("--fit_curves ") + m + ": taken with the default print, as with --print (its own curve fit)");
   }
+
+  // 8. --fit_clut and the two rules.
+  check(parse({"-P", "srgb"}, o) == 0 && o.fit_clut == Options::kFitClutAuto, "--fit_clut: auto by default");
+  check(parse({"-P", "srgb", "--fit_clut", "on"}, o) == 0 && o.fit_clut == Options::kFitClutOn, "--fit_clut on");
+  check(parse({"-P", "srgb", "--fit_clut", "off"}, o) == 0 && o.fit_clut == Options::kFitClutOff, "--fit_clut off");
+  check(parse({"-P", "srgb", "--fit_clut", "yes"}, o) == 1, "--fit_clut yes: refused");
+  check(fit_clut_runs(Options::kFitClutAuto, true) && !fit_clut_runs(Options::kFitClutAuto, false),
+        "--fit_clut auto: white light only");
+  check(fit_clut_runs(Options::kFitClutOn, true) && fit_clut_runs(Options::kFitClutOn, false),
+        "--fit_clut on: either light");
+  check(!fit_clut_runs(Options::kFitClutOff, true) && !fit_clut_runs(Options::kFitClutOff, false),
+        "--fit_clut off: neither light");
+  check(print_takes_curves(Options::kFitCurvesAuto, false) && !print_takes_curves(Options::kFitCurvesAuto, true) &&
+            print_takes_curves(Options::kFitCurvesOn, true),
+        "--fit_curves: auto leaves a look without a curve, on fits it");
 
   // 6. --scene is a result argument.
   check(result_args({"neg_process", "--scene", "-P", "srgb", "x"}) !=

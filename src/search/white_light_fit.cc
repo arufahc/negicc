@@ -18,6 +18,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -76,8 +78,8 @@ void apply_input_curves(ParsedFilmProfile& prof, const ParsedFilmProfile& base, 
 // quarter of the grid, enough to constrain the curve fit's four numbers) and drops some; else none (the whole grid).
 // Both limits are assumptions: that the base varies by less than a quarter stop, and that no picture is 9 stops below
 // it. The curve fit (WhiteLightFitCore::prepare) and the knobs' re-anchoring (reanchor_input_curves) both take them.
-static std::vector<size_t> fallback_picture_cells(const uint16_t* grid, size_t n, const float film_base[3],
-                                                  bool base_is_rebate) {
+std::vector<size_t> fallback_picture_cells(const uint16_t* grid, size_t n, const float film_base[3],
+                                           bool base_is_rebate) {
   constexpr float kBaseCellStops = 0.25f, kHolderCellStops = 9.0f;
   std::vector<size_t> kept;
   if (!(film_base[1] > 0.0f && film_base[2] > 0.0f)) return kept;
@@ -1888,6 +1890,246 @@ bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const neg
   if (bundle.has_crosstalk) p.e = frame_scaled(p.e * fr.e_norm(), "E in the reference's units");
   std::vector<float> features = res.intent_tone_features;
   plan_tone_on_render(fr, pd, p, &tone_head, encoding, features, out);
+  return true;
+}
+
+// ---- The colour morph (--fit_clut; white_light_fit.h, DESIGN.md 4.5) ------------------------------------------------
+
+namespace {
+
+// linear_srgb_to_lab's matrix and white in double, and its inverse (the morph moves a colour in that Lab and back).
+constexpr double kMorphRgbToXyz[9] = {0.412453, 0.357580, 0.180423, 0.212671, 0.715160, 0.072169,
+                                      0.019334, 0.119193, 0.950227};
+constexpr double kMorphXn = 0.950456, kMorphZn = 1.088754;
+
+struct MorphMatrices {
+  double xyz_to_rgb[9];   // the inverse of kMorphRgbToXyz
+  double pcs_to_rgb[9];   // the inverse of linear_srgb_to_pcs, in double
+  MorphMatrices() {
+    invert3(kMorphRgbToXyz, xyz_to_rgb);
+    double to_pcs[9];
+    for (int c = 0; c < 3; ++c) {
+      const double e[3] = {c == 0 ? 1.0 : 0.0, c == 1 ? 1.0 : 0.0, c == 2 ? 1.0 : 0.0};
+      double x[3];
+      linear_srgb_to_pcs(e, x);
+      for (int r = 0; r < 3; ++r) to_pcs[r * 3 + c] = x[r];
+    }
+    invert3(to_pcs, pcs_to_rgb);
+  }
+};
+const MorphMatrices& morph_matrices() {
+  static const MorphMatrices m;
+  return m;
+}
+
+double morph_f(double t) { return t > kLabEpsilon ? std::cbrt(t) : (kLabKappa * t + 16.0) / 116.0; }
+double morph_finv(double f) {
+  const double f3 = f * f * f;
+  return f3 > kLabEpsilon ? f3 : (116.0 * f - 16.0) / kLabKappa;
+}
+
+void morph_rgb_to_lab(const double rgb[3], double lab[3]) {
+  const double* m = kMorphRgbToXyz;
+  const double X = (m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2]) / kMorphXn;
+  const double Y = m[3] * rgb[0] + m[4] * rgb[1] + m[5] * rgb[2];
+  const double Z = (m[6] * rgb[0] + m[7] * rgb[1] + m[8] * rgb[2]) / kMorphZn;
+  const double fx = morph_f(X), fy = morph_f(Y), fz = morph_f(Z);
+  lab[0] = Y > kLabEpsilon ? 116.0 * fy - 16.0 : kLabKappa * Y;
+  lab[1] = 500.0 * (fx - fy);
+  lab[2] = 200.0 * (fy - fz);
+}
+
+void morph_lab_to_rgb(const double lab[3], double rgb[3]) {
+  const double fy = (lab[0] + 16.0) / 116.0, fx = fy + lab[1] / 500.0, fz = fy - lab[2] / 200.0;
+  const double xyz[3] = {kMorphXn * morph_finv(fx), morph_finv(fy), kMorphZn * morph_finv(fz)};
+  const double* m = morph_matrices().xyz_to_rgb;
+  for (int r = 0; r < 3; ++r) rgb[r] = m[r * 3] * xyz[0] + m[r * 3 + 1] * xyz[1] + m[r * 3 + 2] * xyz[2];
+}
+
+// The local-linear Gaussian kernel regression over L* of v (two channels, weights w) at Lq: the curve, and the kernel's
+// sum E. Where the cells give no slope (all at one L*), the kernel mean.
+void morph_local_linear(const std::vector<double>& L, const std::vector<double>& w0, const std::vector<double>& w1,
+                        const std::vector<double>& v0, const std::vector<double>& v1, double h, double Lq,
+                        double out[2], double* evidence) {
+  double S[2][3] = {}, T[2][2] = {}, E = 0.0;
+  const double k = -0.5 / (h * h);
+  for (size_t i = 0; i < L.size(); ++i) {
+    const double x = L[i] - Lq;
+    const double K = std::exp(k * x * x);
+    E += K;
+    const double w[2] = {K * w0[i], K * w1[i]}, v[2] = {v0[i], v1[i]};
+    for (int c = 0; c < 2; ++c) {
+      S[c][0] += w[c];
+      S[c][1] += w[c] * x;
+      S[c][2] += w[c] * x * x;
+      T[c][0] += w[c] * v[c];
+      T[c][1] += w[c] * x * v[c];
+    }
+  }
+  for (int c = 0; c < 2; ++c) {
+    const double det = S[c][0] * S[c][2] - S[c][1] * S[c][1];
+    const bool ok = det > 1e-9 * std::max(S[c][0] * S[c][2], 1e-300);
+    out[c] = ok ? (S[c][2] * T[c][0] - S[c][1] * T[c][1]) / det : T[c][0] / std::max(S[c][0], 1e-300);
+  }
+  if (evidence) *evidence = E;
+}
+
+// The cells the morph and its scale read: a finite render, field and a positive, finite sigma in a* and b*.
+bool morph_cell_ok(const double* lab, const float* mu, const float* sigma) {
+  return std::isfinite(lab[0]) && std::isfinite(lab[1]) && std::isfinite(lab[2]) && std::isfinite(mu[1]) &&
+         std::isfinite(mu[2]) && std::isfinite(sigma[1]) && std::isfinite(sigma[2]) && sigma[1] > 0.0f &&
+         sigma[2] > 0.0f;
+}
+
+}  // namespace
+
+double as_recorded(double v, const char* fmt) {
+  if (!std::isfinite(v)) return v;
+  char buf[64];
+  std::snprintf(buf, sizeof buf, fmt, v);
+  return std::strtod(buf, nullptr);
+}
+
+double morph_chroma_scale(int n, const double* lab, const float* mu, const float* sigma) {
+  std::vector<double> L, wa, wb, ra, rb, ma, mb;
+  for (int i = 0; i < n; ++i) {
+    if (!morph_cell_ok(lab + 3 * i, mu + 3 * i, sigma + 3 * i)) continue;
+    L.push_back(lab[3 * i]);
+    ra.push_back(lab[3 * i + 1]);
+    rb.push_back(lab[3 * i + 2]);
+    ma.push_back(mu[3 * i + 1]);
+    mb.push_back(mu[3 * i + 2]);
+    wa.push_back(1.0 / ((double)sigma[3 * i + 1] * sigma[3 * i + 1]));
+    wb.push_back(1.0 / ((double)sigma[3 * i + 2] * sigma[3 * i + 2]));
+  }
+  double num = 0.0, den = 0.0;
+  for (size_t i = 0; i < L.size(); ++i) {
+    double sm[2], sr[2];
+    morph_local_linear(L, wa, wb, ma, mb, kMorphScaleWidthL, L[i], sm, nullptr);
+    morph_local_linear(L, wa, wb, ra, rb, kMorphScaleWidthL, L[i], sr, nullptr);
+    const double u[2] = {ma[i] - sm[0], mb[i] - sm[1]}, v[2] = {ra[i] - sr[0], rb[i] - sr[1]};
+    num += wa[i] * u[0] * v[0] + wb[i] * u[1] * v[1];
+    den += wa[i] * v[0] * v[0] + wb[i] * v[1] * v[1];
+  }
+  return den > 0.0 ? num / std::max(den, 1e-300) : 1.0;
+}
+
+bool ColourMorph::build(const ColourMorphCells& c, const float* mu, const float* sigma) {
+  *this = ColourMorph();
+  std::vector<double> q, ma, mb;
+  for (int i = 0; i < c.n; ++i) {
+    if (!morph_cell_ok(&c.lab[3 * (size_t)i], mu + 3 * i, sigma + 3 * i)) continue;
+    L_.push_back(c.lab[3 * (size_t)i]);
+    a_.push_back(c.lab[3 * (size_t)i + 1]);
+    b_.push_back(c.lab[3 * (size_t)i + 2]);
+    ma.push_back(mu[3 * i + 1]);
+    mb.push_back(mu[3 * i + 2]);
+    wa_.push_back(1.0 / ((double)sigma[3 * i + 1] * sigma[3 * i + 1]));
+    wb_.push_back(1.0 / ((double)sigma[3 * i + 2] * sigma[3 * i + 2]));
+    q.push_back(c.q.empty() ? 0.0 : std::clamp(c.q[(size_t)i], 0.0, 1.0));
+  }
+  double sw[2] = {0.0, 0.0}, swr[2] = {0.0, 0.0};
+  for (size_t i = 0; i < L_.size(); ++i) {
+    sw[0] += wa_[i];
+    sw[1] += wb_[i];
+    swr[0] += wa_[i] * a_[i];
+    swr[1] += wb_[i] * b_[i];
+  }
+  if (L_.empty() || !(sw[0] > 0.0) || !(sw[1] > 0.0)) {
+    *this = ColourMorph();
+    return false;
+  }
+  rbar[0] = swr[0] / sw[0];
+  rbar[1] = swr[1] / sw[1];
+  s_used = std::clamp(std::isfinite(c.s) ? c.s : 1.0, 0.0, 1.0);
+  for (size_t i = 0; i < L_.size(); ++i) {
+    const double ta = ma[i] - a_[i] + (1.0 - s_used) * (a_[i] - rbar[0]);
+    const double tb = mb[i] - b_[i] + (1.0 - s_used) * (b_[i] - rbar[1]);
+    ta_.push_back((1.0 - q[i]) * ta - q[i] * a_[i]);
+    tb_.push_back((1.0 - q[i]) * tb - q[i] * b_[i]);
+    q_sum += q[i];
+  }
+  ra_.resize(L_.size());
+  rb_.resize(L_.size());
+  for (size_t i = 0; i < L_.size(); ++i) {
+    double t[2];
+    tone(L_[i], t);
+    ra_[i] = ta_[i] - t[0];
+    rb_[i] = tb_[i] - t[1];
+  }
+  return true;
+}
+
+void ColourMorph::tone(double L, double out[2]) const {
+  double E = 0.0;
+  morph_local_linear(L_, wa_, wb_, ta_, tb_, kMorphWidthL, L, out, &E);
+  const double k = E / (E + kMorphPrior);
+  out[0] *= k;
+  out[1] *= k;
+}
+
+void ColourMorph::delta(double L, double a, double b, double d[2]) const {
+  d[0] = d[1] = 0.0;
+  if (!active()) return;
+  tone(L, d);
+  const double kl = -0.5 / (kMorphWidthL * kMorphWidthL), kab = -0.5 / (kMorphWidthAb * kMorphWidthAb);
+  double E = 0.0, num[2] = {0.0, 0.0}, den[2] = {0.0, 0.0};
+  for (size_t i = 0; i < L_.size(); ++i) {
+    const double dl = L - L_[i], da = a - a_[i], db = b - b_[i];
+    const double K = std::exp(kl * dl * dl + kab * (da * da + db * db));
+    E += K;
+    num[0] += K * wa_[i] * ra_[i];
+    num[1] += K * wb_[i] * rb_[i];
+    den[0] += K * wa_[i];
+    den[1] += K * wb_[i];
+  }
+  const double k = E / (E + kMorphPrior);
+  d[0] += k * num[0] / std::max(den[0], 1e-300);
+  d[1] += k * num[1] / std::max(den[1], 1e-300);
+}
+
+void ColourMorph::apply_linear_srgb(const double in[3], double out[3]) const {
+  for (int c = 0; c < 3; ++c) out[c] = in[c];
+  const double shown[3] = {std::clamp(in[0], 0.0, 1.0), std::clamp(in[1], 0.0, 1.0), std::clamp(in[2], 0.0, 1.0)};
+  double lab[3], d[2];
+  morph_rgb_to_lab(shown, lab);
+  delta(lab[0], lab[1], lab[2], d);
+  if (d[0] == 0.0 && d[1] == 0.0) return;
+  const double moved[3] = {lab[0], lab[1] + d[0], lab[2] + d[1]};
+  double e0[3], e1[3];
+  morph_lab_to_rgb(lab, e0);
+  morph_lab_to_rgb(moved, e1);
+  for (int c = 0; c < 3; ++c) {
+    const double D = e1[c] - e0[c], y = shown[c] + D;
+    const bool below = in[c] < 0.0 && y > 0.0, above = in[c] > 1.0 && y < 1.0;
+    out[c] = below || above ? y : in[c] + D;
+  }
+}
+
+bool morph_profile_table(const ColourMorph& m, const negicc::ProfileData& p, std::vector<float>& clut) {
+  const size_t nodes = (size_t)std::max(p.clut_dim[0], 0) * std::max(p.clut_dim[1], 0) * std::max(p.clut_dim[2], 0);
+  if (nodes == 0 || clut.size() != nodes * 3) return false;
+  for (int c = 0; c < 3; ++c) {
+    const int n = p.out_trc_size[c];
+    for (int i = 0; p.out_trc[c] && n > 1 && i < n; ++i)
+      if (std::fabs(p.out_trc[c][i] - (float)i / (float)(n - 1)) > 1e-6f) return false;
+  }
+  if (!m.active()) return true;
+  const double* to_rgb = morph_matrices().pcs_to_rgb;
+  // The nodes, shared among the program's threads (OMP_NUM_THREADS; no count of their own); each node is computed
+  // alone and written to its own place, so the table is the same at any thread count.
+  #pragma omp parallel for schedule(dynamic, 64)
+  for (long long k = 0; k < (long long)nodes; ++k) {
+    float* v = &clut[(size_t)k * 3];
+    const double pcs[3] = {(double)v[0] * kPcsScale, (double)v[1] * kPcsScale, (double)v[2] * kPcsScale};
+    double rgb[3], moved[3], out[3];
+    for (int r = 0; r < 3; ++r) rgb[r] = to_rgb[r * 3] * pcs[0] + to_rgb[r * 3 + 1] * pcs[1] + to_rgb[r * 3 + 2] * pcs[2];
+    m.apply_linear_srgb(rgb, moved);
+    if (moved[0] == rgb[0] && moved[1] == rgb[1] && moved[2] == rgb[2]) continue;
+    const double d[3] = {moved[0] - rgb[0], moved[1] - rgb[1], moved[2] - rgb[2]};
+    linear_srgb_to_pcs(d, out);   // linear: the node's PCS moved by the PCS of the change
+    for (int c = 0; c < 3; ++c) v[c] = (float)std::clamp((pcs[c] + out[c]) / kPcsScale, 0.0, 1.0);
+  }
   return true;
 }
 
