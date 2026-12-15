@@ -108,6 +108,21 @@ ONNX Runtime release for aarch64 instead. If you build the default on aarch64, c
 an ONNX Runtime you already have instead, as a shared library: the folder holds its `include/` and
 `lib/<arch>/libonnxruntime.so`.
 
+On macOS (Apple Silicon), build with Homebrew's GNU make and libomp, and a prebuilt ONNX Runtime: the
+`onnxruntime-osx-arm64-<version>` archive from ONNX Runtime's GitHub releases, in the version
+[3rd_party/README.md](3rd_party/README.md) pins, unpacked into a folder (here `bin_out/`):
+
+```bash
+brew install make libomp
+git submodule update --init 3rd_party/libraw 3rd_party/lcms2 3rd_party/zlib 3rd_party/argparse 3rd_party/json \
+    3rd_party/libtiff 3rd_party/libjpeg-turbo
+gmake -j8 ORT_DIR=bin_out/onnxruntime-osx-arm64-1.30.0 neg_process
+```
+
+The binary finds ONNX Runtime and libomp where they were when it was built. `STATIC=1`, CUDA and an ONNX Runtime built
+from its submodule are not supported there. Every pull request builds it on macOS and runs the unit tests, all but the
+one that reads Linux's `/proc`.
+
 `make test` builds the C++ unit tests in `tests/` into `bin_out/tests/`, with AddressSanitizer and
 UndefinedBehaviorSanitizer, and runs them from the top folder; they read only the profiles and models in this
 repository. `make bin_out/tests/<name>` builds one test. Every pull request runs them.
