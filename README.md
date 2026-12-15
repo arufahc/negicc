@@ -33,7 +33,9 @@ A picture output renders the frame as if the negative were printed: on Kodak Por
 (`kodak_portra_endura`) by default, or on the material `--print <material>` names. Eight materials from
 [spektrafilm](https://github.com/andreavolpato/spektrafilm) are built in: six papers, such as Kodak Portra Endura, and
 two print films, Kodak Vision 2383 and 2393. `--print` alone lists them. The print finds its own printing exposure and
-colour balance and keeps the material's tone curve. The materials are models built from datasheets and have not been
+colour balance and keeps the material's tone curve. On white light it also fits its own green and blue curves
+(`--fit_curves`) and moves its colours toward those the vision model predicts for the frame (`--fit_clut`), as the
+scene does. The materials are models built from datasheets and have not been
 compared with real prints. `--scene` writes the scene instead, through the film's own profiles, with no print.
 
 ```sh
@@ -191,6 +193,7 @@ frames (which default to the identity crosstalk matrix) also work.
 | `--target N`, `-E`, `--gain_g`, `--gain_b` | With `--scene`: fix the bracket, exposure or gains; the rest stays automatic. |
 | `--brightness`, `--tint`, `--warmth` | Adjust the result after the search. |
 | `--fit_curves auto\|off\|on` | The white-light curve fit: of the scene with `--scene`, else the print's own green and blue curves (off: none). |
+| `--fit_clut auto\|on\|off` | The colour morph: the picture's colours moved toward the predicted ones, lightness kept; auto: on white light, on: also RGB LED, off: none. |
 | `--tone_stage auto\|off\|on\|highlights_first\|least_total` | The scene's tone curve that sets the contrast (other than auto: with `--scene`). |
 | `--rot`, `--hflip`, `--vflip` | Orientation of the output. |
 | `-q`, `--quality` | Demosaic: −1 automatic (grain-aware on Sony RGB LED, else AHD 3), or a LibRaw quality (0 bilinear, 4 DCB, 12 AAHD). |

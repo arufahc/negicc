@@ -92,6 +92,8 @@ flowchart TB
   auto -.->|"bracket"| t1
   fit(["Curve fit<br/>white light only"]) -.->|"E, g, b"| m1
   fit -.->|"curves"| c1
+  cm(["Colour morph<br/>white light by default"]) -.->|"a*, b*"| t1
+  cm -.->|"a*, b*"| t2
   ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
   ps(["Print's<br/>search"]) -.->|"A, g, b"| c2
   ps -.-> clf
@@ -107,8 +109,8 @@ flowchart TB
 
 *The program from the scan to the written file, with each step's encoding. Solid arrows carry pixels; dotted arrows
 carry the numbers the searches (rounded nodes) decide (and mark the CLF written beside a density file); the curve fit
-moves `E`, `g` and `b` as well as the green and blue input curves, and the shoulder's roll-off is measured at the final
-settings. Cylinders are the files written. The output curve shown is the sRGB one (below for other outputs).*
+moves `E`, `g` and `b` as well as the green and blue input curves, the colour morph moves the colours the table
+holds, and the shoulder's roll-off is measured at the final settings. Cylinders are the files written. The output curve shown is the sRGB one (below for other outputs).*
 
 | Encoding | Border | What it is |
 |---|---|---|
@@ -138,6 +140,7 @@ correction, the film base scaling and the exposure and balance are multiplied in
 | | The curve fit: `E`, `g`, `b` and the slopes of the green and blue input curves (reshapes the per-channel table; 4.3) |
 | | A density file's suggested balance comes from the curve fit, without `--print` (5.9) |
 | | A print fits its own green and blue curves (inside the per-channel table; 5.5) |
+| | The colour morph, by default: a print's or a scene picture's colours moved toward the intent field (inside the 3D LUT; 4.4) |
 | | An SP-3000 look reads the Portra Endura paper's printing density (inside the 3D LUT on a picture, or the frame matrix in a CLF; 6) |
 
 The scene picture's other outputs (`--scene`): `-P prophoto` keeps linear sRGB values below 0 (skipping the lower sRGB
@@ -549,6 +552,7 @@ flowchart TB
   auto -.->|"bracket"| table
   fit(["Curve fit<br/>white light only"]) -.->|"E, g, b"| mat
   fit -.->|"curves"| curves
+  cm(["Colour morph<br/>white light by default"]) -.->|"a*, b*"| table
   ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
   classDef mat stroke-width:2px
   classDef tab stroke-width:2px,stroke-dasharray:7 4
@@ -562,7 +566,7 @@ flowchart TB
 
 *The per-pixel chain of a scene picture, with each step's encoding (borders as in the overview's legend). Dotted arrows
 show where each decision acts. The tone curve is one table of luminance: each pixel's luminance is looked up, and its
-colour difference carried along (4.4).*
+colour difference carried along (4.5).*
 
 The shoulder and the tone curve act on linear sRGB, so every decision is made on the sRGB render.
 
@@ -668,7 +672,7 @@ flowchart TB
    channel going below black. One clip pass per screened bracket counts the shares clipped at black and at white at the
    screened settings. If another bracket would crush less shadow than the chosen bracket's screened settings while
    staying within 0.5 percentage points of the final result's highlight clipping, it becomes an alternative. The tone
-   stage's clip check (4.4) later decides which of the two is written.
+   stage's clip check (4.5) later decides which of the two is written.
 
 On a profile bundle, `--target`, `-E`, `--gain_g` and `--gain_b` each fix one value, and the rest is still searched (on
 a single ICC profile, giving `--gain_g` or `--gain_b` turns the search off); with a picture output they need `--scene`.
@@ -725,7 +729,60 @@ by.
 
 Code: `src/search/white_light_fit.cc` (`run_white_light_fit`), `src/search/white_light_fit.h`.
 
-## 4.4 The tone stage
+## 4.4 The colour morph
+
+The search and the curve fit set the picture's colour with a few numbers: the gains and, on white light, two curve
+slopes. What they leave is a cast that differs between colours and lightnesses: a green foliage that should be warmer, a
+blue shadow beside a neutral wall. The colour morph moves the picture's colours in `a*` and `b*` toward what the search's
+intent field predicts for each part of the frame, keeping `L*`. It runs on a picture: a scene picture (`--scene`, any
+output but omitted `-P`) and a print (5.6, step 8), after the search and the curve fit and before the tone stage, which
+is planned on the moved picture (4.5).
+
+**What it compares.** The intent field (3.5) gives, for each grid cell of the frame, the colour a lab scan would have
+there (`mu`) and how sure it is of it (`sigma`); both are held from the search. The picture's own colour in each cell
+(`r`) is read from the search's preview at the final settings, the render the field was trained against, after the
+curve fit. The field predicts the lab scan's chroma, and a picture can be more or less saturated than that without a
+cast: so the picture's chroma scale `s` against the field's is measured first (a weighted least-squares fit, each
+channel's tone curve over `L*` taken out, on the render before the curve fit), and the target keeps the picture's own
+chroma about its mean `rbar`:
+
+```
+target = mu − r + (1 − s)(r − rbar)            s held within 0 to 1
+target = (1 − q) × target − q × r              where the neutral head finds a cell grey (q = p²)
+```
+
+The second line holds the cells the neutral head (3.5) finds grey to grey, with the curve fit's weight (`p²`, its
+probability squared). It applies where the curve fit made curves; without them (TriLED, `--fit_curves off`, an SP-3000
+look) the target is the first line alone. Each cell is weighted by `1 / sigma²`.
+
+**How the cells become a move.** The targets are smoothed in two parts. The first is a tone part: a local-linear curve
+over `L*` (a Gaussian kernel, width 8). The second is a colour part: what remains, smoothed by a Gaussian kernel over
+`L*` (width 8), `a*` and `b*` (width 5), so that colours near each other move alike. Each part is shrunk where it has
+few cells: by `n / (n + 4)`, `n` the kernel's summed weight. For example, a colour with one cell's worth of weight
+nearby moves a fifth of the way; with 16, four fifths.
+
+**Where it acts.** The move is composed into the colour table: each node's colour is read as the picture shows it
+(after the highlight shoulder, each channel clamped to 0 to 1), moved, and taken back to the value that shows the moved
+colour; where none does (past the shoulder's ceiling), the channel moves by the change itself. So every output of the
+picture carries the morph, the print ICC and a density file's CLF included (5.4, 5.9), and the tone stage, the
+shoulder and the output curve act on the moved picture. `--brightness`, `--tint` and `--warmth` act on it as on any
+picture.
+
+**When it runs.** `--fit_clut auto` (the default) runs it on every white-light picture: every print, the SP-3000 looks
+and `--scene`. On TriLED it is off by default, as the curve fit is (4.3). `--fit_clut on` runs it under
+either light; `off` runs it nowhere. A density file without `--print` has no picture, and there `on` is refused.
+
+**Limits.** The cells are those of the search's preview, a half-size render; at full size the same cells differ a
+little (about 0.2 in `a*` on average), so the morph of a full-size picture differs from one made on its own full-size
+cells by up to 0.35 ΔE00 on average and 0.8 at the 99th percentile. The widths, the prior of 4 cells and the `p²`
+weight are stated values, not derived. Colours the shoulder rolls off past
+its ceiling and channels below black are moved by the change itself, not through the curve. The move near black follows
+the field's dark cells, which can leave the deepest shadows slightly tinted.
+
+Code: `src/search/white_light_fit.cc` (`ColourMorph`, `morph_profile_table`, `compose_colour_morph`),
+`src/search/print_search.cc` (`morph_print_at_kept`).
+
+## 4.5 The tone stage
 
 The tone stage sets the contrast and the black and white levels. It asks the tone head (3.5) how dark the shadows, how
 bright the highlights and how wide the tonal range of a lab scan of this frame would be, and fits one lightness curve
@@ -1021,6 +1078,8 @@ and colour balance `g`, `b`:
    least, the one with the best score is kept.
 7. **The print's own curves** (white light, not an SP-3000 look): the green and blue slopes fitted at the step kept,
    with its `g` and `b`, and `A` metered again (5.5).
+8. **The colour morph** (white light by default, the SP-3000 looks included): the print's colours moved toward the
+   intent field at the step kept, composed into the print's table (4.4).
 
 There is no tournament, clip fallback or highlight pullback: there is no bracket to change, and the print's white is the
 paper's. The conversion then renders the print with no shoulder and no tone stage, since the paper's curve gives the
@@ -1028,7 +1087,7 @@ tone.
 
 A print is made by its own search: `--target`, `-E`, `--gain_g`, `--gain_b`, `--tone_stage on`, a recorded tone curve
 (or any `--tone_stage` other than `auto` on a density output) and recorded `--fit_curves` curves are refused with
-`--print`, and running the recorded command again (the print's curve fit included) reproduces it. `--fit_curves off`
+`--print`, and running the recorded command again (the print's curve fit and colour morph included) reproduces it. `--fit_curves off`
 leaves a white-light print without its own curves. The default print of a picture output (no `--print`, no `--scene`) is
 the same print on `kodak_portra_endura`, its curve fit included, and its recorded command names the material. There the
 scene picture's own options, and any `--tone_stage` other than `auto`, are refused with a message that they need
@@ -1092,7 +1151,7 @@ the measure matrix, and 10-bit DPX codes saturate below that (at density 1.856 f
 **The CLF** (`<output>.clf`) renders the density file as the print in any program that reads CLF through OpenColorIO. It
 carries the same chain as the print ICC: the grey balance curve (with tilt) at the search's exposure and balance (on
 white light after the print's own fitted curves; 5.5), the neutral-greys correction (not on an SP-3000 look), the print
-matrix, and the material's curves and colour as a 1D and a 3D table. (Only on a bundle without grey balance curves does
+matrix, and the material's curves and colour as a 1D and a 3D table, the colour morph (4.4) in the 3D table. (Only on a bundle without grey balance curves does
 it fall back to a single frame matrix carrying per-channel contrast slopes.)
 
 Each CLF fits the one file it is named after. To print lighter or darker, add a constant to the three offsets of its
@@ -1124,7 +1183,7 @@ the CIE observer under D65.
 
 The matrix from light density to the film's dyes is fitted for that; the rest of the chain, from the grey balance curve
 on, is computed from the white-light reading of the chart, as for TriLED. There is no crosstalk correction; the print
-fits its own green and blue curves (5.5).
+fits its own green and blue curves (5.5), and its colours are moved toward the intent field (4.4).
 
 **Limits.** The result is only as good as the camera's colour matrix. Read under both lights, the same chart patches
 differ by 0.03 to 0.09 in APD (root mean square), 1.5 to 2 times the best a 3×3 fitted to the chart could do.
@@ -1221,7 +1280,9 @@ table is computed through. None of the bottom stages runs on a pixel.*
 look at zero settings, used as it is. With a setting, each node becomes its stored colour plus the change the settings
 make there (stages 2 to 5 at the settings, minus the same at zero); at saturation −9, the look at the settings alone.
 
-The look's greys are its own: the neutral-greys correction of the papers (5.4) is not applied.
+The look's greys are its own: the neutral-greys correction of the papers (5.4) is not applied. The colour morph (4.4)
+moves a look's colours as it does a paper's, on white light by default, with no grey cells held to grey, since a look
+fits no curve.
 
 ## 6.2 Saturation and vividness
 

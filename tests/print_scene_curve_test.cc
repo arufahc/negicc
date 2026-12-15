@@ -18,7 +18,7 @@
 //    - at the A where the grid's median L* is 50, with the field the print's own render and no neutral head, the fit
 //      converges and leaves the print as it is (slopes within 0.02, A and the gains within 1e-3);
 //    - with fewer than 8 cells it falls back ("cells"): no curve, and A, g and b as given.
-// 7. The colour morph (ColourMorph, white_light_fit.cc; DESIGN.md 4.5) on synthetic cells over L* 10 .. 90 with a
+// 7. The colour morph (ColourMorph, white_light_fit.cc; DESIGN.md 4.4) on synthetic cells over L* 10 .. 90 with a
 //    spread of a* and b*:
 //    - with nothing to fit (the field is the render, s = 1) it moves nothing: every delta is 0 and a colour table
 //      composed with it is the same to the bit;
