@@ -1,0 +1,289 @@
+// The input checks of negicc's decode and search (negicc #309 items 1 and 2, #311 items 1a and 3, #315 item 3b):
+// - scale_white_light_mosaic with no mosaic; film_base_balance_gains on a camera matrix whose determinant is 0
+// - curve_shape_ok on curves whose numbers are not finite or whose reference is not above 0; the joint fit on a field
+//   whose block indices leave it
+// - compute_inner_crop on a crop ratio that is not a number
+// - prepare_white_light_mosaic on a daylight balance that is not finite (raw_input.cc is compiled in for it, its
+//   function being file-local)
+// - the knob solvers on knobs and bases that are not finite; the white-light fit on a grid width below 1; the roll-off
+//   measure on a bracket outside the bundle and on a scan exposure that is not finite
+// - read_film_base_capture on a base scaled past a double's range (#361 item 4)
+// Each test fails on negicc before these checks: a wrong return, or the sanitizer stops at undefined behaviour.
+
+#include "input/raw_input.cc"
+#include "negicc.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <unistd.h>
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// Undefined behaviour the sanitizer finds ends the test: by default it would only be printed.
+extern "C" const char* __ubsan_default_options() { return "halt_on_error=1:print_stacktrace=1"; }
+
+using namespace negicc;
+
+static const char* g_bundle = nullptr;   // a white-light bundle file (argv[1])
+
+template <typename F>
+static bool throws(F&& f) {
+  try {
+    f();
+  } catch (const std::invalid_argument&) {
+    return true;
+  }
+  return false;
+}
+
+// #309 item 1: no pointer is formed from a null mosaic; a camera matrix whose determinant is 0 leaves k as it is.
+// Before: a null load of color3_image; k overwritten (with 1, 1, 1) from gains divided by a determinant of 0.
+static void test_white_light_balance() {
+  static LibRaw none;
+  const float k1[3] = {0.5f, 1.0f, 1.0f};
+  scale_white_light_mosaic(&none, k1);   // returns without reading
+  static LibRaw p;
+  const float singular[3][3] = {{0, -1, 1}, {1, 0, -1}, {-1, 1, 0}};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 4; ++j) p.imgdata.color.rgb_cam[i][j] = j < 3 ? singular[i][j] : 0.0f;
+  const double base[3] = {19944.0, 18657.9, 2649.68};
+  const int profile_base[3] = {19980, 4798, 7991};
+  float k[3] = {0.5f, 0.5f, 0.5f};
+  film_base_balance_gains(p, base, profile_base, k);
+  assert(k[0] == 0.5f && k[1] == 0.5f && k[2] == 0.5f);
+}
+
+// #309 item 2a: a curve needs a, k, its median and its reference finite and the reference above 0. Before: each of
+// these passed.
+static void test_curve_shape_numbers() {
+  assert(!curve_shape_ok(1e6f, -1e6f, NAN, -1.0f, 4096, 2.2f));
+  for (float ref : {0.0f, -1.0f, NAN, INFINITY}) assert(!curve_shape_ok(0.1f, 0.0f, -1.0f, ref, 4096, 2.2f));
+  assert(!curve_shape_ok(NAN, 0.0f, 0.0f, 5e-13f, 4096, 2.2f));
+  assert(!curve_shape_ok(0.1f, NAN, -1.0f, 0.9f, 4096, 2.2f));
+  assert(curve_shape_ok(0.07f, 0.0f, -1.6f, 0.97f, 4096, 2.2f, -3.7f));   // a fit's own curve passes
+  assert(curve_shape_ok(0.0f, 0.0f, NAN, NAN, 4096, 2.2f));              // the identity always passes
+}
+
+// #309 item 2b: a field whose block indices do not lie in it is left out (the four-residual fit). Before: the fit wrote
+// past its block sums (heap-buffer-overflow).
+static void test_joint_fit_field_indices() {
+  ProfileBundle b;
+  load_profile_bundle(g_bundle, b);
+  const ::ProfileData& pd = b.targets[3].film_prof.data;
+  PipelineConfig cfg{};
+  cfg.profile = pd;
+  cfg.knee = 0.95f;
+  cfg.encoding = negicc::ENCODE_SRGB;
+  const int n = 16;
+  std::vector<uint16_t> grid(n * 3);
+  for (int i = 0; i < n; ++i)
+    for (int c = 0; c < 3; ++c) grid[i * 3 + c] = (uint16_t)(3000 + 500 * i + 700 * c);
+  const float merged[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  CurveFrame f;
+  f.merged = merged;
+  f.film_base[0] = 12000;
+  f.film_base[1] = 12700;
+  f.film_base[2] = 13400;
+  f.grid = grid.data();
+  f.n = n;
+  std::vector<float> mu(n * 3, 50.0f), sigma(n * 3, 5.0f);
+  JointFitField fi;
+  fi.mu = mu.data();
+  fi.sigma = sigma.data();
+  fi.nbx = 1;
+  fi.bx.assign(n, 0);
+  fi.by.assign(n, 0);
+  fi.bx[5] = 1000000;   // outside the field's one column
+  const int table_n[2] = {pd.in_trc_size[1], pd.in_trc_size[2]};
+  fit_input_curves_joint(cfg, f, fi, 1.0f, 1.0f, 1.0f, 50.0f, table_n);
+  fi.bx[5] = 0;
+  fi.by[7] = -1;   // a block row before the field
+  fit_input_curves_joint(cfg, f, fi, 1.0f, 1.0f, 1.0f, 50.0f, table_n);
+}
+
+// #315 item 3b: a crop ratio that is not a number takes the whole frame. Before: (int)NaN (undefined).
+static void test_inner_crop_nan() {
+  const InnerCrop c = compute_inner_crop(400, 300, NAN);
+  assert(c.x0 == 0 && c.y0 == 0 && c.w == 400 && c.h == 300);
+}
+
+// #311 item 1a: a daylight balance (pre_mul) that is not finite is refused; one for the second green that is not
+// finite takes the first green's. Before: wb NaN, and (uint16_t)NaN for every green photosite (undefined).
+static void test_pre_mul_not_finite() {
+  const int W = 64, H = 48;
+  for (int which : {1, 3}) {
+    std::vector<uint16_t> mosaic(W * H, 4000);
+    static LibRaw p;   // an RGGB mosaic as LibRaw's unpack leaves it
+    auto& S = p.imgdata.sizes;
+    S.raw_width = S.width = S.iwidth = W;
+    S.raw_height = S.height = S.iheight = H;
+    S.top_margin = S.left_margin = 0;
+    S.raw_pitch = W * 2;
+    p.imgdata.idata.filters = 0x94949494u;
+    p.imgdata.idata.colors = 3;
+    p.imgdata.rawdata.raw_image = mosaic.data();
+    p.imgdata.color.maximum = 16383;
+    p.imgdata.color.black = 0;
+    const float pre_mul[4] = {2.0f, 1.0f, 1.5f, 1.0f};
+    for (int c = 0; c < 4; ++c) p.imgdata.color.pre_mul[c] = pre_mul[c];
+    p.imgdata.color.pre_mul[which] = which == 1 ? INFINITY : NAN;
+    double clip = 0;
+    const bool ok = prepare_white_light_mosaic(&p, clip);
+    p.imgdata.rawdata.raw_image = nullptr;
+    assert(which == 1 ? !ok : ok);
+  }
+}
+
+// #311 item 3: the knob solvers refuse knobs and bases that are not finite; the fit a grid width below 1; the roll-off
+// measure a bracket outside the bundle and, without a base from the scan, a scan exposure that is not finite. Before:
+// the knobs returned true (base_e +inf gave g and b NaN); grid width 0 divided by zero; the index was read past the
+// brackets; the exposure gave a NaN matrix.
+static void test_search_entry_arguments() {
+  ProfileBundle b;
+  load_profile_bundle(g_bundle, b);
+  const ::ProfileData& pd = b.targets[3].film_prof.data;
+  KnobSolveResult r;
+  assert(solve_grey_knobs(pd, 1.0f, 1.0f, 1.0f, 0.3f, 0.0f, 0.0f, r));
+  assert(!solve_grey_knobs(pd, 1.0f, 1.0f, 1.0f, NAN, 0.0f, 0.0f, r));
+  assert(!solve_grey_knobs(pd, 1.0f, 1.0f, 1.0f, 0.0f, INFINITY, 0.0f, r));
+  assert(!solve_grey_knobs(pd, INFINITY, 1.0f, 1.0f, 0.5f, 0.0f, 0.0f, r));
+  const float base[3] = {1, 1, 1}, bad[3] = {1, NAN, 1};
+  float lab[3];
+  assert(!knob_grey_lab(pd, pd, base, bad, lab) && !knob_grey_lab(pd, pd, bad, base, lab));
+
+  std::vector<uint16_t> grid(16 * 3, 8000);
+  const float merged[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  WhiteLightFitData d;
+  d.prof = &pd;
+  d.merged = merged;
+  d.grid = grid.data();
+  d.n = 16;
+  d.grid_w = 0;
+  d.mu.assign(48, 50.0f);
+  d.sigma.assign(48, 5.0f);
+  WhiteLightFitResult res;
+  auto roll = [](const negicc::ProfileData&, const negicc::InputCurves&, float, float, float, float* q) {
+    if (q) *q = 0.5f;
+    return 1.0f;
+  };
+  assert(!fit_white_light_curves(d, CurveFitOptions(), roll, res));
+
+  std::vector<uint16_t> px(64 * 48 * 3, 9000);
+  const RgbView frame = RgbView::from_interleaved_rgb(px.data(), 64, 48);
+  assert(throws([&] { measure_rolloff_x_hi(b, (int)b.targets.size(), frame, 0.125, 100, 1, 1, 1, 0.9f); }));
+  assert(throws([&] { measure_rolloff_x_hi(b, -1, frame, 0.125, 100, 1, 1, 1, 0.9f); }));
+  assert(throws([&] { measure_rolloff_x_hi(b, 3, frame, INFINITY, 100, 1, 1, 1, 0.9f); }));
+  measure_rolloff_x_hi(b, 3, frame, 0.125, 100, 1, 1, 1, 0.9f);   // valid: no throw
+}
+
+// A minimal uncompressed 16-bit CFA DNG LibRaw reads as a Sony capture (as neg_process_cli_test.py's
+// write_synthetic_dng writes it, without exposure): an RGGB mosaic at one level above a black of 512, +-12 of noise.
+static void write_flat_dng(const std::string& path, int w, int h, const int level[3]) {
+  std::vector<uint16_t> px((size_t)w * h);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const int c = (y & 1) == 0 ? ((x & 1) == 0 ? 0 : 1) : ((x & 1) == 0 ? 1 : 2);
+      px[(size_t)y * w + x] = (uint16_t)(512 + level[c] + ((x * 131 + y * 197 + c * 73) % 25) - 12);
+    }
+  struct Tag { uint16_t tag, type; uint32_t count; std::vector<uint8_t> val; };
+  std::vector<Tag> tags;
+  std::vector<uint8_t> extra;
+  const uint32_t base = 512;
+  auto le = [](std::vector<uint8_t>& b, uint64_t v, int n) { for (int i = 0; i < n; ++i) b.push_back((uint8_t)(v >> (8 * i))); };
+  auto add = [&](uint16_t tag, uint16_t type, uint32_t count, std::vector<uint8_t> val) {
+    if (val.size() > 4) {
+      if (val.size() % 2) val.push_back(0);
+      std::vector<uint8_t> off;
+      le(off, base + extra.size(), 4);
+      extra.insert(extra.end(), val.begin(), val.end());
+      val = off;
+    }
+    val.resize(4, 0);
+    tags.push_back({tag, type, count, val});
+  };
+  auto u32 = [&](uint32_t v) { std::vector<uint8_t> b; le(b, v, 4); return b; };
+  auto u16 = [&](uint16_t v) { std::vector<uint8_t> b; le(b, v, 2); return b; };
+  auto str = [](const std::string& s) { std::vector<uint8_t> b(s.begin(), s.end()); b.push_back(0); return b; };
+  add(254, 4, 1, u32(0));
+  add(256, 4, 1, u32(w));
+  add(257, 4, 1, u32(h));
+  add(258, 3, 1, u16(16));
+  add(259, 3, 1, u16(1));
+  add(262, 3, 1, u16(32803));
+  add(271, 2, 5, str("Sony"));
+  add(272, 2, 10, str("ILCE-7RM4"));
+  add(277, 3, 1, u16(1));
+  add(278, 4, 1, u32(h));
+  add(279, 4, 1, u32((uint32_t)(px.size() * 2)));
+  add(284, 3, 1, u16(1));
+  std::vector<uint8_t> dim;
+  le(dim, 2, 2);
+  le(dim, 2, 2);
+  add(33421, 3, 2, dim);
+  add(33422, 1, 4, {0, 1, 1, 2});
+  add(50706, 1, 4, {1, 4, 0, 0});
+  add(50708, 2, 15, str("Sony ILCE-7RM4"));
+  add(50714, 4, 1, u32(512));
+  add(50717, 4, 1, u32(16383));
+  std::vector<uint8_t> cm;
+  for (int v : {10000, 10000, 0, 10000, 0, 10000, 0, 10000, 10000, 10000, 0, 10000, 0, 10000, 0, 10000, 10000, 10000})
+    le(cm, (uint32_t)v, 4);
+  add(50721, 10, 9, cm);
+  add(273, 4, 1, u32(base + (uint32_t)extra.size()));
+  std::sort(tags.begin(), tags.end(), [](const Tag& a, const Tag& b) { return a.tag < b.tag; });
+  std::vector<uint8_t> f = {'I', 'I', 42, 0, 8, 0, 0, 0};
+  le(f, tags.size(), 2);
+  for (const Tag& g : tags) {
+    le(f, g.tag, 2);
+    le(f, g.type, 2);
+    le(f, g.count, 4);
+    f.insert(f.end(), g.val.begin(), g.val.end());
+  }
+  le(f, 0, 4);
+  assert(f.size() <= base);
+  f.resize(base, 0);
+  f.insert(f.end(), extra.begin(), extra.end());
+  for (uint16_t v : px) le(f, v, 2);
+  FILE* o = std::fopen(path.c_str(), "wb");
+  assert(o && std::fwrite(f.data(), 1, f.size(), o) == f.size());
+  std::fclose(o);
+}
+
+// #361 item 4: read_film_base_capture refuses a base that is not finite after the crosstalk correction and the
+// exposure scale. Before: a scan exposure of 1e300 s at ISO 1e300 scaled the capture's base to +inf, taken as found.
+static void test_film_base_capture_not_finite() {
+  char dir[] = "/tmp/decode_inputs_test_XXXXXX";
+  assert(mkdtemp(dir));
+  const std::string path = std::string(dir) + "/base.dng";
+  const int level[3] = {9000, 8450, 7780};
+  write_flat_dng(path, 640, 480, level);
+  FilmBaseCapture out;
+  std::string err;
+  assert(read_film_base_capture(path, nullptr, nullptr, nullptr, nullptr, 0.125, 100.0, out, err));
+  assert(out.roi_source == "tiles" && std::isfinite(out.rgb[0]) && out.rgb[0] > 0.0);
+  err.clear();
+  assert(!read_film_base_capture(path, nullptr, nullptr, nullptr, nullptr, 1e300, 1e300, out, err));
+  assert(err.find("is not finite") != std::string::npos);
+  std::remove(path.c_str());
+  rmdir(dir);
+}
+
+int main(int argc, char** argv) {
+  // The white-light bundle the knob and fit tests load (the built-in Portra 400 D65 one); argv[1]
+  // runs one test by name.
+  g_bundle = "profiles/Portra400-A7R4-D65/bundle.json";
+  const std::string t = argc > 1 ? argv[1] : "";
+  if (t.empty() || t == "balance") test_white_light_balance();
+  if (t.empty() || t == "curve") test_curve_shape_numbers();
+  if (t.empty() || t == "field") test_joint_fit_field_indices();
+  if (t.empty() || t == "crop") test_inner_crop_nan();
+  if (t.empty() || t == "pre_mul") test_pre_mul_not_finite();
+  if (t.empty() || t == "search") test_search_entry_arguments();
+  if (t.empty() || t == "film_base_capture") test_film_base_capture_not_finite();
+  std::printf("decode_inputs_test%s%s: all assertions passed.\n", t.empty() ? "" : " ", t.c_str());
+  return 0;
+}
