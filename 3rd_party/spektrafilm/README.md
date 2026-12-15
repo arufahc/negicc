@@ -6,7 +6,7 @@ hash.
 
 `neg_process` builds them in. With `--print <material> -P srgb` on a profile set it computes from one of them a
 print ICC and writes the print itself as a picture; for a density file written with `--print <material>` it computes
-a CLF that renders the file as a print on that material (`print_emulation.cc`, and "Print emulation" in
+a CLF that renders the file as a print on that material (`print_clf.cc`, and "Print emulation" in
 `DESIGN.md`). `--print` alone lists them.
 
 | File | Print material |
@@ -35,7 +35,7 @@ The profiles are models built from datasheets and have not been compared with re
 
 `kg3.h` is spektrafilm's Schott KG3 heat filter transmission
 (`src/spektrafilm/data/filters/heat_absorbing/schott/KG3.csv` at the same commit, row for row, under spektrafilm's
-GPL-3.0), the filter of the TH-KG3 printer lamp the profiles name; `print_emulation.cc` reads it as spektrafilm does.
+GPL-3.0), the filter of the TH-KG3 printer lamp the profiles name; `print_material.cc` reads it as spektrafilm does.
 The header says how it was exported.
 
 To add a print material, copy its spektrafilm profile into `profiles/`, add its hash to `SHA256SUMS`, and rebuild.

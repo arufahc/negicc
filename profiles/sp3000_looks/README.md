@@ -2,7 +2,7 @@
 
 These files mimic the SP-3000 look: `sp3000_nega_standard.bin` ("SP-3000 Nega Standard look") and
 `sp3000_nega_soft.bin` ("SP-3000 Nega Soft look"). They are generated outside this repository, resampled onto
-negicc's grids, and `sp3000_emulation.cc` reads them. Each file stands alone: 2,735,716 bytes, a 160-byte header and
+negicc's grids, and `sp3000_looks.cc` reads them. Each file stands alone: 2,735,716 bytes, a 160-byte header and
 then seven arrays of `uint16`. Every number is little-endian.
 
 | offset | type | field |
@@ -44,7 +44,7 @@ channel the fastest: element `3 * ((r * n + g) * n + b) + c`.
 - **output**: output code to sRGB code (0 to 255), on a grid uniform from 0 to `code_hi`. It is the same in both files.
 
 With settings, negicc rebuilds the plain table from the node tones, `saturation`, the colour, vividness and output
-tables (see the comment at `build_look` in `sp3000_emulation.cc`).
+tables (see the comment at `build_look` in `sp3000_looks.cc`).
 
 **Example.** The plain table's XYZ at node (r, g, b) = (22, 22, 22) of `sp3000_nega_standard.bin` starts at byte
 1,696 + 6 * ((22 * 45 + 22) * 45 + 22) = 275,068. The three `uint16` there are (6122, 6337, 4974), so XYZ =

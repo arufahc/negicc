@@ -15,7 +15,7 @@
 PYTHON ?= python3
 CMAKE ?= cmake
 
-.PHONY: all lib libraw deps onnxruntime neg_process dinov3_model dinov3_engine clean clean_lib \
+.PHONY: all lib libraw deps onnxruntime neg_process dinov3_model dinov3_engine clean clean_lib test \
         clean_all release_notices
 all: neg_process
 
@@ -255,11 +255,12 @@ endif
 
 USE_CUDA ?= $(if $(NVCC),1,0)
 
-# The bundle search's passes on the GPU (gpu_passes.cu) with USE_CUDA=1: nvcc for the device's compute capability
-# (CUDA_ARCH, the major and minor digits: 87 for the Jetson Orin, 86 for an RTX 30 card, 89 for an RTX 40), with PTX
-# beside the code so a newer device compiles it when the program starts; an older one does not run them, and the
-# passes stay on the CPU with a warning (gpu_device_available). --fmad=false as the host's -ffp-contract=off, so both
-# round the pipeline's stages alike (negicc_core.h gpu_render; without CUDA rgb_view.cc has stubs).
+# The bundle search's passes on the GPU (render_gpu.cu, and the debayers of debayer.cu) with USE_CUDA=1: nvcc for the
+# device's compute capability (CUDA_ARCH, the major and minor digits: 87 for the Jetson Orin, 86 for an RTX 30 card, 89
+# for an RTX 40), with PTX beside the code so a newer device compiles it when the program starts; an older one does not
+# run them, and the passes stay on the CPU with a warning (gpu_device_available). --fmad=false as the host's
+# -ffp-contract=off, so both round the pipeline's stages alike (render_gpu.h gpu_render; without CUDA render_cpu.cc and
+# debayer.cc have stubs).
 CUDA_ARCH ?= 87
 TRT_INC ?= -I/usr/include/$(ARCH)-linux-gnu
 TRT_LIBS ?= -L/usr/lib/$(ARCH)-linux-gnu -lnvinfer
@@ -290,64 +291,123 @@ $(BUILD_STAMP): | $(if $(ORT_DIR),,$(ORT_SRC))
 	rm -f bin_out/.use_cuda_*
 	touch $@
 
-DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. $(LCMS2_INC) \
-                  $(LIBRAW_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
+DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude \
+                  $(LCMS2_INC) $(LIBRAW_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
+
+# The headers, for the rules' prerequisites: the stage headers that need only the standard library (CORE_HDRS), and
+# include/negicc.h and include/negicc_compat.h with the rest of the library's (NEGICC_HDRS) and neg_process's own
+# (NP_HDRS, below).
+# debayer.cu and render_gpu.cu include only the headers of their passes (GPU_PASSES_HDRS).
+GPU_PASSES_HDRS = src/convert/color_chain.h src/common.h src/preprocess/debayer.h src/preprocess/flat_field.h \
+                  src/preprocess/frame_detector.h src/preprocess/gpu_common.h src/convert/render_cpu.h \
+                  src/convert/render_gpu.h src/preprocess/rgb_view.h
+CORE_HDRS = $(GPU_PASSES_HDRS) src/search/white_light_fit.h src/search/tone_stage.h src/preprocess/film_base.h \
+            src/profiles/embedded_data.h
+NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
+              src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
+              src/search/search_common.h src/search/scene_search.h src/search/print_search.h src/print/density.h \
+              src/print/print_material.h src/print/print_clf.h src/print/print_icc.h
 
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
 # shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
 # search, the preview renderers, the print materials and the print, with the print materials' data).
-DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/renderers.o bin_out/film_detector.o \
-              bin_out/tone_stage.o bin_out/profile_bundle.o \
-              bin_out/multi_target_optimizer.o bin_out/print_emulation.o bin_out/sp3000_emulation.o \
-              bin_out/print_data_files.o
+DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/render_cpu.o bin_out/debayer.o \
+              bin_out/renderers.o bin_out/frame_detector.o \
+              bin_out/film_base.o bin_out/tone_stage.o bin_out/profile_bundle.o \
+              bin_out/search_common.o bin_out/scene_search.o bin_out/white_light_fit.o bin_out/print_search.o \
+              bin_out/density.o bin_out/print_material.o bin_out/print_icc.o bin_out/print_clf.o \
+              bin_out/sp3000_emulation.o bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
 ifeq ($(USE_CUDA),1)
-DINOV3_OBJS += bin_out/gpu_passes.o
+DINOV3_OBJS += bin_out/debayer_cu.o bin_out/render_gpu.o
 endif
 
-bin_out/gpu_passes.o: gpu_passes.cu negicc_core.h $(BUILD_STAMP)
+bin_out/debayer_cu.o: src/preprocess/debayer.cu $(GPU_PASSES_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(NVCC) -c gpu_passes.cu -o $@ -O3 --fmad=false -std=c++17 -Xcompiler -fPIC -Xcompiler -fsigned-char -I. \
+	$(NVCC) -c src/preprocess/debayer.cu -o $@ -O3 --fmad=false -std=c++17 -Xcompiler -fPIC -Xcompiler -fsigned-char \
+	    -Isrc \
+	    -DNEGICC_CUDA_ARCH=$(CUDA_ARCH) -gencode arch=compute_$(CUDA_ARCH),code=[sm_$(CUDA_ARCH),compute_$(CUDA_ARCH)]
+
+bin_out/render_gpu.o: src/convert/render_gpu.cu $(GPU_PASSES_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(NVCC) -c src/convert/render_gpu.cu -o $@ -O3 --fmad=false -std=c++17 -Xcompiler -fPIC -Xcompiler -fsigned-char \
+	    -Isrc \
 	    -DNEGICC_CUDA_ARCH=$(CUDA_ARCH) -gencode arch=compute_$(CUDA_ARCH),code=[sm_$(CUDA_ARCH),compute_$(CUDA_ARCH)]
 
 # The DINOv3 engine and the Auto solver, with the TensorRT runners with USE_CUDA=1 (which defines NEGICC_USE_CUDA),
 # their stubs otherwise.
-bin_out/dinov3.o: dinov3.cc negicc.h negicc_core.h $(BUILD_STAMP)
+bin_out/dinov3.o: src/search/dinov3_engine.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -c dinov3.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/search/dinov3_engine.cc -o $@
 
-bin_out/flat_field.o: flat_field.cc negicc.h negicc_core.h $(BUILD_STAMP)
+bin_out/flat_field.o: src/preprocess/flat_field.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c flat_field.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/preprocess/flat_field.cc -o $@
 
-bin_out/rgb_view.o: rgb_view.cc negicc.h negicc_core.h $(BUILD_STAMP)
+bin_out/rgb_view.o: src/preprocess/rgb_view.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -c rgb_view.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/preprocess/rgb_view.cc -o $@
 
-bin_out/renderers.o: renderers.cc negicc.h negicc_core.h $(BUILD_STAMP)
+bin_out/debayer.o: src/preprocess/debayer.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -c renderers.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/preprocess/debayer.cc -o $@
 
-bin_out/profile_bundle.o: profile_bundle.cc negicc.h negicc_core.h $(BUILD_STAMP)
+bin_out/render_cpu.o: src/convert/render_cpu.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c profile_bundle.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/convert/render_cpu.cc -o $@
 
-bin_out/multi_target_optimizer.o: multi_target_optimizer.cc negicc.h negicc_core.h $(BUILD_STAMP)
+bin_out/renderers.o: src/convert/preview_renderer.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c multi_target_optimizer.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/convert/preview_renderer.cc -o $@
 
-# The print materials, a frame's print, its CLF and the print ICC, with the print materials' data (print_data_files).
-bin_out/print_emulation.o: print_emulation.cc negicc.h negicc_core.h 3rd_party/picosha2/picosha2.h \
-                           3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h $(BUILD_STAMP)
+bin_out/profile_bundle.o: src/profiles/profile_bundle.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/profiles/profile_bundle.cc -o $@
+
+bin_out/search_common.o: src/search/search_common.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/search/search_common.cc -o $@
+
+bin_out/scene_search.o: src/search/scene_search.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/search/scene_search.cc -o $@
+
+bin_out/white_light_fit.o: src/search/white_light_fit.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/search/white_light_fit.cc -o $@
+
+bin_out/print_search.o: src/search/print_search.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/search/print_search.cc -o $@
+
+# The density output's encoding and metadata.
+bin_out/density.o: src/print/density.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/print/density.cc -o $@
+
+# The print materials, with their data (print_data_files).
+bin_out/print_material.o: src/print/print_material.cc src/print/cie_tables.h $(NEGICC_HDRS) \
+                          3rd_party/picosha2/picosha2.h 3rd_party/colour/kinoton_75p.h 3rd_party/spektrafilm/kg3.h \
+                          $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
-	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -c print_emulation.cc -o $@
+	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -c src/print/print_material.cc -o $@
+
+# The print ICC: the print's table, its greys held neutral, its curves and the ICC built from them.
+bin_out/print_icc.o: src/print/print_icc.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/print/print_icc.cc -o $@
+
+# The print CLF of a density file.
+bin_out/print_clf.o: src/print/print_clf.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/print/print_clf.cc -o $@
 
 # The built-in looks that mimic the SP-3000 look: their data and their kind of print material.
-bin_out/sp3000_emulation.o: sp3000_emulation.cc negicc.h negicc_core.h $(BUILD_STAMP)
+bin_out/sp3000_emulation.o: src/print/sp3000_looks.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c sp3000_emulation.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/print/sp3000_looks.cc -o $@
 
 
 bin_out/libnegicc_dinov3.a: $(DINOV3_OBJS) $(BUILD_STAMP)
@@ -369,7 +429,7 @@ bin_out/.lib_links_alone: bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) $
 	touch $@
 
 GIT_VERSION ?= $(shell git describe --always --dirty --tags --exclude latest 2>/dev/null || echo "master")
-# The version np_output.o embeds, rewritten only when it changes: a build at another commit rebuilds np_output.o, so
+# The version sidecar.o embeds, rewritten only when it changes: a build at another commit rebuilds sidecar.o, so
 # the binary names the commit it was built from.
 VERSION_STAMP = bin_out/.git_version
 $(shell mkdir -p bin_out; printf '%s\n' '$(GIT_VERSION)' > $(VERSION_STAMP).tmp; \
@@ -379,15 +439,22 @@ $(shell mkdir -p bin_out; printf '%s\n' '$(GIT_VERSION)' > $(VERSION_STAMP).tmp;
             rm -f $(VERSION_STAMP).tmp; \
         fi)
 
-# The film frame detector and the film base detector.
-bin_out/film_detector.o: film_detector.cc negicc_core.h $(BUILD_STAMP)
+# The film frame detector.
+bin_out/frame_detector.o: src/preprocess/frame_detector.cc $(CORE_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -c film_detector.cc -o $@
+	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc \
+	    -c src/preprocess/frame_detector.cc -o $@
+
+# The film base detector.
+bin_out/film_base.o: src/preprocess/film_base.cc $(CORE_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) -std=c++17 -O3 -fPIC -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc \
+	    -c src/preprocess/film_base.cc -o $@
 
 # The tone stage's curve, plan and clip check (neg_process and the companion application).
-bin_out/tone_stage.o: tone_stage.cc negicc.h negicc_core.h $(BUILD_STAMP)
+bin_out/tone_stage.o: src/search/tone_stage.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(DINOV3_CXXFLAGS) -c tone_stage.cc -o $@
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/search/tone_stage.cc -o $@
 
 # Data files built into neg_process: the profile bundles and the intent adapters, exported from the companion
 # application, and the DINOv3 backbone: backbone.onnx (make dinov3_model), and in USE_CUDA=1 builds
@@ -397,8 +464,8 @@ bin_out/tone_stage.o: tone_stage.cc negicc.h negicc_core.h $(BUILD_STAMP)
 # --gain_b on an ICC profile. A print and a density output need it.
 # USE_CUDA=1 builds also carry each adapter's TensorRT engine (make dinov3_engine): with the backbone's engine loaded,
 # the adapter runs on TensorRT too, reading the backbone's tokens on the device (no CPU adapter behind a GPU backbone).
-# models/neutral_head/neutral_head.bin is the neutral-patch head (NeutralHead, negicc.h) of the white-light
-# curve fit's neutral anchors; models/tone_head/tone_head.bin the tone heads (ToneHead, negicc.h) of the
+# models/neutral_head/neutral_head.bin is the neutral-patch head (NeutralHead, dinov3_engine.h) of the white-light
+# curve fit's neutral anchors; models/tone_head/tone_head.bin the tone heads (ToneHead, dinov3_engine.h) of the
 # tone stage (both lights).
 # A USE_CUDA=1 build embeds an engine for the backbone (when it is there) and for every adapter: listed whether or
 # not they exist, so that a missing or stale one stops the build (the rules after dinov3_engine).
@@ -409,13 +476,13 @@ EMBED_FILES = $(sort $(wildcard profiles/*/bundle.json profiles/*/*.icc \
                                 models/dinov3-small_*/adapter.onnx models/neutral_head/neutral_head.bin \
                                 models/tone_head/tone_head.bin)) \
               $(BACKBONE_ONNX) $(ENGINE_FILES)
-# The print materials' data, built into the library (print_data_files, print_emulation.cc): the spektrafilm print
+# The print materials' data, built into the library (print_data_files, print_material.cc): the spektrafilm print
 # profiles and the tables of the looks that mimic the SP-3000 look.
 PRINT_EMBED_FILES = $(sort $(wildcard 3rd_party/spektrafilm/profiles/*.json profiles/sp3000_looks/*.bin))
 
 # The symbols of the embedded data, shared by bin_out/embedded_data.S and embedded_data.cc: EMBED_TABLE, an array of
 # {name, data, size} entries (EmbeddedFile), and EMBED_COUNT, the number of entries. The print materials' data has its
-# own, shared by bin_out/print_data.S and print_emulation.cc: PRINT_EMBED_TABLE and PRINT_EMBED_COUNT.
+# own, shared by bin_out/print_data.S and print_material.cc: PRINT_EMBED_TABLE and PRINT_EMBED_COUNT.
 EMBED_TABLE = negicc_embedded_table
 EMBED_COUNT = negicc_embedded_count
 PRINT_EMBED_TABLE = negicc_print_data_table
@@ -480,36 +547,50 @@ bin_out/print_data.S: $(PRINT_EMBED_FILES) $(EMBED_MANIFEST) Makefile $(BUILD_ST
 bin_out/print_data_files.o: bin_out/print_data.S
 	$(CC) -c $< -o $@
 
-bin_out/embedded_data.o: embedded_data.cc negicc.h negicc_core.h Makefile $(BUILD_STAMP)
+bin_out/embedded_data.o: src/profiles/embedded_data.cc $(NEGICC_HDRS) Makefile $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) \
-	    -c embedded_data.cc -o $@
+	    -c src/profiles/embedded_data.cc -o $@
 
-# neg_process's own sources: neg_process.cc (the command line and main), np_output.cc and pipeline.cc, and
-# np_input.cc, its inputs and the film base capture (which the companion application compiles too). Not in the library
-# the companion application links. Compiled alike, and with the library's -fsigned-char, so moving code between them,
-# or between them and the library, leaves its meaning as it was.
-NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -I. -I3rd_party $(LIBRAW_INC) \
-              $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
-NP_SRCS = np_input.cc np_output.cc pipeline.cc
-NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(NP_SRCS))
-NP_HDRS = negicc.h negicc_core.h 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
+# neg_process's own sources: main.cc (main), options.cc (the command line), image_writer.cc, sidecar.cc and
+# pipeline.cc, and raw_input.cc and rgb_input.cc, its inputs and the film base capture (which the companion application
+# compiles too). Not in the library the companion application links. Compiled alike, and with the library's
+# -fsigned-char, so moving code between them, or between them and the library, leaves its meaning as it was.
+NP_CXXFLAGS = -O3 -std=c++17 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude -I3rd_party \
+              $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
+NP_SRCS = src/input/raw_input.cc src/input/rgb_input.cc src/output/image_writer.cc src/output/sidecar.cc \
+          src/cli/options.cc src/cli/pipeline.cc
+NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(notdir $(NP_SRCS)))
+NP_HDRS = $(NEGICC_HDRS) src/cli/options.h src/output/image_writer.h src/output/sidecar.h src/cli/pipeline.h \
+          3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
 
-bin_out/neg_process.o: neg_process.cc $(NP_HDRS) $(BUILD_STAMP)
+bin_out/main.o: src/cli/main.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+bin_out/options.o: src/cli/options.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+bin_out/image_writer.o: src/output/image_writer.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
 # The version the TIFF, the sidecar and --version name.
-bin_out/np_output.o: np_output.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STAMP)
+bin_out/sidecar.o: src/output/sidecar.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -DNEGICC_GIT_VERSION="\"$(GIT_VERSION)\"" -c $< -o $@
 
-bin_out/pipeline.o: pipeline.cc $(NP_HDRS) $(BUILD_STAMP)
+bin_out/pipeline.o: src/cli/pipeline.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
-# np_input.cc reads TIFF and JPEG files with libtiff and libjpeg-turbo.
-bin_out/np_input.o: np_input.cc $(NP_HDRS) $(BUILD_STAMP)
+bin_out/raw_input.o: src/input/raw_input.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+# rgb_input.cc reads TIFF and JPEG files with libtiff and libjpeg-turbo.
+bin_out/rgb_input.o: src/input/rgb_input.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) -c $< -o $@
 
@@ -517,13 +598,13 @@ NEG_PROCESS_OBJS = bin_out/embedded_data.o bin_out/embedded_data_files.o $(NP_OB
 
 neg_process: bin_out/neg_process
 
-bin_out/neg_process: bin_out/neg_process.o $(NEG_PROCESS_OBJS) bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) \
+bin_out/neg_process: bin_out/main.o $(NEG_PROCESS_OBJS) bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) \
                      $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) $(ORT_DEPS) $(NP_HDRS) $(BUILD_STAMP) bin_out/.lib_links_alone
 	mkdir -p bin_out
 	@echo "ONNX Runtime: $(if $(ORT_DIR),shared from $(ORT_LIB_DIR),static from $(ORT_SRC_DIR))"
-	$(CXX) -o $@ bin_out/neg_process.o $(NEG_PROCESS_OBJS) \
-	    bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) -I. -I3rd_party \
-	    $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC) \
+	$(CXX) -o $@ bin_out/main.o $(NEG_PROCESS_OBJS) \
+	    bin_out/libnegicc_dinov3.a $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) $(LCMS2_LIB) $(ZLIB_LIB) -Isrc -Iinclude \
+	    -I3rd_party $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC) \
 	    $(LIBRAW_LDLIBS) -O3 -std=c++17 $(NP_LINK_OPENMP) -ffp-contract=off $(ORT_LDFLAGS) $(DINOV3_EXTRA_LIBS)
 	@# The bundles built in are read back with the parser that converts with them: a bad export fails the build.
 	@$@ --list_profiles > /dev/null || { rm -f $@; exit 1; }
@@ -580,6 +661,58 @@ release_notices: $(ORT_STATIC_LIB)
 	if [ -n "$$errors" ]; then echo "$$errors" >&2; exit 1; fi; mkdir -p "$(NOTICES_DIR)"; \
 	printf '%s\n' "$$rows" | cut -f2,3 | sort -u | while IFS="$$t" read -r src dst; do \
 	    cp "$$src" "$(NOTICES_DIR)/$$dst" || exit 1; echo "$$dst <- $$src"; done
+
+# ----------------------------------------------------------------------
+# The C++ unit tests (tests/*.cc): make test builds them into bin_out/tests/ and runs each from the tree's root (they
+# read its profiles/ and models/); make bin_out/tests/<name> builds one. They are built with AddressSanitizer and
+# UndefinedBehaviorSanitizer, and so are the library's and neg_process's sources they call (TEST_SRCS, compiled into
+# bin_out/tests/obj/ and kept in a thin archive, from which each test links what it uses), on the CPU only. The data
+# neg_process and the library embed (embedded_data_files.o, print_data_files.o) hold no code and are linked as built.
+# ----------------------------------------------------------------------
+TEST_OUT = bin_out/tests
+TEST_CXXFLAGS_NOSAN = -std=c++17 -O2 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude \
+                      -I3rd_party $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC)
+TEST_CXXFLAGS = $(TEST_CXXFLAGS_NOSAN) -fsanitize=address,undefined
+TEST_SRCS = $(filter-out src/cli/main.cc,$(wildcard src/*/*.cc))
+TEST_OBJS = $(patsubst %.cc,$(TEST_OUT)/obj/%.o,$(notdir $(TEST_SRCS)))
+TEST_LIB = $(TEST_OUT)/libnegicc_asan.a
+TEST_LIBS = bin_out/embedded_data_files.o bin_out/print_data_files.o $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) \
+            $(LCMS2_LIB) $(ZLIB_LIB) $(ORT_DEPS)
+TEST_LDFLAGS = $(filter-out $(ORT_DEPS),$(TEST_LIBS)) $(LIBRAW_LDLIBS) $(ORT_LDFLAGS)
+TESTS = $(patsubst tests/%.cc,%,$(wildcard tests/*_test.cc))
+vpath %.cc $(sort $(dir $(TEST_SRCS)))
+
+$(TEST_OUT)/obj/%.o: %.cc $(NP_HDRS) $(BUILD_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(TEST_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) $(ARGPARSE_INC) -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
+	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) -c $< -o $@
+
+$(TEST_LIB): $(TEST_OBJS)
+	rm -f $@
+	ar rcsT $@ $^
+
+$(TEST_OUT)/%_test: tests/%_test.cc $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
+	$(CXX) $(TEST_CXXFLAGS) $< $(TEST_LIB) $(TEST_LDFLAGS) -o $@
+
+# The input checks of the decode and the search include raw_input.cc (its white-light preparation is file-local) and
+# compile the search, the bundle loader, the renderers and the tone stage with them, all stopped as well by a float
+# converted to an int out of its range (float-cast-overflow is not in the sanitizer's undefined set).
+TEST_DECODE_SRCS = src/search/dinov3_engine.cc src/search/search_common.cc src/search/scene_search.cc \
+                   src/search/white_light_fit.cc src/search/print_search.cc src/profiles/profile_bundle.cc \
+                   src/convert/preview_renderer.cc src/search/tone_stage.cc
+$(TEST_OUT)/decode_inputs_test: tests/decode_inputs_test.cc $(TEST_DECODE_SRCS) $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
+	$(CXX) $(TEST_CXXFLAGS) -fsanitize=float-cast-overflow $(TIFF_INC) $(JPEG_INC) $< $(TEST_DECODE_SRCS) $(TEST_LIB) \
+	    $(TEST_LDFLAGS) -o $@
+
+# ONNX Runtime's workers reserved before its session: built without the sanitizers, whose shadow memory does not fit
+# the address-space limit the test sets, and linked against the library as a caller links it.
+$(TEST_OUT)/ort_worker_reserve_test: tests/ort_worker_reserve_test.cc bin_out/libnegicc_dinov3.a $(TEST_LIBS) $(NP_HDRS)
+	@mkdir -p $(TEST_OUT)
+	$(CXX) $(TEST_CXXFLAGS_NOSAN) $(DINOV3_EXTRA_INC) $< bin_out/libnegicc_dinov3.a $(TEST_LDFLAGS) \
+	    $(DINOV3_EXTRA_LIBS) -lpthread -o $@
+
+test: $(addprefix $(TEST_OUT)/,$(TESTS))
+	set -e; for t in $(TESTS); do echo "== $$t"; ./$(TEST_OUT)/$$t; done
 
 clean: clean_lib
 
