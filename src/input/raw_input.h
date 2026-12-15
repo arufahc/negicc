@@ -274,15 +274,15 @@ bool subtract_cfa_black_in_place(LibRaw* proc, float& out_white_level);
 //
 // |qual| chooses the debayer algorithm used. If qual < 0 (default), auto
 // selection is performed: grain-aware demosaicing is used when Sony CFA geometry
-// is detected on camera-RGB paths, otherwise falling back to AAHD (qual = 12).
+// is detected on camera-RGB paths, otherwise falling back to AHD (qual = 3).
 // Explicit qual >= 0 forces LibRaw's built-in demosaic algorithms (0 is bilinear,
-// 4 is DCB, 12 is AAHD).
+// 3 is AHD, 4 is DCB, 12 is AAHD).
 //
 // When |crop| is false, the entire RAW file is used, disregarding aspect ratio
 // and cropbox specified in the RAW metadata. When it is true and there is no roi, a debayered decode cuts the RAW's
 // inset crop (inset_crop) as it cuts an roi.
 //
-// |decode| picks the colour path of a debayered decode (RawDecode); kWhiteLight decodes with LibRaw's AAHD
+// |decode| picks the colour path of a debayered decode (RawDecode); kWhiteLight decodes with LibRaw's AHD
 // demosaic (or qual when it is >= 0), never grain-aware.
 //
 // |analyse|, when set, is called with the half-size image of the RAW before it is decoded: LibRaw's half-size readout

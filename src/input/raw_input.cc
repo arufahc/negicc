@@ -635,7 +635,7 @@ static bool read_half_size(LibRaw* proc, const HalfSizeAnalysis& analyse) {
 
 // White-light decode of a rec2020_linear profile bundle, in two steps on an unpacked proc. First, in place on the
 // CFA mosaic and in sensor-linear units, the black level is subtracted and the camera's daylight white balance
-// (pre_mul over its green) applied. Then (decode_white_light) LibRaw demosaics bilinearly straight to linear Rec.2020
+// (pre_mul over its green) applied. Then (decode_white_light) LibRaw demosaics (AHD by default) to linear Rec.2020
 // (output_color 8) through its own camera matrix with no rescaling, so values stay in sensor units. LibRaw clamps
 // its output to [0, 65535]; going to Rec.2020 directly, rather than to sRGB and then to Rec.2020, keeps the colours
 // between the sRGB and Rec.2020 gamuts that the sRGB clamp lost. This relies on the pinned LibRaw (3rd_party/libraw):
@@ -776,8 +776,8 @@ struct LibRawRgb : LibRaw {
 
 // Demosaics the mosaic prepare_white_light_mosaic prepared to linear Rec.2020 in imgdata.image (half: half-size
 // decode—LibRaw's half-size readout on Bayer, raw2image_ex + shrink_xtrans + convert_to_rgb on X-Trans, or a 2x2
-// downsample on a linear DNG; qual: LibRaw's user_qual, the companion application uses 0,
-// bilinear). The cropbox, if any, is set by the caller. False when LibRaw cannot process it.
+// downsample on a linear DNG; qual: LibRaw's user_qual, AHD (3) by default). The cropbox, if any, is set by the
+// caller. False when LibRaw cannot process it.
 static bool decode_white_light(LibRaw* proc, bool half, int qual) {
   const bool linear = !proc->imgdata.idata.filters;
   const bool xtrans = proc->imgdata.idata.filters == 9;
@@ -1100,7 +1100,7 @@ static bool decode_to_rgb(LibRaw* proc, const std::string& fn, bool debayer, int
     const bool camera_rgb = decode == RawDecode::kCameraRgb;
     if (!white_light) proc->imgdata.params.output_color = camera_rgb ? 0 : 8;
 
-    int effective_qual = (qual < 0) ? 12 : qual;
+    int effective_qual = (qual < 0) ? 3 : qual;
     log_info("Debayer quality: %d\n", effective_qual);
     proc->imgdata.params.half_size = 0;
     proc->imgdata.params.user_qual = effective_qual;

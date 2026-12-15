@@ -322,8 +322,8 @@ static const std::vector<OptionSpec>& option_specs() {
       flag_option({"-C", "--no_crop"},
           "No cropping according to aspect ratio in RAW file."),
       int_option({"-q", "--quality"}, -1,
-          "De-bayer quality (-1 for auto: grain-aware if Sony CFA camera-RGB, else AAHD 12; >=0 passes qual to LibRaw, "
-          "e.g. 0 for bilinear, 4 for DCB)."),
+          "De-bayer quality (-1 for auto: grain-aware if Sony CFA camera-RGB, else AHD 3; >=0 passes qual to LibRaw, "
+          "e.g. 0 for bilinear, 4 for DCB, 12 for AAHD)."),
       floats_option({"-r", "--r_coeff"}, 3, 3, {1, 0, 0},
           "R (corrected) value is dot product of the vector r1 r2 r3, three separate numbers (-r 1 0 0), and "
           "'R G B' values from linear RAW. "
