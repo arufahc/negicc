@@ -15,7 +15,7 @@
 PYTHON ?= python3
 CMAKE ?= cmake
 
-.PHONY: all lib libraw deps onnxruntime neg_process dinov3_model dinov3_engine clean clean_lib \
+.PHONY: all lib libraw deps onnxruntime neg_process dinov3_model dinov3_engine clean clean_lib test \
         clean_all release_notices
 all: neg_process
 
@@ -661,6 +661,58 @@ release_notices: $(ORT_STATIC_LIB)
 	if [ -n "$$errors" ]; then echo "$$errors" >&2; exit 1; fi; mkdir -p "$(NOTICES_DIR)"; \
 	printf '%s\n' "$$rows" | cut -f2,3 | sort -u | while IFS="$$t" read -r src dst; do \
 	    cp "$$src" "$(NOTICES_DIR)/$$dst" || exit 1; echo "$$dst <- $$src"; done
+
+# ----------------------------------------------------------------------
+# The C++ unit tests (tests/*.cc): make test builds them into bin_out/tests/ and runs each from the tree's root (they
+# read its profiles/ and models/); make bin_out/tests/<name> builds one. They are built with AddressSanitizer and
+# UndefinedBehaviorSanitizer, and so are the library's and neg_process's sources they call (TEST_SRCS, compiled into
+# bin_out/tests/obj/ and kept in a thin archive, from which each test links what it uses), on the CPU only. The data
+# neg_process and the library embed (embedded_data_files.o, print_data_files.o) hold no code and are linked as built.
+# ----------------------------------------------------------------------
+TEST_OUT = bin_out/tests
+TEST_CXXFLAGS_NOSAN = -std=c++17 -O2 -fopenmp -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude \
+                      -I3rd_party $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC)
+TEST_CXXFLAGS = $(TEST_CXXFLAGS_NOSAN) -fsanitize=address,undefined
+TEST_SRCS = $(filter-out src/cli/main.cc,$(wildcard src/*/*.cc))
+TEST_OBJS = $(patsubst %.cc,$(TEST_OUT)/obj/%.o,$(notdir $(TEST_SRCS)))
+TEST_LIB = $(TEST_OUT)/libnegicc_asan.a
+TEST_LIBS = bin_out/embedded_data_files.o bin_out/print_data_files.o $(LIBRAW_LIB) $(TIFF_LIB) $(JPEG_LIB) \
+            $(LCMS2_LIB) $(ZLIB_LIB) $(ORT_DEPS)
+TEST_LDFLAGS = $(filter-out $(ORT_DEPS),$(TEST_LIBS)) $(LIBRAW_LDLIBS) $(ORT_LDFLAGS)
+TESTS = $(patsubst tests/%.cc,%,$(wildcard tests/*_test.cc))
+vpath %.cc $(sort $(dir $(TEST_SRCS)))
+
+$(TEST_OUT)/obj/%.o: %.cc $(NP_HDRS) $(BUILD_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(TEST_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) $(ARGPARSE_INC) -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
+	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) -c $< -o $@
+
+$(TEST_LIB): $(TEST_OBJS)
+	rm -f $@
+	ar rcsT $@ $^
+
+$(TEST_OUT)/%_test: tests/%_test.cc $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
+	$(CXX) $(TEST_CXXFLAGS) $< $(TEST_LIB) $(TEST_LDFLAGS) -o $@
+
+# The input checks of the decode and the search include raw_input.cc (its white-light preparation is file-local) and
+# compile the search, the bundle loader, the renderers and the tone stage with them, all stopped as well by a float
+# converted to an int out of its range (float-cast-overflow is not in the sanitizer's undefined set).
+TEST_DECODE_SRCS = src/search/dinov3_engine.cc src/search/search_common.cc src/search/scene_search.cc \
+                   src/search/white_light_fit.cc src/search/print_search.cc src/profiles/profile_bundle.cc \
+                   src/convert/preview_renderer.cc src/search/tone_stage.cc
+$(TEST_OUT)/decode_inputs_test: tests/decode_inputs_test.cc $(TEST_DECODE_SRCS) $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
+	$(CXX) $(TEST_CXXFLAGS) -fsanitize=float-cast-overflow $(TIFF_INC) $(JPEG_INC) $< $(TEST_DECODE_SRCS) $(TEST_LIB) \
+	    $(TEST_LDFLAGS) -o $@
+
+# ONNX Runtime's workers reserved before its session: built without the sanitizers, whose shadow memory does not fit
+# the address-space limit the test sets, and linked against the library as a caller links it.
+$(TEST_OUT)/ort_worker_reserve_test: tests/ort_worker_reserve_test.cc bin_out/libnegicc_dinov3.a $(TEST_LIBS) $(NP_HDRS)
+	@mkdir -p $(TEST_OUT)
+	$(CXX) $(TEST_CXXFLAGS_NOSAN) $(DINOV3_EXTRA_INC) $< bin_out/libnegicc_dinov3.a $(TEST_LDFLAGS) \
+	    $(DINOV3_EXTRA_LIBS) -lpthread -o $@
+
+test: $(addprefix $(TEST_OUT)/,$(TESTS))
+	set -e; for t in $(TESTS); do echo "== $$t"; ./$(TEST_OUT)/$$t; done
 
 clean: clean_lib
 
