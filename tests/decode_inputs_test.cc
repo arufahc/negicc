@@ -8,6 +8,7 @@
 // - the knob solvers on knobs and bases that are not finite; the white-light fit on a grid width below 1; the roll-off
 //   measure on a bracket outside the bundle and on a scan exposure that is not finite
 // - read_film_base_capture on a base scaled past a double's range (#361 item 4)
+// - the decode of an ROI: the same pixels whatever ROI around them is asked for, and an X-Trans ROI under 512 pixels
 // Each test fails on negicc before these checks: a wrong return, or the sanitizer stops at undefined behaviour.
 
 #include "input/raw_input.cc"
@@ -15,6 +16,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
 #include <unistd.h>
 #include <cassert>
 #include <cmath>
@@ -181,13 +183,15 @@ static void test_search_entry_arguments() {
 }
 
 // A minimal uncompressed 16-bit CFA DNG LibRaw reads as a Sony capture (as neg_process_cli_test.py's
-// write_synthetic_dng writes it, without exposure): an RGGB mosaic at one level above a black of 512, +-12 of noise.
-static void write_flat_dng(const std::string& path, int w, int h, const int level[3]) {
+// write_synthetic_dng writes it, without exposure): the colour filter pattern cfa (n x n, n 2 or 6: 6 is X-Trans to
+// LibRaw; 0 R, 1 G, 2 B) and each photosite's value above a black of 512, value(x, y, colour).
+template <typename Value>
+static void write_cfa_dng(const std::string& path, int w, int h, int n, const uint8_t* cfa, Value value) {
   std::vector<uint16_t> px((size_t)w * h);
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x) {
-      const int c = (y & 1) == 0 ? ((x & 1) == 0 ? 0 : 1) : ((x & 1) == 0 ? 1 : 2);
-      px[(size_t)y * w + x] = (uint16_t)(512 + level[c] + ((x * 131 + y * 197 + c * 73) % 25) - 12);
+      const int c = cfa[(y % n) * n + x % n];
+      px[(size_t)y * w + x] = (uint16_t)std::min(16383, 512 + std::max(0, value(x, y, c)));
     }
   struct Tag { uint16_t tag, type; uint32_t count; std::vector<uint8_t> val; };
   std::vector<Tag> tags;
@@ -221,10 +225,10 @@ static void write_flat_dng(const std::string& path, int w, int h, const int leve
   add(279, 4, 1, u32((uint32_t)(px.size() * 2)));
   add(284, 3, 1, u16(1));
   std::vector<uint8_t> dim;
-  le(dim, 2, 2);
-  le(dim, 2, 2);
+  le(dim, (uint64_t)n, 2);
+  le(dim, (uint64_t)n, 2);
   add(33421, 3, 2, dim);
-  add(33422, 1, 4, {0, 1, 1, 2});
+  add(33422, 1, (uint32_t)(n * n), std::vector<uint8_t>(cfa, cfa + n * n));
   add(50706, 1, 4, {1, 4, 0, 0});
   add(50708, 2, 15, str("Sony ILCE-7RM4"));
   add(50714, 4, 1, u32(512));
@@ -253,6 +257,13 @@ static void write_flat_dng(const std::string& path, int w, int h, const int leve
   std::fclose(o);
 }
 
+// An RGGB mosaic at one level per colour, +-12 of noise.
+static void write_flat_dng(const std::string& path, int w, int h, const int level[3]) {
+  static const uint8_t rggb[4] = {0, 1, 1, 2};
+  write_cfa_dng(path, w, h, 2, rggb,
+                [&](int x, int y, int c) { return level[c] + ((x * 131 + y * 197 + c * 73) % 25) - 12; });
+}
+
 // #361 item 4: read_film_base_capture refuses a base that is not finite after the crosstalk correction and the
 // exposure scale. Before: a scan exposure of 1e300 s at ISO 1e300 scaled the capture's base to +inf, taken as found.
 static void test_film_base_capture_not_finite() {
@@ -272,6 +283,71 @@ static void test_film_base_capture_not_finite() {
   rmdir(dir);
 }
 
+// An ROI is decoded as the same pixels of the whole picture's decode, whatever ROI around them is asked for: the same
+// area cut through a small ROI and a larger one is identical, at the default quality (AHD on Bayer, decoded through a
+// halo; X-Trans interpolation, from the whole picture) inside the picture and at its corner, and at AAHD (-q 12, from
+// the whole picture); an X-Trans ROI under LIBRAW_AHD_TILE (512) pixels a side converts, and a whole X-Trans picture
+// under it is refused. Before: every ROI was decoded through a cropbox with a halo of two CFA periods, less than AHD
+// reads, and AAHD's clamp to the decoded image's extremes and X-Trans interpolation's tiles made pixels depend on the
+// ROI around them; an X-Trans box under 512 pixels a side failed with LibRaw's "Input/output error".
+static void test_roi_decode_independent_of_roi() {
+  char dir[] = "/tmp/decode_inputs_test_XXXXXX";
+  assert(mkdtemp(dir));
+  static const uint8_t rggb[4] = {0, 1, 1, 2};
+  static const uint8_t xtrans[36] = {1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1,
+                                     1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1, 2, 0, 2, 1, 2, 0, 1};
+  // A textured picture with two bright patches: one inside every ROI below, one in the ring the larger ROIs add, so
+  // that the two decodes hold different extremes.
+  const auto value = [](int x, int y, int c) {
+    int v = 1500 + c * 400 + (int)(1200.0 * std::sin(0.11 * x + 0.4 * c) * std::cos(0.07 * y)) +
+            ((x * 131 + y * 197 + c * 73) % 401) - 200;
+    if (x > 250 && x < 262 && y > 240 && y < 250) v = 9000 + 1500 * c;
+    if (x > 150 && x < 160 && y > 100 && y < 110) v = 14000 - 2000 * c;
+    return v;
+  };
+  struct Case { const char* name; int n; const uint8_t* cfa; int qual; int w, h; int small[4], large[4]; };
+  const Case cases[] = {
+      {"Bayer inside", 2, rggb, -1, 1024, 768, {200, 150, 400, 300}, {136, 86, 528, 428}},
+      {"Bayer corner", 2, rggb, -1, 1024, 768, {0, 0, 300, 200}, {0, 0, 400, 300}},
+      {"Bayer inside, AAHD", 2, rggb, 12, 1024, 768, {200, 150, 400, 300}, {136, 86, 528, 428}},
+      {"X-Trans inside", 6, xtrans, -1, 1032, 780, {180, 180, 300, 300}, {120, 120, 420, 420}},
+      {"X-Trans corner", 6, xtrans, -1, 1032, 780, {0, 0, 300, 300}, {0, 0, 420, 420}},
+  };
+  for (const Case& k : cases) {
+    const std::string path = std::string(dir) + "/roi.dng";
+    write_cfa_dng(path, k.w, k.h, k.n, k.cfa, value);
+    std::vector<uint16_t> got[2];
+    const int* rois[2] = {k.small, k.large};
+    for (int i = 0; i < 2; ++i) {
+      std::unique_ptr<LibRaw> p(load_raw(path, true, k.qual, false, RawDecode::kRec2020, rois[i]));
+      if (!p) {
+        std::fprintf(stderr, "%s: the %dx%d ROI does not decode\n", k.name, rois[i][2], rois[i][3]);
+        std::abort();
+      }
+      assert(p->imgdata.sizes.iwidth == rois[i][2] && p->imgdata.sizes.iheight == rois[i][3]);
+      const int ox = k.small[0] - rois[i][0], oy = k.small[1] - rois[i][1];
+      for (int y = 0; y < k.small[3]; ++y)
+        for (int x = 0; x < k.small[2]; ++x)
+          for (int c = 0; c < 3; ++c)
+            got[i].push_back(p->imgdata.image[(size_t)(y + oy) * rois[i][2] + (x + ox)][c]);
+    }
+    size_t differ = 0;
+    for (size_t j = 0; j < got[0].size(); ++j) differ += got[0][j] != got[1][j];
+    if (differ) {
+      std::fprintf(stderr, "%s: %zu of %zu values differ between the two ROIs\n", k.name, differ, got[0].size());
+      std::abort();
+    }
+    std::remove(path.c_str());
+  }
+  // A whole X-Trans picture under 512 pixels a side: refused at the default quality, decoded at -q 0.
+  const std::string path = std::string(dir) + "/small.dng";
+  write_cfa_dng(path, 300, 300, 6, xtrans, value);
+  assert(!std::unique_ptr<LibRaw>(load_raw(path, true, -1, false, RawDecode::kRec2020)));
+  assert(std::unique_ptr<LibRaw>(load_raw(path, true, 0, false, RawDecode::kRec2020)));
+  std::remove(path.c_str());
+  rmdir(dir);
+}
+
 int main(int argc, char** argv) {
   // The white-light bundle the knob and fit tests load (the built-in Portra 400 D65 one); argv[1]
   // runs one test by name.
@@ -284,6 +360,7 @@ int main(int argc, char** argv) {
   if (t.empty() || t == "pre_mul") test_pre_mul_not_finite();
   if (t.empty() || t == "search") test_search_entry_arguments();
   if (t.empty() || t == "film_base_capture") test_film_base_capture_not_finite();
+  if (t.empty() || t == "roi") test_roi_decode_independent_of_roi();
   std::printf("decode_inputs_test%s%s: all assertions passed.\n", t.empty() ? "" : " ", t.c_str());
   return 0;
 }

@@ -1080,6 +1080,39 @@ static bool analyse_and_flat(LibRaw* proc, const HalfSizeAnalysis& analyse, cons
 }
 
 // The decode: LibRaw's output settings, and the debayer of the region (or the mosaic as it is).
+// The halo decode_to_rgb decodes around an ROI so that the ROI's pixels are those of the whole picture's decode at
+// LibRaw quality q: how far from a pixel the interpolation reads, counting the border LibRaw fills by averaging,
+// rounded up to the CFA period (2; 6 on X-Trans). -1: the whole picture, where a pixel depends on more than its
+// neighbourhood.
+// From LibRaw's code (src/demosaic), each confirmed on RAWs by decoding ROIs at random places and at the four corners
+// with this halo and with a 128-pixel one:
+// - 0, bilinear (Bayer 2, X-Trans 6): reads the 3 x 3 photosites around it; border 1.
+// - 1, VNG (Bayer 4, X-Trans 6): bilinear, then the gradients of the 5 x 5 photosites and the 3 x 3 neighbours' values;
+//   border 2.
+// - 2, PPG (Bayer 4): green from the photosites 2 away, then red and blue from the neighbours' green; border 3.
+// - 3, AHD, and the qualities LibRaw falls back to AHD for (5 to 10, above 12) (Bayer 6): green from the photosites 2
+//   away, then red and blue, Lab and the homogeneity map 1 further each, and the 3 x 3 sum of that map; border 5. Its
+//   512-pixel tiles start at the decoded box's origin, but overlap by 6 and keep only their pixels 3 or more from the
+//   tile's edge, which that reach covers, so where a tile starts does not change a pixel.
+// - 4, DCB (Bayer 32): a chain of 3 x 3 and 5 x 5 passes reaching 26 photosites at the defaults (no iterations, the
+//   enhancement on), beyond a border of 6.
+// - 11, DHT, and 12, AAHD (-1): every interpolated value is clamped to the smallest and largest photosite of the image
+//   decoded (channel_minimum, channel_maximum), so a pixel depends on the whole box.
+// - X-Trans from 2 on, xtrans_interpolate (-1): its pixels differ deep inside the ROI with the box around it, and it
+//   refuses a box under LIBRAW_AHD_TILE (512) pixels a side.
+static int roi_decode_halo(const LibRaw& r, int q) {
+  if (r.imgdata.idata.filters == 9) return q == 0 || q == 1 ? 6 : -1;
+  switch (q) {
+    case 0: return 2;
+    case 1: return 4;
+    case 2: return 4;
+    case 4: return 32;
+    case 11:
+    case 12: return -1;
+    default: return 6;
+  }
+}
+
 static bool decode_to_rgb(LibRaw* proc, const std::string& fn, bool debayer, int qual, RawDecode decode,
                           bool white_light, const int* roi) {
   int ret;
@@ -1111,30 +1144,41 @@ static bool decode_to_rgb(LibRaw* proc, const std::string& fn, bool debayer, int
     proc->imgdata.params.user_mul[2] = 1;
     proc->imgdata.params.user_mul[3] = 1;
 
-    const int a = (proc->imgdata.idata.filters == 9) ? 6 : 2;
-    const int pad = a * 2;
+    const bool xtrans = proc->imgdata.idata.filters == 9;
+    const int a = xtrans ? 6 : 2;
     const int sensor_w =
         proc->imgdata.rawdata.sizes.width ? proc->imgdata.rawdata.sizes.width : proc->imgdata.sizes.width;
     const int sensor_h =
         proc->imgdata.rawdata.sizes.height ? proc->imgdata.rawdata.sizes.height : proc->imgdata.sizes.height;
+    const int halo = roi_decode_halo(*proc, effective_qual);
+    if (xtrans && halo < 0 &&
+        (proc->imgdata.sizes.width < LIBRAW_AHD_TILE || proc->imgdata.sizes.height < LIBRAW_AHD_TILE)) {
+      log_error("Cannot decode %s: LibRaw's X-Trans interpolation (quality %d) needs a picture of at least %d pixels a "
+                "side, and this one is %dx%d (-q 0 or -q 1 decodes it)\n", control_escaped(fn).c_str(),
+                effective_qual, LIBRAW_AHD_TILE, proc->imgdata.sizes.width, proc->imgdata.sizes.height);
+      return false;
+    }
 
+    // An ROI (--roi auto, an explicit --roi, or the inset crop) is decoded as the same pixels of the whole picture's
+    // decode: through a cropbox around it with the quality's halo (roi_decode_halo), its origin aligned down to the
+    // CFA period so that LibRaw's raw2image keeps the mosaic's phase; or, where no halo does, from the whole picture.
     int sub_x = 0, sub_y = 0, sub_w = 0, sub_h = 0;
     if (roi) {
-      // Align LibRaw's cropbox origin down to the CFA period (6x6 for X-Trans, 2x2 for Bayer) so LibRaw's
-      // raw2image does not shift the mosaic phase, and include a 2-tile halo on every ROI (--roi auto, explicit --roi
-      // and the inset crop alike) so LibRaw's demosaic stencil has identical boundary neighbors.
-      const int box_x = std::max(0, ((roi[0] - pad) / a) * a);
-      const int box_y = std::max(0, ((roi[1] - pad) / a) * a);
-      const int box_x1 = std::min(sensor_w, ((roi[0] + roi[2] + pad + a - 1) / a) * a);
-      const int box_y1 = std::min(sensor_h, ((roi[1] + roi[3] + pad + a - 1) / a) * a);
-      const int box_w = box_x1 - box_x;
-      const int box_h = box_y1 - box_y;
-      proc->imgdata.params.cropbox[0] = box_x;
-      proc->imgdata.params.cropbox[1] = box_y;
-      proc->imgdata.params.cropbox[2] = box_w;
-      proc->imgdata.params.cropbox[3] = box_h;
-      sub_x = roi[0] - box_x;
-      sub_y = roi[1] - box_y;
+      if (halo >= 0) {
+        const int box_x = std::max(0, ((roi[0] - halo) / a) * a);
+        const int box_y = std::max(0, ((roi[1] - halo) / a) * a);
+        const int box_x1 = std::min(sensor_w, ((roi[0] + roi[2] + halo + a - 1) / a) * a);
+        const int box_y1 = std::min(sensor_h, ((roi[1] + roi[3] + halo + a - 1) / a) * a);
+        proc->imgdata.params.cropbox[0] = box_x;
+        proc->imgdata.params.cropbox[1] = box_y;
+        proc->imgdata.params.cropbox[2] = box_x1 - box_x;
+        proc->imgdata.params.cropbox[3] = box_y1 - box_y;
+        sub_x = roi[0] - box_x;
+        sub_y = roi[1] - box_y;
+      } else {
+        sub_x = roi[0];
+        sub_y = roi[1];
+      }
       sub_w = roi[2];
       sub_h = roi[3];
     }
