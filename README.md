@@ -70,6 +70,9 @@ the `--print` value:
 - `vividness` (−50 to 50, default 0) moves the look's colours towards a more vivid rendering, or away from it.
 - `pre_flash` (0 to 0.1, default 0) is a uniform exposure before the picture, which softens the highlights.
 
+On white light a look, like a paper, fits its own green and blue curves and moves its colours toward the predicted
+ones by default; `--fit_curves off --fit_clut off` prints the look alone.
+
 ```sh
 bin_out/neg_process --film_stock portra400 --light_source tri --print sp3000_nega_standard -P srgb -o look.tif scan.ARW
 bin_out/neg_process --film_stock portra400 --light_source tri --print sp3000_nega_soft,saturation=4,vividness=20 -P srgb -o look.tif scan.ARW

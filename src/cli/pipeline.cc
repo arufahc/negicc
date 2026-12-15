@@ -538,7 +538,7 @@ static int prepare_print(const Options& o, Setup& s) {
   // of negicc.h, print_profile) and made relative to the paper's white. A density output writes the print's
   // CLF, the print searched for it (search_density_print). A white-light bundle takes the same print on its decode,
   // and the print fits its own green and blue curves after its search (--fit_curves auto or on; fit_print_curves),
-  // except on a material whose greys are its own (an SP-3000 look). The scene's curve fit does not run.
+  // on every material, SP-3000 looks included. The scene's curve fit does not run.
   if (!o.print.material.empty()) {
     // On a density output the knobs move the print's search, which needs the film's grey balance curve.
     if (s.density && o.knobs_given && !bundle.grey_balance.present) {
@@ -687,11 +687,7 @@ static int prepare_crosstalk(const Options& o, Setup& s) {
   return 0;
 }
 
-// The rules print_takes_curves and fit_clut_runs (pipeline.h).
-bool print_takes_curves(Options::FitCurvesMode fit_curves, bool own_greys) {
-  return fit_curves == Options::kFitCurvesOn || !own_greys;
-}
-
+// The rules fit_clut_runs and fit_clut_skips_no_cell (pipeline.h).
 bool fit_clut_runs(Options::FitClutMode fit_clut, bool white_light) {
   if (fit_clut == Options::kFitClutOff) return false;
   return fit_clut == Options::kFitClutOn || white_light;
@@ -821,14 +817,12 @@ static int plan_search(const Options& o, Setup& s) {
   // --fit_curves auto or on: the curve fit wherever it applies (on has checked above that it does), nothing
   // elsewhere; off: none. --tone_stage likewise, after every bundle search with -P srgb. A print (--print, on a picture
   // or a density output, and the default print of a picture output: print_id) fits its own curves after its search
-  // (print_fit_curves), as --print does, except on a material whose greys are its own (an SP-3000 look:
-  // PrintProfile::own_greys), which takes no curve; the scene's fit does not run.
+  // (print_fit_curves), as --print does, on every material (SP-3000 looks included); the scene's fit does not run.
   const bool fit_applies = o.fit_curves != Options::kFitCurvesOff && s.is_bundle && s.white_light &&
                            !s.has_crosstalk && fit_encoding_ok && s.bundle_search;
   const bool printing = !o.print.material.empty() || !s.print_id.empty();
   s.fit_curves_active = fit_applies && !printing;
-  s.print_fit_curves =
-      fit_applies && printing && (s.print_id.empty() || print_takes_curves(o.fit_curves, s.print.own_greys));
+  s.print_fit_curves = fit_applies && printing;
   s.tone_active = tone_wanted && s.is_bundle && s.bundle_search;
   // --fit_clut: the colour morph on a picture (fit_clut_runs): a print's after its search and its curve fit, a scene
   // picture's after the search and the curve fit. on where there is no picture, or no search to give it a field, is
@@ -1826,7 +1820,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   const ParsedFilmProfile& prof = prints.prof;
   const PrintContinuum& pc = prints.continuum;
   ContinuousPrint in = continuous_print(pc, prints.gains_held);
-  in.fit_curves = s.print_fit_curves && print_takes_curves(o.fit_curves, prints.own_greys);
+  in.fit_curves = s.print_fit_curves;
   in.fit_clut = s.fit_clut_active;
   in.fit_clut_required = !fit_clut_skips_no_cell(o.fit_clut);
   ParamSearchResult res;
@@ -3985,7 +3979,6 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.density_fit_off = s.density && s.white_light && o.fit_curves == Options::kFitCurvesOff;
   sc.print_fit_off = !s.print_id.empty() && s.white_light && o.fit_curves == Options::kFitCurvesOff;
   const bool any_print = !s.print_id.empty() || (s.density && !o.print.material.empty());
-  sc.print_fit_on = any_print && o.fit_curves == Options::kFitCurvesOn;
   sc.fit_clut_arg = (!any_print && !s.scene_picture) || o.fit_clut == Options::kFitClutAuto ? nullptr
                     : o.fit_clut == Options::kFitClutOn                                     ? "on"
                                                                                             : "off";

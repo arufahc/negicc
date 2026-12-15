@@ -104,10 +104,6 @@ struct CachedSidecar {
   ToneCurve tone_curve;
 };
 
-// Whether a print fits its own green and blue curves after its search (white light, --fit_curves auto or on, where the
-// curve fit applies): every print with on; with auto every print but a material whose greys are its own (an SP-3000
-// look). The one place this is decided.
-bool print_takes_curves(Options::FitCurvesMode fit_curves, bool own_greys);
 // Whether the colour morph runs on a picture (--fit_clut), a print or a scene picture: on, on any picture under either
 // light; auto, on every white-light picture (every print, SP-3000 looks included, and --scene) and not on an RGB-LED
 // one; off, none. The one place this is decided (plan_search applies it where there is a picture and a search).

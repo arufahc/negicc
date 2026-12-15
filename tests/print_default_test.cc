@@ -11,8 +11,7 @@
 // 6. --scene is part of the arguments a sidecar is matched by (result_args).
 // 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too).
 // 8. --fit_clut takes auto (the default), on and off, and nothing else. Its rule (fit_clut_runs): auto on every
-//    white-light print and not on an RGB-LED print, on on both, off on neither. The print's curve rule
-//    (print_takes_curves): auto leaves a material whose greys are its own (an SP-3000 look) without a curve, on fits it.
+//    white-light picture and not on an RGB-LED one, on on both, off on neither.
 //    A morph that finds no usable cell (fit_clut_skips_no_cell): auto writes the picture without it, on refuses.
 #include "cli/options.h"
 #include "cli/pipeline.h"
@@ -142,9 +141,6 @@ int main() {
         "--fit_clut off: neither light");
   check(fit_clut_skips_no_cell(Options::kFitClutAuto) && !fit_clut_skips_no_cell(Options::kFitClutOn),
         "--fit_clut with no usable cell: auto writes without the morph, on refuses");
-  check(print_takes_curves(Options::kFitCurvesAuto, false) && !print_takes_curves(Options::kFitCurvesAuto, true) &&
-            print_takes_curves(Options::kFitCurvesOn, true),
-        "--fit_curves: auto leaves a look without a curve, on fits it");
 
   // 6. --scene is a result argument.
   check(result_args({"neg_process", "--scene", "-P", "srgb", "x"}) !=

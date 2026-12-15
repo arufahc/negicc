@@ -988,7 +988,6 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
     if (sc.dino_iters_given) cli.insert(cli.end(), {"--dino_iters", std::to_string(sc.dino_iters)});
     if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
     if (sc.print_fit_off) cli.insert(cli.end(), {"--fit_curves", "off"});   // the print fitted no curves
-    if (sc.print_fit_on) cli.insert(cli.end(), {"--fit_curves", "on"});
     if (rerun_scene && sc.scene_fit_off) cli.insert(cli.end(), {"--fit_curves", "off"});
     if (rerun_scene && sc.scene_tone_arg) cli.insert(cli.end(), {"--tone_stage", sc.scene_tone_arg});
     if (sc.fit_clut_arg) cli.insert(cli.end(), {"--fit_clut", sc.fit_clut_arg});
@@ -1015,7 +1014,6 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
         cli.push_back(std::to_string(v));
     }
     if (sc.density_fit_off) cli.insert(cli.end(), {"--fit_curves", "off"});
-    if (sc.print_fit_on) cli.insert(cli.end(), {"--fit_curves", "on"});
     if (sc.fit_clut_arg) cli.insert(cli.end(), {"--fit_clut", sc.fit_clut_arg});
     // The search's model, iterations and backend, as on a print: the recorded balance and each print's search depend
     // on them.

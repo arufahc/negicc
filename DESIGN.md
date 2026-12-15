@@ -696,7 +696,7 @@ grey at every lightness, and re-meters `E` (and the highlight shoulder) on the c
 median lightness. It runs on white light for scene pictures (`--scene`) with `-P srgb`, `prophoto` or `srgb-g10`
 (`srgb-linear`), and for a white-light density file without `--print` only to suggest a balance; it does not run for a
 custom ICC output or omitted `-P`. A white-light print, the default picture included, fits its own curves the same way,
-on its own render (5.5).
+on its own render, on every material, the SP-3000 looks included (5.5).
 
 **What it adjusts.** The gains move the colour of every tone alike, and `E` is solved to preserve the median lightness.
 The slopes steepen or flatten the green and blue curves, measured in stops from the film base (held back to slope 1
@@ -752,8 +752,8 @@ target = (1 − q) × target − q × r              where the neutral head find
 ```
 
 The second line holds the cells the neutral head (3.5) finds grey to grey, with the curve fit's weight (`p²`, its
-probability squared). It applies where the curve fit made curves; without them (TriLED, `--fit_curves off`, an SP-3000
-look) the target is the first line alone. Each cell is weighted by `1 / sigma²`.
+probability squared). It applies where the curve fit made curves; without them (TriLED, `--fit_curves off`, a fit that
+fell back) the target is the first line alone. Each cell is weighted by `1 / sigma²`.
 
 **How the cells become a move.** The targets are smoothed in two parts. The first is a tone part: a local-linear curve
 over `L*` (a Gaussian kernel, width 8). The second is a colour part: what remains, smoothed by a Gaussian kernel over
@@ -1046,8 +1046,9 @@ fit's rule: the cells the neutral head finds neutral come out grey at every ligh
 evidence, and the intent field is a second opinion on the overall magenta-green balance (4.3). `A` is then metered again
 on the print's real tables, to the same median lightness. A fit that finds too few cells or no start, breaks the
 curve's shape or needs an `A` outside its range falls back to the search's print, and its record says why. A fit whose
-solver stops without settling is kept, as the scene's fit keeps it, and its record says it did not converge. SP-3000 looks take
-no curve: their greys are their own (6.1). With `--fit_curves off`, a fallback or on TriLED the print is the search's.
+solver stops without settling is kept, as the scene's fit keeps it, and its record says it did not converge. The
+SP-3000 looks fit their curves as the papers do (6.1). With `--fit_curves off`, a fallback or on TriLED the print is the
+search's.
 The print ICC carries the curve in its input curves, and a density file's CLF in its grey balance curve node (5.9). The
 print sidecar's `input_curves` block records it in the curve fit's form, its exposure the print's `E`, 1.
 
@@ -1076,8 +1077,8 @@ and colour balance `g`, `b`:
    steps.
 6. **The step kept.** Of the steps whose clipping (at black and at white together) is within half a percent of the
    least, the one with the best score is kept.
-7. **The print's own curves** (white light, not an SP-3000 look): the green and blue slopes fitted at the step kept,
-   with its `g` and `b`, and `A` metered again (5.5).
+7. **The print's own curves** (white light, every material, SP-3000 looks included): the green and blue slopes
+   fitted at the step kept, with its `g` and `b`, and `A` metered again (5.5).
 8. **The colour morph** (white light by default, the SP-3000 looks included): the print's colours moved toward the
    intent field at the step kept, composed into the print's table (4.4).
 
@@ -1183,7 +1184,7 @@ the CIE observer under D65.
 
 The matrix from light density to the film's dyes is fitted for that; the rest of the chain, from the grey balance curve
 on, is computed from the white-light reading of the chart, as for TriLED. There is no crosstalk correction; the print
-fits its own green and blue curves (5.5), and its colours are moved toward the intent field (4.4).
+fits its own green and blue curves (5.5), on every material, and its colours are moved toward the intent field (4.4).
 
 **Limits.** The result is only as good as the camera's colour matrix. Read under both lights, the same chart patches
 differ by 0.03 to 0.09 in APD (root mean square), 1.5 to 2 times the best a 3×3 fitted to the chart could do.
@@ -1280,9 +1281,11 @@ table is computed through. None of the bottom stages runs on a pixel.*
 look at zero settings, used as it is. With a setting, each node becomes its stored colour plus the change the settings
 make there (stages 2 to 5 at the settings, minus the same at zero); at saturation −9, the look at the settings alone.
 
-The look's greys are its own: the neutral-greys correction of the papers (5.4) is not applied. The colour morph (4.4)
-moves a look's colours as it does a paper's, on white light by default, with no grey cells held to grey, since a look
-fits no curve.
+The look's greys are its own: the neutral-greys correction of the papers (5.4) is not applied. On white light, by
+default, the curve fit (5.5) and the colour morph (4.4) then move a look's greys and colours as they do a paper's: the
+fit takes the greys the neutral head finds toward neutral, and the morph takes the colours toward the search's
+prediction. `--fit_curves off --fit_clut off` prints the look alone, with its own greys and colours. Under the RGB LED
+neither runs by default.
 
 ## 6.2 Saturation and vividness
 

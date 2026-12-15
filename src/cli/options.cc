@@ -434,7 +434,7 @@ static const std::vector<OptionSpec>& option_specs() {
           "The print is searched as for a picture output, and the CLF "
           "carries that print's A, g and b. On a white-light bundle the print fits its own green and blue curves "
           "after its search (--fit_curves auto or on; off: none; DESIGN.md 5.5), on its own render, jointly with its "
-          "g and b, then re-meters A; an SP-3000 look takes no curve. Give --print once. "
+          "g and b, then re-meters A, on every material, SP-3000 looks included. Give --print once. "
           "Without a name, --print lists the print materials built in and their keys. ").help_tail(print_settings_help)
           .repeatable(),
       flag_option({"--scene"},
@@ -557,7 +557,8 @@ static const std::vector<OptionSpec>& option_specs() {
           "without fitting or searching (a sidecar's input_curves; its cli_equivalent writes them in this form with "
           "the bracket, E, g and b); needs --target, -E, --gain_g and --gain_b, and is refused with --print. With "
           "--print on white light, auto and on fit the print's own green and blue curves on its own render after its "
-          "search, and no scene fit runs (DESIGN.md 5.5; refused, with on, on an SP-3000 look). The form leads with the refs, which "
+          "search, on every material, SP-3000 looks included, and no scene fit runs (DESIGN.md 5.5). The form leads "
+          "with the refs, which "
           "are positive, because the parser takes a value starting with '-' for an option. The older order "
           "aG,kG,aB,kB,refG,refB,u_medG,u_medB[,u_loG,u_loB] (no prefix) is still read when aG is not negative. "
           "White-light (d65) bundles and -P only."),
