@@ -11,8 +11,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// The conversion parameter search of a scene and, after it, the entries of the curve fit (fit_curves.cc) and the CLUT
-// fit (fit_clut.cc) (negicc.h includes it).
+// The conversion parameter search of a scene and, after it, the entries of the curve fit (fit_curves.cc) and of the
+// CLUT fit (fit_clut.cc); negicc.h includes it.
 
 #ifndef NEGICC_SCENE_SEARCH_H
 #define NEGICC_SCENE_SEARCH_H

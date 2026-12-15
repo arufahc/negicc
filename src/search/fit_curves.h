@@ -256,7 +256,7 @@ struct CurveFitOptions {
   float e_tol_L = 2e-5f;
 };
 
-// ---- The joint fit (its model and solver are in fit_curves.cc) ----------------------------------------------
+// ---- The joint fit (its model and solver are in fit_curves.cc) ------------------------------------------------------
 struct NeutralStats {
   int m = 0;
   float a_bar = 0.0f, b_bar = 0.0f;

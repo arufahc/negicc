@@ -341,8 +341,7 @@ DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/r
               bin_out/renderers.o bin_out/frame_detector.o \
               bin_out/film_base.o bin_out/tone_stage.o bin_out/profile_bundle.o \
               bin_out/search_common.o bin_out/scene_search.o bin_out/fit_curves.o bin_out/fit_clut.o \
-              bin_out/print_search.o \
-              bin_out/density.o bin_out/print_material.o bin_out/print_icc.o bin_out/print_clf.o \
+              bin_out/print_search.o bin_out/density.o bin_out/print_material.o bin_out/print_icc.o bin_out/print_clf.o \
               bin_out/sp3000_emulation.o bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).

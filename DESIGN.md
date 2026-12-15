@@ -110,7 +110,7 @@ flowchart TB
 *The program from the scan to the written file, with each step's encoding. Solid arrows carry pixels; dotted arrows
 carry the numbers the searches (rounded nodes) decide (and mark the CLF written beside a density file); the curve fit
 moves `E`, `g` and `b` as well as the green and blue input curves, the CLUT fit moves the colours in the picture's
-colour table (a CLUT, colour look-up table) toward the predicted ones, and the shoulder's roll-off is measured at the final settings. Cylinders are the files written. The output curve shown is the sRGB one (below for other outputs).*
+colour look-up table (a CLUT) toward the predicted ones, and the shoulder's roll-off is measured at the final settings. Cylinders are the files written. The output curve shown is the sRGB one (below for other outputs).*
 
 | Encoding | Border | What it is |
 |---|---|---|
