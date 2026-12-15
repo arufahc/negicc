@@ -143,7 +143,7 @@ in a 16-bit ProPhoto TIFF for a colour-managed editor.
 
 Under white light the lamp's colour is taken out with the film base found in the scan, so your lamp does not have to
 match the profiles'. Under a narrow-band RGB LED one RAW is enough; pixel-shift sets and three separate R, G and B
-frames (`-r 1 0 0 -g 0 1 0 -b 0 0 1`) also work.
+frames (which default to the identity crosstalk matrix) also work.
 
 ## Options
 
@@ -166,7 +166,7 @@ frames (`-r 1 0 0 -g 0 1 0 -b 0 0 1`) also work.
 | `--fit_curves auto\|off\|on` | The white-light curve fit. |
 | `--tone_stage auto\|off\|on\|highlights_first\|least_total` | The tone curve that sets the contrast. |
 | `--rot`, `--hflip`, `--vflip` | Orientation of the output. |
-| `-q`, `--quality` | Demosaic: −1 automatic, or a LibRaw quality (4 is DCB). |
+| `-q`, `--quality` | Demosaic: −1 automatic (grain-aware on Sony RGB LED, else AAHD 12), or a LibRaw quality (0 bilinear, 4 DCB). |
 | `-r`, `-g`, `-b` | Rows of the crosstalk matrix (default: the profile set's). |
 | `--dino <head>:<file>,...` | Your own models for the `intent`, `neutral` or `tone` head. |
 | `--dino_backend auto\|cpu\|gpu` | Where the vision model and the search's passes run. |
@@ -179,6 +179,83 @@ once, as ICC profiles made from an IT8 chart photographed at seven exposures, an
 vision model, which predicts the colours, the neutral surfaces and the tones the picture should have. A search then
 picks the profile, exposure and colour balance. [DESIGN.md](DESIGN.md) has the whole pipeline, its measurements and its
 limits.
+
+## Command-line usage
+
+### Tri-colour LED array (`--light_source tri`)
+
+```bash
+# Single RAW under a narrow-band RGB LED array, with auto crop, film base capture and flat field.
+bin_out/neg_process --film_stock portra400 --light_source tri --roi auto --film_format 35mm \
+    --film_base base.ARW --flat flat.npz -P srgb -o out.tif scan.ARW
+
+# Three separate captures, one under each LED (red, green, blue); crosstalk defaults to identity.
+bin_out/neg_process --film_stock portra400 --light_source tri --roi auto --film_format 35mm \
+    -P srgb -o out.tif red.ARW green.ARW blue.ARW
+
+# Sony A7R IV 4-shot pixel shift under a tri-colour LED array.
+bin_out/neg_process --film_stock ektar100 --light_source tri --film_base base.ARW --flat flat.npz \
+    -P srgb -o out.tif ps1.ARW ps2.ARW ps3.ARW ps4.ARW
+```
+
+### Setting the crosstalk correction matrix (`-r`, `-g`, `-b`)
+
+Each of `-r`, `-g` and `-b` takes three numbers giving one row of the invertible 3×3 matrix applied to camera-linear
+RGB under `--light_source tri` (refused under `--light_source d65`). Keep the rows in the overall scale of the profile
+set's own matrix so the bracket exposure window stays aligned ([DESIGN.md](DESIGN.md#24-crosstalk-correction)):
+
+```bash
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
+    -r 1.0143 -0.0823 -0.0266 \
+    -g -0.1861 1.1618 -0.5193 \
+    -b 0.0349 -0.3236 1.1457 \
+    -P srgb -o out.tif scan.ARW
+```
+
+### Print emulation (`--print`)
+
+```bash
+# List all built-in print materials and their settings.
+bin_out/neg_process --print
+
+# Darkroom paper (Kodak Portra Endura), plain and with pre-flash.
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
+    --print kodak_portra_endura -P srgb -o print.tif scan.ARW
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
+    --print kodak_portra_endura,pre_flash=0.02 -P srgb -o print_flash.tif scan.ARW
+
+# Motion-picture print film (Kodak Vision 2383), as a picture or as a 16-bit ADX density file + CLF.
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
+    --print kodak_2383 -P srgb -o print_2383.tif scan.ARW
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
+    -P apd --print kodak_2383 -o scan_apd.tif scan.ARW
+oiiotool scan_apd.tif --ociofiletransform scan_apd.tif.clf -o print_2383_clf.tif
+
+# Built-in SP-3000 look with saturation (-9..9) and vividness (-50..50).
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
+    --print sp3000_nega_soft,saturation=4,vividness=20 -P srgb -o sp3000.tif scan.ARW
+```
+
+### White light (`--light_source d65`) print emulation with tint and warmth
+
+`--tint` shifts the reference grey in CIELAB `a*` (negative: green, positive: magenta), `--warmth` shifts it in `b*`
+(negative: blue, positive: yellow), and `--brightness` shifts its luminance in stops (solved on the print by moving its
+mid grey `A` and colour balance). Re-running with the same `-o` path reuses `<output>.json` and adjusts the print
+without running the search again:
+
+```bash
+# Initial white-light print on Kodak Portra Endura (any camera; frame found automatically).
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm \
+    --print kodak_portra_endura -P srgb -o print.tif scan.RAW
+
+# Adjust tint, warmth and brightness on the same print (reuses print.tif.json).
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm \
+    --print kodak_portra_endura --tint -2 --warmth 3 --brightness 0.25 -P srgb -o print.tif scan.RAW
+
+# White-light SP-3000 look with tint and warmth adjustment.
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm \
+    --print sp3000_nega_standard --tint 1.5 --warmth -2 -P srgb -o look.tif scan.RAW
+```
 
 ## Licences
 

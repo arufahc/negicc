@@ -1,8 +1,8 @@
 # Design
 
 This document describes how `neg_process` turns a camera scan of a colour negative into a picture or a print. It follows
-the data in the order it flows, from the scan to the written file. Each section ends with a "Code:" line that names the
-source file. A longer write-up of the method is in this
+the data in the order it flows, from the scan to the written file. Most sections end with a "Code:" line that names the
+source files. A longer write-up of the method is in this
 [guide](https://docs.google.com/document/d/1NsfFPx5c7kxNRUhuGQBKRNnaN0c52SjLsZsyhLCj3OE/edit?usp=sharing).
 
 **Contents**
@@ -22,12 +22,13 @@ source file. A longer write-up of the method is in this
 *A Kodak Ektar 100 negative as the camera recorded it under the RGB LED light (left), and the picture negicc made from
 it (right).*
 
-`neg_process` reads one scan of a negative (a camera RAW, a TIFF, a JPEG or a linear DNG) and writes one of three
-things:
+`neg_process` reads one scan of a negative (a camera RAW, a TIFF, a JPEG or a linear DNG, or three separate R, G and B
+captures under an RGB LED) and writes one of three things:
 
-- **a picture of the scene** (`-P srgb`, `prophoto`, `srgb-g10` or an ICC profile): the negative inverted through a film
-  profile;
-- **a print** (`--print <material> -P srgb`): the negative as it would look printed on a paper or a print film;
+- **a picture of the scene** (`-P srgb`, `prophoto`, `srgb-g10` / `srgb-linear` or an ICC profile; omitting `-P` writes
+  the corrected camera-linear RGB with the film profile embedded): the negative inverted through a film profile;
+- **a print** (`--print <material>` with `-P srgb` or another picture output): the negative as it would look printed on
+  a paper, a print film or a built-in SP-3000 look;
 - **a density file** (`-P statusm`, `rp180` or `apd`): the negative's density in a standard measure. With `--print`, a
   CLF file beside it renders the density file as that print in other programs.
 
@@ -40,7 +41,8 @@ seven chart profiles, one for each exposure of a photographed chart, the chart m
 emulation needs.
 
 Every pixel is converted once, by one chain of per-pixel steps. Everything else in the program is a search that decides
-the numbers this chain uses. The searches work on small previews and never touch the output's pixels.
+the numbers this chain uses. The searches work on small previews (the tone stage's clip check and the shadow-alternative
+check sample one pixel in sixteen of the full-resolution frame) and never touch the output's pixels.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 15, "rankSpacing": 35, "padding": 6}}}%%
@@ -67,7 +69,7 @@ flowchart TB
     o1 --> f1[("Picture")]
   end
   subgraph print ["Print"]
-    m2["Exposure<br/>3×3 matrix"] --> k2["Soft knee<br/>formula"]
+    m2["Input matrix (E = 1)<br/>3×3 matrix"] --> k2["Soft knee<br/>formula"]
     k2 --> c2["Print curves<br/>per-channel table, 4096"]
     c2 --> t2["Print table<br/>3D LUT, 45³"]
     t2 --> s2["To linear sRGB<br/>3×3 matrix"]
@@ -85,7 +87,9 @@ flowchart TB
   base --> ld
   auto(["Auto<br/>search"]) -.->|"E, g, b"| m1
   auto -.->|"bracket"| c1
-  fit(["Curve fit<br/>white light only"]) -.-> c1
+  auto -.->|"bracket"| t1
+  fit(["Curve fit<br/>white light only"]) -.->|"E, g, b"| m1
+  fit -.->|"curves"| c1
   ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
   ps(["Print's<br/>search"]) -.->|"A, g, b"| c2
   ps -.-> clf
@@ -100,20 +104,25 @@ flowchart TB
 ```
 
 *The program from the scan to the written file, with each step's encoding. Solid arrows carry pixels; dotted arrows
-carry the numbers the searches (rounded nodes) decide; the curve fit moves `g` and `b` as well as the input curves.
-Cylinders are the files written. The output curve shown is the sRGB one (below for other outputs).*
+carry the numbers the searches (rounded nodes) decide (and mark the CLF written beside a density file); the curve fit
+moves `E`, `g` and `b` as well as the green and blue input curves, and the shoulder's roll-off is measured at the final
+settings. Cylinders are the files written. The output curve shown is the sRGB one (below for other outputs).*
 
 | Encoding | Border | What it is |
 |---|---|---|
 | 3×3 matrix | solid | Each output channel a weighted sum of the three input channels. |
+| gain grid | thin solid | A coarse per-channel grid of flat-field gains, bilinearly interpolated at each sensor position. |
 | per-channel table | dashed | A 1D curve for each channel, looked up with interpolation; its size given. |
 | one table | dashed | The tone curve: one 1D table of 8193 entries looked up on the pixel's luminance (by its square root), with the colour difference added back by a formula. |
 | 3D LUT | thick | A cube of colours indexed by all three channels at once, interpolated. |
-| formula | dotted | Computed per pixel from a closed-form expression. |
+| formula / gain per channel | dotted | Computed per pixel from a closed-form expression or per-channel multiplier. |
 
 A chart profile's sizes (4096 entries per curve, 45 nodes a side) are read from the profile file; all the shipped
-profiles hold these. A print profile's are constants of the code, the same numbers. The GPU path computes every step the
-same way, to within one 16-bit code; the density file and an ICC output run on the CPU.
+profiles hold these. A print profile's are constants of the code, the same numbers. On a CUDA build with a GPU, the
+search's preview and clip passes run on the GPU; the full-resolution debayer or pixel-shift merge (bit-exact with the
+CPU) and conversion (to within one 16-bit code) also run on the GPU for Sony RGGB RGB-LED scans written as sRGB, linear
+sRGB or ProPhoto. White-light scans, LibRaw `-q` or other-camera RAWs, TIFF/JPEG/DNG/three-capture inputs, density
+files, omitted-`-P` outputs and custom ICC outputs convert on the CPU.
 
 **What each light adds.** The flat field (a coarse grid of gains, interpolated at each pixel) runs on both lights at
 different places, and every step after the film base scaling runs on both lights, except where a box's last line says
@@ -124,13 +133,15 @@ correction, the film base scaling and the exposure and balance are multiplied in
 |---|---|
 | Grain-aware debayer, or the pixel-shift merge (formula; 2.1) | Daylight white balance, then film base balance, on the mosaic around the flat field (gain per channel; 2.1, 2.3) |
 | Crosstalk correction (3×3 matrix, merged; 2.4) | LibRaw's demosaic with the camera's colour matrix (3×3 matrix; 2.1) |
-| | The curve fit: `g`, `b` and the slopes of the input curves (reshapes the per-channel table; 4.3) |
+| | The curve fit: `E`, `g`, `b` and the slopes of the green and blue input curves (reshapes the per-channel table; 4.3) |
 | | A density file's suggested balance comes from the curve fit, without `--print` (5.9) |
-| | An SP-3000 look reads the Portra Endura paper's printing density (inside the 3D LUT; 6) |
+| | An SP-3000 look reads the Portra Endura paper's printing density (inside the 3D LUT on a picture, or the frame matrix in a CLF; 6) |
 
-The other outputs: `-P prophoto` adds a 3×3 matrix to ProPhoto before a power curve (formula); `-P srgb-g10` writes
-linear values with no shoulder, tone curve or output curve; an ICC output goes from the colour table's PCS colour
-through Little-CMS, with no shoulder or tone curve.
+The other outputs: `-P prophoto` keeps linear sRGB values below 0 (skipping the lower sRGB clamp while keeping the upper
+clamp at 1 after the shoulder), applies a 3×3 matrix to linear ProPhoto and encodes with a power curve (`gamma` 1.8008);
+`-P srgb-g10` (or `srgb-linear`) writes linear sRGB with no shoulder, tone curve or output curve; an ICC output goes
+from the colour table's PCS colour through Little-CMS, with no curve fit (on a fresh run), shoulder or tone curve;
+omitting `-P` writes corrected RGB after the soft knee with the profile embedded.
 
 | Output | Encodings a pixel passes through, in order (RGB LED) |
 |---|---|
@@ -139,10 +150,11 @@ through Little-CMS, with no shoulder or tone curve.
 | Density file | formula (debayer) → gain grid → 3×3 matrix → formula (log) → 3×3 matrix → formula (code) |
 | Its CLF | 3×3 matrix → per-channel table (4096) → formula (range) → 3D LUT (45³, neutral greys) → 3×3 matrix → 3×3 matrix → formula (range) → per-channel table (4096) → 3×3 matrix (scale) → 3D LUT (45³) → formula (sRGB curve) |
 
-Under white light, each row starts instead with: gain per channel (white balance) → gain grid (on the mosaic) → gain per
-channel (film base) → the demosaic with the camera's 3×3 matrix → the merged 3×3 matrix. In the CLF the matrices carry
-offsets; the first three nodes (light density, grey balance, neutral greys) are written only when the print's own search
-ran, and the neutral-greys LUT is left out on an SP-3000 look.
+Under white light, the first three rows (for a RAW) start instead with: gain per channel (white balance) → gain grid (on
+the mosaic) → gain per channel (film base) → the demosaic with the camera's 3×3 matrix → the merged 3×3 matrix
+(replacing the first three steps). In the CLF, three of the four matrices carry offsets (the scale matrix before the
+colour 3D LUT does not); the first four nodes (light density, grey balance, range, neutral greys) are written only when
+the print's own search ran, and both the range and the neutral-greys LUT are left out on an SP-3000 look.
 
 A density file's suggested balance is the curve fit's on white light without `--print`, the Auto search's otherwise.
 
@@ -162,16 +174,20 @@ same level.
 ## 2.1 Reading the scan
 
 Two images are made from a scan. A **half-size image** feeds the searches and the film base detection: under the RGB LED
-it is read straight from the sensor mosaic, one pixel per 2×2 group of sensor cells (red, the mean of the two greens,
-blue), with no demosaicing. A **full-resolution image** is what the output is converted from.
+on a Bayer mosaic it is read straight from the sensor, one pixel per 2×2 group of sensor cells (red, the mean of the two
+greens, blue), with no demosaicing (on X-Trans it averages the colours present in each 2×2 group and interpolates
+missing red or blue from horizontal neighbours). Under white light the half-size image is decoded through the camera
+matrix to linear Rec.2020; for a TIFF, JPEG, linear DNG or three-capture TIFFs it is a 2×2 block average. A
+**full-resolution image** is what the output is converted from.
 
-Under the RGB LED, a single Sony RAW is demosaiced by negicc's grain-aware debayer. The three dye layers of the film are
-seen almost separately under narrow bands, and film grain is independent in each layer, so the edges an ordinary
-demosaic follows are mostly grain.
+Under the RGB LED, a single Sony RGGB RAW is demosaiced by negicc's grain-aware debayer. The three dye layers of the
+film are seen almost separately under narrow bands, and film grain is independent in each layer, so the edges an
+ordinary demosaic follows are mostly grain.
 
 The debayer therefore interpolates red and blue as ratios to green, weights the green estimates gently so that grain
-barely steers them, and falls back to plain interpolation near white. A set of four pixel-shift captures is merged
-instead, and other cameras' RAWs go through LibRaw. With `-q 0` or higher, LibRaw demosaics at that quality (4 is DCB).
+barely steers them, and falls back to plain interpolation near white. A set of four Sony A7R IV pixel-shift captures is
+merged instead (refusing `-q 0` or higher), and other cameras' RAWs go through LibRaw (defaulting to AAHD, `-q 12`).
+With `-q 0` or higher, LibRaw demosaics at that quality on either light (`0` is bilinear, `4` is DCB, `12` is AAHD).
 
 **The demosaic against a pixel-shift capture.** Single-shot RGB-LED scans on a Sony RGGB sensor, each compared with a
 4-shot pixel-shift capture of the same frame:
@@ -193,26 +209,33 @@ better than bilinear and 0.5 dB better than DCB.
 *Two crops of a Kodak Portra 160 645 scan through each demosaic, at 4× pixel zoom. Each inset shows the difference from
 the 4-shot ground truth, magnified 6×.*
 
-Under the **white light**, LibRaw decodes the scan to linear Rec.2020 through the camera's colour matrix, after the
-channels have been balanced so that this scan's film base matches the profile's (2.3). A TIFF or JPEG is converted to
-linear Rec.2020 through its embedded profile, or taken as sRGB (8-bit) or linear Rec.2020 (16-bit) without one. Three
-separate files can also be given, one captured under each of the red, green and blue lights; each gives one channel.
+Under the **white light**, LibRaw decodes a RAW (defaulting to AAHD, `-q 12`) or a linear DNG (`d65` only) to linear
+Rec.2020 through the camera's colour matrix, after the channels have been balanced so that this scan's film base matches
+the profile's (2.3). A TIFF or JPEG is converted to linear Rec.2020 through its embedded profile, or taken as sRGB
+(8-bit) or linear Rec.2020 (16-bit) without one; a TIFF whose Adobe Camera Raw XMP metadata indicates a baked-in
+non-linear tone curve triggers a warning.
+
+Under the **RGB LED**, a 16-bit untagged TIFF is also accepted as linear camera RGB, and **three separate files** (RAWs,
+DNGs or 16-bit untagged TIFFs), one captured under each of the red, green and blue lights, can be given (refused on
+white light); each gives one channel, scaled to the first capture's exposure when shutter and ISO are recorded.
 
 Code: `src/input/raw_input.cc`, `src/input/rgb_input.cc`, `src/preprocess/debayer.h`.
 
 ## 2.2 Flat field
 
 The light and the lens are brighter in the middle than at the edges. The flat field, measured on the empty gate
-(`--flat`), removes it. It is a coarse grid of gains for each channel, equal to 1 at the centre. Each pixel is divided
-by the gain at its position on the sensor, so a crop or a rotation does not change which gain it takes. For example, a
-corner pixel whose gain is 0.8 reads 25 % higher.
+(`--flat`, for a single CFA RAW or a 4-shot pixel-shift capture; refused on linear DNG, TIFF, JPEG and three-capture
+inputs), removes it. It is a coarse grid of gains for each channel, normalised to 1 at the centre by the flat-field
+measurement. Each pixel is divided by the gain at its position on the sensor, so a crop or a rotation does not change
+which gain it takes. For example, a corner pixel whose gain is 0.8 reads 25 % higher.
 
 Where it acts depends on the decode:
 
 - **RGB LED, default debayer or pixel shift:** on each three-channel pixel as the debayer writes it, after the demosaic.
   The half-size image divides as it samples.
-- **RGB LED through LibRaw** (`-q 0` or more, another camera): on the mosaic, before the demosaic. The half-size image
-  for the film base is read before the flat, and divided as it is read, so its clip test sees the recorded levels.
+- **RGB LED through LibRaw** (`-q 0` or more, another camera): on the mosaic, before the demosaic. When the sensor
+  dimensions are even, the half-size image for the film base is read before the flat and divided as it is read, so its
+  clip test sees the recorded levels; otherwise the flat divides the mosaic first.
 - **White light:** on the mosaic, after the daylight white balance and before the film base balance and the demosaic.
 
 Code: `src/preprocess/flat_field.h` (`flat_divide`), `src/input/raw_input.cc` (`prepare_white_light_mosaic`,
@@ -226,26 +249,27 @@ the scan was made at.
 
 negicc takes the base from the first of these sources that is available:
 
-1. **A capture of unexposed film** (`--film_base <file>`), from the same roll. It is read over a given region, or over
-   the brightest group of smooth tiles of the base's colour, and scaled by the ratio of the two exposures (shutter time
-   × ISO). This is the most reliable source, and the one to use when the others warn.
-2. **The rebate**, the unexposed strip beside the frame, which the frame detector finds on a single RAW. It is refused
-   when thinner film elsewhere in the scan is more than half a stop brighter than it, or when the sensor clipped it,
-   because clipped film reads the clip rather than the base.
+1. **A capture of unexposed film** (`--film_base <file>[:x,y,w,h]`), from the same roll (for a single CFA RAW or a
+   4-shot pixel-shift capture). It is read over a given region, or over the brightest group of smooth tiles of the
+   base's colour, and scaled by the ratio of the two exposures (shutter time × ISO). This is the most reliable source,
+   and the one to use when the others warn.
+2. **The rebate**, the unexposed strip beside the frame, which the frame detector finds on a single CFA RAW, a 4-shot
+   pixel-shift capture or a linear DNG. It is refused when thinner film elsewhere in the scan is more than half a stop
+   brighter than it, or (under the RGB LED) when the sensor clipped it, because clipped film reads the clip rather than
+   the base.
 3. **The thinnest film in the scan**: the brightest 0.5 % of the film, with bare light and the film holder masked out.
    Under the RGB LED, bare light is recognised by clipping in all three channels and by its shape (it touches the
-   border, or is the size of a sprocket hole).
-
-Under white light it is recognised by colour: film never lets through
+   border, or is the size of a sprocket hole). Under white light it is recognised by colour: film never lets through
    more blue than its base does, so a part bluer than the orange film is light.
 4. **The base stored in the profile set**, scaled by exposure.
 
 Each channel is then multiplied so that the base reads 55000 out of 65535, which is 0.839 on a scale of 0 to 1. For
 example, a base read at (30000, 22000, 11000) gets the factors (1.83, 2.5, 5.0).
 
-Under white light the base is also used earlier, before the camera's colour matrix mixes the channels. Each camera
-channel is given a gain that makes this scan's base the colour of the profile's base. A lamp warmer or cooler than the
-profile's then does not push dense areas below zero when the matrix mixes the channels.
+Under white light (for RAWs and linear DNGs), the base is also used earlier, before the camera's colour matrix mixes the
+channels. Each camera channel is given a gain (normalised so the largest is 1) that makes this scan's base the colour of
+the profile's base. A lamp warmer or cooler than the profile's then does not push dense areas below zero when the matrix
+mixes the channels.
 
 The sidecar (the JSON file written beside the output) records the base and where it came from, and a later run on the
 same inputs can reuse a recorded capture.
@@ -260,15 +284,19 @@ the blue LED as the blue pixel does. The crosstalk correction is a 3×3 matrix t
 with three captures of the bare light, one LED at a time: the camera's response to each LED gives one column, and the
 correction is the inverse of that matrix.
 
-White light has no separate LEDs to unmix, so there the correction does nothing.
+White light has no separate LEDs to unmix, so there is no crosstalk correction there (and passing `-r`, `-g` or `-b` is
+refused). Three separate R, G and B captures under an RGB LED also have no crosstalk between lights, so they default to
+the identity matrix.
 
 The matrix holds for the camera it was measured on. The profile set lists the camera models it holds for; a scan from
-another model is converted without it, and the conversion says so.
+another stated camera model is converted without it, and the conversion says so (a scan that states no camera model,
+such as an untagged 16-bit TIFF under `--light_source tri`, still uses the profile set's matrix).
 
-**Giving your own rows.** `-r`, `-g` and `-b` replace the three rows of the matrix. They must be in the units of the
-profile set's own matrix, because the set stores its film base as read through that matrix and the automatic exposure
-compares the scan's base with the stored one. Rows of another overall scale move the automatic exposure by log2 of the
-scale in stops: rows twice as large move it by one stop.
+**Giving your own rows.** `-r`, `-g` and `-b` replace the three rows of the matrix (which must remain invertible). They
+must be in the units of the profile set's own matrix, because the set stores its film base as read through that matrix
+and the bracket enclosure compares the scan's base with the stored one. Rows of another overall scale shift the
+bracket's exposure window and centre anchor by log2 of the scale in stops (rows twice as large shift them by one stop),
+which can pull or bound the automatic exposure accordingly.
 
 **Measured, not computed.** The measured matrix is of this camera and this light and needs no spectral data of the
 camera. A matrix computed from the camera's published response curves and the LEDs' spectra agrees within 8 % on four of
@@ -290,20 +318,23 @@ The gains `g` and `b` move green and blue against red, which changes the colour 
 base reads 0.839.
 
 Film thinner than the base (for example, a scratch, or light leaking past the frame) reads above that level, beyond what
-a profile covers. Instead of clipping it, a soft knee leaves values up to 0.95 alone and compresses everything above
-smoothly towards 1:
+a profile covers. Instead of clipping it, a soft knee clamps values at or below 0 to 0, leaves values from 0 to 0.95
+alone and compresses everything above smoothly towards 1:
 
 ```
-knee(x) = x                                          up to 0.95
+knee(x) = 0                                          at or below 0
+knee(x) = x                                          0 to 0.95
 knee(x) = 0.95 + 0.05 tanh((x − 0.95) / 0.05)        above 0.95, never above 0.9999
 ```
 
 For example, a value of 1.0 becomes 0.988.
 
-The searches work as if every frame had been scanned at 1/8 s and ISO 100, so the same search exposure gives the same
-picture whatever exposure the scan was actually made at. Results are reported in the frame's own units.
+On the RGB LED, the search divides the frame's matrix by `e_norm` so its internal exposure works on the 1/8 s, ISO 100
+reference scale against the raw patch readings, and divides its result back by `e_norm` into the frame's own units
+(where the same reported `E` gives the same picture whatever exposure the scan was made at). On white light the search
+works directly in the frame's own units and scales the scene's green points by `e_norm` for the bracket range instead.
 
-Code: `src/convert/color_chain.h` (`candidate_matrix`, `knee_compress`).
+Code: `src/convert/color_chain.h` (`candidate_matrix`, `knee_compress`), `src/search/scene_search.cc`.
 
 # 3. The profiles
 
@@ -353,7 +384,7 @@ flowchart TB
     dm ~~~ bare
   end
   patches --> grey
-  patches -.->|"grey steps,<br/>Status M"| dm
+  patches -.->|"grey steps,<br/>Status M (RGB LED)"| dm
 ```
 
 *How a profile set is made. Slanted boxes are data from outside: the chart maker's reference, the film's published
@@ -363,10 +394,11 @@ Besides the seven profiles, the profile set (`bundle.json`) keeps the patch read
 and the density data the print emulation uses: the grey balance curve, each bracket's mid grey and tilt, and the density
 matrices (5.2).
 
-The density matrices are fitted on a model of the film from its dye spectra, seen through the light's channels; Status M
-is also calibrated on the chart's grey steps. An RGB-LED set also keeps its crosstalk correction; a white-light set has
-none, since its scans go through the camera's matrix. A bracket's calibrated range (3.3) is not stored; it is computed
-at each conversion from the kept patches.
+The density matrices are fitted on a model of the film from its dye spectra, seen through the light's channels; on the
+RGB LED, Status M is also calibrated on the chart's grey steps when every channel's factor stays within 10 % of 1
+(applied on Portra 160 and Portra 400, rejected on Ektar 100; white-light sets carry no grey-step calibration). An
+RGB-LED set also keeps its crosstalk correction; a white-light set has none, since its scans go through the camera's
+matrix. A bracket's calibrated range (3.3) is not stored; it is computed at each conversion from the kept patches.
 
 The steps of one profile:
 
@@ -422,14 +454,15 @@ own matrix and output curves are the identity. On white light the curve fit (4.3
 
 A bracket covers a range of brightness: from its densest chart patch to its thinnest. For a given frame, that range
 fixes which exposures keep the whole scene inside what the bracket was calibrated on. The range is not stored; it is
-computed for each frame from the bracket's patches and the scene's brightest and darkest points (the 99.5 % and 0.5 %
-points of green over the inner 90 % of the frame).
+computed for each frame from the bracket's patches and the scene's brightest and darkest points (the 0.5 % and 99.5 %
+points of green on the negative over the inner 90 % of the frame).
 
 Three ideas follow from it:
 
 - A bracket is **feasible** when some exposure keeps the whole scene inside its calibrated range.
 - Its **usable range** lets the highlights go 1.5 stops past the calibrated range and the shadows 1.2 stops. The search
-  looks for exposures only inside it.
+  looks for exposures inside it (widened to include a pinned `-E`, and the post-search highlight pullback can nudge `E`
+  past it).
 - A bracket is **admissible** when the scene's span is at most the bracket's own span plus those 2.7 stops. For example,
   a bracket whose patches span 3 stops of green can hold a scene of up to 5.7 stops.
 
@@ -447,7 +480,7 @@ The in-sample error (ArgyllCMS `profcheck` on the 288 patches the table was fitt
 own data. The held-out error is the better guide to a photograph: each profile was rebuilt twice, each time without half
 of the colour patches, and checked on the half it left out. Each profile set's README gives its numbers.
 
-| Profile set | Error | −3 EV | −2 EV | −1 EV | 0 EV | +1 EV | +2 EV | +3 EV |
+| Profile set | Mean ΔE₀₀ | −3 EV | −2 EV | −1 EV | 0 EV | +1 EV | +2 EV | +3 EV |
 |---|---|---|---|---|---|---|---|---|
 | Portra 400, TriLED | in-sample | 0.79 | 0.56 | 0.53 | 0.55 | 0.54 | 0.59 | 0.69 |
 | | held out | 2.70 | 2.04 | 2.38 | 2.62 | 2.75 | 2.92 | 3.08 |
@@ -481,8 +514,9 @@ preview scaled to 512 pixels on its long side and cut into 16-pixel patches. Eac
   400). A cell it is unsure of gets a large spread and counts for little in the search.
 - The **neutral head** predicts for each cell the probability that it shows something that should be grey, whatever cast
   the render has. The white-light curve fit uses it.
-- The **tone heads** predict how dark the shadows, how bright the highlights and how wide the tonal range of a lab scan
-  of the frame would be. The tone stage uses them.
+- The **tone head** (a single frame-pooled MLP reading pooled and token-spread features) predicts eleven tone
+  descriptors of a lab scan of the frame, of which the tone stage uses three: how dark the shadows, how bright the
+  highlights and how wide the tonal range would be.
 
 The neutral and tone heads were trained on lab scans of eight colour negative stocks, with casts and level changes added
 to their inputs, so that they read the picture's content and not the render's own cast or levels.
@@ -508,7 +542,8 @@ flowchart TB
   enc --> file[("Picture file")]
   auto(["Auto search"]) -.->|"E, g, b"| mat
   auto -.->|"bracket"| curves
-  fit(["Curve fit<br/>white light only"]) -.->|"g, b"| mat
+  auto -.->|"bracket"| table
+  fit(["Curve fit<br/>white light only"]) -.->|"E, g, b"| mat
   fit -.->|"curves"| curves
   ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
   classDef mat stroke-width:2px
@@ -527,17 +562,22 @@ colour difference carried along (4.4).*
 
 The shoulder and the tone curve act on linear sRGB, so every decision is made on the sRGB render.
 
-The output profile comes last. With `-P srgb` it is the sRGB curve; with `-P prophoto` the colour goes from linear sRGB
-to ProPhoto, keeping what sRGB would clip; with `-P srgb-g10` the file is linear sRGB, with no shoulder or tone curve.
-With an ICC file as the output, the colour goes from the table straight to that profile through Little-CMS, with no
-shoulder or tone curve.
+The output profile comes last. With `-P srgb` it is the sRGB curve; with `-P prophoto` linear sRGB values below 0 are
+kept (skipping the lower sRGB clamp while keeping the upper clamp at 1 after the shoulder), converted through a 3×3
+matrix to linear ProPhoto and encoded with ProPhoto's power curve (`gamma` 1.8008); with `-P srgb-g10` (or
+`srgb-linear`) the file is linear sRGB, with no shoulder or tone curve. With an ICC file as the output, the colour goes
+from the table straight to that profile through Little-CMS, with no curve fit (on a fresh run), shoulder or tone curve;
+omitting `-P` writes the corrected RGB after the soft knee with the film profile embedded.
 
-**The highlight shoulder.** A profile holds colour up to about a third above the chart's white. Rather than clip that
-headroom at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code 252). Where it
-starts is chosen per frame so that the brightest 0.5 % of the picture lands near sRGB 242. Prints take no shoulder: the
-paper's own curve rolls the highlights off.
+**The highlight shoulder.** A profile renders the chart's white at linear sRGB 1.0 (its input curves put it at 0.75 of
+their range, 3.2) and holds colour up to about a third above it (about 1.33 on the grey axis). Rather than clip that
+headroom at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code 252, ramped
+down from 255 for mild roll-offs). Where it starts is chosen per frame so that the brightest 0.5 % of the
+picture lands near sRGB 242 (and is left off when it already sits at or below 242, or capped at `x_hi = 2.5`). Prints
+take no shoulder: the paper's own curve rolls the highlights off.
 
-Code: `src/convert/color_chain.h` (`convert_pixel`), `src/cli/pipeline.cc`, `src/convert/render_gpu.cu`.
+Code: `src/convert/color_chain.h` (`convert_pixel`, `convert_pixel_prophoto`), `src/cli/pipeline.cc`,
+`src/output/image_writer.cc` (`prophoto_output`), `src/convert/render_gpu.cu`.
 
 ## 4.2 The Auto search
 
@@ -568,7 +608,8 @@ lightness; then `g` against the green–magenta error and `b` against the blue�
 together. It scores a grid of averaged camera values rather than a full preview, which makes it fast.
 
 Two soft penalties steer it: one that grows once more than 2.5 % of the grid's channel values clip at white, and one
-that pulls `E` towards the centre of the bracket's calibrated range.
+that pulls `E` towards the centre of the bracket's calibrated range (turned off when a bracket's usable range is
+inverted on a wider scene).
 
 Rendering an average is not the same as averaging a render: a negative's bright grains render dark and its dark grains
 bright. So after each full preview, the gap between the preview and the optimiser's quick estimate is remembered, and
@@ -598,30 +639,36 @@ flowchart TB
 
 *The Auto search. Each loop keeps its best-scoring step; the checks after it may change the bracket.*
 
-1. **Brackets.** In a set of five or more, brackets whose grey scale is much shorter than the widest one's are left out.
-   Each remaining bracket gets its ranges (3.3).
-2. **Metering and the lightness target.** Each admissible bracket is metered: the `E` at which the scene's average
-   renders mid-grey (`L*` 50). Each is rendered there, and the network's predictions are averaged. The lightness of that
-   average is the frame's lightness target for the rest of the search, so no single bracket sets it.
+1. **Brackets.** In a set of five or more, brackets whose grey scale is much shorter than the widest one's are left out
+   (keeping at least three). Each remaining bracket gets its ranges (3.3).
+2. **Metering and the lightness target.** Each admissible bracket is metered: the `E` at which the scene's geometric
+   mean renders mid-grey (`L*` 50). Each is rendered clamped to its usable range (with fixed bootstrap gains), and the
+   network's predictions are averaged (when `-E` is pinned, only the deepest metered bracket is predicted at that `E`).
+   The lightness of that average is the frame's lightness target for the rest of the search, so no single bracket sets
+   it.
 3. **Screening.** Each metered bracket's `E`, `g`, `b` is optimised against that prediction, and the brackets are ranked
-   by their score.
+   by the optimiser's penalised grid score (the grid intent score plus the clip and centre-pull penalties).
 4. **Tournament.** The best two each run a loop: measure the shoulder, render, update the gap, predict, score, optimise,
    with `E` kept within half a stop of where screening put it. A loop stops when the settings stop moving, when the
-   score holds still (RGB LED) or has passed its minimum (white light), when it diverges, or after 8 steps. Each loop
-   keeps its best-scoring step, and the lower of the two scores wins.
+   score holds still (RGB LED) or stays past its minimum for two consecutive steps (white light), when it diverges, or
+   after 8 steps by default (`--dino_iters`). Each loop keeps its best-scoring step, and the lower of the two preview
+   scores wins.
 5. **Clip fallback.** If the winner clips more than 0.03 % of the frame at white, the next denser bracket is tried, and
    taken if it at least halves the clipping without changing the lightness or the score much.
-6. **Highlight pullback.** If a bright frame still has many highlights crowding white, the picture is darkened a little
-   (a higher `E`), or the search is run again with penalties that favour holding the highlights. Dark and backlit frames
-   are left alone.
-7. **Final shoulder.** The highlight shoulder is measured once more at the final settings.
+6. **Highlight pullback.** If a bright frame still has many highlights crowding white, a feasible bracket whose `E` lies
+   below its calibrated range is darkened a little (a higher `E`; one already inside is left alone), or on an infeasible
+   bracket the search is run again with penalties that favour holding the highlights. Dark and backlit frames are left
+   alone.
+7. **Final shoulder.** The highlight shoulder is measured once more at the final settings if they moved.
 8. **Shadow alternative.** A preview can hide crushed shadows that no average shows, such as a saturated colour with one
-   channel going below black. One clip pass per screened bracket counts the shares clipped at black and at white. If
-   another bracket would crush less shadow without clipping more highlight, it becomes an alternative. The tone stage's
-   clip check (4.4) later decides which of the two is written.
+   channel going below black. One clip pass per screened bracket counts the shares clipped at black and at white at the
+   screened settings. If another bracket would crush less shadow than the chosen bracket's screened settings while
+   staying within 0.5 percentage points of the final result's highlight clipping, it becomes an alternative. The tone
+   stage's clip check (4.4) later decides which of the two is written.
 
-`--target`, `-E`, `--gain_g` and `--gain_b` each fix one value, and the rest is still searched. `--brightness`, `--tint`
-and `--warmth` move the result afterwards without searching again.
+On a profile bundle, `--target`, `-E`, `--gain_g` and `--gain_b` each fix one value, and the rest is still searched (on
+a single ICC profile, giving `--gain_g` or `--gain_b` turns the search off). `--brightness`, `--tint` and `--warmth`
+move the result afterwards without searching again.
 
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
 brackets are wide enough, when the fallback and the pullback act, the tolerances of 3.3) are stated values, not derived.
@@ -636,31 +683,35 @@ of a white light mix the film's three layers, which a 3×3 matrix cannot fully u
 between shadows and highlights.
 
 The curve fit corrects this after the search. It uses the neutral head (3.5) to find the parts of the frame that should
-be grey, and adjusts the green and blue gains and the slopes of the green and blue input curves until those parts come
-out grey at every lightness. It runs on white light for pictures, and for a white-light density file only to suggest a
-balance; it never runs on a print.
+be grey, adjusts the green and blue gains and the slopes of the green and blue input curves until those parts come out
+grey at every lightness, and re-meters `E` (and the highlight shoulder) on the combined profile to keep the search's
+median lightness. It runs on white light for `-P srgb`, `prophoto` and `srgb-g10` (`srgb-linear`) pictures, and for a
+white-light density file only to suggest a balance; it does not run for a custom ICC output, omitted `-P`, or a print.
 
-**What it adjusts.** The gains move the colour of every tone alike. The slopes steepen or flatten the green and blue
-curves, measured in stops from the film base, so that a cast that changes from shadows to highlights can be taken out.
-For example, a slope term of 0.1 makes a value 3 stops below the base's level land 3.3 stops below it.
+**What it adjusts.** The gains move the colour of every tone alike, and `E` is solved to preserve the median lightness.
+The slopes steepen or flatten the green and blue curves, measured in stops from the film base (held back to slope 1
+below the frame's densest grid cell), so that a cast that changes from shadows to highlights can be taken out. For
+example, a slope term of 0.1 makes a value 3 stops below the base's level land 3.3 stops below it.
 
 **How much it trusts the frame.** Each cell counts by the square of its probability of being grey, and the sum of those
-weights is the frame's **neutral evidence**: roughly the number of cells that look truly grey. The fit moves part of the
-way to grey, in proportion to the evidence:
+weights is the frame's **neutral evidence**: roughly the number of cells that look truly grey. The neutral anchors pull
+part of the way to grey, in proportion to the evidence:
 
 ```
 share of the way to grey = evidence / (evidence + 12)
 ```
 
-With 12 cells' worth of grey it goes half way; with 36, three quarters; with almost none, it leaves the search's result
-alone.
+With 12 cells' worth of grey the neutral anchors pull half way; with 36, three quarters; curve slopes are additionally
+scaled by the lightness spread of the neutral cells. Even with little or no neutral evidence, the search's intent field
+still adjusts the overall green–magenta balance (`g` and re-metered `E`).
 
 **A second opinion.** The search's own prediction of the colours gives an independent estimate of the overall
-green–magenta balance, and the fit weighs the two estimates, trusting neither closer than about one unit of `a*`. Where
-they disagree, it leans slightly to magenta: slightly magenta is preferred to slightly green.
+green–magenta balance, and the fit weighs the two estimates, trusting neither closer than about one unit of `a*`, with a
+constant lean of one standard error towards magenta: slightly magenta is preferred to slightly green.
 
-**The guard.** The fit may not end greener than the search's picture. If its free result is greener, it runs again with
-extra green penalised, except in deep shadow, where a magenta cast may still be corrected towards green.
+**The guard.** The fit aims not to end more than 0.5 units of `a*` greener than the search's picture. If its free result
+exceeds that, it runs again with extra green softly penalised, except in deep shadow, where a magenta cast may still be
+corrected towards green.
 
 **Limits.** The half-way point of 12, the lean and the guard are stated values, not derived. The fit removes most of a
 uniform cast, but less of one that changes between shadows and highlights, and deep shadows have few grey cells to go
@@ -670,25 +721,28 @@ Code: `src/search/white_light_fit.cc` (`run_white_light_fit`), `src/search/white
 
 ## 4.4 The tone stage
 
-The tone stage sets the contrast and the black and white levels. It asks the tone heads (3.5) how dark the shadows, how
+The tone stage sets the contrast and the black and white levels. It asks the tone head (3.5) how dark the shadows, how
 bright the highlights and how wide the tonal range of a lab scan of this frame would be, and fits one lightness curve
-that moves the picture towards that, while holding the mid-tones where they are. It runs after the search on pictures
-written as sRGB or ProPhoto, under both lights.
+that moves the picture towards that, while holding the mid-tones where they are. It runs after the search (and, on white
+light, after the curve fit) on scene pictures written as sRGB or ProPhoto, under both lights (not on prints or single
+ICC profiles).
 
 **How far it moves.** The shadows go all the way to the predicted level; the highlights and the tonal range go half way.
 For example, if the render's darkest 2 % sit at `L*` 16 and the head predicts 4, the target is 4; if its brightest 2 %
 sit at 77 and the head predicts 91, the target is 84.
 
-The curve changes lightness only. Each pixel's colour difference is carried along with its luminance, so its `a*` and
-`b*` stay as they were.
+The curve changes lightness only. Each pixel's colour difference in linear sRGB is scaled by `f'(Y) / f'(Y')` (capped at
+8) and added back to the new luminance, which holds `a*` and `b*` to first order without a per-pixel Lab conversion
+(saturated colours shift slightly, and sRGB output clamping can clip them).
 
 **The clip check.** Before the picture is written, the curve is tried on a sample of the frame. If it would clip more
-than 0.5 % of the inner frame at white or at black than the picture without it, the highlight and range moves are scaled
-back in steps (three quarters, a half, a quarter, none) until both ends hold.
+than 0.5 % more of the inner frame at white or at black than the picture without it, the highlight and range moves are
+scaled back in steps (three quarters, a half, a quarter, none) until both ends hold; at any reduced step where the black
+end still exceeds the allowance, the shadow move is scaled down with them.
 
-A lift of the shadows is kept as long as the black end holds. `--tone_stage` chooses which end gives way when no step
-holds both: by default the shadow lift stays; `highlights_first` protects the highlights; `least_total` keeps the least
-clipping in total.
+The shadow move is kept at full strength as long as the black end holds. `--tone_stage` chooses which end gives way when
+no step holds both: by default the shadow move stays; `highlights_first` protects the highlights; `least_total` keeps
+the least clipping in total.
 
 **The shadow alternative** from the search (4.2, step 8) goes through the same stages. It replaces the search's result
 only if it clips no more than the result at either end, before and after the tone stage, and less at one.
@@ -819,18 +873,18 @@ level has density 0.60 above the base (−log10 0.25). Density is measured in tw
 - **Light density** is what the scanner's own three channels see.
 - **A standard measure** (Status M, RP 180 or APD) is what a densitometer, or a film printer, would read.
 
-Going from one to the other needs the film's dyes. Each profile set holds two 3×3 matrices, both fitted on a model of
-the film made from its published dye spectra: one from light density to the amounts of the film's three dyes, which
-depends on the scanner's light, and one from dye amounts to the measure, which does not. A scanner with another light
-needs only the first.
+Going from one to the other needs the film's dyes. Each profile set holds a 3×3 matrix from light density to the amounts
+of the film's three dyes (which depends on the scanner's light) and one 3×3 matrix per standard measure from dye amounts
+to that measure (which does not), all fitted on a model of the film made from its published dye spectra. A scanner with
+another light needs only the first.
 
 **The grey balance curve.** The chart's grey steps, read in all seven brackets (168 points), show how the film's three
 channels relate on a grey. A smooth curve through them gives, for a density in one channel, the APD of the grey that has
 that density. It lets the print know what "grey" means on this film at every density.
 
 **Each bracket's mid grey and tilt.** The chart's 18 % grey step gives each bracket's mid grey in APD. The slope of a
-bracket's grey steps against the grey balance curve is its **tilt**: how the film's channels drift apart as exposure
-changes, which some stocks do more than others.
+bracket's grey steps against the grey balance curve is `1 + tilt` (so **tilt** is the offset from 1): how the film's
+channels drift apart as exposure changes, which some stocks do more than others.
 
 Code: `src/print/density.cc` (`density_encode_in_place`); the matrices and curves are in `bundle.json`.
 
@@ -843,12 +897,13 @@ two are the SP-3000 looks (section 6).
 From the material, negicc computes what it needs:
 
 - **The printing density.** Each paper layer's spectral sensitivity, under the TH-KG3 printer lamp (a 3400 K lamp behind
-  a heat filter, as spektrafilm defines it), gives a 3×3 matrix from the film's dye amounts to the density each layer
-  reads. Combined with the film's matrices, this is the **print matrix**: from the film's measured density to the
-  paper's printing density.
+  a heat filter, as spektrafilm defines it; an external profile that omits the lamp falls back to a 3200 K blackbody),
+  gives a 3×3 matrix from the film's dye amounts to the density each layer reads. Combined with the film's matrices,
+  this is the **print matrix**: from the film's measured density to the paper's printing density.
 - **The aim.** The exposure of each layer that prints an 18 % grey, neutral against the paper's white. Mid grey on the
   negative is placed at printing density 0.70, and prints at the aim.
-- **The viewing light.** D50 for papers; for print films, the Kinoton 75P cinema projector.
+- **The viewing light.** D50 for papers; for the built-in print films, the Kinoton 75P cinema projector (external
+  profiles also accept D55 and D65, and an external print film without a viewing light defaults to D55).
 
 From there, a printing density becomes a colour as in the diagram above. A layer reading printing density 0.70 is
 exposed at its aim; each 0.30 of density above that (one stop) halves its exposure. Its curve gives a dye amount, the
@@ -909,12 +964,12 @@ The tilt is taken from the two brackets whose mid greys are nearest above and be
 changes, only the three input curves are computed again; the table stays.
 
 The colour balance `g` and `b` is applied in the curves too, after the soft knee, so film at the base's density never
-passes the knee whatever the balance. The input matrix carries the exposure `E` alone.
+passes the knee whatever the balance. The input matrix carries the exposure `E` alone (held at 1 in the frame's units).
 
 **Pre-flash** (`pre_flash=f`, 0 to 0.10) is a uniform exposure on the paper before the picture, `f` times the exposure
-that prints mid grey. It lifts the lightest tones off the paper's white and lowers that white a little. For example,
-with `f` = 0.05, a part of the print that would get 1 % of the mid-grey exposure gets 6 %. The print's search measures
-its exposure with the flash in.
+that prints mid grey. It lifts the lightest tones off the paper's white and lowers the physical paper white a little
+(before media-relative scaling maps it back to display white). For example, with `f` = 0.05, a part of the print that
+would get 1 % of the mid-grey exposure gets 6 %. The print's search measures its exposure with the flash in.
 
 Code: `src/print/print_icc.cc` (`PrintContinuum`), `src/print/print_material.cc` (`apply_print_preflash`).
 
@@ -941,10 +996,11 @@ There is no tournament, clip fallback or highlight pullback: there is no bracket
 paper's. The conversion then renders the print with no shoulder and no tone stage, since the paper's curve gives the
 tone.
 
-A print is made by its own search: `--target`, `-E`, `--gain_g`, `--gain_b`, `--tone_stage on` and a recorded tone curve
-are refused with `--print`, and running the recorded command again reproduces it. `--brightness` moves the print's `A`,
-and `--tint` and `--warmth` its colour balance, solved on the print profile. A setting that changes the table
-(`saturation`, `vividness`, `pre_flash`) has the search run again on the changed print.
+A print is made by its own search: `--target`, `-E`, `--gain_g`, `--gain_b`, `--fit_curves` (other than `auto`),
+`--tone_stage on` and a recorded tone curve (or any `--tone_stage` other than `auto` on a density output) are refused
+with `--print`, and running the recorded command again reproduces it. `--brightness` moves the print's `A`, and
+`--tint` and `--warmth` its colour balance, solved on the print profile. A setting that changes the table (`saturation`,
+`vividness`, `pre_flash`) has the search run again on the changed print.
 
 Code: `src/search/print_search.cc` (`search_print_continuous`).
 
@@ -994,17 +1050,21 @@ code = offset + scale × factor × density        16-bit: 1520 + 8000 × ...    
 ```
 
 The factor is 1.00, 0.92 and 0.95 for red, green and blue in APD (the ADX encoding), and 1 otherwise. For example, a
-green APD of 1.0 in a 16-bit file is written as 1520 + 8000 × 0.92 = 8880. Densities above 4.0 are held there.
+green APD of 1.0 in a 16-bit file is written as 1520 + 8000 × 0.92 = 8880. Light densities above 4.0 are clamped before
+the measure matrix, and 10-bit DPX codes saturate below that (at density 1.856 for Status M, RP 180 and APD red, or
+2.017 and 1.954 for APD green and blue).
 
 **The CLF** (`<output>.clf`) renders the density file as the print in any program that reads CLF through OpenColorIO. It
-carries the same chain as the print ICC: the grey balance curve at the search's exposure and balance, the neutral-greys
-correction (not on an SP-3000 look), the print matrix with the slopes that give the film's grey scale equal contrast in
-the three channels, and the material's curves and colour as a 1D and a 3D table.
+carries the same chain as the print ICC: the grey balance curve (with tilt) at the search's exposure and balance, the
+neutral-greys correction (not on an SP-3000 look), the print matrix, and the material's curves and colour as a 1D and a
+3D table. (Only on a bundle without grey balance curves does it fall back to a single frame matrix carrying per-channel
+contrast slopes.)
 
 Each CLF fits the one file it is named after. To print lighter or darker, add a constant to the three offsets of its
 frame matrix: a positive constant raises the printing density, so each layer gets less light and less dye and the print
-is lighter; a negative one makes it darker; 0.30 is a stop. Its tables derive from spektrafilm's print profiles and
-carry their licence notice (CC BY-SA 4.0).
+is lighter; a negative one makes it darker; 0.30 is a stop. For spektrafilm materials, its tables derive from
+spektrafilm's print profiles and carry their licence notice (CC BY-SA 4.0); SP-3000 look CLFs carry the look's own
+description and non-default settings instead.
 
 **Where the CLF and the picture differ.** On film thinner than its base: the picture takes it through the soft knee,
 while the density file keeps it down to its lowest code. Elsewhere they agree closely: on two RGB-LED frames printed on
@@ -1057,9 +1117,11 @@ percentile), most of it in the thinnest film, at or near its base, which the two
 - **The density matrices' accuracy** against the film model: on the RGB-LED sets, root-mean-square errors up to 0.010 in
   density (worst 0.10); on the white-light sets up to 0.018 (worst 0.22). These are errors against the model, not
   against the film.
-- **Outside the data.** The film's spectral data stops at about 400 and 700 nm. The film is taken as opaque beyond its
-  last measured wavelength, as spektrafilm takes it, and held at its first value below the first; that part of a paper's
-  response is a few percent.
+- **Outside the data.** The film's spectral data stops at 400–405 nm at the blue end and 680–700 nm at the red end (Ektar
+  100 at 680 nm, Portra 160 at 695 nm, Portra 400 at 700 nm). Below the first wavelength, the film is held at its first
+  value, where a paper's blue response is a few percent (1–4 %). Above the last wavelength, the film is taken as opaque,
+  as spektrafilm takes it; that drops a substantial share of a paper's red-layer response (12–36 % on Portra 400,
+  20–42 % on Portra 160 and 50–57 % on Ektar 100 across the built-in materials).
 
 # 6. The SP-3000 looks
 
@@ -1158,7 +1220,8 @@ Swapping parts between the looks shows where this lives: the soft colour tables 
 and the mean chroma by 2.8 of the 3.5, while the soft curves and tones alone raise the contrast to 191; the lifted
 blacks come about equally from both.
 
-**Search, knobs and outputs** are those of a paper (5.6), with the search run again for each setting.
+**Search, knobs and outputs** are those of a paper (5.6), with the search run again for each setting (at saturation −9,
+`--tint` and `--warmth` hold `g` and `b` at 1 and only `--brightness` moves `A`).
 
 Code: `src/print/sp3000_looks.cc` (`build_look`); the file layout is in `profiles/sp3000_looks/README.md`.
 
