@@ -108,6 +108,10 @@ ONNX Runtime release for aarch64 instead. If you build the default on aarch64, c
 an ONNX Runtime you already have instead, as a shared library: the folder holds its `include/` and
 `lib/<arch>/libonnxruntime.so`.
 
+`make test` builds the C++ unit tests in `tests/` into `bin_out/tests/`, with AddressSanitizer and
+UndefinedBehaviorSanitizer, and runs them from the top folder; they read only the profiles and models in this
+repository. `make bin_out/tests/<name>` builds one test. Every pull request runs them.
+
 With `USE_CUDA=1`, set `CUDA_ARCH` to your GPU's compute capability without the dot (87, the default, for a Jetson Orin;
 86 for an RTX 30 card; 89 for an RTX 40).
 
