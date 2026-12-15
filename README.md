@@ -1,8 +1,9 @@
 # negicc
 
 `neg_process` turns a camera photo of a colour negative into a positive. Give it the RAW file and the film stock. It
-chooses the exposure, colour balance and contrast itself and writes a 16-bit TIFF. It can also render the frame as a
-print on a darkroom paper or a motion-picture print film.
+chooses the exposure, colour balance and contrast itself and writes a 16-bit TIFF: the frame printed on Kodak Portra
+Endura paper unless you choose another darkroom paper or a motion-picture print film, or the scene itself with
+`--scene`.
 
 ![sample conversion](samples/sample.png)
 
@@ -28,19 +29,25 @@ a small JSON file with everything it decided, so a conversion can be repeated or
 
 *Flower fields on Kodak Portra Endura paper (left) and on Kodak Vision 2383 print film (right).*
 
-`--print <material>` renders the frame as if the negative were printed. Eight materials from
+A picture output renders the frame as if the negative were printed: on Kodak Portra Endura paper
+(`kodak_portra_endura`) by default, or on the material `--print <material>` names. Eight materials from
 [spektrafilm](https://github.com/andreavolpato/spektrafilm) are built in: six papers, such as Kodak Portra Endura, and
 two print films, Kodak Vision 2383 and 2393. `--print` alone lists them. The print finds its own printing exposure and
 colour balance and keeps the material's tone curve. The materials are models built from datasheets and have not been
-compared with real prints.
+compared with real prints. `--scene` writes the scene instead, through the film's own profiles, with no print.
 
 ```sh
-bin_out/neg_process --film_stock portra400 --light_source tri --print kodak_portra_endura -P srgb \
-    --film_base base.ARW -o print.tif scan.ARW
+bin_out/neg_process --film_stock portra400 --light_source tri -P srgb --film_base base.ARW -o print.tif scan.ARW
+bin_out/neg_process --film_stock portra400 --light_source tri --print kodak_2383 -P srgb --film_base base.ARW -o print.tif scan.ARW
+bin_out/neg_process --film_stock portra400 --light_source tri --scene -P srgb --film_base base.ARW -o scene.tif scan.ARW
 ```
 
+A profile that cannot print (a single ICC profile given with `-p`, or a profile set without the film's grey balance
+curves) writes the scene, with a warning; `--scene` makes that the stated choice.
+
 For grading, `-P apd` (16-bit ADX16 TIFF) or `-P rp180 -o scan.dpx` (10-bit Cineon DPX) writes the negative's density
-instead, with a CLF beside it that renders the same print in any program that reads CLF through OpenColorIO:
+instead. A density output has no default print: with `--print` a CLF beside it renders that print in any program that
+reads CLF through OpenColorIO:
 
 ```sh
 bin_out/neg_process --film_stock portra400 --light_source tri -P apd --print kodak_2383 --film_base base.ARW -o scan.tif scan.ARW
@@ -123,7 +130,7 @@ With `USE_CUDA=1`, set `CUDA_ARCH` to your GPU's compute capability without the 
 ```bash
 bin_out/neg_process --list_profiles
 
-# White light, 35mm, any camera. The frame is found automatically.
+# White light, 35mm, any camera. The frame is found automatically; the picture is the print on Kodak Portra Endura.
 bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm -P srgb -o out.tif scan.RAW
 
 # Narrow-band RGB LED, with a capture of the roll's unexposed film and a flat field.
@@ -132,11 +139,15 @@ bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.A
 # Sony 4-shot pixel shift: give the four RAWs.
 bin_out/neg_process --film_stock ektar100 --light_source tri -P srgb -o out.tif ps1.ARW ps2.ARW ps3.ARW ps4.ARW
 
-# Set the bracket, exposure and gains yourself; --tone_stage off converts with them and nothing else.
-bin_out/neg_process --film_stock portra400 --light_source tri --target 4 -E 1.15 --gain_g 0.98 --gain_b 1.04 --tone_stage off -P srgb -o out.tif scan.ARW
+# The scene, with no print.
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --scene -P srgb -o scene.tif scan.RAW
+
+# The scene with the bracket, exposure and gains set yourself; --tone_stage off converts with them and nothing else.
+bin_out/neg_process --film_stock portra400 --light_source tri --scene --target 4 -E 1.15 --gain_g 0.98 --gain_b 1.04 --tone_stage off -P srgb -o out.tif scan.ARW
 ```
 
-`--target`, `-E`, `--gain_g` and `--gain_b` each fix one value and leave the rest automatic. Next to `out.tif` it
+`--target`, `-E`, `--gain_g` and `--gain_b` set the scene's values: they need `--scene`, since a print finds its own.
+Each fixes one value and leaves the rest automatic. Next to `out.tif` it
 writes `out.tif.json` with everything it decided and the command that reproduces it; `--brightness`, `--tint` and
 `--warmth` then adjust the result without running the search again. `-P prophoto` keeps the colours sRGB cannot hold,
 in a 16-bit ProPhoto TIFF for a colour-managed editor.
@@ -153,18 +164,19 @@ frames (which default to the identity crosstalk matrix) also work.
 | :--- | :--- |
 | `--film_stock`, `--light_source tri\|d65` | A built-in profile set (`--list_profiles`). |
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
-| `-P srgb\|prophoto\|srgb-g10\|<icc>` | The output picture's encoding. |
+| `-P srgb\|prophoto\|srgb-g10\|<icc>` | The output picture's encoding; the picture is a print on Kodak Portra Endura unless `--print` or `--scene` is given. |
 | `-P statusm\|rp180\|apd` | The negative's density above the film base instead of a picture. |
-| `--print <material>[,<key>=<value>...]` | Print on a material; `--print` alone lists them and their settings. |
+| `--print <material>[,<key>=<value>...]` | Print on a material (default `kodak_portra_endura`); `--print` alone lists them and their settings. |
+| `--scene` | The scene, with no print. |
 | `-o`, `--output` | The output file; `<output>.json` is written beside it unless `--no-metadata`. |
 | `--roi auto [h\|v]` or `--roi x y w h [rot [hflip [vflip]]]` | The frame: found, or given in sensor pixels. |
 | `--film_format 35mm\|645\|6x6\|6x7\|6x9\|auto` | The format `--roi auto` looks for (default 35mm). |
 | `--film_base auto\|scan\|<file>[:x,y,w,h]` | The film base: from the scan, or from a capture of unexposed film. |
 | `--flat` | A flat field (`.npz`) measured on the empty gate. |
-| `--target N`, `-E`, `--gain_g`, `--gain_b` | Fix the bracket, exposure or gains; the rest stays automatic. |
+| `--target N`, `-E`, `--gain_g`, `--gain_b` | With `--scene`: fix the bracket, exposure or gains; the rest stays automatic. |
 | `--brightness`, `--tint`, `--warmth` | Adjust the result after the search. |
-| `--fit_curves auto\|off\|on` | The white-light curve fit. |
-| `--tone_stage auto\|off\|on\|highlights_first\|least_total` | The tone curve that sets the contrast. |
+| `--fit_curves auto\|off\|on` | The white-light curve fit of the scene (other than auto: with `--scene`); a print has none. |
+| `--tone_stage auto\|off\|on\|highlights_first\|least_total` | The scene's tone curve that sets the contrast (other than auto: with `--scene`). |
 | `--rot`, `--hflip`, `--vflip` | Orientation of the output. |
 | `-q`, `--quality` | Demosaic: −1 automatic (grain-aware on Sony RGB LED, else AHD 3), or a LibRaw quality (0 bilinear, 4 DCB, 12 AAHD). |
 | `-r`, `-g`, `-b` | Rows of the crosstalk matrix (default: the profile set's). |
@@ -181,6 +193,9 @@ picks the profile, exposure and colour balance. [DESIGN.md](DESIGN.md) has the w
 limits.
 
 ## Command-line usage
+
+With `-P srgb` (or another picture output) and no `--print`, each example writes the print on Kodak Portra Endura;
+add `--scene` for the scene picture.
 
 ### Tri-colour LED array (`--light_source tri`)
 
@@ -218,7 +233,7 @@ bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.A
 # List all built-in print materials and their settings.
 bin_out/neg_process --print
 
-# Darkroom paper (Kodak Portra Endura), plain and with pre-flash.
+# Darkroom paper (Kodak Portra Endura, the default print, named), plain and with pre-flash.
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
     --print kodak_portra_endura -P srgb -o print.tif scan.ARW
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \

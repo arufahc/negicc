@@ -64,8 +64,9 @@ python3 models/tone_head/export_tone_head.py --check   # needs torch and numpy 2
 
 ## Using it in neg_process
 
-Runs after every bundle search with `-P srgb`, on white-light and TriLED bundles, with or without the curve fit
-(`--tone_stage off` leaves it out; `--tone_stage curve:...` replays a recorded curve). The engine then also gives the
+Runs after every bundle search of a scene picture (`--scene -P srgb`), on white-light and TriLED bundles, with or
+without the curve fit (`--tone_stage off` leaves it out; `--tone_stage curve:...` replays a recorded curve); a print,
+the default picture, takes its tone from the print material instead. The engine then also gives the
 tokens' spread with every inference of the search (`set_token_spread`); the heads run once, on the features of one
 inference on the final render's preview (the search's intent preview only if that inference fails), the only network
 inference after the search. The sidecar's `tone_stage` records which (`features`), the predictions, the final render's

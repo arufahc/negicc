@@ -164,6 +164,13 @@ struct Sidecar {
   std::string print_value;
   std::string print_settings;        // the print's settings (print_settings_record), JSON; empty without a print
   std::string print_id, print_name;  // --print with a picture output: the print ICC that replaced the chart profiles
+  // A picture output (-P srgb, srgb-g10, prophoto, an ICC profile; not a density): "print" or "scene"
+  // (output.picture), and how it was chosen (output.picture_choice): "--print", "--scene", "default", or, for the
+  // default print where the profile cannot print, "scene: the profile cannot print (<why>)". Empty: no picture output.
+  std::string picture, picture_choice;
+  // The scene's render, without a print or density: its cli_equivalent gives --scene, so that its replay (given values)
+  // is the scene picture and not the default print.
+  bool scene = false;
   std::string print_file, print_file_sha256;  // a spektrafilm print profile given by its path: the path and its SHA-256
   std::string print_greys_not_held;  // why the print's greys are not held neutral (PrintNeutral::not_held); else empty
   bool print_greys_own = false;      // a table material: its greys are its own, not corrected
