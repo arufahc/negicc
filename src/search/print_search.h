@@ -126,6 +126,18 @@ struct PrintMaterialSearch {
 bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSearch& print,
                              DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
                              double scan_iso, const ParamSearchOptions& opts);
+// The white-light scene picture at a print's exposure and balance (DESIGN.md 4.2): the print's own search on the
+// frame (search_print_continuous on print, which makes no print picture: print.out and print.res hold it), print_opts
+// its options (the base the print takes, raise_base_to_print_floor); its A placed between the brackets by the print's
+// own A_mid (print_exposure_position, on print.in's a_mid), with its g and b and its curve fit's curves
+// (print.res->curve, inactive where it fitted none); then the scene held there (search_scene_at_print, scene_opts the
+// scene's own, on the print search's frame statistics) into out. Brackets whose A_mid do not rise give A no place: the
+// scene's own search runs (search_conversion_params), said, and out.print_exposure stays null. False when a search
+// fails.
+bool search_scene_at_print_search(ProfileBundle& bundle, const PrintMaterialSearch& print, DinoV3Engine& engine,
+                                  const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
+                                  const ParamSearchOptions& print_opts, const ParamSearchOptions& scene_opts,
+                                  ParamSearchResult& out);
 // The bracket that names a print at mid grey a: the one whose own A_mid is nearest a (the first of equals, in the
 // bundle's order). The search names its result's this way, and a print the knobs moved is named by its moved A.
 int nearest_bracket(const std::vector<double>& a_mid, double a);

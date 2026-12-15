@@ -103,6 +103,9 @@ struct CachedSidecar {
   // Its tone curve (tone_stage.curve), when it applied one.
   bool has_tone = false;
   ToneCurve tone_curve;
+  // A scene held at the print's exposure (the auto block's print_exposure; null: none): what it held, and its
+  // bracket's slot rebuilt at its t before its curves and CLUT fit are composed again.
+  std::shared_ptr<const PrintExposure> print_exposure;
 };
 
 // Whether the CLUT fit runs on a picture (--fit_clut), a print or a scene picture: on, on any picture under either
@@ -157,6 +160,13 @@ struct Setup {
   std::string print_id, print_name;
   // The default print (Options::print_default) where the profile cannot print: why; the scene picture is written.
   std::string print_not_made;
+  // A white-light --scene picture with its settings automatic (scene_at_print, decided by plan_search): its exposure
+  // and balance are the default print's (Options::default_print, scene_print), from that print's own search on the
+  // frame, which makes no print (search_scene_at_print). scene_print_not: why the scene's own search runs instead
+  // (the profile cannot print).
+  bool scene_at_print = false;
+  PrintProfile scene_print;
+  std::string scene_print_not;
   std::string print_file, print_file_sha256;  // a spektrafilm print profile given by its path: the path and its SHA-256
   std::string print_value, print_settings;    // print_settings_value and print_settings_record (PrintProfile)
   std::string print_greys_not_held;      // why the print's greys are not held neutral (PrintNeutral::not_held)
@@ -452,6 +462,12 @@ struct Scan {
   // frame (a --roi auto that fell back; no --roi, with a detection that maps onto the scan), else -1.
   std::string print_floor_frame;
   float print_floor_frame_conf = -1.0f;
+  // The scene at the print's exposure (Setup::scene_at_print): the base the print's search takes there, held no darker
+  // than the picture's thinnest film as a print's is (apply_print_floor), while the scene keeps film_base; its factor
+  // (1: not raised, or a capture taken as it is). has_scene_print_base false: the bundle's base, as the scene's.
+  bool has_scene_print_base = false;
+  double scene_print_base[3] = {0.0, 0.0, 0.0};
+  float scene_print_base_k = 1.0f;
   bool has_base_capture = false;
   // The capture's base for the frame detector (FilmBaseCapture::unflat_decode_rgb x exposure_scale), when read.
   bool has_detector_base = false;

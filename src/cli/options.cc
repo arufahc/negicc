@@ -440,7 +440,9 @@ static const std::vector<OptionSpec>& option_specs() {
       flag_option({"--scene"},
           "The scene picture in place of the print a picture output (-P srgb, srgb-g10, prophoto, an ICC profile) "
           "makes by default: the brackets' chart profiles render the scene, with the scene's search, curve fit and "
-          "tone stage. The options of the scene picture alone (--target, -E, --gain_g, --gain_b, recorded "
+          "tone stage. On white light the scene takes its exposure and balance from the default print's own search on "
+          "the frame (no print is made), unless --target, -E, --gain_g or --gain_b gives a setting or the profile "
+          "cannot print. The options of the scene picture alone (--target, -E, --gain_g, --gain_b, recorded "
           "--fit_curves curves, a --tone_stage other than auto) need it with a picture output. Not with --print. A "
           "density output (-P statusm, rp180, apd) and no -P take it and are unchanged: they make no print without "
           "--print."),
@@ -1130,7 +1132,15 @@ static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
     return false;
   }
   const bool picture = !o.colorspace.empty() && !o.density;
-  if (o.scene || !o.print.material.empty() || !picture) return true;
+  if (!o.print.material.empty() || !picture) return true;
+  // The default print's material, which a white-light --scene also reads (its search gives that scene its exposure
+  // and balance: prepare_print in pipeline.cc).
+  std::string why;
+  if (!split_print_value(kDefaultPrintMaterial, o.default_print, why)) {
+    log_error("The default print %s: %s\n", kDefaultPrintMaterial, why.c_str());
+    return false;
+  }
+  if (o.scene) return true;
   const bool tone_set = parser.is_used("--tone_stage") && parser.get<std::string>("--tone_stage") != "auto";
   const struct { const char* flag; bool used; } scene_only[] = {
       {"--target", o.target_given},
@@ -1148,11 +1158,6 @@ static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
                 r.flag, control_escaped(o.colorspace).c_str(), kDefaultPrintMaterial);
       return false;
     }
-  }
-  std::string why;
-  if (!split_print_value(kDefaultPrintMaterial, o.default_print, why)) {
-    log_error("The default print %s: %s\n", kDefaultPrintMaterial, why.c_str());
-    return false;
   }
   o.print_default = true;
   return true;

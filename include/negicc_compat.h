@@ -293,6 +293,7 @@ using negicc::trained_cells_lab;
 
 // search/scene_search.h
 using negicc::apply_input_curves;
+using negicc::bracket_profile_at;
 using negicc::ClipFallbackOutcome;
 using negicc::ConversionParams;
 using negicc::CurveFitData;
@@ -304,10 +305,13 @@ using negicc::FixedPointStatus;
 using negicc::kIntentMaxL;
 using negicc::kIntentMinL;
 using negicc::ParamSearchResult;
+using negicc::print_exposure_position;
+using negicc::PrintExposure;
 using negicc::reanchor_input_curves;
 using negicc::run_curve_fit;
 using negicc::ScreeningResult;
 using negicc::search_conversion_params;
+using negicc::search_scene_at_print;
 using negicc::ShadowAlternative;
 using negicc::ShadowBracketRow;
 
@@ -322,6 +326,7 @@ using negicc::print_floor_factor;
 using negicc::PrintMaterialSearch;
 using negicc::raise_base_to_print_floor;
 using negicc::search_print_continuous;
+using negicc::search_scene_at_print_search;
 
 // print/density.h
 using negicc::density_balance_offset;

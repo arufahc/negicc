@@ -1116,7 +1116,17 @@ class SceneCurveFitCore {
   }
 
  private:
-  bool pin_e() const { return (d_.pin_mask & PIN_E) != 0; }
+  bool pin_e() const { return (d_.pin_mask & PIN_E) != 0 || d_.given; }
+
+  // The curves anchored on this frame at E e and the fitted g and b; given curves keep their own hold points.
+  negicc::InputCurves anchored_at(const negicc::InputCurves& shape, float e) const {
+    negicc::InputCurves c = negicc::anchor_curves(shape, cf_, e, out_.fit.g, out_.fit.b);
+    if (d_.given) {
+      for (int ch = 0; ch < 2; ++ch) c.u_lo[ch] = d_.given->u_lo[ch];
+      c.hold = d_.given->hold;
+    }
+    return c;
+  }
 
   // The export's roll-off on profile p (the bracket's tables composed with curves c) at (e, g, b), as the
   // conversion measures it (sRGB only).
@@ -1279,6 +1289,10 @@ class SceneCurveFitCore {
   // at the roll-off x_fit; then 2. the re-meter and the shape check, and the fit again (up to kMaxFitPasses) while
   // the re-metered roll-off differs from the one it ran with ----
   void fit_and_remeter() {
+    if (d_.given) {
+      use_given();
+      return;
+    }
     constexpr int kMaxFitPasses = 3;
     float x_fit = out_.x_hi_auto;
     out_.remeter_passes = 0;
@@ -1291,6 +1305,34 @@ class SceneCurveFitCore {
       x_fit = x_;
     }
     out_.shape_scale = std::min(out_.shape_scale_ch[0], out_.shape_scale_ch[1]);
+  }
+
+  // The curves given (CurveFitData::given) at the held E, g and b: no fit, the roll-off re-measured on them.
+  void use_given() {
+    out_.fit = negicc::JointCurveFit{};
+    out_.fit.ok = out_.fit.feasible = out_.fit.converged = true;
+    out_.fit.skipped = "given";
+    out_.fit.g = d_.g;
+    out_.fit.b = d_.b;
+    out_.fit.e = e_start_;
+    for (int ch = 0; ch < 2; ++ch) {
+      out_.fit.curves.a[ch] = d_.given->a[ch];
+      out_.fit.curves.k[ch] = d_.given->k[ch];
+    }
+    out_.fit.curves = anchored_at(out_.fit.curves, e_start_);
+    out_.fit_passes = 0;
+    out_.remeter_passes = 0;
+    out_.x_hi_fit = out_.x_hi_auto;
+    x_ = out_.x_hi_auto;
+    out_.fallback = nullptr;
+    remeter(out_.fit.e);
+    out_.shape_scale_ch[0] = out_.shape_scale_ch[1] = out_.shape_scale = 1.0f;
+    if (d_.verbose) {
+      const negicc::InputCurves& c = out_.fit.curves;
+      std::cout << "Curves: given, G a " << fixed(c.a[0], 4) << " k " << fixed(c.k[0], 4) << ", B a "
+                << fixed(c.a[1], 4) << " k " << fixed(c.k[1], 4) << "; E " << fixed(e_start_, 4) << " g "
+                << fixed(d_.g, 4) << " b " << fixed(d_.b, 4) << "\n";
+    }
   }
 
   // One joint fit at roll-off x_fit; false (Auto's result taken) when it found no feasible point.
@@ -1350,7 +1392,7 @@ class SceneCurveFitCore {
                                               out_.fit.curves, e_centre, out_.e_lo, out_.e_hi, out_.fit.g, out_.fit.b,
                                               fit_target_L_, &clipped_);
       }
-      const negicc::InputCurves anchored = negicc::anchor_curves(out_.fit.curves, cf_, e_new_, out_.fit.g, out_.fit.b);
+      const negicc::InputCurves anchored = anchored_at(out_.fit.curves, e_new_);
       comb_.build(base_, anchored);
       float q = 0.0f;
       const float x_new = rolloff_at(comb_.data, anchored, e_new_, out_.fit.g, out_.fit.b, &q);
@@ -1409,7 +1451,7 @@ class SceneCurveFitCore {
   // ---- 3. The curves anchored at the parameters the export renders with (the re-metered E, the fitted g and b), and
   // the bracket's tables composed with them (the caller composes them into its own profile the same way) ----
   void compose_curves() {
-    out_.fit.curves = negicc::anchor_curves(out_.fit.curves, cf_, e_new_, out_.fit.g, out_.fit.b);
+    out_.fit.curves = anchored_at(out_.fit.curves, e_new_);
     comb_final_.build(base_, out_.fit.curves);
     out_.x_hi = x_;  // measured on this profile at these parameters (step 2), or Auto's on the fallback
     out_.x_hi_q995 = q995_;
@@ -1521,6 +1563,8 @@ class SceneCurveFit {
     d.pin_mask = opts_.pin_mask;
     d.verbose = opts_.verbose;
     d.encoding = encoding_;
+    // Held at the print's exposure and balance: the print's own curves, not a fit of the scene's.
+    if (res_.print_exposure) d.given = &res_.print_exposure->curves;
     // The intent field the fit scores against: the search's, predicted from the preview at intent_params. The
     // highlight pullback (and the clip fallback) move E, or the bracket's parameters, after that preview, so there the
     // field is predicted again from a preview at the search's final parameters on the bracket's own profile, so the
@@ -1595,7 +1639,8 @@ class SceneCurveFit {
     // The CLUT fit on the picture the curves make, composed into the bracket's table before the tone stage is
     // planned, so the stage's decision is made on the picture it finishes.
     if (clut_fit_ && !scene_clut_fit_at(fr_, prof, idx, cells0, out_.params, d.mu, d.sigma, q, encoding_, t_clut_fit0,
-                                        *clut_fit_)) {
+                                        *clut_fit_,
+                                        res_.print_exposure ? kClutFitColourPriorAtPrint : kClutFitPrior)) {
       prof.in_trc[1] = own_g;
       prof.in_trc[2] = own_b;
       prof.clut = own_clut;

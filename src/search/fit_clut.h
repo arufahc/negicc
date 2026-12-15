@@ -40,7 +40,8 @@ namespace negicc {
 //   tone:   a local-linear Gaussian kernel regression of t over L* (width kClutFitWidthL), weights w, times
 //           E / (E + kClutFitPrior), E the kernel's sum over the cells (the effective cell count at that L*);
 //   colour: a Gaussian kernel mean over (L*, a*, b*) (widths kClutFitWidthL, kClutFitWidthAb) of what the tone part
-//           leaves, t_i - tone(L_i), weights w, shrunk the same way, so it falls back to the tone part where the frame
+//           leaves, t_i - tone(L_i), weights w, shrunk the same way with its own half point (ClutFitCells::
+//           colour_prior, kClutFitPrior but on one scene picture), so it falls back to the tone part where the frame
 //           has no cell near that colour.
 // L* is kept. It is composed into a colour table (clut_fit_profile_table): each node's colour, moved in a* and b*.
 constexpr double kClutFitWidthL = 8.0;        // the kernels' width in L*
@@ -48,6 +49,13 @@ constexpr double kClutFitWidthAb = 5.0;       // the colour kernel's width in a*
 constexpr double kClutFitPrior = 4.0;         // the shrink's half point, in cells: E / (E + 4)
 constexpr double kClutFitScaleWidthL = 8.0;   // the tone smoother's width in L* that s is read past
                                               // (clut_fit_chroma_scale)
+// The colour part's half point on the white-light scene picture held at the print's exposure and balance
+// (search_scene_at_print): a quarter of a cell, E / (E + 0.25), so a colour the frame has even one cell near moves most
+// of the way the field asks. That scene searches nothing of its own: its E, g and b are the print's, so the field's
+// judgement of the scene's colours reaches the picture only through this fit, and at 4 cells the colour part left most
+// of the colours where the print's balance put them. The value is stated, not derived; the tone part keeps kClutFitPrior, and every other picture (the print, the SP-3000 looks, the RGB-LED scene, a
+// scene whose settings are given) keeps kClutFitPrior for both.
+constexpr double kClutFitColourPriorAtPrint = 0.25;
 
 // The numbers as the sidecar writes them (printf formats), which the CLUT fit is built from in every run, so a run that
 // reuses the sidecar builds the same CLUT fit: the intent field's mu and sigma (intent_field.mu_lab, sigma_lab), the
@@ -67,6 +75,9 @@ struct ClutFitCells {
   std::vector<double> lab;
   std::vector<double> q;
   double s = 1.0;
+  // The colour part's half point in cells (kClutFitPrior; kClutFitColourPriorAtPrint on the scene at the print's
+  // exposure); the tone part's is kClutFitPrior.
+  double colour_prior = kClutFitPrior;
 };
 
 class ClutFit {
@@ -87,6 +98,7 @@ class ClutFit {
   // What the record shows: the cells used, s as used, rbar and the sum of q.
   int cells() const { return (int)L_.size(); }
   double s_used = 1.0, rbar[2] = {0.0, 0.0}, q_sum = 0.0;
+  double colour_prior = kClutFitPrior;   // ClutFitCells::colour_prior as used
 
  private:
   void tone(double L, double out[2]) const;

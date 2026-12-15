@@ -174,6 +174,26 @@ static ordered_json auto_json(const ParamSearchResult& a, const int* frame_half,
   j["time_ms"] = num(sc.t_auto_ms, "%.1f");
   if (sc.search_renderer != "cpu") j["renderer"] = sc.search_renderer;
   if (!sc.shadow_json_str.empty()) j["shadow_alternative"] = ordered_json::parse(sc.shadow_json_str);
+  if (a.print_exposure) {
+    // The scene held at the print's exposure and balance (search_scene_at_print): the print's mid grey A, its place t
+    // between the brackets (target_idx the bracket nearest it, whose profile is the one at t), E (1 inside the
+    // brackets' range; past it the density offset 10^(A - A_mid of the end bracket)), the print's gains, its G and B
+    // curves as the print fitted them (a, k, u_lo, hold; a and k 0: none), and the factor its base was raised by.
+    const PrintExposure& p = *a.print_exposure;
+    ordered_json ch;
+    const char* names[2] = {"G", "B"};
+    for (int i = 0; i < 2; ++i)
+      ch[names[i]] = {{"a", num(p.curves.a[i], "%.9g")}, {"k", num(p.curves.k[i], "%.9g")},
+                      {"u_lo", num(p.curves.u_lo[i], "%.9g")}};
+    j["print_exposure"] = {{"print", sc.scene_print_id},
+                           {"a", num(p.a, "%.17g")},
+                           {"t", num(p.t, "%.17g")},
+                           {"e", num(p.e, "%.9g")},
+                           {"g", num(p.g, "%.9g")},
+                           {"b", num(p.b, "%.9g")},
+                           {"curves", {{"channels", ch}, {"hold", p.curves.hold}}},
+                           {"base_factor", num(sc.scene_print_base_k, "%.9g")}};
+  }
   return j;
 }
 
@@ -976,7 +996,9 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // given: the last keeps the passes where they ran), then the same knobs on its result.
   // A scene picture with a CLUT fit likewise: the CLUT fit is built from the search's field, which given values do not
   // reproduce, so its replay runs the search again (with its --fit_curves off and --tone_stage if given).
-  const bool rerun_scene = sc.clut_fit_scene && sc.clut_fit_cells && sc.print_id.empty() && sc.density_json.empty();
+  // The scene held at the print's exposure, likewise: its bracket position and its CLUT fit come from the searches.
+  const bool rerun_scene = ((sc.clut_fit_scene && sc.clut_fit_cells) || sc.scene_at_print) && sc.print_id.empty() &&
+                           sc.density_json.empty();
   if ((!sc.print_id.empty() || rerun_scene) && sc.density_json.empty()) {
     cli.clear();
     if (sc.has_roi) {
@@ -1118,6 +1140,7 @@ static void put_fit_clut(ordered_json& j, const Sidecar& sc) {
       {"width_L", negicc::kClutFitWidthL},
       {"width_ab", negicc::kClutFitWidthAb},
       {"prior_cells", negicc::kClutFitPrior},
+      {"colour_prior_cells", num(c.colour_prior, "%.9g")},
       {"scale_width_L", negicc::kClutFitScaleWidthL},
       {"s", num(c.s, negicc::kClutFitScaleFormat)},
       {"s_used", num(sc.clut_fit->s_used, "%.6g")},
@@ -1469,6 +1492,11 @@ static void read_cached_clut_fit(const nlohmann::ordered_json& j, CachedSidecar&
   cells->n = (int)n;
   cells->s = f["s"].get<double>();
   cells->q = q;
+  if (f.contains("colour_prior_cells")) {
+    if (!f["colour_prior_cells"].is_number()) return;
+    cells->colour_prior = f["colour_prior_cells"].get<double>();
+    if (!std::isfinite(cells->colour_prior) || !(cells->colour_prior > 0.0)) return;
+  }
   std::vector<float> mu((size_t)n * 3), sigma((size_t)n * 3);
   auto triple = [](const nlohmann::ordered_json& v) {
     return v.is_array() && v.size() == 3 && v[0].is_number() && v[1].is_number() && v[2].is_number();
@@ -1712,9 +1740,41 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
   if (!positive(base_e) || !positive(base_g) || !positive(base_b))
     return why = "its Auto result is not positive", false;
 
+  // A scene held at the print's exposure (print_exposure) is reused by a run that would hold it there, and only by
+  // one: its bracket's slot is the profile at its t.
+  std::shared_ptr<PrintExposure> px;
+  if (a.contains("print_exposure") && !a["print_exposure"].is_null()) {
+    const auto& p = a["print_exposure"];
+    auto number = [&](const char* k) { return p.is_object() && p.contains(k) && p[k].is_number(); };
+    if (!number("a") || !number("t") || !number("e") || !number("g") || !number("b") || !p.contains("curves") ||
+        !p["curves"].is_object() || !p["curves"].contains("channels") || !p["curves"]["channels"].is_object())
+      return why = "its print_exposure is not valid", false;
+    px = std::make_shared<PrintExposure>();
+    px->a = p["a"].get<double>();
+    px->t = p["t"].get<double>();
+    px->e = p["e"].get<float>();
+    px->g = p["g"].get<float>();
+    px->b = p["b"].get<float>();
+    const char* names[2] = {"G", "B"};
+    for (int i = 0; i < 2; ++i) {
+      const auto& ch = p["curves"]["channels"].value(names[i], nlohmann::ordered_json());
+      if (!ch.is_object() || !ch.contains("a") || !ch["a"].is_number() || !ch.contains("k") || !ch["k"].is_number() ||
+          !ch.contains("u_lo") || !ch["u_lo"].is_number())
+        return why = "its print_exposure is not valid", false;
+      px->curves.a[i] = ch["a"].get<float>();
+      px->curves.k[i] = ch["k"].get<float>();
+      px->curves.u_lo[i] = ch["u_lo"].get<float>();
+    }
+    px->curves.hold = p["curves"].value("hold", false);
+    if (!std::isfinite(px->t) || px->t < 1.0 || px->t > (double)s.bundle.targets.size())
+      return why = "its print_exposure is not valid", false;
+  }
+  if ((px != nullptr) != s.scene_at_print) return false;
+
   s.has_cached_sidecar = true;
   s.bundle_search = true;
   s.cached_sidecar.is_auto = true;
+  s.cached_sidecar.print_exposure = px;
   read_cached_print(j, s.cached_sidecar);
   s.cached_sidecar.target_idx = tgt_idx;
   s.cached_sidecar.target_name = s.bundle.targets[tgt_idx].name;
@@ -1773,7 +1833,13 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
       ok = std::isfinite(c.a[i]) && std::isfinite(c.k[i]) && std::isfinite(c.u_med[i]) && std::isfinite(c.u_lo[i]);
     }
     if (!ok || !positive(c.ref[0]) || !positive(c.ref[1])) return why = "its input curves are not valid", false;
-    if (recorded_curve_off_shape(c, s.bundle.targets[tgt_idx].film_prof.data) >= 0) {
+    // Held at the print's exposure, the bracket's slot holds the profile at the recorded t.
+    ParsedFilmProfile at_t;
+    if (s.cached_sidecar.print_exposure &&
+        !bracket_profile_at(s.bundle, s.cached_sidecar.print_exposure->t, at_t))
+      return why = "its profile between the brackets cannot be made", false;
+    if (recorded_curve_off_shape(c, s.cached_sidecar.print_exposure ? at_t.data
+                                                                    : s.bundle.targets[tgt_idx].film_prof.data) >= 0) {
       return why = "its input curves are held above ref, are not monotonic, or depart too far from the bracket's "
                    "input TRC", false;
     }
