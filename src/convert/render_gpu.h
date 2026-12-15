@@ -18,14 +18,14 @@
 
 #include <cstddef>
 
-#include "preprocess/gpu_common.h"
+#include "common.h"
 #include "convert/render_cpu.h"
 
 namespace negicc {
 
-// The same two passes on a CUDA device (render_gpu.cu, USE_CUDA=1 builds). gpu_device_available() (gpu_common.h) is
+// The same two passes on a CUDA device (render_gpu.cu, USE_CUDA=1 builds). gpu_device_available() (common.h) is
 // true when a device is present and runs the kernels this build has (CUDA_ARCH); without CUDA it is false and the
-// others throw. A failed pass or copy throws GpuError (gpu_common.h). Every pointer the pass reads per pixel is device
+// others throw. A failed pass or copy throws GpuError (common.h). Every pointer the pass reads per pixel is device
 // memory: in, or in_view's channel pointers (an interleaved RGB view without a flat field), cfg's tables, and a
 // render's out. A render's stats, and a clip pass's matrices, out and max_hist, are host memory. The GPU renderer
 // (negicc.h GpuRenderer) makes those copies; gpu_malloc, gpu_free, gpu_upload and gpu_download are the device memory
