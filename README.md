@@ -56,6 +56,33 @@ bin_out/neg_process --film_stock portra400 --light_source tri -P apd --print kod
 oiiotool scan.tif --ociofiletransform scan.tif.clf -o print.tif
 ```
 
+### `--print` or `--scene`
+
+**`--print`** (the default, on Kodak Portra Endura) emulates a printing material. The paper's curve rolls highlights off
+gradually, so bright skies and lights keep a soft gradation. The price is in the deep shadows: the paper's black
+squeezes them together, so dark detail can merge.
+
+**`--scene`** is the more colour-accurate picture: it shows the colours the film's colorimetric profile measured on a
+chart. It keeps deep shadows further apart, but it has no strong highlight roll-off, so bright skies and lights can look
+harder.
+
+**Colour casts and crossover.** The profile was measured under one scanning light. If your light has a different
+spectrum, the picture can have a colour cast (the whole picture leans to one colour) and a colour crossover (the cast
+changes with brightness, for example green shadows and magenta highlights). This affects the scene directly, and also the
+print, which starts from the same film measurements. The search balances out an even cast, but not a crossover. On white
+light, `--fit_curves` reduces a crossover and `--fit_clut` what is left in single colours; both are on by default.
+
+| Choose `--print` when | Choose `--scene` when |
+| :--- | :--- |
+| you want the look of a photographic print | you want the most accurate colours |
+| the picture has bright skies, lights or snow | the picture depends on detail in deep shadow |
+| you want another paper, a print film or an SP-3000 look | you want to edit the picture further, or set the exposure and gains yourself |
+
+```sh
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto -P srgb -o print.tif scan.RAW
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --scene -P srgb -o scene.tif scan.RAW
+```
+
 ## The SP-3000 looks
 
 ![A frame through the two looks that mimic the SP-3000 look, plain and with settings](samples/sp3000_looks.jpg)
