@@ -66,10 +66,11 @@ squeezes them together, so dark detail can merge.
 chart. It keeps deep shadows further apart, but it has no strong highlight roll-off, so bright skies and lights can look
 harder.
 
-**Colour casts.** The profile was measured under one scanning light. If your light has a different spectrum, the picture
-can have a colour cast. This affects the scene directly, and also the print, which starts from the same film measurements.
-The search balances out a cast that is the same at every brightness. On white light, `--fit_curves` and `--fit_clut` (both
-on by default) also reduce a cast that differs between shadows and highlights or between colours.
+**Colour casts and crossover.** The profile was measured under one scanning light. If your light has a different
+spectrum, the picture can have a colour cast (the whole picture leans to one colour) and a colour crossover (the cast
+changes with brightness, for example green shadows and magenta highlights). This affects the scene directly, and also the
+print, which starts from the same film measurements. The search balances out an even cast, but not a crossover. On white
+light, `--fit_curves` reduces a crossover and `--fit_clut` what is left in single colours; both are on by default.
 
 | Choose `--print` when | Choose `--scene` when |
 | :--- | :--- |
