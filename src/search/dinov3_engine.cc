@@ -41,6 +41,8 @@
 
 #include <onnxruntime_cxx_api.h>
 
+namespace negicc {
+
 // ====================================================================================================================
 // Preprocessing
 // PIL-exact and OpenCV-compatible preprocessing for DINOv3 photographic intent.
@@ -1041,10 +1043,14 @@ std::unique_ptr<DinoV3AdapterRunner> make_ort_adapter(const void* onnx_data, siz
 
 #ifdef NEGICC_USE_CUDA
 
+}  // namespace negicc
+
 #include <mutex>
 
 #include <NvInfer.h>
 #include <cuda_runtime.h>
+
+namespace negicc {
 
 namespace {
 
@@ -1361,7 +1367,7 @@ negicc::PipelineConfig candidate_config(const SolverConfig& cfg, const float* me
     return make_pipeline_config(*cfg.prof, cfg.knee, cfg.shoulder);
   }
   (*cfg.gain_curves)(cand.g, cand.b, trc);
-  ProfileData prof = *cfg.prof;
+  ::ProfileData prof = *cfg.prof;
   for (int c = 0; c < 3; ++c) {
     prof.in_trc[c] = trc[c].data();
     prof.in_trc_size[c] = (int)trc[c].size();
@@ -1419,10 +1425,14 @@ void intent_loss(const SolverConfig& cfg, const float* merged, const uint16_t* g
   }
 }
 
+namespace {
+
 // Search state in double, as the reference's Python scalars; candidates are rounded to float only at intent_loss.
 struct GainsD {
   double e, g, b;
 };
+
+}  // namespace
 
 static inline double compute_penalties(double e, float hi_clip, double e_center, double& pen_clip, double& pen_e) {
   const double clip_excess = std::max(0.0, (double)hi_clip - 2.5) / 2.0;
@@ -2116,3 +2126,5 @@ bool solve_dinov3_intent(DinoV3Engine& eng, const SolverConfig& cfg, const float
   out.timing_total_ms = (omp_get_wtime() - t0_total) * 1000.0;
   return true;
 }
+
+}  // namespace negicc

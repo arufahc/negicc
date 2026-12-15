@@ -205,6 +205,8 @@ static bool parse_roi(const std::vector<std::string>& roi_tokens, Options& o) {
 // parser's one positional argument, registered after the table.
 // --------------------------------------------------------------------------------------------------------------------
 
+namespace {
+
 // What an option takes, which is also how result_args reads its values: a flag none, kInt, kFloat and kString one,
 // kFloats nargs_min to nargs_max numbers (as many as given when the two differ), kStrings --roi's x y w h [rot_cw
 // [hflip [vflip]]] or auto [h|v] (only --roi is kStrings).
@@ -249,6 +251,8 @@ struct OptionSpec {
     return flag == names.first || (names.second && flag == names.second);
   }
 };
+
+}  // namespace
 
 static OptionSpec flag_option(OptionNames names, const char* help) {
   OptionSpec s;

@@ -46,11 +46,6 @@
 #include "cli/pipeline.h"
 #include "nlohmann/json.hpp"
 
-// The files a run's options name, as the sidecar records them (defined in sidecar.cc): a reused sidecar is checked
-// against them.
-nlohmann::ordered_json option_files_json(int argc, char** argv, const std::vector<std::string>& inputs,
-                                         const std::string& output, const std::vector<std::string>& bundle_files);
-
 // What the conversion used, logged once and written to the sidecar as "used", and the search's shadow alternative with
 // the choice between the two candidates, as the sidecar records them (defined in sidecar.cc).
 nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const Scan& scan, const Conversion& c);

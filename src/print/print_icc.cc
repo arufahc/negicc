@@ -32,6 +32,8 @@
 #include "nlohmann/json.hpp"
 #include "search/print_search.h"
 
+namespace negicc {
+
 // ---- The print ICC (DESIGN.md 5.4) ----------------------------------------------------------------------------------
 
 // The value of a table on start + step i at x, linear, the end values outside it (numpy.interp on a uniform grid). A
@@ -882,3 +884,5 @@ void PrintContinuum::set_curves_at(double a, ParsedFilmProfile& prof, const doub
 
 double PrintContinuum::a_lo() const { return *std::min_element(g.apd[1].begin(), g.apd[1].end()); }
 double PrintContinuum::a_hi() const { return *std::max_element(g.apd[1].begin(), g.apd[1].end()); }
+
+}  // namespace negicc

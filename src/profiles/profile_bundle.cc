@@ -30,6 +30,8 @@
 
 #include <nlohmann/json.hpp>
 
+namespace negicc {
+
 // False when a channel has no curve or a value of one is not finite.
 static bool read_curve_set_local(_cmsStageToneCurvesData* data,
                                  std::vector<float> (&out)[3],
@@ -1443,3 +1445,5 @@ void adjust_correction_matrix(const std::vector<float>& r_coef,
   log_info("G coefficients: %1.5f %1.5f %1.5f\n", merged_matrix[3], merged_matrix[4], merged_matrix[5]);
   log_info("B coefficients: %1.5f %1.5f %1.5f\n", merged_matrix[6], merged_matrix[7], merged_matrix[8]);
 }
+
+}  // namespace negicc

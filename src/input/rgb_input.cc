@@ -38,11 +38,11 @@
 
 #include "common.h"
 
+namespace negicc {
+
 // --------------------------------------------------------------------------------------------------------------------
 // TIFF and JPEG files
 // --------------------------------------------------------------------------------------------------------------------
-
-namespace negicc {
 
 bool is_jpeg_file(const std::string& path) {
   unsigned char sig[3] = {0, 0, 0};
@@ -396,8 +396,6 @@ bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err) {
   cmsDeleteTransform(xf);
   return true;
 }
-
-}  // namespace negicc
 
 // --------------------------------------------------------------------------------------------------------------------
 // Inputs besides one RAW
@@ -835,3 +833,5 @@ LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bo
   log_info("Processed image size: %dx%d\n", proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight);
   return proc;
 }
+
+}  // namespace negicc

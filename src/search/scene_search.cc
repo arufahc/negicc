@@ -33,6 +33,8 @@
 #include "convert/preview_renderer.h"
 #include "search/search_common.h"
 
+namespace negicc {
+
 const char* to_string(FixedPointStatus status) {
   switch (status) {
     case FixedPointStatus::kConverged: return "CONVERGED";
@@ -1056,3 +1058,5 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   }
   return true;
 }
+
+}  // namespace negicc

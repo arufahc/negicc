@@ -44,6 +44,8 @@
 #include "print/print_icc.h"
 #include "spektrafilm/kg3.h"
 
+namespace negicc {
+
 // ====================================================================================================================
 // Print: code
 // The print materials (built in and spektrafilm files): what print_material.h declares, in the order of DESIGN.md
@@ -1213,3 +1215,5 @@ void apply_print_preflash(PrintMaterial& m, double f) {
     m.curves[c] = std::move(flashed);
   }
 }
+
+}  // namespace negicc

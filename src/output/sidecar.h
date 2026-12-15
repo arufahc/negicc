@@ -29,6 +29,7 @@
 #include "search/search_common.h"
 #include "search/tone_stage.h"
 #include "search/white_light_fit.h"
+#include "negicc_compat.h"
 
 // What the sidecar records.
 // An input's size and CRC-32 (file_fingerprint), kept so a run hashes each input once: the sidecar loader's check and
