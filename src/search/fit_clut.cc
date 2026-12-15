@@ -181,6 +181,7 @@ bool ClutFit::build(const ClutFitCells& c, const float* mu, const float* sigma) 
   rbar[0] = swr[0] / sw[0];
   rbar[1] = swr[1] / sw[1];
   s_used = std::clamp(std::isfinite(c.s) ? c.s : 1.0, 0.0, 1.0);
+  colour_prior = std::isfinite(c.colour_prior) && c.colour_prior > 0.0 ? c.colour_prior : kClutFitPrior;
   for (size_t i = 0; i < L_.size(); ++i) {
     const double ta = ma[i] - a_[i] + (1.0 - s_used) * (a_[i] - rbar[0]);
     const double tb = mb[i] - b_[i] + (1.0 - s_used) * (b_[i] - rbar[1]);
@@ -222,7 +223,7 @@ void ClutFit::delta(double L, double a, double b, double d[2]) const {
     den[0] += K * wa_[i];
     den[1] += K * wb_[i];
   }
-  const double k = E / (E + kClutFitPrior);
+  const double k = E / (E + colour_prior);
   d[0] += k * num[0] / std::max(den[0], 1e-300);
   d[1] += k * num[1] / std::max(den[1], 1e-300);
 }
@@ -323,7 +324,8 @@ bool clut_fit_profile_table(const ClutFit& m, const negicc::ProfileData& p, std:
 // cells were. False (said) when the CLUT fit has no cell or the table cannot take it.
 bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
                        const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
-                       const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out) {
+                       const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out,
+                       double colour_prior) {
   out = ClutFitResult{};
   const size_t n = mu_in.size() / 3;
   std::vector<uint8_t> preview;
@@ -336,6 +338,7 @@ bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const 
   }
   auto cells = std::make_shared<ClutFitCells>();
   cells->n = (int)n;
+  cells->colour_prior = colour_prior;
   cells->s = as_recorded(clut_fit_chroma_scale((int)n, cells0.data(), mu_in.data(), sigma_in.data()),
                          kClutFitScaleFormat);
   for (float v : lab1) cells->lab.push_back(as_recorded(v, kClutFitLabFormat));
@@ -392,7 +395,7 @@ bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negic
   const std::vector<float> c0 = fr.patch_lab(preview);
   const std::vector<double> cells0(c0.begin(), c0.end());
   return scene_clut_fit_at(fr, bundle.targets[idx].film_prof, idx, cells0, p, res.intent_mu, res.intent_sigma, {},
-                           encoding, t0, out);
+                           encoding, t0, out, res.print_exposure ? kClutFitColourPriorAtPrint : kClutFitPrior);
 }
 
 }  // namespace negicc

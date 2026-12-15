@@ -587,6 +587,21 @@ static int prepare_print(const Options& o, Setup& s) {
     }
     set_picture_print(s);
   }
+  // A white-light --scene picture whose settings are automatic: the default print, whose own search on the frame gives
+  // the scene its exposure and balance (plan_search decides whether it runs; bundle_search). A profile that cannot
+  // print keeps the scene's own search, said once.
+  const bool picture = !o.colorspace.empty() && !s.density;
+  const bool settings_given = o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given ||
+                              o.input_curves_given || o.tone_replay_given;
+  if (o.scene && picture && s.is_bundle && s.white_light && !settings_given) {
+    std::string why;
+    if (!print_profile(bundle, o.default_print, s.scene_print, why)) {
+      s.scene_print = PrintProfile();
+      s.scene_print_not = why;
+      log_info("Scene: the scene's own search sets its exposure and balance, as this profile cannot print on %s: "
+               "%s\n", kDefaultPrintMaterial, why.c_str());
+    }
+  }
   return 0;
 }
 
@@ -840,6 +855,11 @@ static int plan_search(const Options& o, Setup& s) {
     return 1;
   }
   s.fit_clut_active = (printing || s.scene_picture) && s.bundle_search && fit_clut_runs(o.fit_clut, s.white_light);
+  // The white-light scene picture at the default print's exposure and balance (prepare_print made its print): where
+  // the search runs with nothing held. --probe_intent writes the scene's own search's probe, so it keeps that search.
+  s.scene_at_print = !s.scene_print.id.empty() && s.scene_picture && s.white_light && !s.has_crosstalk &&
+                     s.bundle_search && !s.pinned_search && s.manual_target_idx < 0 && !s.exposure_given &&
+                     o.probe_intent.empty();
   return 0;
 }
 
@@ -943,6 +963,16 @@ static int load_search_networks(const Options& o, Setup& s) {
              s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b,
              s.is_bundle ? ", target " : "", s.is_bundle ? control_escaped(s.cached_sidecar.target_name).c_str() : "",
              s.cached_sidecar.has_curves ? ", fitted curves replayed" : "");
+    // A scene held at the print's exposure: its bracket's slot holds the profile at its t, as its search left it,
+    // before its curves and its CLUT fit are composed into it again.
+    if (s.cached_sidecar.print_exposure) {
+      const CachedSidecar& cs = s.cached_sidecar;
+      if (cs.target_idx < 0 || cs.target_idx >= (int)bundle.targets.size() ||
+          !bracket_profile_at(bundle, cs.print_exposure->t, bundle.targets[cs.target_idx].film_prof)) {
+        log_error("The reused scene's profile between the brackets cannot be made\n");
+        return 1;
+      }
+    }
     if (s.cached_sidecar.has_curves && !s.print_id.empty()) {
       // A print's curves are its own, on its light signal, at the E, g and b they are anchored at.
       const CachedSidecar& cs = s.cached_sidecar;
@@ -1897,12 +1927,46 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   return true;
 }
 
+// The white-light scene at the default print's exposure and balance (Setup::scene_at_print;
+// search_scene_at_print_search): the print's own search on the frame, its curve fit where the scene's curve fit would
+// run and no CLUT fit, on the base a print takes (scene_print_floor), making no print; then the scene held at its A,
+// g, b and curves.
+static bool search_scene_at_default_print(Setup& s, Scan& scan, const negicc::RgbView& frame, double scan_shutter_s,
+                                          double scan_iso, const ParamSearchOptions& opts) {
+  const double t0 = omp_get_wtime();
+  ContinuousPrint in = continuous_print(s.scene_print.continuum, s.scene_print.gains_held);
+  in.fit_curves = s.fit_curves_active;
+  in.fit_clut = false;
+  ParamSearchOptions popts = opts;
+  popts.film_base_rgb_d = scan.has_scene_print_base ? scan.scene_print_base : nullptr;
+  popts.film_base_from_scan = popts.film_base_rgb_d != nullptr;
+  popts.shadow_alternative = false;
+  ParamSearchResult pres;
+  ContinuousPrintResult cr;
+  if (!search_scene_at_print_search(s.bundle, {&s.scene_print.prof, &in, &pres, &cr}, s.engine, frame,
+                                    scan_shutter_s, scan_iso, popts, opts, scan.cand.auto_res))
+    return false;
+  const ParamSearchResult& r = scan.cand.auto_res;
+  if (!r.print_exposure) return true;   // the scene's own search ran (said)
+  const PrintExposure& px = *r.print_exposure;
+  const double print_ms = std::chrono::duration<double, std::milli>(pres.total_time).count();
+  log_info("Scene at the print's exposure: %s's search A %.4f, g %.4f, b %.4f%s (%.0f ms); t %.4f between the "
+           "brackets (%s holds the profile there), E %.4f; residual %.4f, roll-off %.4f (%.0f ms)\n",
+           control_escaped(s.scene_print.id).c_str(), px.a, px.g, px.b,
+           px.curves.active() ? ", with its curves" : ", no curves", print_ms, px.t,
+           control_escaped(r.target_name).c_str(), px.e, r.residual, r.params.shoulder,
+           (omp_get_wtime() - t0) * 1000.0 - print_ms);
+  return true;
+}
+
 // The bundle search: on a print (--print with a picture output) the print's own search, the scene's otherwise.
 static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame, double scan_shutter_s,
                           double scan_iso, const ParamSearchOptions& opts) {
   ProfileBundle& bundle = s.bundle;
-  if (s.print_id.empty())   // a density output's print searches after the curve fit (analyse_frame)
+  if (s.print_id.empty()) {   // a density output's print searches after the curve fit (analyse_frame)
+    if (s.scene_at_print) return search_scene_at_default_print(s, scan, frame, scan_shutter_s, scan_iso, opts);
     return search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res);
+  }
   s.print_in.fit_curves = s.print_fit_curves;
   s.print_in.fit_clut = s.fit_clut_active;
   s.print_in.fit_clut_required = !fit_clut_skips_no_cell(o.fit_clut);
@@ -1996,6 +2060,61 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
   return true;
 }
 
+// The frame the print's floor reads (apply_print_floor), its name and the detection's confidence where the detection
+// decided it (else -1).
+static negicc::RgbView print_floor_view(const Options& o, const Scan& scan, const negicc::RgbView& frame,
+                                        const negicc::RgbView& half, const FrameDetection* det, int sensor_w,
+                                        int sensor_h, std::string& name, float& conf) {
+  negicc::RgbView floor_frame = frame;
+  conf = -1.0f;
+  if (scan.has_roi) {
+    const bool fell_back = o.roi_auto && scan.frame_det.conf < kLowFrameConfidence;
+    name = fell_back ? "whole_scan" : "roi";
+    if (fell_back) conf = scan.frame_det.conf;
+  } else {
+    name = scan.frame_is_whole ? "whole_scan" : "inset_crop";
+    const double sx = sensor_w > 0 ? half.width / (double)sensor_w : 0.0,
+                 sy = sensor_h > 0 ? half.height / (double)sensor_h : 0.0;
+    const bool aligned = det && sx > 0.0 && sy > 0.0 && std::fabs(sx - sy) <= 0.02 * std::max(sx, sy);
+    if (aligned) conf = det->conf;
+    if (aligned && det->ok && det->conf >= negicc::kBaseMinFrameConf) {
+      const int x0 = (int)(det->crop[0] * sx), y0 = (int)(det->crop[1] * sy);
+      int b[4] = {x0, y0, std::max(1, (int)((det->crop[0] + det->crop[2]) * sx) - x0),
+                  std::max(1, (int)((det->crop[1] + det->crop[3]) * sy) - y0)};
+      clamp_rect(b, half.width, half.height);
+      floor_frame = half.crop_and_orient(b[0], b[1], b[2], b[3], scan.rot_cw, scan.hflip, scan.vflip);
+      name = "detected";
+    }
+  }
+  return floor_frame;
+}
+
+// The scene at the print's exposure (Setup::scene_at_print): the base the print's search there takes, raised as a
+// print's is (apply_print_floor, on the same frame) but kept apart, since the scene converts on its own base.
+static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, const negicc::RgbView& frame,
+                              const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
+                              double scan_shutter_s, double scan_iso) {
+  scan.scene_print_base_k = 1.0f;
+  scan.has_scene_print_base = scan.film_base.found;
+  for (int c = 0; c < 3; ++c) scan.scene_print_base[c] = scan.film_base.found ? scan.film_base.rgb[c] : 0.0;
+  if (scan.has_given_base) return;   // a capture is taken as it is
+  std::string name;
+  float conf = -1.0f;
+  const negicc::RgbView floor_frame = print_floor_view(o, scan, frame, half, det, sensor_w, sensor_h, name, conf);
+  double fb[3], raised_rgb[3];
+  const float k = raise_base_to_print_floor(s.bundle, floor_frame, ParamSearchOptions{}.crop_ratio,
+                                            scan.film_base.found ? scan.film_base.rgb : nullptr, scan_shutter_s,
+                                            scan_iso, fb, raised_rgb);
+  if (k > 1.0f) {
+    scan.scene_print_base_k = k;
+    scan.has_scene_print_base = true;
+    for (int c = 0; c < 3; ++c) scan.scene_print_base[c] = raised_rgb[c];
+    log_info("Film base for the print's search the scene takes its exposure from: %s, raised %.4fx to be no darker "
+             "than the picture's thinnest film (the scene keeps its own)\n",
+             scan.film_base.found ? scan.film_base.source.c_str() : "bundle", k);
+  }
+}
+
 // A print on a base that is not a capture: the base held no darker than the picture's thinnest film
 // (print_floor_factor), on the frame the search crops. The raised base replaces the found one for the whole
 // conversion (the print's search, given values, the density file, its print searches and CLFs), so a replay
@@ -2027,27 +2146,8 @@ static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negi
   // white light too (crosstalk: identity)
   if (!s.is_bundle || !print || scan.has_given_base || scan.print_floor_applied)
     return;
-  negicc::RgbView floor_frame = frame;
-  scan.print_floor_frame_conf = -1.0f;
-  if (scan.has_roi) {
-    const bool fell_back = o.roi_auto && scan.frame_det.conf < kLowFrameConfidence;
-    scan.print_floor_frame = fell_back ? "whole_scan" : "roi";
-    if (fell_back) scan.print_floor_frame_conf = scan.frame_det.conf;
-  } else {
-    scan.print_floor_frame = scan.frame_is_whole ? "whole_scan" : "inset_crop";
-    const double sx = sensor_w > 0 ? half.width / (double)sensor_w : 0.0,
-                 sy = sensor_h > 0 ? half.height / (double)sensor_h : 0.0;
-    const bool aligned = det && sx > 0.0 && sy > 0.0 && std::fabs(sx - sy) <= 0.02 * std::max(sx, sy);
-    if (aligned) scan.print_floor_frame_conf = det->conf;
-    if (aligned && det->ok && det->conf >= negicc::kBaseMinFrameConf) {
-      const int x0 = (int)(det->crop[0] * sx), y0 = (int)(det->crop[1] * sy);
-      int b[4] = {x0, y0, std::max(1, (int)((det->crop[0] + det->crop[2]) * sx) - x0),
-                  std::max(1, (int)((det->crop[1] + det->crop[3]) * sy) - y0)};
-      clamp_rect(b, half.width, half.height);
-      floor_frame = half.crop_and_orient(b[0], b[1], b[2], b[3], scan.rot_cw, scan.hflip, scan.vflip);
-      scan.print_floor_frame = "detected";
-    }
-  }
+  const negicc::RgbView floor_frame = print_floor_view(o, scan, frame, half, det, sensor_w, sensor_h,
+                                                       scan.print_floor_frame, scan.print_floor_frame_conf);
   double fb[3], raised_rgb[3];
   const std::string src = scan.film_base.found ? scan.film_base.source : "bundle";
   const float k = raise_base_to_print_floor(s.bundle, floor_frame, ParamSearchOptions{}.crop_ratio,
@@ -2273,6 +2373,8 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
                           const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
                           double scan_shutter_s, double scan_iso) {
   apply_print_floor(o, s, scan, frame, half, det, sensor_w, sensor_h, scan_shutter_s, scan_iso);
+  if (s.scene_at_print && !(s.has_cached_sidecar && s.cached_sidecar.is_auto))
+    scene_print_floor(o, s, scan, frame, half, det, sensor_w, sensor_h, scan_shutter_s, scan_iso);
   if (s.bundle_search && s.has_cached_sidecar && s.cached_sidecar.is_auto) {
     restore_cached_auto(s, scan);
   } else if (s.bundle_search) {
@@ -3995,6 +4097,9 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.clut_fit_x_hi = cm.cells ? cm.x_hi : s.clut_fit_x_hi;
   sc.clut_fit_encoding = cm.cells ? cm.encoding : s.clut_fit_encoding;
   sc.scene_fit_off = s.scene_picture && s.white_light && o.fit_curves == Options::kFitCurvesOff;
+  sc.scene_at_print = scan.cand.auto_res.print_exposure != nullptr || s.cached_sidecar.print_exposure != nullptr;
+  sc.scene_print_id = s.scene_print.id;
+  sc.scene_print_base_k = scan.scene_print_base_k;
   sc.scene_tone_arg = o.tone_stage == Options::kToneStageOff                ? "off"
                       : o.tone_stage == Options::kToneStageOn               ? "on"
                       : o.tone_fallback == kToneFallbackHighlightsFirst     ? "highlights_first"

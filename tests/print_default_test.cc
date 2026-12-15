@@ -1,7 +1,9 @@
 // neg_process's print default and --scene (options.cc, validate_scene; sidecar.cc, put_cli_equivalent).
 //
 // 1. A picture output (-P srgb, srgb-g10, prophoto, an ICC profile) without --print or --scene prints by default on
-//    kodak_portra_endura, split as --print's value is; --print keeps its own material and --scene the scene picture.
+//    kodak_portra_endura, split as --print's value is; --print keeps its own material and --scene the scene picture,
+//    which still reads the default print's material (a white-light scene takes its exposure and balance from that
+//    print's search) and prints nothing.
 // 2. --scene with --print is refused.
 // 3. The scene picture's own options (--target, -E, --gain_g, --gain_b, recorded --fit_curves curves, a --tone_stage
 //    other than auto) are refused with a picture output unless --scene is given; with --scene they are taken.
@@ -9,7 +11,8 @@
 //    nothing.
 // 5. The knobs and --fit_curves auto, off and on are taken with the default print, as with --print.
 // 6. --scene is part of the arguments a sidecar is matched by (result_args).
-// 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too).
+// 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too); a
+//    white-light scene held at the print's exposure gives --scene alone, its searches run again.
 // 8. --fit_clut takes auto (the default), on and off, and nothing else. Its rule (fit_clut_runs): auto on every
 //    white-light picture and not on an RGB-LED one, on on both, off on neither.
 //    A CLUT fit that finds no usable cell (fit_clut_skips_no_cell): auto writes the picture without it, on refuses.
@@ -78,6 +81,11 @@ int main() {
         "--print kodak_portra_endura: given, not the default");
   check(parse({"-P", "srgb", "--scene"}, o) == 0 && o.scene && !o.print_default && o.print.material.empty(),
         "--scene: the scene picture, no print");
+  // A white-light --scene takes its exposure and balance from the default print's search: the material is split for
+  // it as for the default print (prepare_print reads it), with no print made.
+  check(parse({"-P", "srgb", "--scene"}, o) == 0 && o.default_print.material == "kodak_portra_endura" &&
+            o.default_print.given.empty() && !o.print_default,
+        "--scene: the default print's material read for its exposure, no print");
 
   // 2. --scene with --print.
   check(parse({"-P", "srgb", "--scene", "--print", "kodak_2383"}, o) == 1, "--scene with --print: refused");
@@ -173,6 +181,18 @@ int main() {
     sc.scene = true;
     const std::vector<std::string> cli = cli_of(sc);
     check(has(cli, "--scene") && has(cli, "-E"), "cli_equivalent of a scene picture: --scene and its values");
+  }
+  {
+    // A white-light scene held at the print's exposure: its place between the brackets is no --target value, so its
+    // replay runs the searches again (as a scene picture's CLUT fit does), with --scene and no values.
+    Sidecar sc;
+    sc.is_bundle = true;
+    sc.scene = true;
+    sc.scene_at_print = true;
+    sc.bundle_target_idx = 3;
+    const std::vector<std::string> cli = cli_of(sc);
+    check(has(cli, "--scene") && !has(cli, "-E") && !has(cli, "--target") && !has(cli, "--print"),
+          "cli_equivalent of the scene at the print's exposure: --scene, the searches run again");
   }
   {
     Sidecar sc;

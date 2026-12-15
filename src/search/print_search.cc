@@ -698,6 +698,13 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   fr.set_gain_curves(&gain_curves);
   fr.set_shoulder(1.0f, false);   // a print keeps no highlight shoulder (the paper rolls off to its white)
   fr.set_frame(frame, pf.crop, pf.stats);
+  // Kept for a scene of the same frame searched at the print's exposure (search_scene_at_print), as the scene's search
+  // keeps its own.
+  out.frame_stats = std::make_shared<FrameStats>(pf.stats);
+  out.frame_stats_view = frame;
+  out.frame_stats_crop_ratio = opts.crop_ratio;
+  out.frame_stats_max_size = engine.max_size();
+  out.frame_stats_patch = engine.patch_size();
   const FrameScale& scale = pf.scale;
   fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
   const float e_norm = fr.e_norm();
@@ -775,6 +782,40 @@ bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSea
   compute_frame_stats(frame, opts.crop_ratio, engine.max_size(), engine.patch_size(), pf.stats);
   pf.scale = frame_scale(pf.pb, (float)scan_shutter_s, (float)scan_iso, opts);
   return search_print_material(pf, bundle, *p.print_base, *p.in, engine, frame, opts, t0, *p.out, *p.res);
+}
+
+bool search_scene_at_print_search(ProfileBundle& bundle, const PrintMaterialSearch& print, DinoV3Engine& engine,
+                                  const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
+                                  const ParamSearchOptions& print_opts, const ParamSearchOptions& scene_opts,
+                                  ParamSearchResult& out) {
+  if (!print.in || !print.out || !print.res) {
+    std::cerr << "ERROR! The scene at the print's exposure needs the print's search" << std::endl;
+    return false;
+  }
+  if (!search_print_continuous(bundle, print, engine, frame, scan_shutter_s, scan_iso, print_opts)) return false;
+  const ParamSearchResult& pres = *print.out;
+  PrintExposure px;
+  px.a = print.res->a;
+  px.g = pres.params.g;
+  px.b = pres.params.b;
+  px.curves = print.res->curve.curves;
+  if (!print_exposure_position(print.in->a_mid, px.a, px.t, px.e)) {
+    std::cerr << "WARNING! The brackets' mid greys on the print do not rise from bracket to bracket, so its A "
+              << px.a << " has no place between them; the scene's own search sets the exposure and balance"
+              << std::endl;
+    return search_conversion_params(bundle, engine, frame, scan_shutter_s, scan_iso, scene_opts, out);
+  }
+  if (!search_scene_at_print(bundle, engine, frame, scan_shutter_s, scan_iso, scene_opts, px,
+                             static_cast<const FrameStats*>(pres.frame_stats.get()), out))
+    return false;
+  // The record's inferences and times: the print's search and the scene's together.
+  out.inferences += pres.inferences;
+  out.render_time += pres.render_time;
+  out.infer_time += pres.infer_time;
+  out.search_time += pres.search_time;
+  out.residual_time += pres.residual_time;
+  out.total_time += pres.total_time;
+  return true;
 }
 
 }  // namespace negicc

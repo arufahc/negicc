@@ -144,7 +144,9 @@ struct Options {
   // output.
   bool scene = false;                          // --scene
   bool print_default = false;                  // the print is the default one (o.print stays empty)
-  PrintChoice default_print;                   // kDefaultPrintMaterial, split as --print's value is
+  // kDefaultPrintMaterial, split as --print's value is, for every picture output without --print (with --scene too: a
+  // white-light scene picture takes its exposure and balance from that print's search).
+  PrintChoice default_print;
   bool no_metadata = false;
 };
 

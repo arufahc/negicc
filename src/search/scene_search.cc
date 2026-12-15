@@ -31,6 +31,7 @@
 #include "common.h"
 #include "nlohmann/json.hpp"
 #include "convert/preview_renderer.h"
+#include "search/print_search.h"
 #include "search/search_common.h"
 
 namespace negicc {
@@ -1055,6 +1056,267 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
     b.search_time = out.search_time;
     b.residual_time = out.residual_time;
     b.total_time = out.total_time;
+  }
+  return true;
+}
+
+// ---- The white-light scene at the print's exposure (DESIGN.md 4.2) --------------------------------------------------
+
+bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile& out) {
+  const int n = (int)bundle.targets.size();
+  if (n < 1 || !std::isfinite(t)) {
+    std::cerr << "ERROR! The profile between the brackets needs a bundle with brackets and a finite place" << std::endl;
+    return false;
+  }
+  t = std::clamp(t, 1.0, (double)n);
+  const int lo = n < 2 ? 0 : std::min((int)std::floor(t) - 1, n - 2);
+  const double w = n < 2 ? 0.0 : t - 1.0 - lo;
+  if (w == 0.0) {
+    out = bundle.targets[lo].film_prof;
+    return true;
+  }
+  if (w == 1.0) {
+    out = bundle.targets[lo + 1].film_prof;
+    return true;
+  }
+  const ParsedFilmProfile& A = bundle.targets[lo].film_prof;
+  const ParsedFilmProfile& B = bundle.targets[lo + 1].film_prof;
+  // The two outputs are mixed as given: a matrix (or offset) after the table would be left out of the mixed table.
+  auto plain = [](const ParsedFilmProfile& p) {
+    if (!p.data.has_profile || p.clut.empty()) return false;
+    if (!p.data.has_matrix) return true;
+    const float* m = p.data.matrix;
+    for (int i = 0; i < 9; ++i)
+      if (m[i] != (i % 4 == 0 ? 1.0f : 0.0f)) return false;
+    return p.data.offset[0] == 0.0f && p.data.offset[1] == 0.0f && p.data.offset[2] == 0.0f;
+  };
+  bool alike = plain(A) && plain(B) && A.clut.size() == B.clut.size();
+  for (int c = 0; c < 3 && alike; ++c)
+    alike = A.in_trc[c].size() == B.in_trc[c].size() && A.in_trc[c].size() >= 2 &&
+            A.data.clut_dim[c] == B.data.clut_dim[c] && A.data.clut_dim[c] >= 2;
+  if (!alike) {
+    std::cerr << "ERROR! The brackets " << control_escaped(bundle.targets[lo].name) << " and "
+              << control_escaped(bundle.targets[lo + 1].name)
+              << " cannot be mixed: their tables differ in size, or one has a matrix or no table" << std::endl;
+    return false;
+  }
+  ParsedFilmProfile p = A;
+  for (int c = 0; c < 3; ++c) {
+    for (size_t i = 0; i < A.in_trc[c].size(); ++i)
+      p.in_trc[c][i] = (float)((1.0 - w) * A.in_trc[c][i] + w * B.in_trc[c][i]);
+    p.out_trc[c] = {0.0f, 1.0f};
+    p.data.out_trc_size[c] = 2;
+  }
+  p.data.has_matrix = 0;
+  const int* D = A.data.clut_dim;
+  // The input each node's coordinate comes from: the mixed input table inverted. The tables are monotonic (a bundle's
+  // fall from 1 at the film base's level toward 0); past their ends the end nearer.
+  std::vector<float> x[3];
+  for (int c = 0; c < 3; ++c) {
+    const std::vector<float>& f = p.in_trc[c];
+    const int m = (int)f.size();
+    const double sg = f[m - 1] >= f[0] ? 1.0 : -1.0;   // read as rising: sg f
+    x[c].resize(D[c]);
+    for (int k = 0; k < D[c]; ++k) {
+      const double u = sg * (double)k / (double)(D[c] - 1);
+      if (u <= sg * f[0]) {
+        x[c][k] = 0.0f;
+        continue;
+      }
+      if (u >= sg * f[m - 1]) {
+        x[c][k] = 1.0f;
+        continue;
+      }
+      int a = 0, b = m - 1;   // sg f[a] < u <= sg f[b]
+      while (b - a > 1) {
+        const int mid = (a + b) / 2;
+        if (sg * f[mid] < u) a = mid;
+        else b = mid;
+      }
+      const double d = sg * (f[b] - f[a]);
+      const double s = d > 0.0 ? (u - sg * f[a]) / d : 0.0;
+      x[c][k] = (float)(((double)a + s) / (double)(m - 1));
+    }
+  }
+  p.clut.assign((size_t)D[0] * D[1] * D[2] * 3, 0.0f);
+  // Serial, no parallel region: 9 ms for a 45^3 table on one core of a 192-thread machine, at most four tables per
+  // conversion (search_scene_at_print), under 1 % of its search.
+  for (int i = 0; i < D[0]; ++i)
+    for (int j = 0; j < D[1]; ++j)
+      for (int k = 0; k < D[2]; ++k) {
+        const Rgb v = {x[0][i], x[1][j], x[2][k]};
+        const Rgb a = apply_profile(A.data, v), b = apply_profile(B.data, v);
+        float* o = &p.clut[(((size_t)i * D[1] + j) * D[2] + k) * 3];
+        o[0] = (float)(((1.0 - w) * a.r + w * b.r) / kPcsScale);
+        o[1] = (float)(((1.0 - w) * a.g + w * b.g) / kPcsScale);
+        o[2] = (float)(((1.0 - w) * a.b + w * b.b) / kPcsScale);
+      }
+  p.rebind_pointers();
+  out = std::move(p);
+  return true;
+}
+
+bool print_exposure_position(const std::vector<double>& a_mid, double a, double& t, float& e) {
+  const size_t n = a_mid.size();
+  if (n == 0 || !std::isfinite(a)) return false;
+  for (size_t i = 0; i < n; ++i)
+    if (!std::isfinite(a_mid[i]) || (i > 0 && !(a_mid[i] > a_mid[i - 1]))) return false;
+  e = 1.0f;
+  if (n == 1 || a <= a_mid[0]) {
+    t = 1.0;
+    e = (float)std::pow(10.0, a - a_mid[0]);
+    return true;
+  }
+  if (a >= a_mid[n - 1]) {
+    t = (double)n;
+    e = (float)std::pow(10.0, a - a_mid[n - 1]);
+    return true;
+  }
+  size_t k = 0;   // a_mid[k] < a <= a_mid[k + 1]
+  while (a > a_mid[k + 1]) ++k;
+  t = (double)(k + 1) + (a - a_mid[k]) / (a_mid[k + 1] - a_mid[k]);
+  return true;
+}
+
+bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                           double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                           const PrintExposure& px, const FrameStats* stats_in, ParamSearchResult& out) {
+  const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
+  const Clock::time_point t_start = Clock::now();
+  const int n = (int)bundle.targets.size();
+  if (bundle.has_crosstalk || n < 2) {
+    std::cerr << "ERROR! The scene at the print's exposure needs a white-light bundle with two or more brackets"
+              << std::endl;
+    return false;
+  }
+  if (!std::isfinite(px.t) || !(px.e > 0.0f) || !(px.g > 0.0f) || !(px.b > 0.0f) || !std::isfinite(px.e) ||
+      !std::isfinite(px.g) || !std::isfinite(px.b)) {
+    std::cerr << "ERROR! The scene at the print's exposure needs a finite place and positive E, g and b" << std::endl;
+    return false;
+  }
+  const double t = std::clamp(px.t, 1.0, (double)n);
+  // The renders go through one slot holding the profile at the place they are made at; bundle's own brackets are
+  // the ones mixed.
+  ProfileBundle pb = bundle;
+  pb.targets.resize(1);
+  ParsedFilmProfile& prof = pb.targets[0].film_prof;
+  double prof_t = NAN;
+  auto profile_at = [&](double x) {
+    x = std::clamp(x, 1.0, (double)n);
+    if (x == prof_t) return true;
+    if (!bracket_profile_at(bundle, x, prof)) return false;
+    prof_t = x;
+    return true;
+  };
+  out = ParamSearchResult{};
+  SearchFrame fr(pb, engine, opts.verbose, opts.max_steps, out);
+  fr.set_renderer(opts.renderer);
+  fr.set_shoulder(1.0f, true);  // the roll-off, measured at the step
+  if (stats_in) fr.set_frame(frame, compute_inner_crop(frame.width, frame.height, opts.crop_ratio), *stats_in);
+  else fr.set_frame(frame, opts.crop_ratio);
+  const FrameStats& stats = fr.stats();
+  out.frame_stats = std::make_shared<FrameStats>(stats);
+  out.frame_stats_view = frame;
+  out.frame_stats_crop_ratio = opts.crop_ratio;
+  out.frame_stats_max_size = engine.max_size();
+  out.frame_stats_patch = engine.patch_size();
+  const FrameScale scale = frame_scale(bundle, (float)scan_shutter_s, (float)scan_iso, opts);
+  fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
+  const float e_norm = fr.e_norm();
+  out.e_norm = e_norm;
+  for (int i = 0; i < 9; ++i) out.input_matrix[i] = scale.frame_matrix[i] / e_norm;
+  frame_matrix_finite(out.input_matrix);
+  for (int r = 0; r < 3; ++r) {
+    out.row_scale[r] = frame_scaled(
+        (scale.fb[r] > 0 ? (bundle.normalization_target / scale.fb[r]) * scale.ratio_frame : 1.0f) / e_norm,
+        "a row's scale");
+  }
+  const float g_lo = std::max(1.0f, stats.g_lo), g_hi = std::max(g_lo + 1.0f, stats.g_hi);
+  out.g_lo = g_lo;
+  out.g_hi = g_hi;
+  out.scene_ev = std::log2(g_hi / g_lo);
+
+  // The bootstrap: the mean field of the renders at t - h, t and t + h, at E and the bootstrap gains; its L* is the
+  // frame's lightness target. h: the print's spread, half a stop, in brackets a stop apart.
+  const double h = ContinuousPrint().boot_h / kStopDensity;
+  const double boot[3] = {t - h, t, t + h};
+  std::vector<uint8_t> preview;
+  std::vector<float> mu1, sig1, mu, sg;
+  for (int k = 0; k < 3; ++k) {
+    if (!profile_at(boot[k])) return false;
+    const ConversionParams bp{px.e, BOOTSTRAP_G, BOOTSTRAP_B, 1.0f};
+    fr.render_preview(0, bp, preview);
+    if (k == 1) fr.update_correction(0, bp, preview);
+    if (!fr.predict(preview, mu, sg)) return false;
+    if (k == 0) {
+      mu1.assign(mu.size(), 0.0f);
+      sig1.assign(sg.size(), 0.0f);
+    }
+    for (size_t i = 0; i < mu.size(); ++i) {
+      mu1[i] += mu[i] / 3.0f;
+      sig1[i] += sg[i] / 3.0f;
+    }
+  }
+  fr.set_lightness_target(mu1, sig1);
+
+  // The one step at (t, E, g, b): the shoulder, the render, its field (L* the lightness target) and the residual.
+  if (!profile_at(t)) return false;
+  ConversionParams p{px.e, px.g, px.b, 1.0f};
+  float q995 = 0.0f;
+  p.shoulder = fr.measure_shoulder(0, p, &q995);
+  fr.render_preview(0, p, preview);
+  fr.update_correction(0, p, preview);
+  if (!fr.predict(preview, mu, sg)) return false;
+  for (size_t i = 0; i < mu.size() / 3; ++i) {
+    mu[i * 3] = mu1[i * 3];
+    sg[i * 3] = sig1[i * 3];
+  }
+  const float err = fr.residual(preview, mu, sg);
+  const std::vector<float> neutral_p = fr.last_neutral_p(), tone_features = fr.last_tone_features();
+  FixedPointResult fp;
+  fp.params = p;
+  fp.shoulder_q995 = q995;
+  fp.shoulder_knee = 1.0f;
+  if (p.shoulder > kShoulderOff) fr.shoulder_guard(0, p, mu, sg, fp);
+  fp.residual = err;
+  fp.status = FixedPointStatus::kConverged;   // nothing searched: the step is the result
+  fp.steps = 1;
+  fp.mu = mu;
+  fp.sigma = sg;
+  fp.neutral_p = neutral_p;
+  fp.tone_features = tone_features;
+  fp.grid_w = stats.grid_w;
+  fp.grid_h = stats.grid_h;
+
+  const int idx = std::clamp((int)std::lround(t) - 1, 0, n - 1);
+  fp.target_idx = idx;
+  out.target_idx = idx;
+  out.target_name = bundle.targets[idx].name;
+  out.params = {frame_scaled(p.e, "the result's E"), p.g, p.b, p.shoulder};
+  out.residual = err;
+  out.shoulder_q995 = q995;
+  out.shoulder_knee = fp.shoulder_knee;
+  out.shoulder_guard = fp.shoulder_guard;
+  out.status = fp.status;
+  out.intent_mu = mu;
+  out.intent_sigma = sg;
+  out.intent_neutral_p = neutral_p;
+  out.intent_tone_features = tone_features;
+  out.intent_grid_w = stats.grid_w;
+  out.intent_grid_h = stats.grid_h;
+  out.intent_params = p;
+  out.tournament.push_back(std::move(fp));
+  auto held = std::make_shared<PrintExposure>(px);
+  held->t = t;
+  out.print_exposure = held;
+  bundle.targets[idx].film_prof = prof;   // the profile at t, which the step rendered through
+  fr.write_timings();
+  out.total_time = Clock::now() - t_start;
+  if (opts.verbose) {
+    std::cout << "Scene at the print's exposure: A " << fixed((float)px.a, 4) << ", t " << fixed((float)t, 4)
+              << " (slot " << control_escaped(out.target_name) << "), E " << fixed(p.e, 4) << ", g " << fixed(p.g, 4)
+              << ", b " << fixed(p.b, 4) << ", residual " << fixed(err, 4) << ", x_hi " << fixed(p.shoulder, 3)
+              << "\n";
   }
   return true;
 }
