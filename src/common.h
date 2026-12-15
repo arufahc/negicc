@@ -11,8 +11,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// What every part shares: the program's thread count, the Akima interpolant and neg_process's messages
-// (negicc.h includes it).
+// What every part shares: the program's thread count, the Akima interpolant, neg_process's messages, and the error a
+// failed step on a CUDA device throws with whether a device runs this build's kernels (negicc.h includes it).
 
 #ifndef NEGICC_COMMON_H
 #define NEGICC_COMMON_H
@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -151,6 +152,17 @@ __attribute__((format(printf, 1, 2))) inline void log_error(const char* fmt, ...
   vfprintf(stderr, fmt, ap);
   va_end(ap);
 }
+
+// ====================================================================================================================
+// The CUDA device
+// ====================================================================================================================
+
+// A failed pass or copy on the device throws GpuError. gpu_device_available() is true when a device is present and runs
+// the kernels this build has (CUDA_ARCH); without CUDA it is false (render_gpu.cu, render_cpu.cc).
+struct GpuError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+bool gpu_device_available();
 
 }  // namespace negicc
 

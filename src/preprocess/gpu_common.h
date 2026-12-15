@@ -11,14 +11,16 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// What the passes on a CUDA device share, the debayers (debayer.cu) and the search's render (render_gpu.cu): the error
-// a failed step on the device throws and whether a device runs this build's kernels; in those CUDA sources also the
-// check of a CUDA call, the lock that keeps the passes serial and the device's largest grid height.
+// What the library's own GPU sources share, the debayers (debayer.cu and its stubs in debayer.cc) and the search's
+// render (render_gpu.cu and its stubs in render_cpu.cc): the stubs' error in a build without CUDA; in the CUDA sources
+// also the check of a CUDA call, the lock that keeps the passes serial and the device's largest grid height. Only those
+// four sources include it: a public header includes common.h (GpuError, gpu_device_available) instead, so a program
+// that includes the library's headers in its own CUDA source sees none of these names.
 
 #ifndef NEGICC_GPU_COMMON_H
 #define NEGICC_GPU_COMMON_H
 
-#include <stdexcept>
+#include "common.h"
 
 #ifdef __CUDACC__
 #include <cuda_runtime.h>
@@ -28,13 +30,6 @@
 #endif
 
 namespace negicc {
-
-// A failed pass or copy on the device throws GpuError. gpu_device_available() is true when a device is present and runs
-// the kernels this build has (CUDA_ARCH); without CUDA it is false (render_gpu.h).
-struct GpuError : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-bool gpu_device_available();
 
 #ifndef NEGICC_USE_CUDA
 // A build without CUDA: what its stubs of the GPU passes throw (render_cpu.cc, debayer.cc).
