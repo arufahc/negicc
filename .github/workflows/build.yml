@@ -68,6 +68,12 @@ jobs:
           ./bin_out/neg_process --version
           ./bin_out/neg_process --list_profiles
 
+      - name: Unit tests
+        # The C++ unit tests (tests/), built with AddressSanitizer and UndefinedBehaviorSanitizer into bin_out/tests/
+        # and linked with the ONNX Runtime above. STATIC=1 as the build, so that the build's objects are reused (another
+        # STATIC rebuilds them); it changes nothing in the tests.
+        run: time make test USE_CUDA=0 STATIC=1 -j"$(nproc)"
+
       - name: Package release archive
         run: |
           mkdir -p dist/neg_process-linux-x86_64
