@@ -78,7 +78,7 @@ void apply_input_curves(ParsedFilmProfile& prof, const ParsedFilmProfile& base, 
 // base) are not picture. The indices of the cells kept, when that leaves enough picture (at least 16 cells and a
 // quarter of the grid, enough to constrain the curve fit's four numbers) and drops some; else none (the whole grid).
 // Both limits are assumptions: that the base varies by less than a quarter stop, and that no picture is 9 stops below
-// it. The curve fit (WhiteLightFitCore::prepare) and the knobs' re-anchoring (reanchor_input_curves) both take them.
+// it. The curve fit (SceneCurveFitCore::prepare) and the knobs' re-anchoring (reanchor_input_curves) both take them.
 std::vector<size_t> fallback_picture_cells(const uint16_t* grid, size_t n, const float film_base[3],
                                            bool base_is_rebate) {
   constexpr float kBaseCellStops = 0.25f, kHolderCellStops = 9.0f;
@@ -1093,12 +1093,12 @@ inline float solve_e_for_median_L(PipelineConfig cfg, const CurveFrame& f, const
 
 namespace {
 
-// The white-light fit on plain data (fit_white_light_curves): the steps after the frame and its intent field are
-// known, in the order run() takes them, and the state they share. neg_process's WhiteLightFit and the companion
+// The curve fit on plain data (fit_white_light_curves): the steps after the frame and its intent field are
+// known, in the order run() takes them, and the state they share. neg_process's SceneCurveFit and the companion
 // application both run it.
-class WhiteLightFitCore {
+class SceneCurveFitCore {
  public:
-  WhiteLightFitCore(const WhiteLightFitData& d, const negicc::CurveFitOptions& fit_opts,
+  SceneCurveFitCore(const WhiteLightFitData& d, const negicc::CurveFitOptions& fit_opts,
                     const WhiteLightRolloff& rolloff, WhiteLightFitResult& out)
       : d_(d), fit_opts_(fit_opts), rolloff_(rolloff), out_(out) {}
 
@@ -1459,17 +1459,17 @@ class WhiteLightFitCore {
   negicc::JointFitField field_;         // the intent field the fit's fifth residual reads
 };
 
-// neg_process's white-light fit (run_white_light_fit) on the frame the search ran on: the search's intent field
-// (predicted again where the search moved its result afterwards), the fit on that data (WhiteLightFitCore), the
+// neg_process's curve fit (run_white_light_fit) on the frame the search ran on: the search's intent field
+// (predicted again where the search moved its result afterwards), the fit on that data (SceneCurveFitCore), the
 // bracket's tables composed with the curves in place, and the tone stage's plan.
-class WhiteLightFit {
+class SceneCurveFit {
  public:
-  WhiteLightFit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
+  SceneCurveFit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
                 double scan_iso, const ParamSearchOptions& opts, const ParamSearchResult& res,
                 const negicc::CurveFitOptions& fit_opts, int encoding, const ToneHead* tone_head,
-                WhiteLightFitResult& out, ColourMorphResult* morph)
+                WhiteLightFitResult& out, ClutFitResult* clut_fit)
       : bundle_(bundle), frame_(frame), scan_shutter_s_(scan_shutter_s), scan_iso_(scan_iso), opts_(opts), res_(res),
-        fit_opts_(fit_opts), encoding_(encoding), tone_head_(tone_head), out_(out), morph_(morph),
+        fit_opts_(fit_opts), encoding_(encoding), tone_head_(tone_head), out_(out), clut_fit_(clut_fit),
         fr_(bundle, engine, opts.verbose, opts.max_steps, scratch_) {}
 
   bool run() {
@@ -1557,12 +1557,12 @@ class WhiteLightFit {
                                   opts_.film_base_rgb_d, opts_.renderer);
     };
     if (!fit_white_light_curves(d, fit_opts_, rolloff, out_)) return false;
-    // The colour morph's cells before the fit (its s), and q: the neutral head's p^2 on the cells the fit weighs (those
+    // The CLUT fit's cells before the fit (its s), and q: the neutral head's p^2 on the cells the fit weighs (those
     // it takes on a fallback crop, 2 < L* < 92 in its render of the grid at the search's result), where the fit made
     // curves.
-    const Clock::time_point t_morph0 = Clock::now();
+    const Clock::time_point t_clut_fit0 = Clock::now();
     std::vector<double> cells0, q;
-    if (morph_) {
+    if (clut_fit_) {
       std::vector<uint8_t> preview;
       fr_.render_preview(idx, res_.params, preview);
       const std::vector<float> c0 = fr_.patch_lab(preview);
@@ -1592,9 +1592,10 @@ class WhiteLightFit {
     const std::vector<float> own_g = prof.in_trc[1], own_b = prof.in_trc[2];
     const std::vector<float> own_clut = prof.clut;
     apply_input_curves(prof, out_.fit.curves);
-    // The colour morph on the picture the curves make, composed into the bracket's table before the tone stage is
+    // The CLUT fit on the picture the curves make, composed into the bracket's table before the tone stage is
     // planned, so the stage's decision is made on the picture it finishes.
-    if (morph_ && !scene_morph_at(fr_, prof, idx, cells0, out_.params, d.mu, d.sigma, q, encoding_, t_morph0, *morph_)) {
+    if (clut_fit_ && !scene_clut_fit_at(fr_, prof, idx, cells0, out_.params, d.mu, d.sigma, q, encoding_, t_clut_fit0,
+                                        *clut_fit_)) {
       prof.in_trc[1] = own_g;
       prof.in_trc[2] = own_b;
       prof.clut = own_clut;
@@ -1627,7 +1628,7 @@ class WhiteLightFit {
   const int encoding_;
   const ToneHead* tone_head_;
   WhiteLightFitResult& out_;
-  ColourMorphResult* morph_;   // the colour morph's (null: it does not run)
+  ClutFitResult* clut_fit_;   // the CLUT fit's (null: it does not run)
   ParamSearchResult scratch_;  // the inferences and timings of the frame below; not reported
   SearchFrame fr_;
 };
@@ -1636,17 +1637,17 @@ class WhiteLightFit {
 
 bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFitOptions& fit_opts,
                             const WhiteLightRolloff& rolloff, WhiteLightFitResult& out) {
-  return WhiteLightFitCore(data, fit_opts, rolloff, out).run();
+  return SceneCurveFitCore(data, fit_opts, rolloff, out).run();
 }
 
 bool run_white_light_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                          double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                          const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
                          int encoding, const ToneHead* tone_head,
-                         WhiteLightFitResult& out, ColourMorphResult* morph) {
+                         WhiteLightFitResult& out, ClutFitResult* clut_fit) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
-  return WhiteLightFit(bundle, engine, frame, scan_shutter_s, scan_iso, opts, res, fit_opts, encoding, tone_head, out,
-                       morph)
+  return SceneCurveFit(bundle, engine, frame, scan_shutter_s, scan_iso, opts, res, fit_opts, encoding, tone_head, out,
+                       clut_fit)
       .run();
 }
 
@@ -1733,7 +1734,7 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   const float g0 = g, b0 = b;
   out.params_before = {1.0f, g0, b0, 1.0f};
 
-  // The cells, as the scene's fit takes them (WhiteLightFitCore::prepare): on a fallback crop those that are not
+  // The cells, as the scene's fit takes them (SceneCurveFitCore::prepare): on a fallback crop those that are not
   // picture are left out, with their field and p.
   CurveFrame cf;
   cf.merged = d.merged;

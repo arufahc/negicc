@@ -109,7 +109,7 @@ struct Options {
   bool input_curves_given = false;             // recorded curves given to --fit_curves (replayed, not fitted)
   negicc::InputCurves input_curves;
 
-  // The colour morph toward the intent field (--fit_clut; fit_clut.h ColourMorph): auto (the default) on every
+  // The CLUT fit toward the intent field (--fit_clut; fit_clut.h ClutFit): auto (the default) on every
   // white-light print, on does it on any print, off turns it off (pipeline.cc fit_clut_runs).
   enum FitClutMode { kFitClutAuto, kFitClutOn, kFitClutOff };
   FitClutMode fit_clut = kFitClutAuto;

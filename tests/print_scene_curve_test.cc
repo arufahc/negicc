@@ -18,19 +18,19 @@
 //    - at the A where the grid's median L* is 50, with the field the print's own render and no neutral head, the fit
 //      converges and leaves the print as it is (slopes within 0.02, A and the gains within 1e-3);
 //    - with fewer than 8 cells it falls back ("cells"): no curve, and A, g and b as given.
-// 7. The colour morph (ColourMorph, fit_clut.cc; DESIGN.md 4.4) on synthetic cells over L* 10 .. 90 with a
+// 7. The CLUT fit (ClutFit, fit_clut.cc; DESIGN.md 4.4) on synthetic cells over L* 10 .. 90 with a
 //    spread of a* and b*:
 //    - with nothing to fit (the field is the render, s = 1) it moves nothing: every delta is 0 and a colour table
 //      composed with it is the same to the bit;
 //    - a cast the render has and the field has not (a* +2, b* -3 on every cell) is taken out: each cell's colour
-//      moved by the morph is within 0.3 of the field in a* and b*;
+//      moved by the CLUT fit is within 0.3 of the field in a* and b*;
 //    - L* is kept: the moved colour's L* is the colour's within 1e-6;
 //    - a cell the neutral head finds grey (q = 1) is moved to grey whatever the field;
-//    - the numbers the morph is built from are those the sidecar records (as_recorded);
-//    - a frame with no usable cell (every cell's colour unknown) builds no morph: build is false, and nothing moves
+//    - the numbers the CLUT fit is built from are those the sidecar records (as_recorded);
+//    - a frame with no usable cell (every cell's colour unknown) builds no CLUT fit: build is false, and nothing moves
 //      (the conversion then writes the picture without it under --fit_clut auto, print_default_test 8);
 //    - composed for a picture with a highlight shoulder (a scene picture's), a colour the shoulder rolls off is moved
-//      as the picture shows it: through the shoulder, the moved value shows the shown colour moved by the morph's
+//      as the picture shows it: through the shoulder, the moved value shows the shown colour moved by the CLUT fit's
 //      delta (a* and b* within 0.01, L* within 0.01; the deltas are over 1).
 #include "negicc.h"
 
@@ -338,10 +338,10 @@ static void fit_on_synthetic_print() {
   }
 }
 
-// Synthetic morph cells: L* 10 .. 90, a* and b* spread around (0, 10); the field is the render minus cast, sigma 2.
-static void morph_cells(ColourMorphCells& c, std::vector<float>& mu, std::vector<float>& sg, double cast_a,
-                        double cast_b) {
-  c = ColourMorphCells();
+// Synthetic CLUT fit cells: L* 10 .. 90, a* and b* spread around (0, 10); the field is the render minus cast, sigma 2.
+static void clut_fit_cells(ClutFitCells& c, std::vector<float>& mu, std::vector<float>& sg, double cast_a,
+                           double cast_b) {
+  c = ClutFitCells();
   c.n = 0;
   c.s = 1.0;
   mu.clear();
@@ -385,25 +385,25 @@ static void rgb_of(const double lab[3], double rgb[3]) {
   }
 }
 
-static void colour_morph() {
-  ColourMorphCells c;
+static void clut_fit() {
+  ClutFitCells c;
   std::vector<float> mu, sg;
   // No usable cell.
   {
-    morph_cells(c, mu, sg, 2.0, -3.0);
+    clut_fit_cells(c, mu, sg, 2.0, -3.0);
     for (double& v : c.lab) v = std::nan("");
-    ColourMorph m;
+    ClutFit m;
     double d[2] = {1.0, 1.0};
     const bool built = m.build(c, mu.data(), sg.data());
     m.delta(50.0, 0.0, 10.0, d);
-    std::printf("morph, no usable cell: built %d, delta %.3g %.3g\n", (int)built, d[0], d[1]);
-    check(!built && !m.active() && d[0] == 0.0 && d[1] == 0.0, "a morph with no usable cell builds or moves");
+    std::printf("CLUT fit, no usable cell: built %d, delta %.3g %.3g\n", (int)built, d[0], d[1]);
+    check(!built && !m.active() && d[0] == 0.0 && d[1] == 0.0, "a CLUT fit with no usable cell builds or moves");
   }
   // Nothing to fit.
   {
-    morph_cells(c, mu, sg, 0.0, 0.0);
-    ColourMorph m;
-    check(m.build(c, mu.data(), sg.data()) && m.cells() == c.n, "the morph does not build on synthetic cells");
+    clut_fit_cells(c, mu, sg, 0.0, 0.0);
+    ClutFit m;
+    check(m.build(c, mu.data(), sg.data()) && m.cells() == c.n, "the CLUT fit does not build on synthetic cells");
     double worst = 0.0;
     for (double L = 0.0; L <= 100.0; L += 5.0)
       for (double a = -30.0; a <= 30.0; a += 5.0)
@@ -412,19 +412,19 @@ static void colour_morph() {
           m.delta(L, a, b, d);
           worst = std::max({worst, std::fabs(d[0]), std::fabs(d[1])});
         }
-    std::printf("morph, nothing to fit: largest delta %.3g\n", worst);
-    check(worst == 0.0, "the morph moves a colour with nothing to fit");
+    std::printf("CLUT fit, nothing to fit: largest delta %.3g\n", worst);
+    check(worst == 0.0, "the CLUT fit moves a colour with nothing to fit");
     negicc::ProfileData p{};
     p.clut_dim[0] = p.clut_dim[1] = p.clut_dim[2] = 5;
     std::vector<float> table(125 * 3);
     for (size_t i = 0; i < table.size(); ++i) table[i] = (float)((i * 37 % 101) / 100.0 * 0.9);
     const std::vector<float> before = table;
-    check(morph_profile_table(m, p, table) && table == before, "a table composed with no move changes");
+    check(clut_fit_profile_table(m, p, table) && table == before, "a table composed with no move changes");
   }
   // A known cast taken out, L* kept.
   {
-    morph_cells(c, mu, sg, 2.0, -3.0);
-    ColourMorph m;
+    clut_fit_cells(c, mu, sg, 2.0, -3.0);
+    ClutFit m;
     m.build(c, mu.data(), sg.data());
     double worst_ab = 0.0, worst_L = 0.0;
     for (int i = 0; i < c.n; ++i) {
@@ -438,26 +438,26 @@ static void colour_morph() {
       worst_ab = std::max({worst_ab, std::fabs(moved[1] - mu[3 * i + 1]), std::fabs(moved[2] - mu[3 * i + 2])});
       worst_L = std::max(worst_L, std::fabs(moved[0] - back[0]));
     }
-    std::printf("morph, cast a* +2 b* -3: largest a*/b* from the field %.3f, largest L* change %.2g\n", worst_ab,
+    std::printf("CLUT fit, cast a* +2 b* -3: largest a*/b* from the field %.3f, largest L* change %.2g\n", worst_ab,
                 worst_L);
-    check(worst_ab < 0.3, "the morph does not take out a known cast");
-    check(worst_L < 1e-3, "the morph changes L*");   // the float Lab of the check, not the morph's own double
+    check(worst_ab < 0.3, "the CLUT fit does not take out a known cast");
+    check(worst_L < 1e-3, "the CLUT fit changes L*");   // the float Lab of the check, not the CLUT fit's own double
   }
   // q = 1: to grey.
   {
-    morph_cells(c, mu, sg, 0.0, 0.0);
+    clut_fit_cells(c, mu, sg, 0.0, 0.0);
     c.q.assign((size_t)c.n, 1.0);
-    ColourMorph m;
+    ClutFit m;
     m.build(c, mu.data(), sg.data());
     double d[2];
     m.delta(50.0, -8.0 + 4.0 * 2, 2.0 + 4.0 * 2, d);   // the cell at L* 50, a* 0, b* 10
-    std::printf("morph, q = 1: delta at (50, 0, 10) %.3f %.3f\n", d[0], d[1]);
-    check(std::fabs(d[0]) < 0.3 && std::fabs(d[1] + 10.0) < 0.6, "the morph does not take a grey cell to grey");
+    std::printf("CLUT fit, q = 1: delta at (50, 0, 10) %.3f %.3f\n", d[0], d[1]);
+    check(std::fabs(d[0]) < 0.3 && std::fabs(d[1] + 10.0) < 0.6, "the CLUT fit does not take a grey cell to grey");
   }
   // Through a shoulder.
   {
-    morph_cells(c, mu, sg, 2.0, -3.0);
-    ColourMorph m;
+    clut_fit_cells(c, mu, sg, 2.0, -3.0);
+    ClutFit m;
     m.build(c, mu.data(), sg.data());
     ::ProfileData none{};
     const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ::ENCODE_SRGB);
@@ -480,11 +480,11 @@ static void colour_morph() {
       worst = std::max({worst, std::fabs(moved[0] - shown[0]), std::fabs(moved[1] - shown[1] - d[0]),
                         std::fabs(moved[2] - shown[2] - d[1])});
     }
-    std::printf("morph through a shoulder: largest delta %.3f, largest miss %.4f\n", moved_most, worst);
-    check(moved_most > 1.0, "the morph through a shoulder moves nothing");
-    check(worst < 0.01, "the morph through a shoulder does not move the shown colour by its delta");
+    std::printf("CLUT fit through a shoulder: largest delta %.3f, largest miss %.4f\n", moved_most, worst);
+    check(moved_most > 1.0, "the CLUT fit through a shoulder moves nothing");
+    check(worst < 0.01, "the CLUT fit through a shoulder does not move the shown colour by its delta");
   }
-  check(as_recorded(1.23456, kMorphLabFormat) == 1.23 && as_recorded(0.123456, kMorphQFormat) == 0.123,
+  check(as_recorded(1.23456, kClutFitLabFormat) == 1.23 && as_recorded(0.123456, kClutFitQFormat) == 0.123,
         "as_recorded is not the sidecar's rounding");
 }
 
@@ -495,7 +495,7 @@ int main() {
   entries_agree();
   value_at_is_the_table();
   fit_on_synthetic_print();
-  colour_morph();
+  clut_fit();
   std::printf(g_fail ? "print_scene_curve_test: FAILED\n" : "print_scene_curve_test: passed\n");
   return g_fail;
 }

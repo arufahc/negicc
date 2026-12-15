@@ -255,7 +255,7 @@ static ordered_json intent_field_json(const std::vector<float>& mu, const std::v
                 {"negicc", NEGICC_GIT_VERSION}};
   ordered_json m = ordered_json::array(), s = ordered_json::array();
   for (size_t i = 0; i < n; ++i) {
-    // The colour morph is built from these numbers as written (negicc::as_recorded), so a reused sidecar builds it
+    // The CLUT fit is built from these numbers as written (negicc::as_recorded), so a reused sidecar builds it
     // again.
     const char *fm = negicc::kFieldMuFormat, *fs = negicc::kFieldSigmaFormat;
     m.push_back({num(mu[i * 3], fm), num(mu[i * 3 + 1], fm), num(mu[i * 3 + 2], fm)});
@@ -974,9 +974,9 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // A print is made by its own search (no given values with --print): its replay is the frame, the print and the knobs
   // if any, and re-running it re-runs the search (deterministic, with --dino, --dino_iters and --dino_backend when
   // given: the last keeps the passes where they ran), then the same knobs on its result.
-  // A scene picture with a colour morph likewise: the morph is built from the search's field, which given values do not
+  // A scene picture with a CLUT fit likewise: the CLUT fit is built from the search's field, which given values do not
   // reproduce, so its replay runs the search again (with its --fit_curves off and --tone_stage if given).
-  const bool rerun_scene = sc.morph_scene && sc.morph_cells && sc.print_id.empty() && sc.density_json.empty();
+  const bool rerun_scene = sc.clut_fit_scene && sc.clut_fit_cells && sc.print_id.empty() && sc.density_json.empty();
   if ((!sc.print_id.empty() || rerun_scene) && sc.density_json.empty()) {
     cli.clear();
     if (sc.has_roi) {
@@ -1089,12 +1089,12 @@ static void put_search_records(ordered_json& j, const Sidecar& sc) {
     j["input_curves"] = sc.input_curves ? input_curves_json(sc) : ordered_json(nullptr);
 }
 
-// The colour morph (fit_clut; absent without one): its constants, s, the picture's mean a* and b* it is taken about,
-// and per grid cell, in the order of intent_field (whose mu_lab and sigma_lab it is built with), the render's L*, a*
-// and b* ("null" for a cell left out) and the neutral head's q (null where the curve fit made no curves). Each column
-// is one text of numbers separated by spaces, so the record stays a few lines long. On a scene picture, the roll-off
-// and encoding the morph was composed for. A run that reuses this sidecar (the knobs) builds the same morph from it.
-static std::string morph_column(const negicc::ColourMorphCells& c, int k, const char* fmt) {
+// The CLUT fit (fit_clut; absent without one): its constants, s, the picture's mean a* and b* it is taken about, and
+// per grid cell, in the order of intent_field (whose mu_lab and sigma_lab it is built with), the render's L*, a* and b*
+// ("null" for a cell left out) and the neutral head's q (null where the curve fit made no curves). Each column is one
+// text of numbers separated by spaces, so the record stays a few lines long. On a scene picture, the roll-off and
+// encoding the CLUT fit was composed for. A run that reuses this sidecar (the knobs) builds the same CLUT fit from it.
+static std::string clut_fit_column(const negicc::ClutFitCells& c, int k, const char* fmt) {
   std::string out;
   char buf[32];
   for (int i = 0; i < c.n; ++i) {
@@ -1108,31 +1108,31 @@ static std::string morph_column(const negicc::ColourMorphCells& c, int k, const 
 }
 
 static void put_fit_clut(ordered_json& j, const Sidecar& sc) {
-  if (!sc.morph_cells || !sc.morph) return;
-  const negicc::ColourMorphCells& c = *sc.morph_cells;
-  const char* f = negicc::kMorphLabFormat;
+  if (!sc.clut_fit_cells || !sc.clut_fit) return;
+  const negicc::ClutFitCells& c = *sc.clut_fit_cells;
+  const char* f = negicc::kClutFitLabFormat;
   j["fit_clut"] = {
       {"version", 1},
       {"what", "the picture's colours moved in a* and b* toward the intent field (mu_lab, sigma_lab), L* kept, "
                "composed into its colour table (DESIGN.md 4.4)"},
-      {"width_L", negicc::kMorphWidthL},
-      {"width_ab", negicc::kMorphWidthAb},
-      {"prior_cells", negicc::kMorphPrior},
-      {"scale_width_L", negicc::kMorphScaleWidthL},
-      {"s", num(c.s, negicc::kMorphScaleFormat)},
-      {"s_used", num(sc.morph->s_used, "%.6g")},
-      {"picture_mean_ab", {num(sc.morph->rbar[0], "%.4f"), num(sc.morph->rbar[1], "%.4f")}},
-      {"cells_used", sc.morph->cells()},
-      {"q_sum", num(sc.morph->q_sum, "%.4g")},
-      {"composed_for", sc.morph_scene ? ordered_json{{"roll_off_x_hi", num(sc.morph_x_hi, "%.9g")},
-                                                     {"encoding", sc.morph_encoding == ENCODE_SRGB ? "srgb"
-                                                                                                   : "srgb-linear"}}
-                                      : ordered_json(nullptr)},
+      {"width_L", negicc::kClutFitWidthL},
+      {"width_ab", negicc::kClutFitWidthAb},
+      {"prior_cells", negicc::kClutFitPrior},
+      {"scale_width_L", negicc::kClutFitScaleWidthL},
+      {"s", num(c.s, negicc::kClutFitScaleFormat)},
+      {"s_used", num(sc.clut_fit->s_used, "%.6g")},
+      {"picture_mean_ab", {num(sc.clut_fit->rbar[0], "%.4f"), num(sc.clut_fit->rbar[1], "%.4f")}},
+      {"cells_used", sc.clut_fit->cells()},
+      {"q_sum", num(sc.clut_fit->q_sum, "%.4g")},
+      {"composed_for",
+       sc.clut_fit_scene ? ordered_json{{"roll_off_x_hi", num(sc.clut_fit_x_hi, "%.9g")},
+                                        {"encoding", sc.clut_fit_encoding == ENCODE_SRGB ? "srgb" : "srgb-linear"}}
+                         : ordered_json(nullptr)},
       {"cells_n", c.n},
-      {"L", morph_column(c, 0, f)},
-      {"a", morph_column(c, 1, f)},
-      {"b", morph_column(c, 2, f)},
-      {"q", c.q.empty() ? ordered_json(nullptr) : ordered_json(morph_column(c, 3, negicc::kMorphQFormat))}};
+      {"L", clut_fit_column(c, 0, f)},
+      {"a", clut_fit_column(c, 1, f)},
+      {"b", clut_fit_column(c, 2, f)},
+      {"q", c.q.empty() ? ordered_json(nullptr) : ordered_json(clut_fit_column(c, 3, negicc::kClutFitQFormat))}};
 }
 
 // --brightness, --tint and --warmth and what they moved (knobs).
@@ -1425,10 +1425,10 @@ static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, c
   return true;
 }
 
-// A previous run's colour morph (fit_clut) and the field it was built with (intent_field's mu_lab and sigma_lab), as
-// written; none (morph_cells null) when either is absent or does not read as the block put_fit_clut writes.
-static void read_cached_morph(const nlohmann::ordered_json& j, CachedSidecar& c) {
-  c.morph_cells.reset();
+// A previous run's CLUT fit (fit_clut) and the field it was built with (intent_field's mu_lab and sigma_lab), as
+// written; none (clut_fit_cells null) when either is absent or does not read as the block put_fit_clut writes.
+static void read_cached_clut_fit(const nlohmann::ordered_json& j, CachedSidecar& c) {
+  c.clut_fit_cells.reset();
   if (!j.contains("fit_clut") || !j["fit_clut"].is_object() || !j.contains("intent_field") ||
       !j["intent_field"].is_object())
     return;
@@ -1465,7 +1465,7 @@ static void read_cached_morph(const nlohmann::ordered_json& j, CachedSidecar& c)
   if (!column("L", L) || !column("a", a) || !column("b", b)) return;
   const bool has_q = f.contains("q") && !f["q"].is_null();
   if (has_q && !column("q", q)) return;
-  auto cells = std::make_shared<negicc::ColourMorphCells>();
+  auto cells = std::make_shared<negicc::ClutFitCells>();
   cells->n = (int)n;
   cells->s = f["s"].get<double>();
   cells->q = q;
@@ -1482,19 +1482,19 @@ static void read_cached_morph(const nlohmann::ordered_json& j, CachedSidecar& c)
       sigma[3 * i + k] = (float)sg[k].get<double>();
     }
   }
-  c.morph_x_hi = 1.0f;
-  c.morph_encoding = ENCODE_SRGB;
+  c.clut_fit_x_hi = 1.0f;
+  c.clut_fit_encoding = ENCODE_SRGB;
   if (f.contains("composed_for") && f["composed_for"].is_object()) {
     const auto& cf = f["composed_for"];
     if (!cf.contains("roll_off_x_hi") || !cf["roll_off_x_hi"].is_number() || !cf.contains("encoding") ||
         !cf["encoding"].is_string())
       return;
-    c.morph_x_hi = (float)cf["roll_off_x_hi"].get<double>();
-    c.morph_encoding = cf["encoding"].get<std::string>() == "srgb" ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+    c.clut_fit_x_hi = (float)cf["roll_off_x_hi"].get<double>();
+    c.clut_fit_encoding = cf["encoding"].get<std::string>() == "srgb" ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
   }
-  c.morph_cells = cells;
-  c.morph_mu = std::move(mu);
-  c.morph_sigma = std::move(sigma);
+  c.clut_fit_cells = cells;
+  c.clut_fit_mu = std::move(mu);
+  c.clut_fit_sigma = std::move(sigma);
 }
 
 // A previous run's print, for a run that reuses its sidecar: profile.print's A and its search's record; a knob run's
@@ -1510,7 +1510,7 @@ static void read_cached_print(const nlohmann::ordered_json& j, CachedSidecar& c)
   const auto& knobs = j.contains("knobs") && j["knobs"].is_object() ? j["knobs"] : none;
   const auto& base = knobs.is_object() && knobs.contains("base") && knobs["base"].is_object() ? knobs["base"] : none;
   if (base.is_object() && base.contains("a") && base["a"].is_number()) c.print_a = base["a"].get<double>();
-  read_cached_morph(j, c);
+  read_cached_clut_fit(j, c);
 }
 
 // Recorded G and B input curves (--fit_curves ref:..., or a previous run's sidecar) on the bracket profile pd they are
@@ -1921,10 +1921,10 @@ bool try_load_cached_sidecar(const Options& o, Setup& s) {
       why = "it records no print mid grey A (profile.print.a) within this print's range";
       ok = false;
     }
-    // The colour morph is replayed from its record exactly when this run makes one (--fit_clut).
-    if (ok && s.fit_clut_active != (s.cached_sidecar.morph_cells != nullptr)) {
-      why = s.fit_clut_active ? "it records no colour morph (fit_clut) that this run can build"
-                              : "it records a colour morph (fit_clut) that this run does not make";
+    // The CLUT fit is replayed from its record exactly when this run makes one (--fit_clut).
+    if (ok && s.fit_clut_active != (s.cached_sidecar.clut_fit_cells != nullptr)) {
+      why = s.fit_clut_active ? "it records no CLUT fit (fit_clut) that this run can build"
+                              : "it records a CLUT fit (fit_clut) that this run does not make";
       ok = false;
     }
   }

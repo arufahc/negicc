@@ -335,7 +335,7 @@ JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame
 
 // On a fallback crop, the grid cells that are picture (not the film base's level on a rebate, nor the holder far
 // below it): their indices, or none (the whole grid) when that leaves too few or drops none. The curve fits and the
-// morph take the same cells.
+// CLUT fit take the same cells.
 std::vector<size_t> fallback_picture_cells(const uint16_t* grid, size_t n, const float film_base[3],
                                            bool base_is_rebate);
 

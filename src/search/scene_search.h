@@ -11,8 +11,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// The conversion parameter search of a scene and, after it, the white-light curve fit and the tone stage's
-// plan (negicc.h includes it).
+// The conversion parameter search of a scene and, after it, the entries of the curve fit (fit_curves.cc) and the CLUT
+// fit (fit_clut.cc) (negicc.h includes it).
 
 #ifndef NEGICC_SCENE_SEARCH_H
 #define NEGICC_SCENE_SEARCH_H
@@ -352,7 +352,7 @@ struct WhiteLightFitResult {
   double time_ms = 0.0;
 };
 
-// The white-light fit on plain data: what run_white_light_fit does after the frame and its intent field are known,
+// The curve fit on plain data: what run_white_light_fit does after the frame and its intent field are known,
 // for callers with their own frame and search (the companion application). Every pointer is the caller's and
 // outlives the call.
 struct WhiteLightFitData {
@@ -386,7 +386,7 @@ bool fit_white_light_curves(const WhiteLightFitData& data, const negicc::CurveFi
                             const WhiteLightRolloff& rolloff, WhiteLightFitResult& out);
 
 // The station's ConversionSession.set_fit_curves on the bracket a finished search chose (res), for white-light
-// bundles, on the same frame as the search (the WhiteLightFit steps in fit_curves.cc):
+// bundles, on the same frame as the search (the SceneCurveFit steps in fit_curves.cc):
 //   0. prepare: the search's intent field (predicted again at the search's final parameters when the pullback or the
 //      clip fallback moved them after its preview), the cells the fit uses (a fallback crop leaves out cells at the
 //      film base's level or holder-dark), Auto's render and grid median L*, E's bounds (the bracket's calibrated range
@@ -413,27 +413,27 @@ bool run_white_light_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negi
                          double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                          const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
                          int encoding, const ToneHead* tone_head, WhiteLightFitResult& out,
-                         ColourMorphResult* morph = nullptr);
-// With morph (--fit_clut), between steps 3 and 4: the colour morph on the picture the curves make, composed into the
-// bracket's table (scene_morph_at), s from the search's result before the fit and q (the neutral head's p^2 on the
+                         ClutFitResult* clut_fit = nullptr);
+// With clut_fit (--fit_clut), between steps 3 and 4: the CLUT fit on the picture the curves make, composed into the
+// bracket's table (scene_clut_fit_at), s from the search's result before the fit and q (the neutral head's p^2 on the
 // fit's cells) where the fit made curves.
 
-// The colour morph on a scene picture with no curve fit (TriLED, --fit_curves off): on the search's result res at the
+// The CLUT fit on a scene picture with no curve fit (TriLED, --fit_curves off): on the search's result res at the
 // roll-off x_hi, s and the render from the same preview, no q; composed into the bracket's table for the export's
 // picture (encoding, the shoulder x_hi). False (said) on a bad bracket, a field that does not match, or no cell.
-bool run_scene_morph(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
-                     double scan_iso, const ParamSearchOptions& opts, const ParamSearchResult& res, int encoding,
-                     float x_hi, ColourMorphResult& out);
-// The morph m built from cells (as recorded, with the field mu and sigma) and composed into prof's table for the
-// picture shown with the shoulder x_hi in encoding (ColourMorph::apply_linear_srgb). False (said) when it has no cell
+bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                        double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                        const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out);
+// The CLUT fit m built from cells (as recorded, with the field mu and sigma) and composed into prof's table for the
+// picture shown with the shoulder x_hi in encoding (ClutFit::apply_linear_srgb). False (said) when it has no cell
 // or prof no table to take it.
-bool compose_colour_morph(const ColourMorphCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
-                          ParsedFilmProfile& prof, ColourMorph& m);
-// The colour morph on a scene picture, composed into the bracket's table prof (run_white_light_fit's and
-// run_scene_morph's; fit_clut.cc).
-bool scene_morph_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
-                    const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
-                    const std::vector<double>& q, int encoding, Clock::time_point t0, ColourMorphResult& out);
+bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
+                      ParsedFilmProfile& prof, ClutFit& m);
+// The CLUT fit on a scene picture, composed into the bracket's table prof (run_white_light_fit's and
+// run_scene_clut_fit's; fit_clut.cc).
+bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
+                       const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
+                       const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out);
 
 }  // namespace negicc
 

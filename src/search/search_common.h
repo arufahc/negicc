@@ -12,7 +12,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 // What the searches share: the Auto solver on the intent field, the search's options, the roll-off measurement,
-// the knobs, and the parts of search_common.cc the scene's search, the white-light fit and the print's search take
+// the knobs, and the parts of search_common.cc the scene's search, the curve fit and the print's search take
 // from it (negicc.h includes it).
 
 #ifndef NEGICC_SEARCH_COMMON_H
@@ -291,7 +291,7 @@ float knob_grey_miss_stops(float brightness_stops, float grey_L);
 
 // ====================================================================================================================
 // The searches' shared parts (search_common.cc)
-// What the scene's search (scene_search.cc), the white-light fit (fit_curves.cc) and the print's search
+// What the scene's search (scene_search.cc), the curve fit (fit_curves.cc) and the print's search
 // (print_search.cc) share: the fixed-point thresholds and the knee, the bracket enclosure, the grey point, the
 // frame's statistics and scale, and the frame the searches work on.
 // ====================================================================================================================

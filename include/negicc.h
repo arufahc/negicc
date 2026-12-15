@@ -24,8 +24,8 @@
 //   preprocess/debayer.h          the debayers and the pixel-shift merge
 //   common.h                      what every part shares: the thread count, the Akima interpolant and the messages
 //   search/fit_curves.h           the white-light input curves and their joint fit
-//   search/fit_clut.h             the colour morph
-//   search/tone_stage.h           the tone stage
+//   search/fit_clut.h             the CLUT fit
+//   search/tone_stage.h           the tone stage and its plan
 //   preprocess/film_base.h        the film base detector
 //   profiles/embedded_data.h      the index of the embedded data
 //   ---- the parts that need a third-party header (LittleCMS's lcms2.h, LibRaw's libraw/libraw.h) ----
@@ -37,7 +37,7 @@
 //   search/dinov3_engine.h        the DINOv3 intent model
 //   convert/preview_renderer.h    the renderers the bundle search's passes run through
 //   search/search_common.h        the Auto search on the intent field, the search's options, the roll-off and the knobs
-//   search/scene_search.h         the conversion parameter search, the curve fit and the tone stage's plan
+//   search/scene_search.h         the conversion parameter search, and the entries of the curve fit and the CLUT fit
 //   search/print_search.h         the print's search
 //   print/density.h               the density output's encoding and record
 //   print/print_material.h        the print materials

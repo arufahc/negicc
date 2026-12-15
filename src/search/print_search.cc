@@ -509,7 +509,8 @@ std::vector<double> print_cells_lab(const PrintContinuum& pc, const ::ProfileDat
 }
 
 // The intent grid's cells of the print's preview at A and p, as the search reads them (trained_cells_lab): the cells
-// the intent field is made on, through the print's tables as they are (its curves once fitted, its morph once composed).
+// the intent field is made on, through the print's tables as they are (its curves once fitted, its CLUT fit once
+// composed).
 std::vector<double> preview_cells_lab(PrintSearchState& ps, double a, const ConversionParams& p) {
   ps.set_curves_at(a);
   ps.fr.render_preview(0, p, ps.preview);
@@ -517,14 +518,14 @@ std::vector<double> preview_cells_lab(PrintSearchState& ps, double a, const Conv
   return std::vector<double>(lab.begin(), lab.end());
 }
 
-// The colour morph at the step kept (ContinuousPrint::fit_clut; fit_clut.h ColourMorph), after the print's own
+// The CLUT fit at the step kept (ContinuousPrint::fit_clut; fit_clut.h ClutFit), after the print's own
 // curve fit where it ran. Its cells are the step kept's preview cells (preview_cells_lab), on which the field was
 // predicted: s from them before the fit (cells0), the render r after it. The neutral head's q (its p^2) where the fit
 // made a curve, on the cells the fit weighs (those it takes on a fallback crop, 2 < L* < 92 in its own render through
 // the grid before the fit). The field held from the step kept. All at the precision the sidecar records them. The
-// morph is composed into the search's own table (so the rest of the search reads the print with it) and handed on in
+// CLUT fit is composed into the search's own table (so the rest of the search reads the print with it) and handed on in
 // cr.
-bool morph_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0, double a0, float g0, float b0) {
+bool clut_fit_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0, double a0, float g0, float b0) {
   const Clock::time_point t0 = Clock::now();
   const ContinuousPrint& in = ps.in;
   const ParamSearchOptions& opts = ps.opts;
@@ -532,7 +533,7 @@ bool morph_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0
   const Visited& v = ps.visited[ps.kept];
   const size_t n = st.grid.size() / 3;
   if (!in.continuum || n == 0 || v.mu.size() != n * 3 || v.sg.size() != n * 3) {
-    std::cerr << "ERROR! The colour morph: the print's field does not match the frame's grid" << std::endl;
+    std::cerr << "ERROR! The CLUT fit: the print's field does not match the frame's grid" << std::endl;
     return false;
   }
   // The cells the fit takes: on a fallback crop those that are picture.
@@ -553,7 +554,7 @@ bool morph_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0
       fitted ? print_cells_lab(*in.continuum, ps.prof.data, ps.m, st.grid, kept, a0, g0, b0) : std::vector<double>();
   std::vector<double> lab1 = fitted ? preview_cells_lab(ps, v.a, v.p) : cells0;
   if (cells0.size() != n * 3 || lab1.size() != n * 3) {
-    std::cerr << "ERROR! The colour morph: the preview's cells do not match the frame's grid" << std::endl;
+    std::cerr << "ERROR! The CLUT fit: the preview's cells do not match the frame's grid" << std::endl;
     return false;
   }
   // The field as recorded, and the cells.
@@ -562,37 +563,37 @@ bool morph_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0
     mu[k] = (float)as_recorded(mu[k], kFieldMuFormat);
     sg[k] = (float)as_recorded(sg[k], kFieldSigmaFormat);
   }
-  auto cells = std::make_shared<ColourMorphCells>();
+  auto cells = std::make_shared<ClutFitCells>();
   cells->n = (int)n;
-  cells->s = as_recorded(morph_chroma_scale((int)n, cells0.data(), v.mu.data(), v.sg.data()), kMorphScaleFormat);
-  for (double& x : lab1) x = as_recorded(x, kMorphLabFormat);
+  cells->s = as_recorded(clut_fit_chroma_scale((int)n, cells0.data(), v.mu.data(), v.sg.data()), kClutFitScaleFormat);
+  for (double& x : lab1) x = as_recorded(x, kClutFitLabFormat);
   cells->lab = std::move(lab1);
   if (fitted && v.neutral_p.size() == n) {
     cells->q.assign(n, 0.0);
     for (size_t i : kept) {
       const double p = std::clamp((double)v.neutral_p[i], 0.0, 1.0);
-      if (lab0[3 * i] > 2.0 && lab0[3 * i] < 92.0) cells->q[i] = as_recorded(p * p, kMorphQFormat);
+      if (lab0[3 * i] > 2.0 && lab0[3 * i] < 92.0) cells->q[i] = as_recorded(p * p, kClutFitQFormat);
     }
   }
-  ColourMorph morph;
-  if (!morph.build(*cells, mu.data(), sg.data())) {
+  ClutFit clut_fit;
+  if (!clut_fit.build(*cells, mu.data(), sg.data())) {
     if (in.fit_clut_required) {
-      std::cerr << "ERROR! The colour morph has no cell to fit (--fit_clut off converts without it)" << std::endl;
+      std::cerr << "ERROR! The CLUT fit has no usable cell (--fit_clut off converts without it)" << std::endl;
       return false;
     }
-    log_warn("the colour morph has no cell to fit; the print is written without it\n");
+    log_warn("the CLUT fit has no usable cell; the print is written without it\n");
     return true;
   }
-  if (!morph_profile_table(morph, ps.prof.data, ps.prof.clut)) {
-    std::cerr << "ERROR! The colour morph: the print profile has no table it can be composed into" << std::endl;
+  if (!clut_fit_profile_table(clut_fit, ps.prof.data, ps.prof.clut)) {
+    std::cerr << "ERROR! The CLUT fit: the print profile has no table it can be composed into" << std::endl;
     return false;
   }
   ps.prof.rebind_pointers();
-  ps.cr.morph_cells = cells;
-  ps.cr.morph_mu = std::move(mu);
-  ps.cr.morph_sigma = std::move(sg);
-  ps.cr.morph_table = ps.prof.clut;
-  ps.cr.morph_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+  ps.cr.clut_fit_cells = cells;
+  ps.cr.clut_fit_mu = std::move(mu);
+  ps.cr.clut_fit_sigma = std::move(sg);
+  ps.cr.clut_fit_table = ps.prof.clut;
+  ps.cr.clut_fit_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   return true;
 }
 
@@ -714,13 +715,13 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   if (!run_print_loop(ps)) return false;
   select_best_print_step(ps);
   // White light: the print's own curve fit at the step kept (not on a material whose gains are held); then the colour
-  // morph, on the print before the fit (s) and after it.
+  // CLUT fit, on the print before the fit (s) and after it.
   const double kept_a = ps.visited[ps.kept].a;
   const float kept_g = ps.visited[ps.kept].p.g, kept_b = ps.visited[ps.kept].p.b;
   const std::vector<double> cells0 =
       in.fit_clut ? preview_cells_lab(ps, kept_a, ps.visited[ps.kept].p) : std::vector<double>();
   if (ps.white_light && in.fit_curves && in.continuum && !in.gains_held && !fit_print_at_kept(ps)) return false;
-  if (in.fit_clut && !morph_print_at_kept(ps, cells0, kept_a, kept_g, kept_b)) return false;
+  if (in.fit_clut && !clut_fit_print_at_kept(ps, cells0, kept_a, kept_g, kept_b)) return false;
   const ConversionParams best = ps.visited[ps.kept].p;
   const double best_a = ps.visited[ps.kept].a;
   const float best_err = ps.visited[ps.kept].err;

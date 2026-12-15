@@ -5,7 +5,7 @@
 // - compute_inner_crop on a crop ratio that is not a number
 // - prepare_white_light_mosaic on a daylight balance that is not finite (raw_input.cc is compiled in for it, its
 //   function being file-local)
-// - the knob solvers on knobs and bases that are not finite; the white-light fit on a grid width below 1; the roll-off
+// - the knob solvers on knobs and bases that are not finite; the curve fit on a grid width below 1; the roll-off
 //   measure on a bracket outside the bundle and on a scan exposure that is not finite
 // - read_film_base_capture on a base scaled past a double's range (#361 item 4)
 // - the decode of an ROI: the same pixels whatever ROI around them is asked for, and an X-Trans ROI under 512 pixels

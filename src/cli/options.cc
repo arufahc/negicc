@@ -563,7 +563,7 @@ static const std::vector<OptionSpec>& option_specs() {
           "aG,kG,aB,kB,refG,refB,u_medG,u_medB[,u_loG,u_loB] (no prefix) is still read when aG is not negative. "
           "White-light (d65) bundles and -P only."),
       string_option({"--fit_clut"}, "auto",
-          "auto (default), on or off: the colour morph (DESIGN.md 4.4). After the search, and after the curve fit "
+          "auto (default), on or off: the CLUT fit (DESIGN.md 4.4). After the search, and after the curve fit "
           "where it runs, the picture's colours are moved in a* and b* toward the search's intent field, L* kept: "
           "each grid cell's colour in the search's preview of the picture against the field held from the search, the "
           "field's chroma taken about the picture's own mean, the cells the neutral head finds grey (where the curve "
@@ -574,7 +574,7 @@ static const std::vector<OptionSpec>& option_specs() {
           "auto: on every white-light picture (every print, SP-3000 looks included, and --scene), off on RGB-LED "
           "(TriLED) scans. on: on any picture under either light, RGB-LED prints and scene pictures included; refused "
           "where there is no picture (a density output without --print, no -P) or no search. off: none. "
-          "--brightness, --tint and --warmth act on the picture with its morph."),
+          "--brightness, --tint and --warmth act on the picture with its CLUT fit."),
       string_option({"--film_base"}, "auto",
           "The film base: auto (default), scan, or a capture of unexposed film, <file>[:x,y,w,h]. scan reads it from "
           "the scan (the rebate, else the thinnest film). auto does the same, unless a previous run to this output "

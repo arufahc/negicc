@@ -33,20 +33,20 @@
 
 namespace negicc {
 
-// ---- The colour morph (--fit_clut; fit_clut.h, DESIGN.md 4.4) -------------------------------------------------------
+// ---- The CLUT fit (--fit_clut; fit_clut.h, DESIGN.md 4.4) -------------------------------------------------------
 
 namespace {
 
-// linear_srgb_to_lab's matrix and white in double, and its inverse (the morph moves a colour in that Lab and back).
-constexpr double kMorphRgbToXyz[9] = {0.412453, 0.357580, 0.180423, 0.212671, 0.715160, 0.072169,
-                                      0.019334, 0.119193, 0.950227};
-constexpr double kMorphXn = 0.950456, kMorphZn = 1.088754;
+// linear_srgb_to_lab's matrix and white in double, and its inverse (the CLUT fit moves a colour in that Lab and back).
+constexpr double kClutFitRgbToXyz[9] = {0.412453, 0.357580, 0.180423, 0.212671, 0.715160, 0.072169,
+                                        0.019334, 0.119193, 0.950227};
+constexpr double kClutFitXn = 0.950456, kClutFitZn = 1.088754;
 
-struct MorphMatrices {
-  double xyz_to_rgb[9];   // the inverse of kMorphRgbToXyz
+struct ClutFitMatrices {
+  double xyz_to_rgb[9];   // the inverse of kClutFitRgbToXyz
   double pcs_to_rgb[9];   // the inverse of linear_srgb_to_pcs, in double
-  MorphMatrices() {
-    invert3(kMorphRgbToXyz, xyz_to_rgb);
+  ClutFitMatrices() {
+    invert3(kClutFitRgbToXyz, xyz_to_rgb);
     double to_pcs[9];
     for (int c = 0; c < 3; ++c) {
       const double e[3] = {c == 0 ? 1.0 : 0.0, c == 1 ? 1.0 : 0.0, c == 2 ? 1.0 : 0.0};
@@ -57,40 +57,40 @@ struct MorphMatrices {
     invert3(to_pcs, pcs_to_rgb);
   }
 };
-const MorphMatrices& morph_matrices() {
-  static const MorphMatrices m;
+const ClutFitMatrices& clut_fit_matrices() {
+  static const ClutFitMatrices m;
   return m;
 }
 
-double morph_f(double t) { return t > kLabEpsilon ? std::cbrt(t) : (kLabKappa * t + 16.0) / 116.0; }
-double morph_finv(double f) {
+double clut_fit_f(double t) { return t > kLabEpsilon ? std::cbrt(t) : (kLabKappa * t + 16.0) / 116.0; }
+double clut_fit_finv(double f) {
   const double f3 = f * f * f;
   return f3 > kLabEpsilon ? f3 : (116.0 * f - 16.0) / kLabKappa;
 }
 
-void morph_rgb_to_lab(const double rgb[3], double lab[3]) {
-  const double* m = kMorphRgbToXyz;
-  const double X = (m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2]) / kMorphXn;
+void clut_fit_rgb_to_lab(const double rgb[3], double lab[3]) {
+  const double* m = kClutFitRgbToXyz;
+  const double X = (m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2]) / kClutFitXn;
   const double Y = m[3] * rgb[0] + m[4] * rgb[1] + m[5] * rgb[2];
-  const double Z = (m[6] * rgb[0] + m[7] * rgb[1] + m[8] * rgb[2]) / kMorphZn;
-  const double fx = morph_f(X), fy = morph_f(Y), fz = morph_f(Z);
+  const double Z = (m[6] * rgb[0] + m[7] * rgb[1] + m[8] * rgb[2]) / kClutFitZn;
+  const double fx = clut_fit_f(X), fy = clut_fit_f(Y), fz = clut_fit_f(Z);
   lab[0] = Y > kLabEpsilon ? 116.0 * fy - 16.0 : kLabKappa * Y;
   lab[1] = 500.0 * (fx - fy);
   lab[2] = 200.0 * (fy - fz);
 }
 
-void morph_lab_to_rgb(const double lab[3], double rgb[3]) {
+void clut_fit_lab_to_rgb(const double lab[3], double rgb[3]) {
   const double fy = (lab[0] + 16.0) / 116.0, fx = fy + lab[1] / 500.0, fz = fy - lab[2] / 200.0;
-  const double xyz[3] = {kMorphXn * morph_finv(fx), morph_finv(fy), kMorphZn * morph_finv(fz)};
-  const double* m = morph_matrices().xyz_to_rgb;
+  const double xyz[3] = {kClutFitXn * clut_fit_finv(fx), clut_fit_finv(fy), kClutFitZn * clut_fit_finv(fz)};
+  const double* m = clut_fit_matrices().xyz_to_rgb;
   for (int r = 0; r < 3; ++r) rgb[r] = m[r * 3] * xyz[0] + m[r * 3 + 1] * xyz[1] + m[r * 3 + 2] * xyz[2];
 }
 
 // The local-linear Gaussian kernel regression over L* of v (two channels, weights w) at Lq: the curve, and the kernel's
 // sum E. Where the cells give no slope (all at one L*), the kernel mean.
-void morph_local_linear(const std::vector<double>& L, const std::vector<double>& w0, const std::vector<double>& w1,
-                        const std::vector<double>& v0, const std::vector<double>& v1, double h, double Lq,
-                        double out[2], double* evidence) {
+void clut_fit_local_linear(const std::vector<double>& L, const std::vector<double>& w0, const std::vector<double>& w1,
+                           const std::vector<double>& v0, const std::vector<double>& v1, double h, double Lq,
+                           double out[2], double* evidence) {
   double S[2][3] = {}, T[2][2] = {}, E = 0.0;
   const double k = -0.5 / (h * h);
   for (size_t i = 0; i < L.size(); ++i) {
@@ -114,8 +114,8 @@ void morph_local_linear(const std::vector<double>& L, const std::vector<double>&
   if (evidence) *evidence = E;
 }
 
-// The cells the morph and its scale read: a finite render, field and a positive, finite sigma in a* and b*.
-bool morph_cell_ok(const double* lab, const float* mu, const float* sigma) {
+// The cells the CLUT fit and its scale read: a finite render, field and a positive, finite sigma in a* and b*.
+bool clut_fit_cell_ok(const double* lab, const float* mu, const float* sigma) {
   return std::isfinite(lab[0]) && std::isfinite(lab[1]) && std::isfinite(lab[2]) && std::isfinite(mu[1]) &&
          std::isfinite(mu[2]) && std::isfinite(sigma[1]) && std::isfinite(sigma[2]) && sigma[1] > 0.0f &&
          sigma[2] > 0.0f;
@@ -130,10 +130,10 @@ double as_recorded(double v, const char* fmt) {
   return std::strtod(buf, nullptr);
 }
 
-double morph_chroma_scale(int n, const double* lab, const float* mu, const float* sigma) {
+double clut_fit_chroma_scale(int n, const double* lab, const float* mu, const float* sigma) {
   std::vector<double> L, wa, wb, ra, rb, ma, mb;
   for (int i = 0; i < n; ++i) {
-    if (!morph_cell_ok(lab + 3 * i, mu + 3 * i, sigma + 3 * i)) continue;
+    if (!clut_fit_cell_ok(lab + 3 * i, mu + 3 * i, sigma + 3 * i)) continue;
     L.push_back(lab[3 * i]);
     ra.push_back(lab[3 * i + 1]);
     rb.push_back(lab[3 * i + 2]);
@@ -145,8 +145,8 @@ double morph_chroma_scale(int n, const double* lab, const float* mu, const float
   double num = 0.0, den = 0.0;
   for (size_t i = 0; i < L.size(); ++i) {
     double sm[2], sr[2];
-    morph_local_linear(L, wa, wb, ma, mb, kMorphScaleWidthL, L[i], sm, nullptr);
-    morph_local_linear(L, wa, wb, ra, rb, kMorphScaleWidthL, L[i], sr, nullptr);
+    clut_fit_local_linear(L, wa, wb, ma, mb, kClutFitScaleWidthL, L[i], sm, nullptr);
+    clut_fit_local_linear(L, wa, wb, ra, rb, kClutFitScaleWidthL, L[i], sr, nullptr);
     const double u[2] = {ma[i] - sm[0], mb[i] - sm[1]}, v[2] = {ra[i] - sr[0], rb[i] - sr[1]};
     num += wa[i] * u[0] * v[0] + wb[i] * u[1] * v[1];
     den += wa[i] * v[0] * v[0] + wb[i] * v[1] * v[1];
@@ -154,11 +154,11 @@ double morph_chroma_scale(int n, const double* lab, const float* mu, const float
   return den > 0.0 ? num / std::max(den, 1e-300) : 1.0;
 }
 
-bool ColourMorph::build(const ColourMorphCells& c, const float* mu, const float* sigma) {
-  *this = ColourMorph();
+bool ClutFit::build(const ClutFitCells& c, const float* mu, const float* sigma) {
+  *this = ClutFit();
   std::vector<double> q, ma, mb;
   for (int i = 0; i < c.n; ++i) {
-    if (!morph_cell_ok(&c.lab[3 * (size_t)i], mu + 3 * i, sigma + 3 * i)) continue;
+    if (!clut_fit_cell_ok(&c.lab[3 * (size_t)i], mu + 3 * i, sigma + 3 * i)) continue;
     L_.push_back(c.lab[3 * (size_t)i]);
     a_.push_back(c.lab[3 * (size_t)i + 1]);
     b_.push_back(c.lab[3 * (size_t)i + 2]);
@@ -176,7 +176,7 @@ bool ColourMorph::build(const ColourMorphCells& c, const float* mu, const float*
     swr[1] += wb_[i] * b_[i];
   }
   if (L_.empty() || !(sw[0] > 0.0) || !(sw[1] > 0.0)) {
-    *this = ColourMorph();
+    *this = ClutFit();
     return false;
   }
   rbar[0] = swr[0] / sw[0];
@@ -200,19 +200,19 @@ bool ColourMorph::build(const ColourMorphCells& c, const float* mu, const float*
   return true;
 }
 
-void ColourMorph::tone(double L, double out[2]) const {
+void ClutFit::tone(double L, double out[2]) const {
   double E = 0.0;
-  morph_local_linear(L_, wa_, wb_, ta_, tb_, kMorphWidthL, L, out, &E);
-  const double k = E / (E + kMorphPrior);
+  clut_fit_local_linear(L_, wa_, wb_, ta_, tb_, kClutFitWidthL, L, out, &E);
+  const double k = E / (E + kClutFitPrior);
   out[0] *= k;
   out[1] *= k;
 }
 
-void ColourMorph::delta(double L, double a, double b, double d[2]) const {
+void ClutFit::delta(double L, double a, double b, double d[2]) const {
   d[0] = d[1] = 0.0;
   if (!active()) return;
   tone(L, d);
-  const double kl = -0.5 / (kMorphWidthL * kMorphWidthL), kab = -0.5 / (kMorphWidthAb * kMorphWidthAb);
+  const double kl = -0.5 / (kClutFitWidthL * kClutFitWidthL), kab = -0.5 / (kClutFitWidthAb * kClutFitWidthAb);
   double E = 0.0, num[2] = {0.0, 0.0}, den[2] = {0.0, 0.0};
   for (size_t i = 0; i < L_.size(); ++i) {
     const double dl = L - L_[i], da = a - a_[i], db = b - b_[i];
@@ -223,29 +223,29 @@ void ColourMorph::delta(double L, double a, double b, double d[2]) const {
     den[0] += K * wa_[i];
     den[1] += K * wb_[i];
   }
-  const double k = E / (E + kMorphPrior);
+  const double k = E / (E + kClutFitPrior);
   d[0] += k * num[0] / std::max(den[0], 1e-300);
   d[1] += k * num[1] / std::max(den[1], 1e-300);
 }
 
 namespace {
 
-bool morph_shoulder_on(const PipelineConfig* cfg) {
+bool clut_fit_shoulder_on(const PipelineConfig* cfg) {
   return cfg && cfg->encoding == ENCODE_SRGB && cfg->shoulder_x_hi > kShoulderOff;
 }
 
 // The value a channel shows: held at 0, through the shoulder (apply_shoulder_channel), held to [0, 1].
-double morph_show(const PipelineConfig* cfg, double x) {
+double clut_fit_show(const PipelineConfig* cfg, double x) {
   x = std::max(x, 0.0);
-  if (morph_shoulder_on(cfg)) x = apply_shoulder_channel(*cfg, (float)x);
+  if (clut_fit_shoulder_on(cfg)) x = apply_shoulder_channel(*cfg, (float)x);
   return std::clamp(x, 0.0, 1.0);
 }
 
 // The value that shows y: the shoulder's inverse (the identity at and below its knee); NaN where no value shows it
 // (below 0, or at or above the shoulder's ceiling, or 1 without it).
-double morph_unshow(const PipelineConfig* cfg, double y) {
+double clut_fit_unshow(const PipelineConfig* cfg, double y) {
   if (!(y >= 0.0)) return NAN;
-  if (!morph_shoulder_on(cfg)) return y < 1.0 ? y : NAN;
+  if (!clut_fit_shoulder_on(cfg)) return y < 1.0 ? y : NAN;
   const PipelineConfig& c = *cfg;
   if (y <= c.shoulder_x_k) return y;
   if (y >= c.shoulder_y_c) return NAN;
@@ -256,40 +256,40 @@ double morph_unshow(const PipelineConfig* cfg, double y) {
 
 }  // namespace
 
-void ColourMorph::apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* cfg) const {
+void ClutFit::apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* cfg) const {
   for (int c = 0; c < 3; ++c) out[c] = in[c];
-  const double shown[3] = {morph_show(cfg, in[0]), morph_show(cfg, in[1]), morph_show(cfg, in[2])};
+  const double shown[3] = {clut_fit_show(cfg, in[0]), clut_fit_show(cfg, in[1]), clut_fit_show(cfg, in[2])};
   double lab[3], d[2];
-  morph_rgb_to_lab(shown, lab);
+  clut_fit_rgb_to_lab(shown, lab);
   delta(lab[0], lab[1], lab[2], d);
   if (d[0] == 0.0 && d[1] == 0.0) return;
   const double moved[3] = {lab[0], lab[1] + d[0], lab[2] + d[1]};
   double e0[3], e1[3];
-  morph_lab_to_rgb(lab, e0);
-  morph_lab_to_rgb(moved, e1);
+  clut_fit_lab_to_rgb(lab, e0);
+  clut_fit_lab_to_rgb(moved, e1);
   for (int c = 0; c < 3; ++c) {
-    const double D = e1[c] - e0[c], x = morph_unshow(cfg, shown[c] + D);
+    const double D = e1[c] - e0[c], x = clut_fit_unshow(cfg, shown[c] + D);
     out[c] = std::isfinite(x) ? x : in[c] + D;
   }
 }
 
-bool compose_colour_morph(const ColourMorphCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
-                          ParsedFilmProfile& prof, ColourMorph& m) {
+bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
+                      ParsedFilmProfile& prof, ClutFit& m) {
   if (!m.build(cells, mu, sigma)) {
-    std::cerr << "ERROR! The colour morph has no cell to fit (--fit_clut off converts without it)" << std::endl;
+    std::cerr << "ERROR! The CLUT fit has no usable cell (--fit_clut off converts without it)" << std::endl;
     return false;
   }
   const PipelineConfig shown = make_pipeline_config(prof.data, AUTO_KNEE, x_hi, encoding);
-  if (!morph_profile_table(m, prof.data, prof.clut, &shown)) {
-    std::cerr << "ERROR! The colour morph: the profile has no table it can be composed into" << std::endl;
+  if (!clut_fit_profile_table(m, prof.data, prof.clut, &shown)) {
+    std::cerr << "ERROR! The CLUT fit: the profile has no table it can be composed into" << std::endl;
     return false;
   }
   prof.rebind_pointers();
   return true;
 }
 
-bool morph_profile_table(const ColourMorph& m, const negicc::ProfileData& p, std::vector<float>& clut,
-                         const PipelineConfig* shown) {
+bool clut_fit_profile_table(const ClutFit& m, const negicc::ProfileData& p, std::vector<float>& clut,
+                            const PipelineConfig* shown) {
   const size_t nodes = (size_t)std::max(p.clut_dim[0], 0) * std::max(p.clut_dim[1], 0) * std::max(p.clut_dim[2], 0);
   if (nodes == 0 || clut.size() != nodes * 3) return false;
   for (int c = 0; c < 3; ++c) {
@@ -298,7 +298,7 @@ bool morph_profile_table(const ColourMorph& m, const negicc::ProfileData& p, std
       if (std::fabs(p.out_trc[c][i] - (float)i / (float)(n - 1)) > 1e-6f) return false;
   }
   if (!m.active()) return true;
-  const double* to_rgb = morph_matrices().pcs_to_rgb;
+  const double* to_rgb = clut_fit_matrices().pcs_to_rgb;
   // The nodes, shared among the program's threads (OMP_NUM_THREADS; no count of their own); each node is computed
   // alone and written to its own place, so the table is the same at any thread count.
   #pragma omp parallel for schedule(dynamic, 64)
@@ -316,30 +316,31 @@ bool morph_profile_table(const ColourMorph& m, const negicc::ProfileData& p, std
   return true;
 }
 
-// The colour morph on a scene picture (--fit_clut; DESIGN.md 4.4), composed into the bracket's table prof: the
-// intent grid's cells of the preview at p1 on prof as it is (the curves composed, the morph not yet), with the shoulder
+// The CLUT fit on a scene picture (--fit_clut; DESIGN.md 4.4), composed into the bracket's table prof: the intent
+// grid's cells of the preview at p1 on prof as it is (the curves composed, the CLUT fit not yet), with the shoulder
 // p1.shoulder, as the search reads its previews (SearchFrame::patch_lab); s from cells0, the same before the curve fit;
 // q (n, or empty) the neutral head's; the field held. All at the precision the sidecar records them. The table is
 // composed for the picture the export shows (encoding, with the shoulder p1.shoulder), so that picture is moved as the
-// cells were. False (said) when the morph has no cell or the table cannot take it.
-bool scene_morph_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
-                    const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
-                    const std::vector<double>& q, int encoding, Clock::time_point t0, ColourMorphResult& out) {
-  out = ColourMorphResult{};
+// cells were. False (said) when the CLUT fit has no cell or the table cannot take it.
+bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
+                       const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
+                       const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out) {
+  out = ClutFitResult{};
   const size_t n = mu_in.size() / 3;
   std::vector<uint8_t> preview;
   fr.render_preview(idx, p1, preview);
   const std::vector<float> lab1 = fr.patch_lab(preview);
   if (n == 0 || sigma_in.size() != n * 3 || cells0.size() != n * 3 || lab1.size() != n * 3 ||
       (!q.empty() && q.size() != n)) {
-    std::cerr << "ERROR! The colour morph: the preview's cells do not match the intent field" << std::endl;
+    std::cerr << "ERROR! The CLUT fit: the preview's cells do not match the intent field" << std::endl;
     return false;
   }
-  auto cells = std::make_shared<ColourMorphCells>();
+  auto cells = std::make_shared<ClutFitCells>();
   cells->n = (int)n;
-  cells->s = as_recorded(morph_chroma_scale((int)n, cells0.data(), mu_in.data(), sigma_in.data()), kMorphScaleFormat);
-  for (float v : lab1) cells->lab.push_back(as_recorded(v, kMorphLabFormat));
-  for (double v : q) cells->q.push_back(as_recorded(v, kMorphQFormat));
+  cells->s = as_recorded(clut_fit_chroma_scale((int)n, cells0.data(), mu_in.data(), sigma_in.data()),
+                         kClutFitScaleFormat);
+  for (float v : lab1) cells->lab.push_back(as_recorded(v, kClutFitLabFormat));
+  for (double v : q) cells->q.push_back(as_recorded(v, kClutFitQFormat));
   out.mu = mu_in;
   out.sigma = sigma_in;
   for (size_t k = 0; k < n * 3; ++k) {
@@ -348,27 +349,27 @@ bool scene_morph_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std
   }
   out.x_hi = p1.shoulder;
   out.encoding = encoding;
-  if (!ColourMorph().build(*cells, out.mu.data(), out.sigma.data())) {
-    out = ColourMorphResult{};
+  if (!ClutFit().build(*cells, out.mu.data(), out.sigma.data())) {
+    out = ClutFitResult{};
     out.no_cell = true;   // nothing composed: the picture as it is
     return true;
   }
-  auto morph = std::make_shared<ColourMorph>();
-  if (!compose_colour_morph(*cells, out.mu.data(), out.sigma.data(), out.x_hi, out.encoding, prof, *morph)) return false;
+  auto clut_fit = std::make_shared<ClutFit>();
+  if (!compose_clut_fit(*cells, out.mu.data(), out.sigma.data(), out.x_hi, out.encoding, prof, *clut_fit)) return false;
   out.cells = cells;
-  out.morph = morph;
+  out.clut_fit = clut_fit;
   out.ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   return true;
 }
 
-bool run_scene_morph(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
-                     double scan_iso, const ParamSearchOptions& opts, const ParamSearchResult& res, int encoding,
-                     float x_hi, ColourMorphResult& out) {
+bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                        double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                        const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
   const Clock::time_point t0 = Clock::now();
   const int idx = res.target_idx;
   if (idx < 0 || idx >= (int)bundle.targets.size()) {
-    std::cerr << "ERROR! The colour morph needs the bracket of a finished search" << std::endl;
+    std::cerr << "ERROR! The CLUT fit needs the bracket of a finished search" << std::endl;
     return false;
   }
   ParamSearchResult scratch;
@@ -391,8 +392,8 @@ bool run_scene_morph(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::
   fr.render_preview(idx, p, preview);
   const std::vector<float> c0 = fr.patch_lab(preview);
   const std::vector<double> cells0(c0.begin(), c0.end());
-  return scene_morph_at(fr, bundle.targets[idx].film_prof, idx, cells0, p, res.intent_mu, res.intent_sigma, {},
-                        encoding, t0, out);
+  return scene_clut_fit_at(fr, bundle.targets[idx].film_prof, idx, cells0, p, res.intent_mu, res.intent_sigma, {},
+                           encoding, t0, out);
 }
 
 }  // namespace negicc
