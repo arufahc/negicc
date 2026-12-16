@@ -29,9 +29,9 @@ captures under an RGB LED) and writes one of three things:
   printed on a paper, a print film or a built-in SP-3000 look; Kodak Portra Endura (`kodak_portra_endura`) unless
   `--print <material>` names another;
 - **a picture of the scene** (`--scene` with the same outputs; omitting `-P` writes the corrected camera-linear RGB with
-  the film profile embedded): the negative inverted through a film profile. On white light its exposure and balance
-  are those of the default print's search on the same frame (4.2). A profile that cannot print (a single ICC profile, a
-  bundle without grey balance curves) writes the scene, with a warning;
+  the film profile embedded): the negative inverted through a film profile. On white light its exposure is that of the
+  default print's search on the same frame, and the scene's own search finds its balance there (4.2). A profile that
+  cannot print (a single ICC profile, a bundle without grey balance curves) writes the scene, with a warning;
 - **a density file** (`-P statusm`, `rp180` or `apd`): the negative's density in a standard measure. With `--print`, a
   CLF file beside it renders the density file as that print in other programs; without it there is no print.
 
@@ -682,9 +682,9 @@ a single ICC profile, giving `--gain_g` or `--gain_b` turns the search off); wit
 ### The white-light scene at the print's exposure
 
 A white-light scene picture whose settings are all automatic (`--scene` with `-P`, none of `--target`, `-E`, `--gain_g`,
-`--gain_b` given) takes its exposure and balance from the print instead of the steps above. The default print's search
-(5.6, on `kodak_portra_endura`, its own curve fit included and no CLUT fit) runs on the same frame and makes no print; it
-gives the print's mid grey `A`, its gains `g` and `b`, and its green and blue curves. Then:
+`--gain_b` given) takes its exposure from the print and searches its balance there, in place of the steps above. The
+default print's search (5.6, on `kodak_portra_endura`, its own curve fit included, since that fit moves `A`, and no CLUT
+fit) runs on the same frame and makes no print; it gives the print's mid grey `A`. Then:
 
 1. **The place between the brackets.** Each bracket's own print is the one at that bracket's mid grey `A_mid` (5.5), so
    `A` is placed between the brackets by their own `A_mid`: `t` runs from 1 to 7 over the brackets, linearly between the
@@ -698,20 +698,22 @@ gives the print's mid grey `A`, its gains `g` and `b`, and its green and blue cu
    with `w` the fraction of `t`: one profile with the two brackets' input tables mixed, identity output curves, and a
    colour table whose nodes hold the mix at the inputs the mixed input tables take to them. It renders the mix within
    the table's interpolation (0.005 of white). At a whole `t` it is that bracket's own profile.
-4. **The search held there.** Nothing is searched. The lightness target is the average of the intent head's predictions
-   at `t` and half a stop either side (`t ± 0.5`, held to the brackets' range), at `E` and the bootstrap gains, as the
-   print's own target is made (5.6, step 3). One step of the loop then runs at `t`, `E` and the print's `g` and `b`:
-   the shoulder measured, the render, the predicted colours with the target's lightness, and the score, which the
-   record keeps. The step's intent field is the one the CLUT fit and the tone stage read.
-5. **The curves.** The curve fit (4.3) does not fit: the print's green and blue slopes and their hold points are
-   anchored on the scene's film base at `E`, `g` and `b`, and only the highlight shoulder is measured again on them.
-   With `--fit_curves off` the print fits no curves and the scene has none.
+4. **The search held there.** The lightness target is the average of the intent head's predictions at `t` and half a
+   stop either side (`t ± 0.5`, held to the brackets' range), at `E` and the bootstrap gains, as the print's own target
+   is made (5.6, step 3). On the profile at `t`, with `E` held, screening (step 3 above) finds `g` and `b`, and one loop
+   (step 4) refines them: `E` and `t` stay where the print put them, and there is no pull towards a range's centre. The
+   loop's best step is the result; its intent field is the one the CLUT fit and the tone stage read.
+5. **The curves.** The curve fit (4.3) runs as on any scene picture (`--fit_curves` auto, on or off), with `E` held: it
+   fits `g`, `b` and the green and blue slopes and keeps the search's median lightness without moving `E`. Between two
+   brackets its cells are rendered through the two brackets' outputs mixed in light, of which the profile at `t` is an
+   interpolation.
 6. **The CLUT fit** (4.4) runs as on any scene picture, its colour part shrunk at a quarter of a cell.
 
 The print's search takes the base a print takes (5.8); the scene converts on its own base. The bracket nearest `t` is the
 one the record names, and its place in the profile set holds the profile at `t` for the rest of the conversion. A
 profile that cannot print, brackets whose `A_mid` do not rise, and `--probe_intent` keep the steps above. The sidecar's
-`auto.print_exposure` records `A`, `t`, `E`, the print's gains and curves and the factor its base was raised by; the
+`auto.print_exposure` records `A`, `t`, `E` and the factor its base was raised by, and the auto block's `g` and `b` are
+the scene's own; a record that holds a print's gains or curves is not reused, and the conversion searches again. The
 recorded command is `--scene` without values, so running it again runs both searches again.
 
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
@@ -733,8 +735,8 @@ grey at every lightness, and re-meters `E` (and the highlight shoulder) on the c
 median lightness. It runs on white light for scene pictures (`--scene`) with `-P srgb`, `prophoto` or `srgb-g10`
 (`srgb-linear`), and for a white-light density file without `--print` only to suggest a balance; it does not run for a
 custom ICC output or omitted `-P`. A white-light print, the default picture included, fits its own curves the same way,
-on its own render, on every material, the SP-3000 looks included (5.5). A scene picture held at the print's exposure
-(4.2) takes the print's curves instead of fitting its own.
+on its own render, on every material, the SP-3000 looks included (5.5). On a scene picture held at the print's exposure
+(4.2) the fit holds `E`.
 
 **What it adjusts.** The gains move the colour of every tone alike, and `E` is solved to preserve the median lightness.
 The slopes steepen or flatten the green and blue curves, measured in stops from the film base (held back to slope 1
@@ -798,9 +800,8 @@ over `L*` (a Gaussian kernel, width 8). The second is a colour part: what remain
 `L*` (width 8), `a*` and `b*` (width 5), so that colours near each other move alike. Each part is shrunk where it has
 few cells: by `n / (n + 4)`, `n` the kernel's summed weight. For example, a colour with one cell's worth of weight
 nearby moves a fifth of the way; with 16, four fifths. On a white-light scene held at the print's exposure (4.2) the
-colour part is shrunk by `n / (n + 0.25)` instead, and one cell's worth moves it four fifths of the way: that scene
-searches nothing of its own, so the field's judgement of its colours reaches the picture only here. The tone part keeps
-4.
+colour part is shrunk by `n / (n + 0.25)` instead, and one cell's worth moves it four fifths of the way. The tone part
+keeps 4.
 
 **Where it acts.** The move is composed into the colour table: each node's colour is read as the picture shows it
 (after the highlight shoulder, each channel clamped to 0 to 1), moved, and taken back to the value that shows the moved
@@ -815,11 +816,10 @@ either light; `off` runs it nowhere. A density file without `--print` has no pic
 
 **Limits.** The cells are those of the search's preview, a half-size render; at full size the same cells differ a
 little (about 0.2 in `a*` on average), so the CLUT fit of a full-size picture differs from one made on its own full-size
-cells by up to 0.35 ΔE00 on average and 0.8 at the 99th percentile. The widths, the prior of 4 cells and the `p²`
-weight are stated values, not derived, and so is the quarter cell of the scene at the print's exposure, whose colours
-the field's judgement reaches only through the CLUT fit. Colours the shoulder rolls off past
-its ceiling and channels below black are moved by the change itself, not through the curve. The move near black follows
-the field's dark cells, which can leave the deepest shadows slightly tinted.
+cells by up to 0.35 ΔE00 on average and 0.8 at the 99th percentile. The widths, the prior of 4 cells and the `p²` weight
+are stated values, not derived, and so is the quarter cell of the scene at the print's exposure. Colours the shoulder
+rolls off past its ceiling and channels below black are moved by the change itself, not through the curve. The move near
+black follows the field's dark cells, which can leave the deepest shadows slightly tinted.
 
 Code: `src/search/fit_clut.cc` (`ClutFit`, `clut_fit_profile_table`, `compose_clut_fit`),
 `src/search/print_search.cc` (`clut_fit_print_at_kept`).

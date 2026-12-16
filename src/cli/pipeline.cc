@@ -588,8 +588,8 @@ static int prepare_print(const Options& o, Setup& s) {
     set_picture_print(s);
   }
   // A white-light --scene picture whose settings are automatic: the default print, whose own search on the frame gives
-  // the scene its exposure and balance (plan_search decides whether it runs; bundle_search). A profile that cannot
-  // print keeps the scene's own search, said once.
+  // the scene its exposure (plan_search decides whether it runs; bundle_search). A profile that cannot print keeps the
+  // scene's own search, said once.
   const bool picture = !o.colorspace.empty() && !s.density;
   const bool settings_given = o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given ||
                               o.input_curves_given || o.tone_replay_given;
@@ -598,8 +598,8 @@ static int prepare_print(const Options& o, Setup& s) {
     if (!print_profile(bundle, o.default_print, s.scene_print, why)) {
       s.scene_print = PrintProfile();
       s.scene_print_not = why;
-      log_info("Scene: the scene's own search sets its exposure and balance, as this profile cannot print on %s: "
-               "%s\n", kDefaultPrintMaterial, why.c_str());
+      log_info("Scene: the scene's own search sets its exposure, as this profile cannot print on %s: %s\n",
+               kDefaultPrintMaterial, why.c_str());
     }
   }
   return 0;
@@ -855,7 +855,7 @@ static int plan_search(const Options& o, Setup& s) {
     return 1;
   }
   s.fit_clut_active = (printing || s.scene_picture) && s.bundle_search && fit_clut_runs(o.fit_clut, s.white_light);
-  // The white-light scene picture at the default print's exposure and balance (prepare_print made its print): where
+  // The white-light scene picture at the default print's exposure (prepare_print made its print): where
   // the search runs with nothing held. --probe_intent writes the scene's own search's probe, so it keeps that search.
   s.scene_at_print = !s.scene_print.id.empty() && s.scene_picture && s.white_light && !s.has_crosstalk &&
                      s.bundle_search && !s.pinned_search && s.manual_target_idx < 0 && !s.exposure_given &&
@@ -1927,10 +1927,9 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   return true;
 }
 
-// The white-light scene at the default print's exposure and balance (Setup::scene_at_print;
-// search_scene_at_print_search): the print's own search on the frame, its curve fit where the scene's curve fit would
-// run and no CLUT fit, on the base a print takes (scene_print_floor), making no print; then the scene held at its A,
-// g, b and curves.
+// The white-light scene at the default print's exposure (Setup::scene_at_print; search_scene_at_print_search): the
+// print's own search on the frame, its curve fit where the scene's curve fit would run (it moves A) and no CLUT fit, on
+// the base a print takes (scene_print_floor), making no print; then the scene held at its A, with its own g and b.
 static bool search_scene_at_default_print(Setup& s, Scan& scan, const negicc::RgbView& frame, double scan_shutter_s,
                                           double scan_iso, const ParamSearchOptions& opts) {
   const double t0 = omp_get_wtime();
@@ -1950,12 +1949,10 @@ static bool search_scene_at_default_print(Setup& s, Scan& scan, const negicc::Rg
   if (!r.print_exposure) return true;   // the scene's own search ran (said)
   const PrintExposure& px = *r.print_exposure;
   const double print_ms = std::chrono::duration<double, std::milli>(pres.total_time).count();
-  log_info("Scene at the print's exposure: %s's search A %.4f, g %.4f, b %.4f%s (%.0f ms); t %.4f between the "
-           "brackets (%s holds the profile there), E %.4f; residual %.4f, roll-off %.4f (%.0f ms)\n",
-           control_escaped(s.scene_print.id).c_str(), px.a, px.g, px.b,
-           px.curves.active() ? ", with its curves" : ", no curves", print_ms, px.t,
-           control_escaped(r.target_name).c_str(), px.e, r.residual, r.params.shoulder,
-           (omp_get_wtime() - t0) * 1000.0 - print_ms);
+  log_info("Scene at the print's exposure: %s's search A %.4f (%.0f ms); t %.4f between the brackets (%s holds the "
+           "profile there), E %.4f held; the scene's search g %.4f, b %.4f, residual %.4f, roll-off %.4f (%.0f ms)\n",
+           control_escaped(s.scene_print.id).c_str(), px.a, print_ms, px.t, control_escaped(r.target_name).c_str(),
+           px.e, r.params.g, r.params.b, r.residual, r.params.shoulder, (omp_get_wtime() - t0) * 1000.0 - print_ms);
   return true;
 }
 

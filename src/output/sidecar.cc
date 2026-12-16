@@ -175,23 +175,15 @@ static ordered_json auto_json(const ParamSearchResult& a, const int* frame_half,
   if (sc.search_renderer != "cpu") j["renderer"] = sc.search_renderer;
   if (!sc.shadow_json_str.empty()) j["shadow_alternative"] = ordered_json::parse(sc.shadow_json_str);
   if (a.print_exposure) {
-    // The scene held at the print's exposure and balance (search_scene_at_print): the print's mid grey A, its place t
-    // between the brackets (target_idx the bracket nearest it, whose profile is the one at t), E (1 inside the
-    // brackets' range; past it the density offset 10^(A - A_mid of the end bracket)), the print's gains, its G and B
-    // curves as the print fitted them (a, k, u_lo, hold; a and k 0: none), and the factor its base was raised by.
+    // The scene held at the print's exposure (search_scene_at_print): the print's mid grey A, its place t between the
+    // brackets (target_idx the bracket nearest it, whose profile is the one at t), E (1 inside the brackets' range;
+    // past it the density offset 10^(A - A_mid of the end bracket)), and the factor the print's base was raised by.
+    // g and b are the block's own, the scene's search's.
     const PrintExposure& p = *a.print_exposure;
-    ordered_json ch;
-    const char* names[2] = {"G", "B"};
-    for (int i = 0; i < 2; ++i)
-      ch[names[i]] = {{"a", num(p.curves.a[i], "%.9g")}, {"k", num(p.curves.k[i], "%.9g")},
-                      {"u_lo", num(p.curves.u_lo[i], "%.9g")}};
     j["print_exposure"] = {{"print", sc.scene_print_id},
                            {"a", num(p.a, "%.17g")},
                            {"t", num(p.t, "%.17g")},
                            {"e", num(p.e, "%.9g")},
-                           {"g", num(p.g, "%.9g")},
-                           {"b", num(p.b, "%.9g")},
-                           {"curves", {{"channels", ch}, {"hold", p.curves.hold}}},
                            {"base_factor", num(sc.scene_print_base_k, "%.9g")}};
   }
   return j;
@@ -1720,6 +1712,20 @@ static bool same_pins(const nlohmann::ordered_json& j, Setup& s) {
   return true;
 }
 
+bool read_print_exposure(const nlohmann::ordered_json& p, int n_brackets, PrintExposure& px, std::string& why) {
+  auto number = [&](const char* k) { return p.is_object() && p.contains(k) && p[k].is_number(); };
+  if (!number("a") || !number("t") || !number("e")) return why = "its print_exposure is not valid", false;
+  // A print's gains or curves: the scene takes neither, so the record is not this conversion's.
+  if (p.contains("g") || p.contains("b") || p.contains("curves"))
+    return why = "its print_exposure holds a print's gains or curves, which the scene does not take", false;
+  px.a = p["a"].get<double>();
+  px.t = p["t"].get<double>();
+  px.e = p["e"].get<float>();
+  if (!std::isfinite(px.t) || px.t < 1.0 || px.t > (double)n_brackets || !std::isfinite(px.e) || !(px.e > 0.0f))
+    return why = "its print_exposure is not valid", false;
+  return true;
+}
+
 // A bundle's Auto result read for the knobs: its bracket, E, g and b, its re-metered values, its curves and its
 // tone curve. False with why when one of them does not serve.
 static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why) {
@@ -1744,30 +1750,8 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
   // one: its bracket's slot is the profile at its t.
   std::shared_ptr<PrintExposure> px;
   if (a.contains("print_exposure") && !a["print_exposure"].is_null()) {
-    const auto& p = a["print_exposure"];
-    auto number = [&](const char* k) { return p.is_object() && p.contains(k) && p[k].is_number(); };
-    if (!number("a") || !number("t") || !number("e") || !number("g") || !number("b") || !p.contains("curves") ||
-        !p["curves"].is_object() || !p["curves"].contains("channels") || !p["curves"]["channels"].is_object())
-      return why = "its print_exposure is not valid", false;
     px = std::make_shared<PrintExposure>();
-    px->a = p["a"].get<double>();
-    px->t = p["t"].get<double>();
-    px->e = p["e"].get<float>();
-    px->g = p["g"].get<float>();
-    px->b = p["b"].get<float>();
-    const char* names[2] = {"G", "B"};
-    for (int i = 0; i < 2; ++i) {
-      const auto& ch = p["curves"]["channels"].value(names[i], nlohmann::ordered_json());
-      if (!ch.is_object() || !ch.contains("a") || !ch["a"].is_number() || !ch.contains("k") || !ch["k"].is_number() ||
-          !ch.contains("u_lo") || !ch["u_lo"].is_number())
-        return why = "its print_exposure is not valid", false;
-      px->curves.a[i] = ch["a"].get<float>();
-      px->curves.k[i] = ch["k"].get<float>();
-      px->curves.u_lo[i] = ch["u_lo"].get<float>();
-    }
-    px->curves.hold = p["curves"].value("hold", false);
-    if (!std::isfinite(px->t) || px->t < 1.0 || px->t > (double)s.bundle.targets.size())
-      return why = "its print_exposure is not valid", false;
+    if (!read_print_exposure(a["print_exposure"], (int)s.bundle.targets.size(), *px, why)) return false;
   }
   if ((px != nullptr) != s.scene_at_print) return false;
 
