@@ -395,7 +395,8 @@ bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negic
   const std::vector<float> c0 = fr.patch_lab(preview);
   const std::vector<double> cells0(c0.begin(), c0.end());
   return scene_clut_fit_at(fr, bundle.targets[idx].film_prof, idx, cells0, p, res.intent_mu, res.intent_sigma, {},
-                           encoding, t0, out, res.print_exposure ? kClutFitColourPriorAtPrint : kClutFitPrior);
+                           encoding, t0, out,
+                           res.print_exposure && !bundle.has_crosstalk ? kClutFitColourPriorAtPrint : kClutFitPrior);
 }
 
 }  // namespace negicc

@@ -160,10 +160,10 @@ struct Setup {
   std::string print_id, print_name;
   // The default print (Options::print_default) where the profile cannot print: why; the scene picture is written.
   std::string print_not_made;
-  // A white-light --scene picture with its settings automatic (scene_at_print, decided by plan_search): its exposure
-  // and balance are the default print's (Options::default_print, scene_print), from that print's own search on the
-  // frame, which makes no print (search_scene_at_print). scene_print_not: why the scene's own search runs instead
-  // (the profile cannot print).
+  // A --scene picture with its settings automatic (scene_at_print, decided by plan_search), on either light: its
+  // exposure is the default print's (Options::default_print, scene_print), from that print's own search on the frame,
+  // which makes no print; its balance is searched there (search_scene_at_print). scene_print_not: why the scene's own
+  // search runs instead (the profile cannot print).
   bool scene_at_print = false;
   PrintProfile scene_print;
   std::string scene_print_not;

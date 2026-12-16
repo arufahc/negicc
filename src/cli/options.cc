@@ -440,9 +440,9 @@ static const std::vector<OptionSpec>& option_specs() {
       flag_option({"--scene"},
           "The scene picture in place of the print a picture output (-P srgb, srgb-g10, prophoto, an ICC profile) "
           "makes by default: the brackets' chart profiles render the scene, with the scene's search, curve fit and "
-          "tone stage. On white light the scene takes its exposure from the default print's own search on the frame "
-          "(no print is made) and searches its own balance there, unless --target, -E, --gain_g or --gain_b gives a "
-          "setting or the profile cannot print. The options of the scene picture alone (--target, -E, --gain_g, "
+          "tone stage. The scene takes its exposure from the default print's own search on the frame (no print is "
+          "made) and searches its own balance there, unless --target, -E, --gain_g or --gain_b gives a setting or "
+          "the profile cannot print. The options of the scene picture alone (--target, -E, --gain_g, "
           "--gain_b, recorded --fit_curves curves, a --tone_stage other than auto) need it with a picture output. "
           "Not with --print. A density output (-P statusm, rp180, apd) and no -P take it and are unchanged: they make "
           "no print without --print."),

@@ -2,7 +2,7 @@
 //
 // 1. A picture output (-P srgb, srgb-g10, prophoto, an ICC profile) without --print or --scene prints by default on
 //    kodak_portra_endura, split as --print's value is; --print keeps its own material and --scene the scene picture,
-//    which still reads the default print's material (a white-light scene takes its exposure from that print's search)
+//    which still reads the default print's material (a scene takes its exposure from that print's search)
 //    and prints nothing.
 // 2. --scene with --print is refused.
 // 3. The scene picture's own options (--target, -E, --gain_g, --gain_b, recorded --fit_curves curves, a --tone_stage
@@ -12,7 +12,7 @@
 // 5. The knobs and --fit_curves auto, off and on are taken with the default print, as with --print.
 // 6. --scene is part of the arguments a sidecar is matched by (result_args).
 // 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too); a
-//    white-light scene held at the print's exposure gives --scene alone, its searches run again. The auto block's
+//    scene held at the print's exposure (either light) gives --scene alone, its searches run again. The auto block's
 //    print_exposure records A, t and E, and read back (read_print_exposure) gives them; one that holds the print's g, b
 //    or curves (a scene that took its balance from the print) is not read, so the conversion searches again, nor is one
 //    without E or with t outside the brackets.
@@ -191,7 +191,7 @@ int main() {
     check(has(cli, "--scene") && has(cli, "-E"), "cli_equivalent of a scene picture: --scene and its values");
   }
   {
-    // A white-light scene held at the print's exposure: its place between the brackets is no --target value, so its
+    // A scene held at the print's exposure: its place between the brackets is no --target value, so its
     // replay runs the searches again (as a scene picture's CLUT fit does), with --scene and no values.
     Sidecar sc;
     sc.is_bundle = true;
