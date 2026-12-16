@@ -119,6 +119,32 @@ The negative scan is by the forum user jjbraun, from the discuss.pixls.us Play R
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The strip is negicc's conversion of that file, shared
 under the same licence (CC BY-SA 4.0).
 
+## Download
+
+Each [release](https://github.com/arufahc/negicc/releases) carries two archives, each with its `.sha256` checksum.
+`latest` is built from `master`.
+
+- `neg_process-linux-x86_64.tar.gz`: Linux on x86_64 with glibc 2.38 or later (Ubuntu 24.04 or later).
+- `neg_process-macos-arm64.tar.gz`: macOS 15 or later on Apple Silicon. ONNX Runtime's library
+  (`libonnxruntime.1.dylib`) is in the folder beside `neg_process` and must stay there.
+
+Each unpacks into a folder with `neg_process`, `COPYING` and the licence notices of the third-party code and data in
+it, and needs nothing else installed (no Homebrew on macOS).
+
+The macOS binary is not notarized by Apple: it is signed ad hoc, with no developer certificate. A file downloaded with a
+web browser is marked as quarantined, and macOS refuses to run a quarantined program that is not notarized. After
+unpacking, remove the mark from the folder's files:
+
+```bash
+shasum -a 256 -c neg_process-macos-arm64.tar.gz.sha256
+tar -xzf neg_process-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine neg_process-macos-arm64
+neg_process-macos-arm64/neg_process --version
+```
+
+Every build runs the macOS archive on GitHub's macOS 15 runner, unpacked away from the build and with the build's
+ONNX Runtime and Homebrew's libomp moved away.
+
 ## Build
 
 ```bash
@@ -143,8 +169,8 @@ ONNX Runtime release for aarch64 instead. If you build the default on aarch64, c
 `ORT_DIR` build before you rely on it.
 
 `make STATIC=1 neg_process` also links the compiler's runtime libraries in. The binary then needs only the C library
-(glibc 2.38 or later when built on Ubuntu 24.04). The release archive is built this way. `make ORT_DIR=<folder>` links
-an ONNX Runtime you already have instead, as a shared library: the folder holds its `include/` and
+(glibc 2.38 or later when built on Ubuntu 24.04). The Linux release archive is built this way. `make ORT_DIR=<folder>`
+links an ONNX Runtime you already have instead, as a shared library: the folder holds its `include/` and
 `lib/<arch>/libonnxruntime.so`.
 
 On macOS (Apple Silicon), build with Homebrew's GNU make and libomp, and a prebuilt ONNX Runtime: the
@@ -158,9 +184,10 @@ git submodule update --init 3rd_party/libraw 3rd_party/lcms2 3rd_party/zlib 3rd_
 gmake -j8 ORT_DIR=bin_out/onnxruntime-osx-arm64-1.30.0 neg_process
 ```
 
-The binary finds ONNX Runtime and libomp where they were when it was built. `STATIC=1`, CUDA and an ONNX Runtime built
-from its submodule are not supported there. Every pull request builds it on macOS and runs the unit tests, all but the
-one that reads Linux's `/proc`.
+The binary finds ONNX Runtime and libomp where they were when it was built. `STATIC=1` links Homebrew's static libomp
+in instead. The macOS release archive is built so, with ONNX Runtime's library copied beside the binary, which loads it
+from its own folder. CUDA and an ONNX Runtime built from its submodule are not supported there. Every pull request
+builds it on macOS and runs the unit tests, all but the one that reads Linux's `/proc`.
 
 `make test` builds the C++ unit tests in `tests/` into `bin_out/tests/`, with AddressSanitizer and
 UndefinedBehaviorSanitizer, and runs them from the top folder; they read only the profiles and models in this

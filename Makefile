@@ -6,7 +6,8 @@
 #   make neg_process        # bin_out/neg_process, with the backbone built in when it was exported and ONNX Runtime
 #                             built from the 3rd_party/onnxruntime submodule and linked in. STATIC=1 also links the
 #                             compiler's runtime libraries in, so the binary needs only the C library (the release
-#                             build). ORT_DIR=<folder> links a prebuilt ONNX Runtime's shared library instead.
+#                             build; on macOS, Homebrew's libomp). ORT_DIR=<folder> links a prebuilt ONNX
+#                             Runtime's shared library instead.
 #   make onnxruntime        # bin_out/libonnxruntime.a, ONNX Runtime built from its submodule
 #   make lib                # bin_out/libnegicc_dinov3.a and the third-party libraries, linked by the companion app
 #   make libraw             # bin_out/libraw.a, LibRaw built from the 3rd_party/libraw submodule
@@ -225,9 +226,10 @@ endif
 # needs no library beyond the C library (libc, libm): the release build. The objects are still compiled with -fopenmp;
 # the link takes libgomp.a in place of -fopenmp's libgomp.so. --exclude-libs keeps the runtimes' symbols out of the
 # binary's dynamic symbol table, so that a shared ONNX Runtime (ORT_DIR) binds only to the system's libstdc++ and
-# libgcc_s and never to the copies linked in here.
+# libgcc_s and never to the copies linked in here. On macOS STATIC=1 links Homebrew's static libomp.a in place of
+# libomp.dylib (libc++ is the system's), so that the binary needs no Homebrew library.
 ifeq ($(STATIC)$(UNAME_S),1Darwin)
-    $(error STATIC=1 is not supported on macOS)
+    NP_LINK_OPENMP = $(LIBOMP_PREFIX)/lib/libomp.a
 else ifeq ($(STATIC),1)
     NP_LINK_OPENMP = $(shell $(CXX) -print-file-name=libgomp.a) -pthread -static-libstdc++ -static-libgcc \
                      -Wl,--exclude-libs,ALL
@@ -684,17 +686,31 @@ endif
 # (make release_notices NOTICES_DIR=<dir>) as 3rd_party/NOTICES lists them. The shipped third-party items are every
 # entry of 3rd_party/ (but README.md and NOTICES), every library ONNX Runtime's build fetched (the source folders
 # bin_out/onnxruntime/_deps/*-src: it builds ONNX Runtime first when it is not built), every directory in models/ with
-# a LICENSE file, and every profile bundle whose film_model block names a licence. It fails, copying nothing, when a
-# row of NOTICES is not three non-empty tab-separated fields, one of the items has no row in NOTICES, a row names an
-# item that is not there or a notice file that is missing, two rows give one name in the archive to two files, or a
-# bundle's film_model name, source, licence or modification is not quoted in its notice; and it fails when a notice
-# file cannot be copied.
-release_notices: $(ORT_STATIC_LIB)
+# a LICENSE file, and every profile bundle whose film_model block names a licence. With ORT_DIR, the prebuilt ONNX
+# Runtime's folder (its notices cover the libraries in it) takes the place of 3rd_party/onnxruntime and the libraries
+# its build fetched, and on macOS so does Homebrew's libomp; NOTICES names them @ORT_DIR@ and @LIBOMP_PREFIX@. The rows
+# of the items a build does not ship are left out. It fails, copying nothing, when a row of NOTICES is not three
+# non-empty tab-separated fields, one of the items has no row in NOTICES, a row names an item that is not there or a
+# notice file that is missing, two rows give one name in the archive to two files, or a bundle's film_model name,
+# source, licence or modification is not quoted in its notice; and it fails when a notice file cannot be copied. It
+# runs with macOS's sed and grep as well as GNU's.
+ifeq ($(ORT_DIR),)
+    NOTICES_ORT_ITEMS = ls -d $(ORT_BUILD_DIR)/_deps/*-src
+    NOTICES_NOT_SHIPPED = -e '^@ORT_DIR@' -e '^@LIBOMP_PREFIX@'
+else
+    NOTICES_ORT_ITEMS = printf '%s\n' '$(ORT_DIR)' $(if $(filter Darwin,$(UNAME_S)),'$(LIBOMP_PREFIX)')
+    NOTICES_NOT_SHIPPED = -e "^3rd_party/onnxruntime$$t" -e '^$(ORT_BUILD_DIR)/_deps/' \
+                          $(if $(filter Darwin,$(UNAME_S)),,-e '^@LIBOMP_PREFIX@')
+endif
+release_notices: $(if $(ORT_DIR),,$(ORT_STATIC_LIB))
 	@test -n "$(NOTICES_DIR)" || { echo "make release_notices NOTICES_DIR=<dir>" >&2; exit 1; }
-	@m=3rd_party/NOTICES; t=$$(printf '\t'); rows=$$(grep -v '^#' $$m | grep .); \
-	film() { sed -n '/^ "film_model": {/,/^  "wavelength_nm"/s/^  "\(name\|source\|licence\|modified\)": "\(.*\)",\{0,1\}$$/\1\t\2/p' "$$1"; }; \
-	shipped=$$( { ls -d 3rd_party/* | grep -vx '3rd_party/README.md\|3rd_party/NOTICES'; \
-	              ls -d $(ORT_BUILD_DIR)/_deps/*-src; \
+	@m=3rd_party/NOTICES; t=$$(printf '\t'); \
+	rows=$$(grep -v '^#' $$m | grep . | grep -v $(NOTICES_NOT_SHIPPED) | \
+	        sed -e 's|@ORT_DIR@|$(ORT_DIR)|g' -e 's|@LIBOMP_PREFIX@|$(LIBOMP_PREFIX)|g'); \
+	film() { sed -En "/^ \"film_model\": \{/,/^  \"wavelength_nm\"/s/^  \"(name|source|licence|modified)\": \"(.*)\",?\$$/\1$$t\2/p" "$$1"; }; \
+	shipped=$$( { ls -d 3rd_party/* | grep -vxF -e 3rd_party/README.md -e 3rd_party/NOTICES \
+	                  $(if $(ORT_DIR),-e 3rd_party/onnxruntime); \
+	              $(NOTICES_ORT_ITEMS); \
 	              ls -d models/*/LICENSE* | xargs -n1 dirname; \
 	              for b in profiles/*/bundle.json; do film $$b | grep -q '^licence' && echo $$b; done; } | sort -u); \
 	listed=$$(printf '%s\n' "$$rows" | cut -f1 | sort -u); \

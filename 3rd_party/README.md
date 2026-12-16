@@ -65,4 +65,6 @@
   `neg_process` (an entry here, a library ONNX Runtime's build fetched, a model directory with a licence, or a profile
   bundle whose `film_model` block names a licence), the file with its notice, and its name in the archive. `make
   release_notices NOTICES_DIR=<dir>` copies them, and fails when a shipped third-party item has no row or its notice is
-  missing.
+  missing. A build with a prebuilt ONNX Runtime (`ORT_DIR`, as on macOS) ships that library's notices instead of the
+  submodule's and its build's libraries', and on macOS those of Homebrew's libomp: the rows `@ORT_DIR@` and
+  `@LIBOMP_PREFIX@`.
