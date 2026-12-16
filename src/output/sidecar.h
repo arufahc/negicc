@@ -182,6 +182,7 @@ struct Sidecar {
   // value --target takes. The auto block's print_exposure records it, with the print's material and the
   // factor its base was raised by for the print's search (Scan::scene_print_base_k).
   bool scene_at_print = false;
+  int scene_print_target = -1;   // the bracket --target gave it there, or -1: its place is the print's A's own
   std::string scene_print_id;
   float scene_print_base_k = 1.0f;
   float clut_fit_x_hi = 1.0f;

@@ -131,7 +131,9 @@ bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSea
 // options (the base the print takes, raise_base_to_print_floor), its curve fit included where print.in asks for it,
 // since that fit moves A; its A placed between the brackets by the print's own A_mid (print_exposure_position, on
 // print.in's a_mid); then the scene held there with its own g and b (search_scene_at_print, scene_opts the scene's own,
-// on the print search's frame statistics) into out. Brackets whose A_mid do not rise give A no place: the
+// on the print search's frame statistics) into out. With a bracket given (scene_opts.pin_target, --target alone) the
+// scene is held on that bracket, at the E that puts A at its A_mid (print_exposure_at_bracket). Brackets whose A_mid
+// do not rise give A no place, and a given bracket without an A_mid gives it no exposure: the
 // scene's own search runs (search_conversion_params), said, and out.print_exposure stays null. False when a search
 // fails.
 bool search_scene_at_print_search(ProfileBundle& bundle, const PrintMaterialSearch& print, DinoV3Engine& engine,

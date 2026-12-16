@@ -587,11 +587,11 @@ static int prepare_print(const Options& o, Setup& s) {
     }
     set_picture_print(s);
   }
-  // A --scene picture whose settings are automatic: the default print, whose own search on the frame gives the scene
-  // its exposure (plan_search decides whether it runs; bundle_search). A profile that cannot print keeps the scene's
-  // own search, said once.
+  // A --scene picture whose exposure and gains are automatic (--target alone may give its bracket): the default
+  // print, whose own search on the frame gives the scene its exposure (plan_search decides whether it runs;
+  // bundle_search). A profile that cannot print keeps the scene's own search, said once.
   const bool picture = !o.colorspace.empty() && !s.density;
-  const bool settings_given = o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given ||
+  const bool settings_given = o.exposure_given || o.gain_g_given || o.gain_b_given ||
                               o.input_curves_given || o.tone_replay_given;
   if (o.scene && picture && s.is_bundle && !settings_given) {
     std::string why;
@@ -856,10 +856,11 @@ static int plan_search(const Options& o, Setup& s) {
   }
   s.fit_clut_active = (printing || s.scene_picture) && s.bundle_search && fit_clut_runs(o.fit_clut, s.white_light);
   // The scene picture at the default print's exposure (prepare_print made its print), on white light (no crosstalk
-  // matrix) or RGB LED (one): where the search runs with nothing held. --probe_intent writes the scene's own search's
-  // probe, so it keeps that search.
+  // matrix) or RGB LED (one): where the search runs with no exposure and no gain held. --target alone keeps it there,
+  // on that bracket (the search is then pinned_search, with the bracket its only pin). --probe_intent writes the
+  // scene's own search's probe, so it keeps that search.
   s.scene_at_print = !s.scene_print.id.empty() && s.scene_picture && (s.white_light != s.has_crosstalk) &&
-                     s.bundle_search && !s.pinned_search && s.manual_target_idx < 0 && !s.exposure_given &&
+                     s.bundle_search && !s.exposure_given && !o.gain_g_given && !o.gain_b_given &&
                      o.probe_intent.empty();
   return 0;
 }
@@ -1995,6 +1996,8 @@ static bool search_scene_at_default_print(Setup& s, Scan& scan, const negicc::Rg
   popts.film_base_rgb_d = scan.has_scene_print_base ? scan.scene_print_base : nullptr;
   popts.film_base_from_scan = popts.film_base_rgb_d != nullptr;
   popts.shadow_alternative = false;
+  popts.pin_target = -1;   // a given bracket is the scene's; the print's search is its own
+  popts.pin_mask = 0;
   ParamSearchResult pres;
   ContinuousPrintResult cr;
   if (!search_scene_at_print_search(s.bundle, {&s.scene_print.prof, &in, &pres, &cr}, s.engine, frame,
@@ -2004,6 +2007,13 @@ static bool search_scene_at_default_print(Setup& s, Scan& scan, const negicc::Rg
   if (!r.print_exposure) return true;   // the scene's own search ran (said)
   const PrintExposure& px = *r.print_exposure;
   const double print_ms = std::chrono::duration<double, std::milli>(pres.total_time).count();
+  if (px.bracket_given) {
+    log_info("Scene at the print's exposure: %s's search A %.4f (%.0f ms); on the given bracket %s, E %.4f held (A "
+             "at its mid grey); the scene's search g %.4f, b %.4f, residual %.4f, roll-off %.4f (%.0f ms)\n",
+             control_escaped(s.scene_print.id).c_str(), px.a, print_ms, control_escaped(r.target_name).c_str(), px.e,
+             r.params.g, r.params.b, r.residual, r.params.shoulder, (omp_get_wtime() - t0) * 1000.0 - print_ms);
+    return true;
+  }
   log_info("Scene at the print's exposure: %s's search A %.4f (%.0f ms); t %.4f between the brackets (%s holds the "
            "profile there), E %.4f held; the scene's search g %.4f, b %.4f, residual %.4f, roll-off %.4f (%.0f ms)\n",
            control_escaped(s.scene_print.id).c_str(), px.a, print_ms, px.t, control_escaped(r.target_name).c_str(),
@@ -4150,6 +4160,11 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.clut_fit_encoding = cm.cells ? cm.encoding : s.clut_fit_encoding;
   sc.scene_fit_off = s.scene_picture && s.white_light && o.fit_curves == Options::kFitCurvesOff;
   sc.scene_at_print = scan.cand.auto_res.print_exposure != nullptr || s.cached_sidecar.print_exposure != nullptr;
+  {
+    const PrintExposure* px = scan.cand.auto_res.print_exposure ? scan.cand.auto_res.print_exposure.get()
+                                                                 : s.cached_sidecar.print_exposure.get();
+    sc.scene_print_target = px && px->bracket_given ? (int)std::lround(px->t) - 1 : -1;
+  }
   sc.scene_print_id = s.scene_print.id;
   sc.scene_print_base_k = scan.scene_print_base_k;
   sc.scene_tone_arg = o.tone_stage == Options::kToneStageOff                ? "off"

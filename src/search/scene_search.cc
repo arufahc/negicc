@@ -1178,6 +1178,13 @@ bool print_exposure_position(const std::vector<double>& a_mid, double a, double&
   return true;
 }
 
+bool print_exposure_at_bracket(const std::vector<double>& a_mid, double a, int idx, double& t, float& e) {
+  if (idx < 0 || idx >= (int)a_mid.size() || !std::isfinite(a) || !std::isfinite(a_mid[idx])) return false;
+  t = (double)(idx + 1);
+  e = (float)std::pow(10.0, a - a_mid[idx]);
+  return std::isfinite(e) && e > 0.0f;
+}
+
 bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                            double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                            const PrintExposure& px, const FrameStats* stats_in, ParamSearchResult& out) {
@@ -1337,6 +1344,7 @@ bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const 
   px.a = held.a;
   px.t = held.t;
   px.e = e;
+  px.bracket_given = held.bracket_given;
   return search_scene_at_print(bundle, engine, frame, scan_shutter_s, scan_iso, opts, px,
                                static_cast<const FrameStats*>(res.frame_stats.get()), out);
 }

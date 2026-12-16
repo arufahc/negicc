@@ -185,6 +185,8 @@ static ordered_json auto_json(const ParamSearchResult& a, const int* frame_half,
                            {"t", num(p.t, "%.17g")},
                            {"e", num(p.e, "%.9g")},
                            {"base_factor", num(sc.scene_print_base_k, "%.9g")}};
+    // A bracket given by --target: t is that bracket and E puts A at its mid grey.
+    if (p.bracket_given) j["print_exposure"]["bracket_given"] = true;
   }
   return j;
 }
@@ -998,6 +1000,9 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
       for (int v : {sc.roi[0], sc.roi[1], sc.roi[2], sc.roi[3], sc.rot_cw, sc.hflip ? 1 : 0, sc.vflip ? 1 : 0})
         cli.push_back(std::to_string(v));
     }
+    // The scene at the print's exposure on a given bracket: the bracket is the one value it was given.
+    if (rerun_scene && sc.scene_at_print && sc.scene_print_target >= 0)
+      cli.insert(cli.end(), {"--target", std::to_string(sc.scene_print_target)});
     if (!sc.dino_arg.empty()) cli.insert(cli.end(), {"--dino", sc.dino_arg});
     if (sc.dino_iters_given) cli.insert(cli.end(), {"--dino_iters", std::to_string(sc.dino_iters)});
     if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
@@ -1729,6 +1734,8 @@ bool read_print_exposure(const nlohmann::ordered_json& p, int n_brackets, PrintE
   px.a = p["a"].get<double>();
   px.t = p["t"].get<double>();
   px.e = p["e"].get<float>();
+  px.bracket_given = p.contains("bracket_given") && p["bracket_given"].is_boolean() && p["bracket_given"].get<bool>();
+  if (px.bracket_given && px.t != std::floor(px.t)) return why = "its print_exposure is not valid", false;
   if (!std::isfinite(px.t) || px.t < 1.0 || px.t > (double)n_brackets || !std::isfinite(px.e) || !(px.e > 0.0f))
     return why = "its print_exposure is not valid", false;
   return true;
@@ -1762,6 +1769,8 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
     if (!read_print_exposure(a["print_exposure"], (int)s.bundle.targets.size(), *px, why)) return false;
   }
   if ((px != nullptr) != s.scene_at_print) return false;
+  // A given bracket's record serves a run that gives that bracket (checked above), and no other.
+  if (px && px->bracket_given != (s.manual_target_idx >= 0)) return false;
 
   s.has_cached_sidecar = true;
   s.bundle_search = true;

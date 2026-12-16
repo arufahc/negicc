@@ -682,9 +682,10 @@ scene held at the print's exposure, below).
 
 ### The scene at the print's exposure
 
-A scene picture whose settings are all automatic (`--scene` with `-P`, none of `--target`, `-E`, `--gain_g`, `--gain_b`
-given) takes its exposure from the print and searches its balance there, in place of the steps above. The search is the
-same on white light and on RGB LED. The default print's search (5.6, on `kodak_portra_endura`, its own curve fit
+A scene picture whose exposure and gains are automatic (`--scene` with `-P`, none of `-E`, `--gain_g`, `--gain_b`
+given) takes its exposure from the print and searches its balance there, in place of the steps above. With no
+`--target` the print also gives its place between the brackets; `--target` alone gives the bracket and keeps the
+print's exposure (**A given bracket**, below). The search is the same on white light and on RGB LED. The default print's search (5.6, on `kodak_portra_endura`, its own curve fit
 included on white light, since that fit moves `A`, and no CLUT fit) runs on the same frame and makes no print; it gives
 the print's mid grey `A`. Then:
 
@@ -736,6 +737,17 @@ the scene's own. A record is reused (by `--brightness`, `--tint` or `--warmth`) 
 scene at the print's exposure, and only when it has `print_exposure` without a print's gains or curves; any other
 record, such as one of the scene's own search, is not reused, and the conversion searches again. The recorded command
 is `--scene` without values, so running it again runs both searches again.
+
+**A given bracket.** `--target` alone (no `-E`, `--gain_g` or `--gain_b`) holds the scene on that bracket, at the
+print's exposure there: `t` is the bracket, and `E = 10^(A − A_mid)` of it puts the print's mid grey at the bracket's
+own, as step 2 does past the brackets' range. Steps 4 to 7 follow as above, and so does **Brightness there**. It is
+the way to keep the print's exposure and choose another profile: the place the print gives renders the film's toe as
+the brackets near it measured it, and a higher bracket renders the same exposure with lighter shadows and more colour.
+On one RGB-LED portrait with the face in the shade the print places the scene at `t` 3.59 with `E` 1; with bracket 6
+given, `E` is 0.38, the forehead is 7 `L*` lighter (35.4 against 28.1) and its `a*` 12.7 against 10.1. The record's
+`print_exposure` has `bracket_given: true`, the recorded command carries `--target`, and a record is reused only by a
+run that gives the same bracket, or none when the record has none. A bracket without an `A_mid` keeps the scene's
+own search on it, said. With `-E` or a gain given, `--target` is held by the scene's own search as before.
 
 **Brightness there.** The scene's `g` and `b` are what the search finds with `E` held, and they depend on `E`: on the
 frames measured, a lighter exposure gives a lower `g` and `b`. The knobs' own solve moves `g` and `b` with `E`

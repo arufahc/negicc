@@ -539,7 +539,10 @@ static const std::vector<OptionSpec>& option_specs() {
           "Target index (0-based) or target name in JSON profile bundle. The bundle search runs on that bracket alone "
           "and everything else is as without --target: E and the gains are solved (unless given), and the curve fit "
           "(white light) and the tone stage run. The clip fallback, which only changes the bracket, is left out. With "
-          "a picture output it sets the scene picture and needs --scene (the default is the print)."),
+          "a picture output it sets the scene picture and needs --scene (the default is the print). Given alone "
+          "(no -E, --gain_g or --gain_b) on a --scene picture, the scene stays at the default print's exposure, as "
+          "without --target: on that bracket E is the one that puts the print's mid grey at the bracket's own, and "
+          "the gains are searched there; --brightness moves it from there."),
       // Fitted G/B input curves (the input curves part of negicc.h).
       string_option({"--fit_curves"}, "auto",
           "auto (default), off, on, or recorded curves: ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB (one value, comma-"

@@ -197,6 +197,7 @@ struct PrintExposure {
   float e = 1.0f;
   std::shared_ptr<const ParsedFilmProfile> lo, hi;
   double w = 0.0;
+  bool bracket_given = false;   // t is a bracket given by --target (print_exposure_at_bracket), not A's own place
 };
 
 struct ParamSearchResult {
@@ -294,6 +295,11 @@ bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile
 // bracket's A_mid, t stays at that bracket and E = 10^(A - A_mid of it) carries the rest, as a density offset. False
 // when a_mid does not rise from bracket to bracket (no place to read), or A is not finite.
 bool print_exposure_position(const std::vector<double>& a_mid, double a, double& t, float& e);
+
+// A print's mid grey A held on a given bracket (--target with nothing else given): t is that bracket (idx + 1) and
+// E = 10^(A - A_mid of it), the density offset that puts A at the bracket's own mid grey, as past the brackets' range
+// in print_exposure_position. False when idx is not a bracket of a_mid, or its A_mid or A is not finite.
+bool print_exposure_at_bracket(const std::vector<double>& a_mid, double a, int idx, double& t, float& e);
 
 // The scene picture of one frame at the print's exposure px (its t and E held), with g and b searched there, on
 // either light (on RGB LED E is px.e times e_norm in the search's units, as -E is). Bootstrap: the intent fields
