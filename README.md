@@ -36,7 +36,9 @@ two print films, Kodak Vision 2383 and 2393. `--print` alone lists them. The pri
 colour balance and keeps the material's tone curve. On white light it also fits its own green and blue curves
 (`--fit_curves`) and moves its colours toward those the vision model predicts for the frame (`--fit_clut`), as the
 scene does. The materials are models built from datasheets and have not been
-compared with real prints. `--scene` writes the scene instead, through the film's own profiles, with no print.
+compared with real prints. `--scene` writes the scene instead, through the film's own profiles, with no print. Unless
+you set its values, its exposure is the one the print's search finds on the same frame, and the scene's own search
+finds its colour balance there.
 
 ```sh
 bin_out/neg_process --film_stock portra400 --light_source tri -P srgb --film_base base.ARW -o print.tif scan.ARW

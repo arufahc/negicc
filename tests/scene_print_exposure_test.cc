@@ -1,5 +1,5 @@
-// The white-light scene picture at the print's exposure (scene_search.cc, print_search.cc, fit_curves.cc, fit_clut.cc;
-// DESIGN.md 4.2).
+// The scene picture at the print's exposure, on white light and on RGB LED (scene_search.cc, search_common.cc,
+// print_search.cc, fit_curves.cc, fit_clut.cc; DESIGN.md 4.2).
 //
 // 1. print_exposure_position: A between two brackets' A_mid gives t linearly between their numbers and E 1; at a
 //    bracket's A_mid its number; past the first or the last bracket's A_mid t stays there and E = 10^(A - A_mid of
@@ -10,12 +10,16 @@
 //      the identity, and what it renders (PCS XYZ) is the two brackets' outputs mixed in light: on a sample of inputs
 //      within 0.005 of the direct mix (the 45-node table's interpolation; white is about 1);
 //    - two brackets whose tables differ in size, or a bundle without brackets, give no profile.
-// 3. search_scene_at_print on the white-light Portra 400 bundle, the engine on the CPU and a small synthetic frame, at
-//    a place between two brackets with E 1 and at the last bracket with E past it: the bracket nearest t is the
-//    result's and its slot holds the profile at t; E is the one held; g and b are the scene's own search's, which moves
-//    them from 1; print_exposure holds the place and E, and between two brackets the two brackets as the bundle gave
-//    them and the weight of the second (the curve fit's cells), none at a whole t. The engine's files are negicc's:
-//    without them the test fails.
+// 3. search_scene_at_print on the white-light and the RGB-LED Portra 400 bundles, the engine on the CPU and a small
+//    synthetic frame, at a place between two brackets with E 1 and at the last bracket with E past it: the bracket
+//    nearest t is the result's and its slot holds the profile at t; E is the one held (on RGB LED the search's E is
+//    it times e_norm); g and b are the scene's own search's, which moves them from 1; print_exposure holds the place
+//    and E, and between two brackets the two brackets as the bundle gave them and the weight of the second (the curve
+//    fit's cells), none at a whole t. Its kept step's score is the colour alone (SearchFrame::colour_residual of the
+//    step's preview rendered again), not the score with L* (SearchFrame::residual), which differs from it there. The
+//    engine's files are negicc's: without them the test fails.
+// 3b. The ordinary search with a given -E (search_conversion_params, PIN_E) on both bundles: E held too, and its kept
+//    step's score is still the one with L*.
 // 4. The CLUT fit's colour prior (ClutFitCells::colour_prior): kClutFitPrior by default; at
 //    kClutFitColourPriorAtPrint the colour part moves a colour near few cells further toward its target than at
 //    kClutFitPrior, while the tone part (no cell near the colour) is the same.
@@ -126,15 +130,31 @@ static void between(const ProfileBundle& bundle) {
   check(!bracket_profile_at(none, 1.0, p), "between: no brackets give no profile");
 }
 
-static void scene_held(const ProfileBundle& bundle) {
-  DinoV3Engine engine;
-  try {
-    engine.load(NEGICC_TEST_BACKBONE, "cpu", 0);
-    engine.load_adapter_file(NEGICC_TEST_ADAPTER, 0);
-  } catch (const std::exception& e) {
-    check(false, std::string("held: no engine (") + e.what() + "): the search cannot run");
-    return;
-  }
+// The scores of a search's kept step: its preview rendered again at the step's parameters (intent_params, the
+// search's units) through bundle's slot of its bracket, against the field it was scored on (L* the lightness target):
+// the score with L* (full) and the colour alone (colour). False when the field does not fit the frame's grid.
+static bool kept_scores(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                        const ParamSearchResult& r, float& full, float& colour) {
+  ParamSearchResult scratch;
+  SearchFrame fr(bundle, engine, false, 8, scratch);
+  const ParamSearchOptions opts;
+  fr.set_shoulder(1.0f, true);
+  fr.set_frame(frame, opts.crop_ratio);
+  const FrameScale scale = frame_scale(bundle, 0.125f, 100.0f, opts);
+  fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
+  const size_t n = (size_t)fr.stats().grid_w * fr.stats().grid_h * 3;
+  if (r.target_idx < 0 || r.intent_mu.size() != n || r.intent_sigma.size() != n) return false;
+  std::vector<uint8_t> preview;
+  fr.render_preview(r.target_idx, r.intent_params, preview);
+  full = fr.residual(preview, r.intent_mu, r.intent_sigma);
+  colour = fr.colour_residual(preview, r.intent_mu, r.intent_sigma);
+  return true;
+}
+
+// a within a relative 1e-4 of b.
+static bool near(float a, float b) { return std::fabs(a - b) <= 1e-4f * std::max(1.0f, std::fabs(b)); }
+
+static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const std::string& light) {
   const int w = 192, h = 128;
   std::vector<uint16_t> rgb((size_t)w * h * 3);
   for (int y = 0; y < h; ++y)
@@ -149,7 +169,7 @@ static void scene_held(const ProfileBundle& bundle) {
   const int n = (int)bundle.targets.size();
   const struct { double t; float e; int idx; } cases[] = {{3.4, 1.0f, 2}, {(double)n, 1.6f, n - 1}};
   for (const auto& c : cases) {
-    const std::string at = " (t " + std::to_string(c.t) + ", E " + std::to_string(c.e) + ")";
+    const std::string at = " (" + light + ", t " + std::to_string(c.t) + ", E " + std::to_string(c.e) + ")";
     ProfileBundle b = bundle;
     PrintExposure px;
     px.a = 0.7;
@@ -167,6 +187,14 @@ static void scene_held(const ProfileBundle& bundle) {
     check(r.target_idx == c.idx && same_profile(b.targets[c.idx].film_prof, want),
           "held: the bracket nearest t holds the profile at t" + at);
     check(r.params.e == c.e, "held: E held (" + std::to_string(r.params.e) + ")" + at);
+    const float e_search = bundle.has_crosstalk ? c.e * r.e_norm : c.e;
+    check(r.intent_params.e == e_search, "held: the search's E (" + std::to_string(r.intent_params.e) + ", e_norm " +
+                                             std::to_string(r.e_norm) + ")" + at);
+    float full = 0.0f, colour = 0.0f;
+    const bool scored = kept_scores(b, engine, frame, r, full, colour);
+    check(scored && near(r.residual, colour) && !near(r.residual, full),
+          "held: the kept step's score is the colour alone (" + std::to_string(r.residual) + "; colour " +
+              std::to_string(colour) + ", with L* " + std::to_string(full) + ")" + at);
     check(r.params.g > 0.0f && r.params.b > 0.0f && (r.params.g != 1.0f || r.params.b != 1.0f),
           "held: g and b the scene's own search's (" + std::to_string(r.params.g) + ", " +
               std::to_string(r.params.b) + ")" + at);
@@ -181,6 +209,36 @@ static void scene_held(const ProfileBundle& bundle) {
       check(!held->lo && !held->hi, "held: no mix at a whole t" + at);
     }
   }
+}
+
+// A given -E: the ordinary search holds E too, and keeps its score with L*.
+static void given_e(const ProfileBundle& bundle, DinoV3Engine& engine, const std::string& light) {
+  const int w = 192, h = 128;
+  std::vector<uint16_t> rgb((size_t)w * h * 3);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {   // as scene_held's
+      const double v = 0.15 + 0.7 * x / (w - 1) * (0.6 + 0.4 * y / (h - 1));
+      uint16_t* q = &rgb[((size_t)y * w + x) * 3];
+      q[0] = (uint16_t)(60000 * v);
+      q[1] = (uint16_t)(38000 * v);
+      q[2] = (uint16_t)(22000 * v);
+    }
+  const negicc::RgbView frame = negicc::RgbView::from_interleaved_rgb(rgb.data(), w, h);
+  ParamSearchOptions opts;
+  opts.verbose = false;
+  opts.pin_mask = PIN_E;
+  opts.pin_e = 1.0f;
+  ParamSearchResult r;
+  if (!search_conversion_params(bundle, engine, frame, 0.125, 100.0, opts, r)) {
+    check(false, "given -E: the search runs (" + light + ")");
+    return;
+  }
+  check(r.params.e == 1.0f && !r.print_exposure, "given -E: E held, not at the print's exposure (" + light + ")");
+  float full = 0.0f, colour = 0.0f;
+  const bool scored = kept_scores(bundle, engine, frame, r, full, colour);
+  check(scored && near(r.residual, full) && !near(r.residual, colour),
+        "given -E: the kept step's score is the one with L* (" + std::to_string(r.residual) + "; with L* " +
+            std::to_string(full) + ", colour " + std::to_string(colour) + ") (" + light + ")");
 }
 
 static void colour_prior() {
@@ -216,7 +274,23 @@ int main() {
     return 1;
   }
   between(bundle);
-  scene_held(bundle);
+  ProfileBundle rgb_led;
+  if (!load_bundle_arg(std::string(NEGICC_TEST_PROFILES) + "/Portra400-A7R4-TriLED", rgb_led) ||
+      rgb_led.targets.size() < 4 || !rgb_led.has_crosstalk) {
+    std::printf("FAIL the RGB-LED Portra 400 bundle did not load with its crosstalk matrix\n");
+    return 1;
+  }
+  DinoV3Engine engine;
+  try {
+    engine.load(NEGICC_TEST_BACKBONE, "cpu", 0);
+    engine.load_adapter_file(NEGICC_TEST_ADAPTER, 0);
+    scene_held(bundle, engine, "white light");
+    scene_held(rgb_led, engine, "RGB LED");
+    given_e(bundle, engine, "white light");
+    given_e(rgb_led, engine, "RGB LED");
+  } catch (const std::exception& e) {
+    check(false, std::string("held: no engine (") + e.what() + "): the search cannot run");
+  }
   colour_prior();
   std::printf("%s\n", g_fail ? "scene_print_exposure_test: FAILED" : "scene_print_exposure_test: ok");
   return g_fail;

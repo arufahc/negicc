@@ -173,7 +173,7 @@ struct Sidecar {
   // --tone_stage given (null: auto) are kept.
   bool scene_fit_off = false;
   const char* scene_tone_arg = nullptr;
-  // A white-light scene held at the default print's exposure (ParamSearchResult::print_exposure): it replays as a
+  // A scene held at the default print's exposure (ParamSearchResult::print_exposure): it replays as a
   // scene with a CLUT fit does (its search run again, which runs the print's), since its bracket position is not a
   // value --target takes. The auto block's print_exposure records it, with the print's material and the
   // factor its base was raised by for the print's search (Scan::scene_print_base_k).

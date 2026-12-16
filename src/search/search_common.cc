@@ -770,6 +770,21 @@ float SearchFrame::residual(const std::vector<uint8_t>& preview, const std::vect
   return err;
 }
 
+float SearchFrame::colour_residual(const std::vector<uint8_t>& preview, const std::vector<float>& mu,
+                                   const std::vector<float>& sigma) {
+  const Clock::time_point t0 = Clock::now();
+  const std::vector<float> lab = patch_lab(preview);
+  const size_t n = lab.size() / 3;
+  double sum = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    const double a = (lab[i * 3 + 1] - mu[i * 3 + 1]) / sigma[i * 3 + 1];
+    const double b = (lab[i * 3 + 2] - mu[i * 3 + 2]) / sigma[i * 3 + 2];
+    sum += (a * a + b * b) / 2.0;
+  }
+  residual_time_ += Clock::now() - t0;
+  return n > 0 ? (float)(sum / (double)n) : 0.0f;
+}
+
 float SearchFrame::search(int target_idx, const std::vector<float>& mu, const std::vector<float>& sigma,
                           const ConversionParams* initial, const float e_bounds[3], ConversionParams& out,
                           bool pullback_search) {
@@ -844,7 +859,7 @@ bool SearchFrame::fixed_point(int target_idx, const ConversionParams& start, flo
         sigma[i * 3] = target_sigma_l_[i];
       }
     }
-    const float err = residual(preview, mu, sigma);
+    const float err = colour_score_ ? colour_residual(preview, mu, sigma) : residual(preview, mu, sigma);
     if (!have_best || err < best_err) {
       have_best = true;
       best_err = err;
@@ -878,9 +893,12 @@ bool SearchFrame::fixed_point(int target_idx, const ConversionParams& start, flo
     // TOL_REL_ERR. White light: a residual past its minimum, and not a residual that holds still: there it often
     // moves by about 1.5% a step while g and b are still walking, and a change of 0.1% in one channel then decided
     // whether the loop stopped at its second step or ran on to a residual 15% lower. Another bracket won and the
-    // picture's median moved by up to 19 L*.
-    const bool rel_conv = bundle_.has_crosstalk && (!pullback_search || err <= prev_err) && rel <= TOL_REL_ERR;
-    const bool past_min = !bundle_.has_crosstalk && it >= 2 && err >= prev_err && prev_err > best_err;
+    // picture's median moved by up to 19 L*. The scene held at the print's exposure (set_colour_score) takes the
+    // white-light rule on either light: one rule for the one search, and a score that holds still can stop the loop
+    // while g and b are still moving.
+    const bool still_rule = bundle_.has_crosstalk && !colour_score_;
+    const bool rel_conv = still_rule && (!pullback_search || err <= prev_err) && rel <= TOL_REL_ERR;
+    const bool past_min = !still_rule && it >= 2 && err >= prev_err && prev_err > best_err;
     // Step 0's search returned its start exactly: step 1 would measure the same x_hi, render the same preview,
     // predict the same field and search to the same parameters again, then stop on dp = 0 with step 0 still the
     // best (its residual is not lower). The loop stops here instead, when a step 1 would have run.

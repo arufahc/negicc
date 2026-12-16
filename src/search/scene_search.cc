@@ -1060,7 +1060,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
   return true;
 }
 
-// ---- The white-light scene at the print's exposure (DESIGN.md 4.2) --------------------------------------------------
+// ---- The scene at the print's exposure (DESIGN.md 4.2) --------------------------------------------------------------
 
 bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile& out) {
   const int n = (int)bundle.targets.size();
@@ -1184,9 +1184,8 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
   const Clock::time_point t_start = Clock::now();
   const int n = (int)bundle.targets.size();
-  if (bundle.has_crosstalk || n < 2) {
-    std::cerr << "ERROR! The scene at the print's exposure needs a white-light bundle with two or more brackets"
-              << std::endl;
+  if (n < 2) {
+    std::cerr << "ERROR! The scene at the print's exposure needs a bundle with two or more brackets" << std::endl;
     return false;
   }
   if (!std::isfinite(px.t) || !(px.e > 0.0f) || !std::isfinite(px.e)) {
@@ -1230,6 +1229,9 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
         (scale.fb[r] > 0 ? (bundle.normalization_target / scale.fb[r]) * scale.ratio_frame : 1.0f) / e_norm,
         "a row's scale");
   }
+  // E in the search's units: px.e (the result's, as -E gives it) times e_norm on RGB LED, px.e itself on white light,
+  // where the search runs on the frame matrix itself (as search_conversion_params' pin_e_search).
+  const float e = bundle.has_crosstalk ? px.e * e_norm : px.e;
   const float g_lo = std::max(1.0f, stats.g_lo), g_hi = std::max(g_lo + 1.0f, stats.g_hi);
   out.g_lo = g_lo;
   out.g_hi = g_hi;
@@ -1243,7 +1245,7 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   std::vector<float> mu1, sig1, mu, sg;
   for (int k = 0; k < 3; ++k) {
     if (!profile_at(boot[k])) return false;
-    const ConversionParams bp{px.e, BOOTSTRAP_G, BOOTSTRAP_B, 1.0f};
+    const ConversionParams bp{e, BOOTSTRAP_G, BOOTSTRAP_B, 1.0f};
     fr.render_preview(0, bp, preview);
     if (k == 1) fr.update_correction(0, bp, preview);
     if (!fr.predict(preview, mu, sg)) return false;
@@ -1259,15 +1261,18 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   fr.set_lightness_target(mu1, sig1);
 
   // g and b at (t, E), E held and pulled toward no centre: screened on the bootstrap's field, then the fixed-point
-  // loop from there (the shoulder, the render, its field with L* the lightness target, the residual, the search).
+  // loop from there (the shoulder, the render, its field with L* the lightness target, the search), its steps ranked
+  // on colour alone and stopped past the score's minimum (set_colour_score).
   if (!profile_at(t)) return false;
-  fr.set_pins(PIN_E, px.e, 1.0f, 1.0f);
-  float e_bounds[3] = {px.e, px.e, 0.0f};
+  fr.set_pins(PIN_E, e, 1.0f, 1.0f);
+  fr.set_colour_score(true);
+  float e_bounds[3] = {e, e, 0.0f};
   ConversionParams screened;
   fr.search(0, mu1, sig1, nullptr, e_bounds, screened);
   FixedPointResult fp;
-  if (!fr.fixed_point(0, {px.e, screened.g, screened.b, 1.0f}, e_bounds, fp)) return false;
-  const ConversionParams p = fp.params;
+  if (!fr.fixed_point(0, {e, screened.g, screened.b, 1.0f}, e_bounds, fp)) return false;
+  ConversionParams p = fp.params;
+  p.e = px.e;   // the result's units
 
   const int idx = std::clamp((int)std::lround(t) - 1, 0, n - 1);
   fp.target_idx = idx;
@@ -1285,7 +1290,7 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   out.intent_tone_features = fp.tone_features;
   out.intent_grid_w = stats.grid_w;
   out.intent_grid_h = stats.grid_h;
-  out.intent_params = p;
+  out.intent_params = fp.params;   // the search's units, as fill_result's
   const float err = fp.residual;
   out.tournament.push_back(std::move(fp));
   auto held = std::make_shared<PrintExposure>(px);

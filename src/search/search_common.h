@@ -482,6 +482,10 @@ class SearchFrame {
   float shoulder_of(const ConversionParams& p) const;
   // The parameters every search() holds (ParamSearchOptions::pin_mask), E in the search's units.
   void set_pins(unsigned pin_mask, float e, float g, float b);
+  // The scene held at the print's exposure (search_scene_at_print, DESIGN.md 4.2), on either light: fixed_point() ranks
+  // its steps on a* and b* alone (colour_residual), since E is held and L* is not the loop's to answer, and stops
+  // past the score's minimum.
+  void set_colour_score(bool on) { colour_score_ = on; }
 
   const negicc::InnerCrop& inner_crop() const { return crop_; }
   const FrameStats& stats() const { return stats_; }
@@ -538,6 +542,10 @@ class SearchFrame {
   // The residual of a preview against a field (FixedPointResult::residual): in the loops, the field predicted from the
   // preview with L* replaced by the frame's lightness target.
   float residual(const std::vector<uint8_t>& preview, const std::vector<float>& mu, const std::vector<float>& sigma);
+  // The colour part of it (set_colour_score): the mean over the cells of (da^2 + db^2) / 2, each difference over its
+  // sigma.
+  float colour_residual(const std::vector<uint8_t>& preview, const std::vector<float>& mu,
+                        const std::vector<float>& sigma);
 
   // The coordinate descent of (E, g, b) of bracket target_idx against an intent field, from initial (or the
   // search's defaults when null) with E within e_bounds = {lo, hi, centre}; returns the intent loss
@@ -601,6 +609,7 @@ class SearchFrame {
   unsigned pin_mask_ = 0;
   float pin_e_ = 1.0f, pin_g_ = 1.0f, pin_b_ = 1.0f;
   bool shoulder_auto_ = false;
+  bool colour_score_ = false;  // set_colour_score
   Clock::duration render_time_{}, infer_time_{}, search_time_{}, residual_time_{};  // added up per measurement
   std::vector<float> last_neutral_p_;  // predict(): the neutral head's p of the last inference
   std::vector<float> last_tone_features_;  // predict(): the tone heads' input from the last inference

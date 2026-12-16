@@ -186,7 +186,7 @@ struct ShadowAlternative {
   double ms = 0.0;                     // the step's time
   std::shared_ptr<ParamSearchResult> result;  // the alternative (null: none)
 };
-// A white-light scene picture's exposure taken from the print's own search on the same frame (search_scene_at_print):
+// A scene picture's exposure taken from the print's own search on the same frame (search_scene_at_print):
 // the print's mid grey A, its place t between the bundle's brackets and the transmittance gain E that carries what lies
 // past the brackets' range (print_exposure_position). In a sidecar's auto block as print_exposure (A, t and E). Between
 // two brackets, the search also keeps the two as the bundle gave them (lo, hi) and the weight w of hi, which the curve
@@ -279,7 +279,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
                               double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                               ParamSearchResult& out);
 
-// ---- The white-light scene at the print's exposure (DESIGN.md 4.2) --------------------------------------------------
+// ---- The scene at the print's exposure (DESIGN.md 4.2) --------------------------------------------------------------
 
 // The profile at the continuous bracket position t of a bundle's N brackets (t = 1 .. N, bracket index + 1; held to
 // that range): at a whole t that bracket's own profile; between, the outputs (PCS XYZ) of the two neighbouring
@@ -295,17 +295,19 @@ bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile
 // when a_mid does not rise from bracket to bracket (no place to read), or A is not finite.
 bool print_exposure_position(const std::vector<double>& a_mid, double a, double& t, float& e);
 
-// The scene picture of one frame on a white-light bundle at the print's exposure px (its t and E held), with g and b
-// searched there. Bootstrap: the intent fields predicted from the renders at t - h, t and t + h (h half a stop, the
-// print's ContinuousPrint::boot_h, in brackets a stop apart; held to the brackets' range), at E and the bootstrap
-// gains, averaged: the frame's lightness target. Then g and b: screened on the bootstrap's field (SearchFrame::search),
-// and the fixed-point loop from there (SearchFrame::fixed_point), both with E held and no pull of E toward a centre.
-// Every render goes through bracket_profile_at(t). The result's target_idx is the bracket nearest t, whose slot of
+// The scene picture of one frame at the print's exposure px (its t and E held), with g and b searched there, on
+// either light (on RGB LED E is px.e times e_norm in the search's units, as -E is). Bootstrap: the intent fields
+// predicted from the renders at t - h, t and t + h (h half a stop, the print's ContinuousPrint::boot_h, in brackets a
+// stop apart; held to the brackets' range), at E and the bootstrap gains, averaged: the frame's lightness target. Then
+// g and b: screened on the bootstrap's field (SearchFrame::search), and the fixed-point loop from there
+// (SearchFrame::fixed_point), both with E held and no pull of E toward a centre; the loop ranks its steps on a* and b*
+// alone and stops past the score's minimum (SearchFrame::set_colour_score). Every render goes through
+// bracket_profile_at(t). The result's target_idx is the bracket nearest t, whose slot of
 // bundle holds the profile at t on return, its params (E, g, b, shoulder), the loop's best step's field and
-// print_exposure px. The curve fit after it holds E (fit_curves.cc), and the CLUT fit shrinks its colour part at
-// kClutFitColourPriorAtPrint. stats: the frame's statistics taken already on frame at opts.crop_ratio and engine's grid
-// (the print's search's, search_print_continuous), or null. False (said) on a bundle with a crosstalk matrix or fewer
-// than two brackets, a profile that cannot be mixed, or a failed inference.
+// print_exposure px. On white light the curve fit after it holds E (fit_curves.cc), and the CLUT fit shrinks its
+// colour part at kClutFitColourPriorAtPrint. stats: the frame's statistics taken already on frame at opts.crop_ratio
+// and engine's grid (the print's search's, search_print_continuous), or null. False (said) on a bundle with fewer than
+// two brackets, a profile that cannot be mixed, or a failed inference.
 bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                            double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                            const PrintExposure& px, const FrameStats* stats, ParamSearchResult& out);
@@ -470,7 +472,8 @@ bool run_curve_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::Rg
 // bracket's table (scene_clut_fit_at), s from the search's result before the fit and q (the neutral head's p^2 on the
 // fit's cells) where the fit made curves.
 // On a result held at the print's exposure (res.print_exposure, search_scene_at_print) E is held (PIN_E): the fit
-// neither solves it nor re-meters it, and the CLUT fit's colour part is shrunk at kClutFitColourPriorAtPrint.
+// neither solves it nor re-meters it, and the CLUT fit's colour part is shrunk at kClutFitColourPriorAtPrint (white
+// light; the curve fit is white light's).
 
 // The CLUT fit on a scene picture with no curve fit (TriLED, --fit_curves off): on the search's result res at the
 // roll-off x_hi, s and the render from the same preview, no q; composed into the bracket's table for the export's
@@ -485,7 +488,8 @@ bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* s
                       ParsedFilmProfile& prof, ClutFit& m);
 // The CLUT fit on a scene picture, composed into the bracket's table prof (run_curve_fit's and
 // run_scene_clut_fit's; fit_clut.cc), its colour part shrunk at colour_prior cells (ClutFitCells::colour_prior; both
-// callers give kClutFitColourPriorAtPrint on a result held at the print's exposure, ParamSearchResult::print_exposure).
+// callers give kClutFitColourPriorAtPrint on a white-light result held at the print's exposure,
+// ParamSearchResult::print_exposure).
 bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
                        const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
                        const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out,

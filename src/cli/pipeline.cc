@@ -587,13 +587,13 @@ static int prepare_print(const Options& o, Setup& s) {
     }
     set_picture_print(s);
   }
-  // A white-light --scene picture whose settings are automatic: the default print, whose own search on the frame gives
-  // the scene its exposure (plan_search decides whether it runs; bundle_search). A profile that cannot print keeps the
-  // scene's own search, said once.
+  // A --scene picture whose settings are automatic: the default print, whose own search on the frame gives the scene
+  // its exposure (plan_search decides whether it runs; bundle_search). A profile that cannot print keeps the scene's
+  // own search, said once.
   const bool picture = !o.colorspace.empty() && !s.density;
   const bool settings_given = o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given ||
                               o.input_curves_given || o.tone_replay_given;
-  if (o.scene && picture && s.is_bundle && s.white_light && !settings_given) {
+  if (o.scene && picture && s.is_bundle && !settings_given) {
     std::string why;
     if (!print_profile(bundle, o.default_print, s.scene_print, why)) {
       s.scene_print = PrintProfile();
@@ -855,9 +855,10 @@ static int plan_search(const Options& o, Setup& s) {
     return 1;
   }
   s.fit_clut_active = (printing || s.scene_picture) && s.bundle_search && fit_clut_runs(o.fit_clut, s.white_light);
-  // The white-light scene picture at the default print's exposure (prepare_print made its print): where
-  // the search runs with nothing held. --probe_intent writes the scene's own search's probe, so it keeps that search.
-  s.scene_at_print = !s.scene_print.id.empty() && s.scene_picture && s.white_light && !s.has_crosstalk &&
+  // The scene picture at the default print's exposure (prepare_print made its print), on white light (no crosstalk
+  // matrix) or RGB LED (one): where the search runs with nothing held. --probe_intent writes the scene's own search's
+  // probe, so it keeps that search.
+  s.scene_at_print = !s.scene_print.id.empty() && s.scene_picture && (s.white_light != s.has_crosstalk) &&
                      s.bundle_search && !s.pinned_search && s.manual_target_idx < 0 && !s.exposure_given &&
                      o.probe_intent.empty();
   return 0;
@@ -1927,7 +1928,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   return true;
 }
 
-// The white-light scene at the default print's exposure (Setup::scene_at_print; search_scene_at_print_search): the
+// The scene at the default print's exposure (Setup::scene_at_print; search_scene_at_print_search): the
 // print's own search on the frame, its curve fit where the scene's curve fit would run (it moves A) and no CLUT fit, on
 // the base a print takes (scene_print_floor), making no print; then the scene held at its A, with its own g and b.
 static bool search_scene_at_default_print(Setup& s, Scan& scan, const negicc::RgbView& frame, double scan_shutter_s,

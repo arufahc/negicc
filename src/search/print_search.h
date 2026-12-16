@@ -126,7 +126,7 @@ struct PrintMaterialSearch {
 bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSearch& print,
                              DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
                              double scan_iso, const ParamSearchOptions& opts);
-// The white-light scene picture at a print's exposure (DESIGN.md 4.2): the print's own search on the frame
+// The scene picture at a print's exposure (DESIGN.md 4.2), on either light: the print's own search on the frame
 // (search_print_continuous on print, which makes no print picture: print.out and print.res hold it), print_opts its
 // options (the base the print takes, raise_base_to_print_floor), its curve fit included where print.in asks for it,
 // since that fit moves A; its A placed between the brackets by the print's own A_mid (print_exposure_position, on

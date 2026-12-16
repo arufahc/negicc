@@ -29,8 +29,8 @@ captures under an RGB LED) and writes one of three things:
   printed on a paper, a print film or a built-in SP-3000 look; Kodak Portra Endura (`kodak_portra_endura`) unless
   `--print <material>` names another;
 - **a picture of the scene** (`--scene` with the same outputs; omitting `-P` writes the corrected camera-linear RGB with
-  the film profile embedded): the negative inverted through a film profile. On white light its exposure is that of the
-  default print's search on the same frame, and the scene's own search finds its balance there (4.2). A profile that
+  the film profile embedded): the negative inverted through a film profile. Its exposure is that of the default
+  print's search on the same frame, and the scene's own search finds its balance there (4.2). A profile that
   cannot print (a single ICC profile, a bundle without grey balance curves) writes the scene, with a warning;
 - **a density file** (`-P statusm`, `rp180` or `apd`): the negative's density in a standard measure. With `--print`, a
   CLF file beside it renders the density file as that print in other programs; without it there is no print.
@@ -364,7 +364,7 @@ the profile made from it, is a **bracket**.
 
 There are seven because a profile is exact only over the range of tones its chart covered, and a negative's tones fall
 on different parts of the film's curves at different exposures. For each frame, the conversion picks the bracket whose
-range holds the scene (4.2).
+range holds the scene, or mixes the two either side of where the print's exposure falls (4.2).
 
 ## 3.2 Building one profile
 
@@ -679,12 +679,13 @@ On a profile bundle, `--target`, `-E`, `--gain_g` and `--gain_b` each fix one va
 a single ICC profile, giving `--gain_g` or `--gain_b` turns the search off); with a picture output they need `--scene`.
 `--brightness`, `--tint` and `--warmth` move the result afterwards without searching again.
 
-### The white-light scene at the print's exposure
+### The scene at the print's exposure
 
-A white-light scene picture whose settings are all automatic (`--scene` with `-P`, none of `--target`, `-E`, `--gain_g`,
-`--gain_b` given) takes its exposure from the print and searches its balance there, in place of the steps above. The
-default print's search (5.6, on `kodak_portra_endura`, its own curve fit included, since that fit moves `A`, and no CLUT
-fit) runs on the same frame and makes no print; it gives the print's mid grey `A`. Then:
+A scene picture whose settings are all automatic (`--scene` with `-P`, none of `--target`, `-E`, `--gain_g`, `--gain_b`
+given) takes its exposure from the print and searches its balance there, in place of the steps above. The search is the
+same on white light and on RGB LED. The default print's search (5.6, on `kodak_portra_endura`, its own curve fit
+included on white light, since that fit moves `A`, and no CLUT fit) runs on the same frame and makes no print; it gives
+the print's mid grey `A`. Then:
 
 1. **The place between the brackets.** Each bracket's own print is the one at that bracket's mid grey `A_mid` (5.5), so
    `A` is placed between the brackets by their own `A_mid`: `t` runs from 1 to 7 over the brackets, linearly between the
@@ -693,7 +694,8 @@ fit) runs on the same frame and makes no print; it gives the print's mid grey `A
 2. **Past the brackets.** An `A` past the first or the last bracket's `A_mid` keeps `t` at that bracket, and `E =
    10^(A − A_mid)` carries the rest. `E` scales the film's transmittance in every channel alike, so it shifts the
    negative's density by `A − A_mid` ahead of the profile, as the print's own `A` does: a density offset, not a change of
-   the scene's exposure. For example, an `A` of 1.68 past a last `A_mid` of 1.24 gives `E` 2.75, a darker picture.
+   the scene's exposure. For example, an `A` of 1.68 past a last `A_mid` of 1.24 gives `E` 2.75, a darker picture. `E`
+   is the value `-E` takes: on both lights `E` 1 puts the film base where the brackets were measured.
 3. **The profile at t.** Between two brackets the profile is their two outputs mixed in light, weights `1 − w` and `w`
    with `w` the fraction of `t`: one profile with the two brackets' input tables mixed, identity output curves, and a
    colour table whose nodes hold the mix at the inputs the mixed input tables take to them. It renders the mix within
@@ -703,25 +705,43 @@ fit) runs on the same frame and makes no print; it gives the print's mid grey `A
    is made (5.6, step 3). On the profile at `t`, with `E` held, screening (step 3 above) finds `g` and `b`, and one loop
    (step 4) refines them: `E` and `t` stay where the print put them, and there is no pull towards a range's centre. The
    loop's best step is the result; its intent field is the one the CLUT fit and the tone stage read.
-5. **The curves.** The curve fit (4.3) runs as on any scene picture (`--fit_curves` auto, on or off), with `E` held: it
-   fits `g`, `b` and the green and blue slopes and keeps the search's median lightness without moving `E`. Between two
-   brackets its cells are rendered through the two brackets' outputs mixed in light, of which the profile at `t` is an
-   interpolation.
-6. **The CLUT fit** (4.4) runs as on any scene picture, its colour part shrunk at a quarter of a cell.
+5. **Colour alone.** The loop ranks its steps on `a*` and `b*` alone, and on both lights it stops as on white light in
+   step 4, once the score has passed its minimum: a score that holds still can stop the loop while `g` and `b` are
+   still moving.
+
+   ```
+   score = mean over cells of (((a* − prediction) / spread)² + ((b* − prediction) / spread)²) / 2
+   ```
+
+   With `E` held, raising `g` and `b` also darkens the picture. A score that counts `L*` then prefers an earlier step
+   with a cooler balance although its colours are further from the prediction, and leaves greys such as pavement
+   green-blue. The loop cannot answer an `L*` miss with `E` held, so `L*` is left out of the ranking. A given `-E` also
+   holds `E`, but there the search chooses the bracket, and it keeps the score above.
+
+Then each light has its own parts:
+
+6. **The curves** (white light). The curve fit (4.3) runs as on any scene picture (`--fit_curves` auto, on or off),
+   with `E` held: it fits `g`, `b` and the green and blue slopes and keeps the search's median lightness without moving
+   `E`. Between two brackets its cells are rendered through the two brackets' outputs mixed in light, of which the
+   profile at `t` is an interpolation. RGB LED has no curve fit.
+7. **The CLUT fit** (4.4) runs as on any scene picture: by default on white light, its colour part shrunk at a quarter
+   of a cell; on RGB LED only with `--fit_clut on`, at 4 cells as on any RGB-LED picture.
 
 The print's search takes the base a print takes (5.8); the scene converts on its own base. The bracket nearest `t` is the
 one the record names, and its place in the profile set holds the profile at `t` for the rest of the conversion. A
 profile that cannot print, brackets whose `A_mid` do not rise, and `--probe_intent` keep the steps above. The sidecar's
 `auto.print_exposure` records `A`, `t`, `E` and the factor its base was raised by, and the auto block's `g` and `b` are
-the scene's own; a record that holds a print's gains or curves is not reused, and the conversion searches again. The
-recorded command is `--scene` without values, so running it again runs both searches again.
+the scene's own. A record is reused (by `--brightness`, `--tint` or `--warmth`) only by a conversion that holds the
+scene at the print's exposure, and only when it has `print_exposure` without a print's gains or curves; any other
+record, such as one of the scene's own search, is not reused, and the conversion searches again. The recorded command
+is `--scene` without values, so running it again runs both searches again.
 
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
 brackets are wide enough, when the fallback and the pullback act, the tolerances of 3.3) are stated values, not derived.
 
 Code: `src/search/scene_search.cc` (`search_conversion_params`, `bracket_profile_at`, `print_exposure_position`,
-`search_scene_at_print`), `src/search/print_search.cc` (`search_scene_at_print_search`),
-`src/search/dinov3_engine.cc`, `src/convert/preview_renderer.cc`.
+`search_scene_at_print`), `src/search/search_common.cc` (`SearchFrame::fixed_point`), `src/search/print_search.cc`
+(`search_scene_at_print_search`), `src/search/dinov3_engine.cc`, `src/convert/preview_renderer.cc`.
 
 ## 4.3 The white-light curve fit
 
@@ -1135,9 +1155,9 @@ leaves a white-light print without its own curves. The default print of a pictur
 the same print on `kodak_portra_endura`, its curve fit included, and its recorded command names the material. There the
 scene picture's own options, and any `--tone_stage` other than `auto`, are refused with a message that they need
 `--scene`: they set the scene picture, and do not switch the output to it. A scene picture's recorded command gives
-`--scene`; on white light with its settings automatic, `--scene` alone, since its exposure comes from this print's
-search (4.2). `--brightness` moves the print's `A`, and `--tint` and `--warmth` its colour balance, solved on the print
-profile with its curves. A setting that changes the table (`saturation`, `vividness`, `pre_flash`) has the search run
+`--scene`; with its settings automatic, `--scene` alone, since its exposure comes from this print's search (4.2).
+`--brightness` moves the print's `A`, and `--tint` and `--warmth` its colour balance, solved on the print profile with
+its curves. A setting that changes the table (`saturation`, `vividness`, `pre_flash`) has the search run
 again on the changed print.
 
 Code: `src/search/print_search.cc` (`search_print_continuous`), `src/search/fit_curves.cc` (`fit_print_curves`).
