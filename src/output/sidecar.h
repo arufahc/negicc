@@ -114,6 +114,10 @@ struct Sidecar {
   float brightness = 0.0f, tint = 0.0f, warmth = 0.0f;
   float knob_base[3] = {1.0f, 1.0f, 1.0f};
   KnobSolveResult knob_res;
+  // CandidateState::has_knob_searched, knob_searched and knob_searched_residual (knobs.searched; null without).
+  bool has_knob_searched = false;
+  float knob_searched[3] = {1.0f, 1.0f, 1.0f};
+  float knob_searched_residual = 0.0f;
   std::string colorspace;
   double t_raw_decode_ms = 0.0, t_frame_det_ms = 0.0, t_full_conversion_ms = 0.0, t_tiff_write_ms = 0.0;
   double t_auto_ms = 0.0;

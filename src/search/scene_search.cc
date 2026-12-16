@@ -1315,4 +1315,30 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   return true;
 }
 
+bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                             double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                             const ParamSearchResult& res, float e, ParamSearchResult& out) {
+  if (!res.print_exposure) {
+    std::cerr << "ERROR! The balance is searched again only on a scene held at the print's exposure" << std::endl;
+    return false;
+  }
+  const PrintExposure& held = *res.print_exposure;
+  const int n = (int)bundle.targets.size();
+  if (held.lo && held.hi) {   // between two brackets: the slot of the one nearest t holds the profile at t
+    const int lo = std::min((int)std::floor(held.t) - 1, n - 2);
+    if (lo < 0) {
+      std::cerr << "ERROR! The scene's place between the brackets is outside this bundle" << std::endl;
+      return false;
+    }
+    bundle.targets[lo].film_prof = *held.lo;
+    bundle.targets[lo + 1].film_prof = *held.hi;
+  }
+  PrintExposure px;
+  px.a = held.a;
+  px.t = held.t;
+  px.e = e;
+  return search_scene_at_print(bundle, engine, frame, scan_shutter_s, scan_iso, opts, px,
+                               static_cast<const FrameStats*>(res.frame_stats.get()), out);
+}
+
 }  // namespace negicc

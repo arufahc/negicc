@@ -950,6 +950,14 @@ static bool keep_clut_fit(Setup& s, const negicc::ClutFitCells& cells, const std
   return true;
 }
 
+// --brightness on a scene held at the print's exposure whose balance is the search's own (no curve fit and no CLUT
+// fit, so RGB LED by default): the knob sets the E the scene is held at and its g and b are searched again there
+// (solve_knobs_and_rolloff), so the picture is the one the search makes at that exposure. So such a run searches, and
+// reuses no previous run's result.
+static bool brightness_searches_balance(const Options& o, const Setup& s) {
+  return o.knobs_given && o.brightness != 0.0f && s.scene_at_print && !s.fit_curves_active && !s.fit_clut_active;
+}
+
 // The search's inputs: a previous run's result for the knobs, or the DINOv3 backbone, the intent adapter and the
 // heads the curve fit and the tone stage read.
 static int load_search_networks(const Options& o, Setup& s) {
@@ -958,7 +966,8 @@ static int load_search_networks(const Options& o, Setup& s) {
   // base the knobs move, so neither the backbone nor the search runs again; its fitted curves are replayed on its
   // bracket.
   // Not with --probe_intent, which needs the search to run.
-  if (o.knobs_given && s.use_dino && o.probe_intent.empty() && try_load_cached_sidecar(o, s)) {
+  if (o.knobs_given && s.use_dino && o.probe_intent.empty() && !brightness_searches_balance(o, s) &&
+      try_load_cached_sidecar(o, s)) {
     log_info("Reusing cached metadata from %s (base E %.4f g %.4f b %.4f%s%s%s)\n",
              control_escaped(o.output + ".json").c_str(),
              s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b,
@@ -1723,8 +1732,53 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     scan.cand.knob_base[0] = base_e;
     scan.cand.knob_base[1] = base_g;
     scan.cand.knob_base[2] = base_b;
-    if (!solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness, o.tint,
-                          o.warmth, scan.cand.knob_res)) {
+    // A scene held at the print's exposure whose balance is the search's own (brightness_searches_balance): its g
+    // and b are what the search finds with E held, and they depend on E. The grey-point solve moves g and b with E
+    // so that one grey stays neutral, which is not the balance the search finds at the new E (on one RGB-LED
+    // portrait at +0.6 stop: g 1.26 to 1.18 and b 1.13 to 1.07 by the solve, 1.22 and 1.09 by the search, and the
+    // skin 1.1 to 1.3 a* greener with the solve's). So: brightness alone gives E, the scene's balance is searched
+    // again with that E held, and tint and warmth move the result of that.
+    const bool balance_again = brightness_searches_balance(o, s) && scan.has_auto_res &&
+                               scan.cand.auto_res.print_exposure && !scan.cand.input_curves.active();
+    if (balance_again) {
+      const double t0 = omp_get_wtime();
+      KnobSolveResult at;
+      if (!solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness, 0.0f,
+                            0.0f, at)) {
+        knob_failure(at, false);
+        return false;
+      }
+      ParamSearchOptions so;
+      so.renderer = search_renderer(o, s);
+      if (o.dino_iters_given) so.max_steps = so.print_max_steps = o.dino_iters;
+      so.film_base_rgb_d = scan.film_base_rgb();
+      so.film_base_from_scan = so.film_base_rgb_d != nullptr;
+      ParamSearchResult again;
+      if (!search_scene_balance_at(bundle, s.engine, frame, scan_shutter_s, scan_iso, so, scan.cand.auto_res, at.e,
+                                   again)) {
+        log_error("The scene's balance could not be searched again at the exposure --brightness gives\n");
+        return false;
+      }
+      const ::ProfileData& prof = bundle.targets[target_idx].film_prof.data;   // the profile at t, as before
+      if (!solve_grey_knobs(prof, at.e, again.params.g, again.params.b, 0.0f, o.tint, o.warmth, scan.cand.knob_res)) {
+        knob_failure(scan.cand.knob_res, false);
+        return false;
+      }
+      scan.cand.knob_res.limited = scan.cand.knob_res.limited || at.limited;
+      // The record's grey: the one the base renders as neutral L* 50, through the final E, g and b.
+      const float from[3] = {base_e, base_g, base_b};
+      const float to[3] = {scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b};
+      knob_grey_lab(prof, prof, from, to, scan.cand.knob_res.grey_lab);
+      scan.cand.has_knob_searched = true;
+      scan.cand.knob_searched[0] = at.e;
+      scan.cand.knob_searched[1] = again.params.g;
+      scan.cand.knob_searched[2] = again.params.b;
+      scan.cand.knob_searched_residual = again.residual;
+      log_info("Brightness on the scene at the print's exposure: E %.4f -> %.4f held, and the balance searched again "
+               "there: g %.4f -> %.4f, b %.4f -> %.4f, residual %.4f (%.0f ms)\n", base_e, at.e, base_g,
+               again.params.g, base_b, again.params.b, again.residual, (omp_get_wtime() - t0) * 1000.0);
+    } else if (!solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness,
+                                 o.tint, o.warmth, scan.cand.knob_res)) {
       // The bracket the curves apply to renders through its combined profile here.
       knob_failure(scan.cand.knob_res, target_idx == scan.cand.curves_base_idx && scan.cand.input_curves.active());
       return false;
@@ -4207,6 +4261,9 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
     sc.warmth = o.warmth;
     for (int i = 0; i < 3; ++i) sc.knob_base[i] = scan.cand.knob_base[i];
     sc.knob_res = scan.cand.knob_res;
+    sc.has_knob_searched = scan.cand.has_knob_searched;
+    for (int i = 0; i < 3; ++i) sc.knob_searched[i] = scan.cand.knob_searched[i];
+    sc.knob_searched_residual = scan.cand.knob_searched_residual;
   } else if (s.density && o.knobs_given && !o.print.material.empty()) {
     sc.brightness = o.brightness;
     sc.tint = o.tint;

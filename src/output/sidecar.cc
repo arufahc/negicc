@@ -1163,6 +1163,14 @@ static void put_knobs(ordered_json& j, const Sidecar& sc) {
                                     {"b", num(sc.knob_base[2], "%.9g")}, {"a", num(sc.knob_base_a, "%.17g")}}
                      : ordered_json{{"e", num(sc.knob_base[0], "%.9g")}, {"g", num(sc.knob_base[1], "%.9g")},
                                     {"b", num(sc.knob_base[2], "%.9g")}}},
+        // --brightness on a scene held at the print's exposure: the E brightness gives and the balance searched
+        // again there, which --tint and --warmth then move to egb.
+        {"searched", sc.has_knob_searched
+                         ? ordered_json{{"e", num(sc.knob_searched[0], "%.9g")},
+                                        {"g", num(sc.knob_searched[1], "%.9g")},
+                                        {"b", num(sc.knob_searched[2], "%.9g")},
+                                        {"residual", num(sc.knob_searched_residual, "%.6g")}}
+                         : ordered_json(nullptr)},
         {"egb", {{"e", num(sc.knob_res.e, "%.9g")},
                  {"g", num(sc.knob_res.g, "%.9g")},
                  {"b", num(sc.knob_res.b, "%.9g")}}},

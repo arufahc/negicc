@@ -677,7 +677,8 @@ flowchart TB
 
 On a profile bundle, `--target`, `-E`, `--gain_g` and `--gain_b` each fix one value, and the rest is still searched (on
 a single ICC profile, giving `--gain_g` or `--gain_b` turns the search off); with a picture output they need `--scene`.
-`--brightness`, `--tint` and `--warmth` move the result afterwards without searching again.
+`--brightness`, `--tint` and `--warmth` move the result afterwards without searching again (except `--brightness` on a
+scene held at the print's exposure, below).
 
 ### The scene at the print's exposure
 
@@ -735,6 +736,26 @@ the scene's own. A record is reused (by `--brightness`, `--tint` or `--warmth`) 
 scene at the print's exposure, and only when it has `print_exposure` without a print's gains or curves; any other
 record, such as one of the scene's own search, is not reused, and the conversion searches again. The recorded command
 is `--scene` without values, so running it again runs both searches again.
+
+**Brightness there.** The scene's `g` and `b` are what the search finds with `E` held, and they depend on `E`: on the
+frames measured, a lighter exposure gives a lower `g` and `b`. The knobs' own solve moves `g` and `b` with `E`
+so that one grey stays neutral, which is not the balance the search finds at the new `E`. So on a scene held at the
+print's exposure whose balance is the search's own (no curve fit and no CLUT fit, which is RGB LED by default),
+`--brightness` gives the picture the search makes with the scene held at the new exposure:
+
+1. `--brightness` alone is solved on the profile at `t` as on any picture, and gives `E`.
+2. The scene's search (steps 4 and 5) runs again with that `E` held, at the same `A` and `t`, and gives `g` and `b`.
+3. `--tint` and `--warmth` move that result.
+
+The tone curve is still the one of the picture without the knobs (4.5). Such a run always searches, and reuses no
+record; `--tint` and `--warmth` alone reuse one as before. The sidecar's `knobs.searched` records the `E` of step 1 and
+the `g`, `b` and score of step 2 (`null` on any other picture), and the recorded command carries `--brightness`. Where
+a curve fit or a CLUT fit runs (white light by default, `--fit_clut on` on RGB LED), the balance is theirs, and
+`--brightness` moves `E`, `g` and `b` as on any picture.
+
+On one RGB-LED portrait with the face in the shade (`--brightness 0.6`, `E` 1 to 0.85): the knobs' solve alone takes
+`g` from 1.26 to 1.18 and `b` from 1.13 to 1.07; the search at that `E` gives 1.22 and 1.09. The face's lightness is the
+same either way (`L*` 37 on the forehead), and its `a*` is 11.2 with the searched balance against 9.9 with the solve's.
 
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
 brackets are wide enough, when the fallback and the pullback act, the tolerances of 3.3) are stated values, not derived.

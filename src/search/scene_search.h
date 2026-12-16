@@ -311,6 +311,15 @@ bool print_exposure_position(const std::vector<double>& a_mid, double a, double&
 bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                            double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                            const PrintExposure& px, const FrameStats* stats, ParamSearchResult& out);
+// The balance of a scene held at the print's exposure, searched again with another E held (--brightness on such a
+// scene): res is search_scene_at_print's result on this bundle and frame, with nothing composed into its slot since
+// (no fitted curves, no CLUT fit). The two brackets the profile at t was mixed from go back into bundle as res kept
+// them, then search_scene_at_print runs at res's A and t with E e (the result's units, as -E gives it), on res's frame
+// statistics: out is its result, and the slot of the bracket nearest t holds the profile at t again. False (said)
+// when res was not held at the print's exposure, and as search_scene_at_print.
+bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                             double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                             const ParamSearchResult& res, float e, ParamSearchResult& out);
 
 // ---- Fitted G/B input curves (the input curves part of negicc.h) -------------------------------------------
 

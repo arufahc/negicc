@@ -18,6 +18,10 @@
 //    fit's cells), none at a whole t. Its kept step's score is the colour alone (SearchFrame::colour_residual of the
 //    step's preview rendered again), not the score with L* (SearchFrame::residual), which differs from it there. The
 //    engine's files are negicc's: without them the test fails.
+// 3c. search_scene_balance_at on each of those results, at 0.8 of its E: the new E is the one held, at the same A
+//    and t; the slot holds the profile at t again; g, b and the score are those of search_scene_at_print at that E on
+//    the bundle as loaded, so the two brackets went back before the profile at t was mixed again. A result that was
+//    not held at the print's exposure gives none.
 // 3b. The ordinary search with a given -E (search_conversion_params, PIN_E) on both bundles: E held too, and its kept
 //    step's score is still the one with L*.
 // 4. The CLUT fit's colour prior (ClutFitCells::colour_prior): kClutFitPrior by default; at
@@ -208,6 +212,31 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     } else {
       check(!held->lo && !held->hi, "held: no mix at a whole t" + at);
     }
+    // The balance searched again at another E (3c).
+    const float e2 = 0.8f * c.e;
+    ParamSearchResult again, fresh;
+    if (!search_scene_balance_at(b, engine, frame, 0.125, 100.0, opts, r, e2, again)) {
+      check(false, "again: the search runs" + at);
+      continue;
+    }
+    check(again.params.e == e2 && again.target_idx == c.idx, "again: the new E held, on the same bracket (" +
+                                                               std::to_string(again.params.e) + ")" + at);
+    check(same_profile(b.targets[c.idx].film_prof, want), "again: the slot holds the profile at t again" + at);
+    const PrintExposure* held2 = again.print_exposure.get();
+    check(held2 && held2->t == c.t && held2->e == e2 && held2->a == px.a, "again: print_exposure holds A, t and the "
+                                                                           "new E" + at);
+    ProfileBundle b2 = bundle;
+    PrintExposure px2 = px;
+    px2.e = e2;
+    check(search_scene_at_print(b2, engine, frame, 0.125, 100.0, opts, px2, nullptr, fresh) &&
+              again.params.g == fresh.params.g && again.params.b == fresh.params.b &&
+              again.residual == fresh.residual,
+          "again: g, b and the score as on the bundle as loaded (g " + std::to_string(again.params.g) + " and " +
+              std::to_string(fresh.params.g) + ", b " + std::to_string(again.params.b) + " and " +
+              std::to_string(fresh.params.b) + ")" + at);
+    ParamSearchResult not_held, none;
+    check(!search_scene_balance_at(b, engine, frame, 0.125, 100.0, opts, not_held, e2, none),
+          "again: a result not held at the print's exposure gives none" + at);
   }
 }
 
