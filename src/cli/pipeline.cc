@@ -1097,7 +1097,7 @@ static int load_search_networks(const Options& o, Setup& s) {
       }
       // The neutral-patch head on the backbone's tokens, for the white-light curve fit's scene-neutral anchors
       // (negicc.h, JointCurveModel::set_scene_neutral): only where the fit runs.
-      if (s.fit_curves_active || s.print_fit_curves || std::getenv("NEGICC_EXP_NEUTRAL")) {  // EXPERIMENT
+      if (s.fit_curves_active || s.print_fit_curves) {
         std::vector<char> file;
         const void* data = nullptr;
         size_t size = 0;

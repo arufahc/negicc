@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -120,7 +119,6 @@ static inline ToneTargets tone_targets(const ToneDescriptors& cur, double pred_L
     t.L2 = cur.L2 + shadow_share * kToneShadowMove * (pred_L2 - cur.L2);
     t.L98 = cur.L98 + highlight_share * kToneHighlightMove * (pred_L98 - cur.L98);
     t.L50 = cur.L50;
-    if (const char* e = std::getenv("NEGICC_EXP_L50")) t.L50 = std::atof(e);  // EXPERIMENT: the mid-tone target
     t.range = cur.range() + highlight_share * kToneRangeMove * (pred_range - cur.range());
     return t;
 }
