@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "libraw/libraw.h"
+#include "nlohmann/json_fwd.hpp"
 #include "preprocess/film_base.h"
 #include "preprocess/frame_detector.h"
 #include "profiles/profile_bundle.h"
@@ -172,9 +173,9 @@ struct Sidecar {
   // --tone_stage given (null: auto) are kept.
   bool scene_fit_off = false;
   const char* scene_tone_arg = nullptr;
-  // A white-light scene held at the default print's exposure and balance (ParamSearchResult::print_exposure): it
-  // replays as a scene with a CLUT fit does (its search run again, which runs the print's), since its bracket position
-  // is not a value --target takes. The auto block's print_exposure records it, with the print's material and the
+  // A white-light scene held at the default print's exposure (ParamSearchResult::print_exposure): it replays as a
+  // scene with a CLUT fit does (its search run again, which runs the print's), since its bracket position is not a
+  // value --target takes. The auto block's print_exposure records it, with the print's material and the
   // factor its base was raised by for the print's search (Scan::scene_print_base_k).
   bool scene_at_print = false;
   std::string scene_print_id;
@@ -227,6 +228,11 @@ FileFingerprint memory_fingerprint(const void* data, size_t size);
 // Writes the sidecar of <output> (<output>.json) to path, its staged path; false, after an error, when it cannot be
 // written (the run then fails).
 bool write_json_sidecar(const Sidecar& sc, const std::string& path);
+
+// A sidecar's auto.print_exposure (p), the scene held at the print's exposure, read into px: A, t and E. False with
+// why, so that the search runs again, when one is missing or not a number, t lies outside 1 to n_brackets, E is not
+// positive, or the record holds a print's gains or curves (g, b, curves), which the scene does not take.
+bool read_print_exposure(const nlohmann::ordered_json& p, int n_brackets, PrintExposure& px, std::string& why);
 
 // The ICC files beside a bundle given as a file (a split bundle's brackets), as paths; none for a built-in
 // bundle or one that holds its profiles inline (sidecar.cc).

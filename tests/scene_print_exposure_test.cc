@@ -1,5 +1,5 @@
-// The white-light scene picture at the print's exposure and balance (scene_search.cc, print_search.cc, fit_curves.cc,
-// fit_clut.cc; DESIGN.md 4.2).
+// The white-light scene picture at the print's exposure (scene_search.cc, print_search.cc, fit_curves.cc, fit_clut.cc;
+// DESIGN.md 4.2).
 //
 // 1. print_exposure_position: A between two brackets' A_mid gives t linearly between their numbers and E 1; at a
 //    bracket's A_mid its number; past the first or the last bracket's A_mid t stays there and E = 10^(A - A_mid of
@@ -10,9 +10,12 @@
 //      the identity, and what it renders (PCS XYZ) is the two brackets' outputs mixed in light: on a sample of inputs
 //      within 0.005 of the direct mix (the 45-node table's interpolation; white is about 1);
 //    - two brackets whose tables differ in size, or a bundle without brackets, give no profile.
-// 3. The curve fit with given curves (CurveFitData::given, fit_scene_curves) on a synthetic frame: no fit, the given
-//    slopes, hold points and hold kept, anchored at the data's E, g and b, which the result keeps; the record says
-//    "given".
+// 3. search_scene_at_print on the white-light Portra 400 bundle, the engine on the CPU and a small synthetic frame, at
+//    a place between two brackets with E 1 and at the last bracket with E past it: the bracket nearest t is the
+//    result's and its slot holds the profile at t; E is the one held; g and b are the scene's own search's, which moves
+//    them from 1; print_exposure holds the place and E, and between two brackets the two brackets as the bundle gave
+//    them and the weight of the second (the curve fit's cells), none at a whole t. The engine's files are negicc's:
+//    without them the test fails.
 // 4. The CLUT fit's colour prior (ClutFitCells::colour_prior): kClutFitPrior by default; at
 //    kClutFitColourPriorAtPrint the colour part moves a colour near few cells further toward its target than at
 //    kClutFitPrior, while the tone part (no cell near the colour) is the same.
@@ -22,12 +25,15 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <string>
 #include <vector>
 
 using namespace negicc;
 
 #define NEGICC_TEST_PROFILES "profiles"
+#define NEGICC_TEST_BACKBONE "models/dinov3-small/backbone.onnx"
+#define NEGICC_TEST_ADAPTER "models/dinov3-small_portra400"
 
 // options.cc's (sidecar.cc links it; nothing here calls it).
 std::vector<std::string> result_args(const std::vector<std::string>& argv) { return argv; }
@@ -120,61 +126,61 @@ static void between(const ProfileBundle& bundle) {
   check(!bracket_profile_at(none, 1.0, p), "between: no brackets give no profile");
 }
 
-// A frame of 8 x 8 cells from the base down 6 stops, grey with a slight cast; the field its own render.
-static void given_curves(const ProfileBundle& bundle) {
-  const ParsedFilmProfile& prof = bundle.targets[3].film_prof;
-  const int w = 8, n = 64;
-  std::vector<uint16_t> grid((size_t)n * 3);
-  for (int i = 0; i < n; ++i) {
-    const double v = 40000.0 * std::exp2(-6.0 * i / (n - 1));
-    grid[3 * i] = (uint16_t)v;
-    grid[3 * i + 1] = (uint16_t)(0.9 * v);
-    grid[3 * i + 2] = (uint16_t)(0.8 * v);
+static void scene_held(const ProfileBundle& bundle) {
+  DinoV3Engine engine;
+  try {
+    engine.load(NEGICC_TEST_BACKBONE, "cpu", 0);
+    engine.load_adapter_file(NEGICC_TEST_ADAPTER, 0);
+  } catch (const std::exception& e) {
+    check(false, std::string("held: no engine (") + e.what() + "): the search cannot run");
+    return;
   }
-  const float merged[9] = {1.0f / 40000, 0, 0, 0, 1.0f / 36000, 0, 0, 0, 1.0f / 32000};
-  CurveFitData d;
-  d.prof = &prof.data;
-  d.merged = merged;
-  d.grid = grid.data();
-  d.n = n;
-  d.grid_w = w;
-  d.mu.assign((size_t)n * 3, 0.0f);
-  d.sigma.assign((size_t)n * 3, 5.0f);
-  for (int i = 0; i < n; ++i) d.mu[3 * i] = 90.0f - 80.0f * i / (n - 1);
-  d.e = 0.9f;
-  d.g = 1.1f;
-  d.b = 0.95f;
-  InputCurves given;
-  given.a[0] = -0.05f;
-  given.a[1] = 0.12f;
-  given.u_lo[0] = -3.5f;
-  given.u_lo[1] = -4.25f;
-  given.hold = true;
-  d.given = &given;
-  const CurveFitRolloff rolloff = [](const negicc::ProfileData&, const InputCurves&, float, float, float, float* q995) {
-    if (q995) *q995 = 0.5f;
-    return 1.0f;
-  };
-  CurveFitResult out;
-  check(fit_scene_curves(d, CurveFitOptions{}, rolloff, out), "given: the fit runs");
-  const InputCurves& c = out.fit.curves;
-  check(c.a[0] == given.a[0] && c.a[1] == given.a[1] && c.k[0] == 0.0f && c.k[1] == 0.0f,
-        "given: the slopes are the given ones");
-  check(c.u_lo[0] == given.u_lo[0] && c.u_lo[1] == given.u_lo[1] && c.hold, "given: the hold points are kept");
-  check(out.params.e == d.e && out.params.g == d.g && out.params.b == d.b, "given: E, g and b held");
-  check(out.fit_passes == 0 && out.fit.skipped && std::string(out.fit.skipped) == "given" && !out.fallback,
-        "given: no fit, recorded as given");
-  const InputCurves anchored = anchor_curves(c, [&] {
-    CurveFrame f;
-    f.merged = merged;
-    f.knee = AUTO_KNEE;
-    for (int ch = 0; ch < 3; ++ch) f.film_base[ch] = grid[ch];
-    f.grid = grid.data();
-    f.n = n;
-    return f;
-  }(), d.e, d.g, d.b);
-  check(anchored.ref[0] == c.ref[0] && anchored.ref[1] == c.ref[1] && anchored.u_med[0] == c.u_med[0],
-        "given: anchored at the data's E, g and b");
+  const int w = 192, h = 128;
+  std::vector<uint16_t> rgb((size_t)w * h * 3);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {   // an orange-masked negative's colours, a ramp each way
+      const double v = 0.15 + 0.7 * x / (w - 1) * (0.6 + 0.4 * y / (h - 1));
+      uint16_t* q = &rgb[((size_t)y * w + x) * 3];
+      q[0] = (uint16_t)(60000 * v);
+      q[1] = (uint16_t)(38000 * v);
+      q[2] = (uint16_t)(22000 * v);
+    }
+  const negicc::RgbView frame = negicc::RgbView::from_interleaved_rgb(rgb.data(), w, h);
+  const int n = (int)bundle.targets.size();
+  const struct { double t; float e; int idx; } cases[] = {{3.4, 1.0f, 2}, {(double)n, 1.6f, n - 1}};
+  for (const auto& c : cases) {
+    const std::string at = " (t " + std::to_string(c.t) + ", E " + std::to_string(c.e) + ")";
+    ProfileBundle b = bundle;
+    PrintExposure px;
+    px.a = 0.7;
+    px.t = c.t;
+    px.e = c.e;
+    ParamSearchOptions opts;
+    opts.verbose = false;
+    ParamSearchResult r;
+    if (!search_scene_at_print(b, engine, frame, 0.125, 100.0, opts, px, nullptr, r)) {
+      check(false, "held: the search runs" + at);
+      continue;
+    }
+    ParsedFilmProfile want;
+    check(bracket_profile_at(bundle, c.t, want), "held: the profile at t" + at);
+    check(r.target_idx == c.idx && same_profile(b.targets[c.idx].film_prof, want),
+          "held: the bracket nearest t holds the profile at t" + at);
+    check(r.params.e == c.e, "held: E held (" + std::to_string(r.params.e) + ")" + at);
+    check(r.params.g > 0.0f && r.params.b > 0.0f && (r.params.g != 1.0f || r.params.b != 1.0f),
+          "held: g and b the scene's own search's (" + std::to_string(r.params.g) + ", " +
+              std::to_string(r.params.b) + ")" + at);
+    const PrintExposure* held = r.print_exposure.get();
+    check(held && held->t == c.t && held->e == c.e && held->a == px.a, "held: print_exposure holds A, t and E" + at);
+    if (!held) continue;
+    if (c.t == 3.4) {
+      check(held->lo && held->hi && same_profile(*held->lo, bundle.targets[2].film_prof) &&
+                same_profile(*held->hi, bundle.targets[3].film_prof) && std::fabs(held->w - 0.4) < 1e-12,
+            "held: the two brackets and the weight for the curve fit" + at);
+    } else {
+      check(!held->lo && !held->hi, "held: no mix at a whole t" + at);
+    }
+  }
 }
 
 static void colour_prior() {
@@ -210,7 +216,7 @@ int main() {
     return 1;
   }
   between(bundle);
-  given_curves(bundle);
+  scene_held(bundle);
   colour_prior();
   std::printf("%s\n", g_fail ? "scene_print_exposure_test: FAILED" : "scene_print_exposure_test: ok");
   return g_fail;

@@ -49,12 +49,11 @@ constexpr double kClutFitWidthAb = 5.0;       // the colour kernel's width in a*
 constexpr double kClutFitPrior = 4.0;         // the shrink's half point, in cells: E / (E + 4)
 constexpr double kClutFitScaleWidthL = 8.0;   // the tone smoother's width in L* that s is read past
                                               // (clut_fit_chroma_scale)
-// The colour part's half point on the white-light scene picture held at the print's exposure and balance
+// The colour part's half point on the white-light scene picture held at the print's exposure
 // (search_scene_at_print): a quarter of a cell, E / (E + 0.25), so a colour the frame has even one cell near moves most
-// of the way the field asks. That scene searches nothing of its own: its E, g and b are the print's, so the field's
-// judgement of the scene's colours reaches the picture only through this fit, and at 4 cells the colour part left most
-// of the colours where the print's balance put them. The value is stated, not derived; the tone part keeps kClutFitPrior, and every other picture (the print, the SP-3000 looks, the RGB-LED scene, a
-// scene whose settings are given) keeps kClutFitPrior for both.
+// of the way the field asks. The value is stated, not derived, chosen by comparing that scene's pictures; the tone part
+// keeps kClutFitPrior, and every other picture (the print, the SP-3000 looks, the RGB-LED scene, a scene whose settings
+// are given) keeps kClutFitPrior for both.
 constexpr double kClutFitColourPriorAtPrint = 0.25;
 
 // The numbers as the sidecar writes them (printf formats), which the CLUT fit is built from in every run, so a run that

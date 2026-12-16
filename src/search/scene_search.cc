@@ -1189,9 +1189,8 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
               << std::endl;
     return false;
   }
-  if (!std::isfinite(px.t) || !(px.e > 0.0f) || !(px.g > 0.0f) || !(px.b > 0.0f) || !std::isfinite(px.e) ||
-      !std::isfinite(px.g) || !std::isfinite(px.b)) {
-    std::cerr << "ERROR! The scene at the print's exposure needs a finite place and positive E, g and b" << std::endl;
+  if (!std::isfinite(px.t) || !(px.e > 0.0f) || !std::isfinite(px.e)) {
+    std::cerr << "ERROR! The scene at the print's exposure needs a finite place and a positive E" << std::endl;
     return false;
   }
   const double t = std::clamp(px.t, 1.0, (double)n);
@@ -1259,57 +1258,47 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   }
   fr.set_lightness_target(mu1, sig1);
 
-  // The one step at (t, E, g, b): the shoulder, the render, its field (L* the lightness target) and the residual.
+  // g and b at (t, E), E held and pulled toward no centre: screened on the bootstrap's field, then the fixed-point
+  // loop from there (the shoulder, the render, its field with L* the lightness target, the residual, the search).
   if (!profile_at(t)) return false;
-  ConversionParams p{px.e, px.g, px.b, 1.0f};
-  float q995 = 0.0f;
-  p.shoulder = fr.measure_shoulder(0, p, &q995);
-  fr.render_preview(0, p, preview);
-  fr.update_correction(0, p, preview);
-  if (!fr.predict(preview, mu, sg)) return false;
-  for (size_t i = 0; i < mu.size() / 3; ++i) {
-    mu[i * 3] = mu1[i * 3];
-    sg[i * 3] = sig1[i * 3];
-  }
-  const float err = fr.residual(preview, mu, sg);
-  const std::vector<float> neutral_p = fr.last_neutral_p(), tone_features = fr.last_tone_features();
+  fr.set_pins(PIN_E, px.e, 1.0f, 1.0f);
+  float e_bounds[3] = {px.e, px.e, 0.0f};
+  ConversionParams screened;
+  fr.search(0, mu1, sig1, nullptr, e_bounds, screened);
   FixedPointResult fp;
-  fp.params = p;
-  fp.shoulder_q995 = q995;
-  fp.shoulder_knee = 1.0f;
-  if (p.shoulder > kShoulderOff) fr.shoulder_guard(0, p, mu, sg, fp);
-  fp.residual = err;
-  fp.status = FixedPointStatus::kConverged;   // nothing searched: the step is the result
-  fp.steps = 1;
-  fp.mu = mu;
-  fp.sigma = sg;
-  fp.neutral_p = neutral_p;
-  fp.tone_features = tone_features;
-  fp.grid_w = stats.grid_w;
-  fp.grid_h = stats.grid_h;
+  if (!fr.fixed_point(0, {px.e, screened.g, screened.b, 1.0f}, e_bounds, fp)) return false;
+  const ConversionParams p = fp.params;
 
   const int idx = std::clamp((int)std::lround(t) - 1, 0, n - 1);
   fp.target_idx = idx;
   out.target_idx = idx;
   out.target_name = bundle.targets[idx].name;
   out.params = {frame_scaled(p.e, "the result's E"), p.g, p.b, p.shoulder};
-  out.residual = err;
-  out.shoulder_q995 = q995;
+  out.residual = fp.residual;
+  out.shoulder_q995 = fp.shoulder_q995;
   out.shoulder_knee = fp.shoulder_knee;
   out.shoulder_guard = fp.shoulder_guard;
   out.status = fp.status;
-  out.intent_mu = mu;
-  out.intent_sigma = sg;
-  out.intent_neutral_p = neutral_p;
-  out.intent_tone_features = tone_features;
+  out.intent_mu = fp.mu;
+  out.intent_sigma = fp.sigma;
+  out.intent_neutral_p = fp.neutral_p;
+  out.intent_tone_features = fp.tone_features;
   out.intent_grid_w = stats.grid_w;
   out.intent_grid_h = stats.grid_h;
   out.intent_params = p;
+  const float err = fp.residual;
   out.tournament.push_back(std::move(fp));
   auto held = std::make_shared<PrintExposure>(px);
   held->t = t;
+  const int lo = std::min((int)std::floor(t) - 1, n - 2);
+  const double w = t - 1.0 - lo;
+  if (w > 0.0 && w < 1.0) {   // bracket_profile_at's split; the brackets as the bundle gave them, before the slot
+    held->lo = std::make_shared<const ParsedFilmProfile>(bundle.targets[lo].film_prof);
+    held->hi = std::make_shared<const ParsedFilmProfile>(bundle.targets[lo + 1].film_prof);
+    held->w = w;
+  }
   out.print_exposure = held;
-  bundle.targets[idx].film_prof = prof;   // the profile at t, which the step rendered through
+  bundle.targets[idx].film_prof = prof;   // the profile at t, which the search rendered through
   fr.write_timings();
   out.total_time = Clock::now() - t_start;
   if (opts.verbose) {

@@ -2,8 +2,8 @@
 //
 // 1. A picture output (-P srgb, srgb-g10, prophoto, an ICC profile) without --print or --scene prints by default on
 //    kodak_portra_endura, split as --print's value is; --print keeps its own material and --scene the scene picture,
-//    which still reads the default print's material (a white-light scene takes its exposure and balance from that
-//    print's search) and prints nothing.
+//    which still reads the default print's material (a white-light scene takes its exposure from that print's search)
+//    and prints nothing.
 // 2. --scene with --print is refused.
 // 3. The scene picture's own options (--target, -E, --gain_g, --gain_b, recorded --fit_curves curves, a --tone_stage
 //    other than auto) are refused with a picture output unless --scene is given; with --scene they are taken.
@@ -12,7 +12,10 @@
 // 5. The knobs and --fit_curves auto, off and on are taken with the default print, as with --print.
 // 6. --scene is part of the arguments a sidecar is matched by (result_args).
 // 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too); a
-//    white-light scene held at the print's exposure gives --scene alone, its searches run again.
+//    white-light scene held at the print's exposure gives --scene alone, its searches run again. The auto block's
+//    print_exposure records A, t and E, and read back (read_print_exposure) gives them; one that holds the print's g, b
+//    or curves (a scene that took its balance from the print) is not read, so the conversion searches again, nor is one
+//    without E or with t outside the brackets.
 // 8. --fit_clut takes auto (the default), on and off, and nothing else. Its rule (fit_clut_runs): auto on every
 //    white-light picture and not on an RGB-LED one, on on both, off on neither.
 //    A CLUT fit that finds no usable cell (fit_clut_skips_no_cell): auto writes the picture without it, on refuses.
@@ -27,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -81,7 +85,7 @@ int main() {
         "--print kodak_portra_endura: given, not the default");
   check(parse({"-P", "srgb", "--scene"}, o) == 0 && o.scene && !o.print_default && o.print.material.empty(),
         "--scene: the scene picture, no print");
-  // A white-light --scene takes its exposure and balance from the default print's search: the material is split for
+  // A white-light --scene takes its exposure from the default print's search: the material is split for
   // it as for the default print (prepare_print reads it), with no print made.
   check(parse({"-P", "srgb", "--scene"}, o) == 0 && o.default_print.material == "kodak_portra_endura" &&
             o.default_print.given.empty() && !o.print_default,
@@ -159,13 +163,17 @@ int main() {
   const std::string path =
       (fs::temp_directory_path() / ("print_default_test_" + std::to_string(::getpid()) + ".json")).string();
   static const float merged[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  auto cli_of = [&](Sidecar& sc) {
+  auto json_of = [&](Sidecar& sc) {
     sc.merged_matrix = merged;   // the sidecar records the matrix (put_matrix)
-    std::vector<std::string> cli;
-    if (!write_json_sidecar(sc, path)) return cli;
+    if (!write_json_sidecar(sc, path)) return nlohmann::ordered_json();
     std::ifstream f(path);
     const nlohmann::ordered_json j = nlohmann::ordered_json::parse(f, nullptr, false);
     std::remove(path.c_str());
+    return j;
+  };
+  auto cli_of = [&](Sidecar& sc) {
+    std::vector<std::string> cli;
+    const nlohmann::ordered_json j = json_of(sc);
     if (j.is_object() && j.contains("cli_equivalent"))
       for (const auto& a : j["cli_equivalent"]) cli.push_back(a.get<std::string>());
     return cli;
@@ -193,6 +201,55 @@ int main() {
     const std::vector<std::string> cli = cli_of(sc);
     check(has(cli, "--scene") && !has(cli, "-E") && !has(cli, "--target") && !has(cli, "--print"),
           "cli_equivalent of the scene at the print's exposure: --scene, the searches run again");
+  }
+  {
+    // Its auto block's print_exposure: A, t and E, read back as written; the scene's g and b are the block's own.
+    ParamSearchResult r;
+    r.target_idx = 3;
+    r.target_name = "Target 4";
+    r.params = {1.0f, 1.25f, 1.1f, 1.0f};
+    auto px = std::make_shared<PrintExposure>();
+    px->a = 0.7;
+    px->t = 3.8;
+    px->e = 1.0f;
+    r.print_exposure = px;
+    static const int frame_half[4] = {0, 0, 100, 100};
+    Sidecar sc;
+    sc.is_bundle = true;
+    sc.scene = true;
+    sc.scene_at_print = true;
+    sc.scene_print_id = "kodak_portra_endura";
+    sc.bundle_target_idx = 3;
+    sc.auto_res = &r;
+    sc.auto_frame_half = frame_half;
+    const nlohmann::ordered_json j = json_of(sc);
+    const bool ok = j.is_object() && j.contains("auto") && j["auto"].is_object() &&
+                    j["auto"].contains("print_exposure") && j["auto"]["print_exposure"].is_object();
+    check(ok, "the auto block records print_exposure");
+    if (ok) {
+      const nlohmann::ordered_json& p = j["auto"]["print_exposure"];
+      check(!p.contains("g") && !p.contains("b") && !p.contains("curves") && j["auto"]["g"].get<float>() == 1.25f &&
+                j["auto"]["b"].get<float>() == 1.1f,
+            "print_exposure: no gains or curves of the print, the block's g and b the scene's");
+      PrintExposure back;
+      std::string why;
+      check(read_print_exposure(p, 7, back, why) && back.a == px->a && back.t == px->t && back.e == px->e,
+            "print_exposure: read back as written (" + why + ")");
+      // A record that holds a print's gains or curves is not reused.
+      for (const char* key : {"g", "b", "curves"}) {
+        nlohmann::ordered_json old = p;
+        old[key] = std::string(key) == "curves" ? nlohmann::ordered_json::object() : nlohmann::ordered_json(1.2);
+        why.clear();
+        check(!read_print_exposure(old, 7, back, why) && !why.empty(),
+              std::string("print_exposure with the print's ") + key + ": not reused, searched again");
+      }
+      nlohmann::ordered_json bad = p;
+      bad.erase("e");
+      check(!read_print_exposure(bad, 7, back, why), "print_exposure without E: not reused");
+      bad = p;
+      bad["t"] = 7.5;
+      check(!read_print_exposure(bad, 7, back, why), "print_exposure with t past the brackets: not reused");
+    }
   }
   {
     Sidecar sc;
