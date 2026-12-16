@@ -1231,7 +1231,8 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   }
   // E in the search's units: px.e (the result's, as -E gives it) times e_norm on RGB LED, px.e itself on white light,
   // where the search runs on the frame matrix itself (as search_conversion_params' pin_e_search).
-  const float e = bundle.has_crosstalk ? px.e * e_norm : px.e;
+  const float exp_f = std::getenv("NEGICC_EXP_E") ? (float)std::atof(std::getenv("NEGICC_EXP_E")) : 1.0f;  // EXPERIMENT
+  const float e = (bundle.has_crosstalk ? px.e * e_norm : px.e) * exp_f;
   const float g_lo = std::max(1.0f, stats.g_lo), g_hi = std::max(g_lo + 1.0f, stats.g_hi);
   out.g_lo = g_lo;
   out.g_hi = g_hi;
@@ -1272,7 +1273,24 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   FixedPointResult fp;
   if (!fr.fixed_point(0, {e, screened.g, screened.b, 1.0f}, e_bounds, fp)) return false;
   ConversionParams p = fp.params;
-  p.e = px.e;   // the result's units
+  p.e = px.e * exp_f;   // the result's units  (EXPERIMENT: exp_f)
+  if (const char* dump = std::getenv("NEGICC_EXP_DUMP")) {  // EXPERIMENT: the kept step's cells, field and neutral p
+    std::vector<uint8_t> pv;
+    fr.render_preview(0, fp.params, pv);
+    const std::vector<float> lab = fr.patch_lab(pv);
+    if (FILE* f = std::fopen(dump, "w")) {
+      std::fprintf(f, "{\"w\": %d, \"h\": %d, \"lab\": [", stats.grid_w, stats.grid_h);
+      for (size_t i = 0; i < lab.size(); ++i) std::fprintf(f, "%s%.3f", i ? "," : "", lab[i]);
+      std::fprintf(f, "], \"mu\": [");
+      for (size_t i = 0; i < fp.mu.size(); ++i) std::fprintf(f, "%s%.3f", i ? "," : "", fp.mu[i]);
+      std::fprintf(f, "], \"sigma\": [");
+      for (size_t i = 0; i < fp.sigma.size(); ++i) std::fprintf(f, "%s%.3f", i ? "," : "", fp.sigma[i]);
+      std::fprintf(f, "], \"p\": [");
+      for (size_t i = 0; i < fp.neutral_p.size(); ++i) std::fprintf(f, "%s%.4f", i ? "," : "", fp.neutral_p[i]);
+      std::fprintf(f, "]}\n");
+      std::fclose(f);
+    }
+  }
 
   const int idx = std::clamp((int)std::lround(t) - 1, 0, n - 1);
   fp.target_idx = idx;
@@ -1295,6 +1313,7 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   out.tournament.push_back(std::move(fp));
   auto held = std::make_shared<PrintExposure>(px);
   held->t = t;
+  held->e = px.e * exp_f;  // EXPERIMENT
   const int lo = std::min((int)std::floor(t) - 1, n - 2);
   const double w = t - 1.0 - lo;
   if (w > 0.0 && w < 1.0) {   // bracket_profile_at's split; the brackets as the bundle gave them, before the slot
