@@ -504,6 +504,9 @@ struct Scan {
   // The bracket analysis on the half-size frame outside Auto's time: the knobs and the roll-off.
   double t_analysis_ms = 0.0;
   double t_full_conversion_ms = 0.0, t_tiff_write_ms = 0.0;
+  // The skin stage (--skin), as it ran on the finished picture, and its mask while the mask setting has it to write.
+  SkinRecord skin;
+  negicc::SkinMask skin_mask;
   // Where the full-size steps ran, "cpu" or "gpu": the debayer or the merge of a mosaic (the CPU's for any other
   // decode), and the conversion to the output encoding.
   const char* full_size_decode = "cpu";
@@ -554,6 +557,8 @@ int begin_conversion(const Options& o, const Setup& s, Conversion& c);
 int render(const Options& o, const Setup& s, Scan& scan, Backend& backend);
 int solve(const Options& o, Setup& s, Scan& scan, Conversion& c);
 int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend& backend);
+// The skin stage on the converted picture, in place (--skin; convert/skin_stage.h): nothing without it.
+int skin(const Options& o, Setup& s, Scan& scan, Conversion& c);
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c);
 
 // A previous run's sidecar, read back (sidecar.cc). try_load_cached_sidecar: <output>.json reused for --brightness,

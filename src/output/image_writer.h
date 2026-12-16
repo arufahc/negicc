@@ -17,6 +17,7 @@
 #define NEGICC_IMAGE_WRITER_H
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -91,6 +92,11 @@ int write_density_tiff(const std::string& path, const uint16_t* pixels, int widt
 int write_density_dpx(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
                       const std::string& description, const DensityEncoding& enc, DensityMeasure measure,
                       const DensityFileInfo& info, bool* opened = nullptr);
+
+// Writes an 8-bit greyscale TIFF (one uncompressed strip, black is zero), its rows given one at a time: row(j, line)
+// fills the width values of row j. software goes in its Software tag. 0 on success.
+int write_grey_tiff(const std::string& path, const std::function<void(int, uint8_t*)>& row, int width, int height,
+                    const std::string& software);
 
 // Writes the print CLF of a density file (density_prints, the print part) to write_path (its staged path; prints.path
 // is its final name). 0 on success or with no print, 1 when it cannot be written.

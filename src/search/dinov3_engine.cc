@@ -374,6 +374,21 @@ void DinoV3Engine::set_neutral_head(const void* data, size_t size) {
     neutral_head_ = std::move(head);
 }
 
+void DinoV3Engine::set_skin_head(const void* data, size_t size) {
+    if (!data) {
+        skin_head_.reset();
+        return;
+    }
+    if (runner_ && !runner_->has_tokens()) {
+        throw std::runtime_error("DinoV3Engine: the skin head reads the backbone's tokens; a fused model has none");
+    }
+    auto head = std::make_unique<SkinHead>();
+    std::string err;
+    if (!head->load(data, size, err)) throw std::runtime_error("DinoV3Engine: " + err);
+    if (head->in_dim() != 768) throw std::runtime_error("DinoV3Engine: the skin head does not take 768-D tokens");
+    skin_head_ = std::move(head);
+}
+
 void DinoV3AdapterRunner::run_device(const void*, int, float*, float*) {
     throw std::runtime_error("this intent adapter runs on the CPU and takes host tokens");
 }
@@ -487,10 +502,12 @@ size_t DinoV3Engine::memory_bytes() const {
 void DinoV3Engine::load(const std::string& model_spec, const std::string& backend, int num_threads,
                         int max_size, int patch_size) {
     require_network_sizes(max_size, patch_size);
-    // A new model: nothing of the earlier one stays (its adapter and the neutral head that read its tokens).
+    // A new model: nothing of the earlier one stays (its adapter and the neutral and skin heads that read its
+    // tokens).
     runner_.reset();
     adapter_.reset();
     neutral_head_.reset();
+    skin_head_.reset();
     adapter_file_.clear();
     adapter_name_.clear();
     adapter_path_.clear();
@@ -551,10 +568,12 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
 void DinoV3Engine::load_memory(const void* engine_data, size_t engine_size, const void* onnx_data, size_t onnx_size,
                                const std::string& backend, int num_threads, int max_size, int patch_size) {
     require_network_sizes(max_size, patch_size);
-    // A new model: nothing of the earlier one stays (its adapter and the neutral head that read its tokens).
+    // A new model: nothing of the earlier one stays (its adapter and the neutral and skin heads that read its
+    // tokens).
     runner_.reset();
     adapter_.reset();
     neutral_head_.reset();
+    skin_head_.reset();
     adapter_file_.clear();
     adapter_name_.clear();
     adapter_path_.clear();
@@ -642,9 +661,9 @@ DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, i
     const bool device_adapter = runner_->has_tokens() && adapter_ && adapter_->on_device();
     if (runner_->has_tokens()) {
         if (!adapter_) throw std::runtime_error("DinoV3Engine::infer: the backbone model needs an adapter");
-        // A TensorRT backbone with a TensorRT adapter: the tokens stay on the device, unless the neutral head or the
-        // token spread reads them (one device-to-host copy per inference).
-        if (!device_adapter || neutral_head_ || token_spread_) {
+        // A TensorRT backbone with a TensorRT adapter: the tokens stay on the device, unless the neutral head, the skin
+        // head's pass or the token spread reads them (one device-to-host copy per inference).
+        if (!device_adapter || neutral_head_ || (skin_head_ && skin_pass_) || token_spread_) {
             tokens.resize((size_t)res.num_patches * 768);
             outs.tokens = tokens.data();
         }
@@ -679,6 +698,11 @@ DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, i
         neutral_head_->run(tokens.data(), res.num_patches, res.neutral_p.data());
         res.neutral_ms =
             std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tn0).count();
+    }
+
+    if (skin_head_ && skin_pass_ && !tokens.empty()) {
+        res.skin_p.resize((size_t)res.num_patches);
+        skin_head_->run(tokens.data(), res.num_patches, res.skin_p.data());
     }
 
     if (token_spread_ && !tokens.empty() && res.num_patches > 1) {

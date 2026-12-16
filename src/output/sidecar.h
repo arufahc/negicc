@@ -31,6 +31,7 @@
 #include "search/tone_stage.h"
 #include "search/fit_clut.h"
 #include "search/fit_curves.h"
+#include "convert/skin_stage.h"
 #include "negicc_compat.h"
 
 // What the sidecar records.
@@ -41,6 +42,31 @@ struct FileFingerprint {
   bool ok = false;
   uintmax_t size = 0;
   uint32_t crc = 0;
+};
+
+// The skin stage as it ran (--skin, convert/skin_stage.h): the settings, the moves applied, the mask and its skin,
+// and what changed.
+struct SkinRecord {
+  bool ran = false;
+  std::string arg;                       // --skin's value as given
+  negicc::SkinMove given;                // lightness, saturation and hue as given
+  negicc::SkinMove applied;              // with the Portra setting's moves added, within the settings' ranges
+  bool portra = false;                   // the Portra setting was given
+  float portra_strength = 1.0f;
+  bool portra_applied = false;           // and found skin cells to read its target from
+  double portra_target_lab[3] = {0.0, 0.0, 0.0};
+  std::string head_path;                 // the skin head ("[built-in] <name>" or the --dino path), size and CRC-32
+  FileFingerprint head_fp;
+  std::string adapter;                   // the intent adapter the pass ran with (the Portra setting reads its field)
+  int grid_w = 0, grid_h = 0;            // the network's cells
+  int cells_half = 0;                    // those at least half skin
+  int mask_w = 0, mask_h = 0;
+  double mask_share = 0.0;               // the mean mask weight over the picture
+  negicc::SkinColours colours;
+  double skin_lab[3] = {0.0, 0.0, 0.0};  // the skin's mean colour under the mask, before the move
+  negicc::SkinApplied counts;
+  std::string mask_file;                 // the mask's file, when the mask setting wrote one
+  double ms = 0.0;
 };
 
 struct Sidecar {
@@ -148,6 +174,7 @@ struct Sidecar {
   // This run's plan kept shares that move nothing (tone_moves_nothing), so no curve was applied: the record says so,
   // with the shares, the targets and the clipping, and the replay converts without the stage.
   bool tone_moved_nothing = false;
+  const SkinRecord* skin = nullptr;      // the skin stage, when --skin ran it
   const ToneClip* tone_clip = nullptr;
   // The curves the cli_equivalent replays when they differ from input_curves (re-anchored at the knobs' E, g and b);
   // null: input_curves.

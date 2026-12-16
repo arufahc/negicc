@@ -232,6 +232,7 @@ using negicc::make_ort_runner;
 using negicc::make_trt_adapter;
 using negicc::make_trt_runner;
 using negicc::NeutralHead;
+using negicc::SkinHead;
 using negicc::ToneHead;
 
 // convert/preview_renderer.h

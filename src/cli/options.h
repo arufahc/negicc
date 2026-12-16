@@ -26,6 +26,7 @@
 #include "input/rgb_input.h"
 #include "search/tone_stage.h"
 #include "search/fit_curves.h"
+#include "convert/skin_stage.h"
 #include "negicc_compat.h"
 
 // ====================================================================================================================
@@ -75,9 +76,9 @@ struct Options {
   bool hflip = false, vflip = false;
 
   // Parameter search
-  // --dino: the intent adapter (an adapter.onnx or its directory) and the neutral and tone heads' files that replace
-  // the built-in ones; empty: the built-in one. dino_arg is --dino's value as given, which the replay line repeats.
-  std::string dino_arg, dino_adapter, neutral_head_file, tone_head_file;
+  // --dino: the intent adapter (an adapter.onnx or its directory) and the neutral, tone and skin heads' files that
+  // replace the built-in ones; empty: the built-in one. dino_arg is --dino's value as given, which the replay line repeats.
+  std::string dino_arg, dino_adapter, neutral_head_file, tone_head_file, skin_head_file;
   // The tone stage (the tone stage part of negicc.h). --tone_stage auto (the default) runs it after every bundle
   // search with -P srgb, on white light and TriLED alike, whether or not the curve fit runs; on does the same and is an
   // error where it does not apply; off turns it off. curve:black,white,gamma,contrast (ToneCurve) replays a recorded
@@ -148,7 +149,24 @@ struct Options {
   // scene picture takes its exposure from that print's search).
   PrintChoice default_print;
   bool no_metadata = false;
+
+  // --skin: the skin stage (convert/skin_stage.h) on a picture output, after the conversion and the tone stage. Its
+  // settings move the picture's skin through a mask of it and nothing else: lightness (stops), saturation (a fraction
+  // of chroma) and hue (degrees) in skin_move; portra, the move of hue and chroma toward the skin of the Portra 400
+  // intent field, at skin_portra_strength; mask, which also writes the mask beside the picture. skin_arg is the
+  // value as given, which the record repeats.
+  bool skin = false;
+  std::string skin_arg;
+  negicc::SkinMove skin_move;
+  bool skin_portra = false;
+  float skin_portra_strength = 1.0f;
+  bool skin_mask = false;
 };
+
+// The ranges of --skin's settings.
+inline constexpr float kSkinLightnessMax = 2.0f;    // stops, either way
+inline constexpr float kSkinSaturationMax = 1.0f;   // of chroma, either way
+inline constexpr float kSkinHueMax = 20.0f;         // degrees, either way
 
 // The print material a picture output prints on when neither --print nor --scene is given.
 inline constexpr const char* kDefaultPrintMaterial = "kodak_portra_endura";

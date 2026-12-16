@@ -1,0 +1,39 @@
+{
+  "model_name": "skin_head_patch_mlp",
+  "status": "first head: trained on digital photographs, checked on one film frame; to be replaced by one trained on film scans",
+  "backbone": "dinov3-small",
+  "features": "tok",
+  "in_dim": 768,
+  "hidden_dim": 256,
+  "parameters": 197121,
+  "architecture": "standardise((tokens - mean) / std) -> Linear(768, 256) -> GELU (erf) -> Linear(256, 1) -> sigmoid",
+  "output": "the share of the patch that is skin",
+  "training": {
+    "script": "train_skin_head.py (numpy), seed 0 of three",
+    "set": "build_training_set.py: COCO val2017, 1,300 photographs with a person of at least 3 % of the picture and 300 with none, each with one recoloured and re-exposed copy",
+    "teacher": "MediaPipe selfie multiclass segmenter (body skin + face skin), kept inside each person's COCO outline",
+    "photographs": 1600,
+    "cells": 2341504,
+    "training_cells": 520000,
+    "training_cells_with_skin": 260000,
+    "loss": "cross-entropy on the share of skin",
+    "optimizer": "Adam, 1e-3 with a cosine fall, batch 2048, weight decay 1e-4",
+    "epochs": 14
+  },
+  "held_out": {
+    "photographs": 320,
+    "cells_per_copy": 229990,
+    "seeds": {
+      "0": {"as_shot": {"mae": 0.0159, "mae_part_skin": 0.0537, "overlap_at_half": 0.738},
+            "recoloured": {"mae": 0.0160, "mae_part_skin": 0.0523, "overlap_at_half": 0.730}},
+      "1": {"as_shot": {"mae": 0.0159, "mae_part_skin": 0.0526, "overlap_at_half": 0.736},
+            "recoloured": {"mae": 0.0160, "mae_part_skin": 0.0513, "overlap_at_half": 0.731}},
+      "2": {"as_shot": {"mae": 0.0158, "mae_part_skin": 0.0552, "overlap_at_half": 0.742},
+            "recoloured": {"mae": 0.0158, "mae_part_skin": 0.0538, "overlap_at_half": 0.740}}
+    }
+  },
+  "files": {
+    "skin_head.bin": {"sha256": "88f02d298d38897f179d0381fafcb81cae43698798f666cc56f878ddd6b69cb7", "bytes": 794640,
+                      "format": "SKH1: uint32 in_dim, hidden; float32 mean, std, w1[hidden][in_dim], b1, w2, b2 (little-endian)"}
+  }
+}
