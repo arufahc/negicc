@@ -721,8 +721,8 @@ release_notices: $(if $(ORT_DIR),,$(ORT_STATIC_LIB))
 	    printf '%s\n' "$$rows" | cut -f2,3 | sort -u | cut -f2 | sort | uniq -d | sed 's|$$|: two notice files take this name|'; \
 	    printf '%s\n' "$$rows" | while IFS="$$t" read -r item src dst; do \
 	        if [ ! -f "$$src" ]; then echo "$$item: its notice $$src is missing"; \
-	        else case $$item in profiles/*) film $$item | while IFS="$$t" read -r k v; do grep -qF -- "$$v" "$$src" || \
-	            echo "$$item: the film_model $$k is not quoted in $$src"; done;; esac; fi; done); \
+	        elif [ "$${item#profiles/}" != "$$item" ]; then film $$item | while IFS="$$t" read -r k v; do \
+	            grep -qF -- "$$v" "$$src" || echo "$$item: the film_model $$k is not quoted in $$src"; done; fi; done); \
 	if [ -n "$$errors" ]; then echo "$$errors" >&2; exit 1; fi; mkdir -p "$(NOTICES_DIR)"; \
 	printf '%s\n' "$$rows" | cut -f2,3 | sort -u | while IFS="$$t" read -r src dst; do \
 	    cp "$$src" "$(NOTICES_DIR)/$$dst" || exit 1; echo "$$dst <- $$src"; done

@@ -170,6 +170,7 @@ jobs:
         # the binary voids its signature: it is signed again, ad hoc, as the linker signed it, or arm64 macOS will not
         # run it.
         run: |
+          set -o pipefail
           d=dist/neg_process-macos-arm64
           mkdir -p "$d"
           cp bin_out/neg_process "$d/neg_process"
@@ -193,6 +194,7 @@ jobs:
         # Every library the binary and the shipped library load is the system's (/usr/lib, /System) or in the archive,
         # and their run paths are their own folder. DYLD_PRINT_LIBRARIES lists the libraries loaded from elsewhere.
         run: |
+          set -o pipefail
           omp="$(cd "$(brew --prefix libomp)" && pwd -P)"
           mv "${ORT_DIR}" "${ORT_DIR}.away"
           mv "${omp}" "${omp}.away"
