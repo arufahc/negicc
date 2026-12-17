@@ -292,7 +292,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
 // brackets mixed linearly in light, weights 1 - w and w with w = t - floor(t), as one profile the pipeline renders: input
 // tables (1 - w) T_lo + w T_hi, identity output tables, and a table whose node at u holds the mix at the input that the
 // mixed input tables take to u. False (said) when the bundle has no bracket, or two brackets' tables differ in size,
-// carry a matrix or have no table.
+// are not the size of their dimensions, carry a matrix or have no table.
 bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile& out);
 
 // What shade_grey_from_brackets did: the table's nodes it moved, the mean light density above the base below which
@@ -314,9 +314,10 @@ struct ShadeGrey {
 // mid grey up. Each node of p's table whose input lies below the place (its mean density over the three channels) is
 // scaled by the gains at its density, channel by channel in linear sRGB, and put back at the luminance (Y) it had; a
 // channel below 0 is not scaled up, and a node whose luminance would need a scale outside 0.5 .. 2 stays as it is. The
-// input tables and the nodes at the place or above stay to the bit. False, p untouched, when the bundle has fewer than
-// two brackets, no grey balance curves or mid greys that do not rise, or p has no table, a matrix beside it or output
-// curves after it (the brackets' mix has none; a bracket's own profile may); said (may be null) is filled.
+// input tables and the nodes at the place or above stay to the bit. False, p untouched, when t is not finite, the
+// bundle has fewer than two brackets, no grey balance curves, mid greys that do not rise or the place's upper
+// neighbour's mid grey at or below the base, or p has no table, one whose size is not its dimensions', a matrix beside
+// it or output curves after it (the brackets' mix has none; a bracket's own profile may); said (may be null) is filled.
 bool shade_grey_from_brackets(const ProfileBundle& bundle, double t, ParsedFilmProfile& p, ShadeGrey* said = nullptr);
 
 // The profile a scene held at the place t is made with, on either light: bracket_profile_at(t) with the shade's grey
