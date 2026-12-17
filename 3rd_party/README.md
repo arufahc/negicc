@@ -47,7 +47,7 @@
   - It is tested on x86_64 only (README.md, Build).
   - Telemetry is off (`onnxruntime_USE_TELEMETRY=OFF`), so the library has no telemetry code.
   - `make ORT_DIR=<folder>` links a prebuilt ONNX Runtime's shared library instead, from a folder with `include/` and
-    `lib/<arch>/libonnxruntime.so`.
+    `lib/libonnxruntime.so` (a release archive of ONNX Runtime, unpacked) or `lib/<arch>/libonnxruntime.so`.
 - `tiff_head.h`: negicc's fork of LibRaw's TIFF header writer (`src/write/file_write.cpp`, not public API), changed
   here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`image_writer.cc`).
 - `tiff.h`: TIFF tag definitions used by `tiff_head.h`.
@@ -62,9 +62,10 @@
   spektrafilm's two print films name (`print_material.cc`, interpolated linearly onto the 1 nm grid). The header says
   how it was exported.
 - `NOTICES`: the licence notices the release archive carries, one row per notice file: the third-party item shipped in
-  `neg_process` (an entry here, a library ONNX Runtime's build fetched, a model directory with a licence, or a profile
-  bundle whose `film_model` block names a licence), the file with its notice, and its name in the archive. `make
-  release_notices NOTICES_DIR=<dir>` copies them, and fails when a shipped third-party item has no row or its notice is
-  missing. A build with a prebuilt ONNX Runtime (`ORT_DIR`, as on macOS) ships that library's notices instead of the
+  `neg_process` (an entry here, a library ONNX Runtime's build fetched, a model directory with a licence or a notice
+  such as `models/skin_head/NOTICE.md`, the data the skin head was trained from, or a profile bundle whose
+  `film_model` block names a licence), the file with its notice, and its name in the archive. `make release_notices
+  NOTICES_DIR=<dir>` copies them, and fails when a shipped third-party item has no row or its notice is missing. A
+  build with a prebuilt ONNX Runtime (`ORT_DIR`, as on macOS) ships that library's notices instead of the
   submodule's and its build's libraries', and on macOS those of Homebrew's libomp: the rows `@ORT_DIR@` and
   `@LIBOMP_PREFIX@`.

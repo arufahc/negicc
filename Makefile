@@ -184,7 +184,8 @@ STATIC ?= 0
 # ONNX Runtime. By default it is built from the 3rd_party/onnxruntime submodule (3rd_party/README.md) into
 # bin_out/libonnxruntime.a and linked in, so neg_process needs no ONNX Runtime library beside it. ORT_DIR=<folder>
 # links a prebuilt ONNX Runtime's shared library instead, from a folder in its release layout (include/ and
-# lib/<arch>/libonnxruntime.so); the binary finds the library through its run path.
+# lib/libonnxruntime.so, or lib/<arch>/libonnxruntime.so where the folder has that); the binary finds the library
+# through its run path. ORT_LIB_DIR=<folder> names the library's folder when it is elsewhere.
 ORT_DIR ?=
 ORT_SRC_DIR = 3rd_party/onnxruntime
 ORT_BUILD_DIR = bin_out/onnxruntime
@@ -196,21 +197,28 @@ ORT_CMAKE_TARGETS = onnxruntime_session onnxruntime_optimizer onnxruntime_provid
                     onnxruntime_common onnxruntime_flatbuffers model_package \
                     onnx onnx_proto libprotobuf-lite re2 flatbuffers cpuinfo
 
+# The goals that do not use ONNX Runtime: on macOS they run without ORT_DIR.
+ORT_FREE_GOALS = clean clean_lib clean_all libraw deps dinov3_model
 ifeq ($(ORT_DIR)$(UNAME_S),Darwin)
-    $(error On macOS give ORT_DIR=<folder>, a prebuilt ONNX Runtime for macOS (onnxruntime-osx-arm64-<version> from \
-            ONNX Runtime's GitHub releases, the version 3rd_party/README.md pins))
+    ifneq ($(filter-out $(ORT_FREE_GOALS),$(or $(MAKECMDGOALS),all)),)
+        $(error On macOS give ORT_DIR=<folder>, a prebuilt ONNX Runtime for macOS (onnxruntime-osx-arm64-<version> \
+                from ONNX Runtime's GitHub releases, the version 3rd_party/README.md pins))
+    endif
 else ifeq ($(ORT_DIR),)
     ORT_INC = -isystem $(ORT_SRC_DIR)/include/onnxruntime/core/session
     ORT_DEPS = $(ORT_STATIC_LIB)
     ORT_LDFLAGS = $(ORT_STATIC_LIB) -ldl -lpthread -lrt -Wl,--gc-sections -Wl,-z,noexecstack
 else
     ORT_INC = -isystem $(ORT_DIR)/include
+    # ONNX Runtime's release archives (Linux and macOS) hold the library in lib/; a folder with lib/aarch64/ or
+    # lib/x86_64/ holding it, as this Makefile once required on Linux, is still taken.
+    ORT_ARCH_LIB_DIR = $(ORT_DIR)/lib/$(if $(filter aarch64,$(ARCH)),aarch64,x86_64)
     ifeq ($(UNAME_S),Darwin)
         ORT_LIB_DIR ?= $(ORT_DIR)/lib
-    else ifeq ($(ARCH),aarch64)
-        ORT_LIB_DIR ?= $(ORT_DIR)/lib/aarch64
+    else ifneq ($(wildcard $(ORT_ARCH_LIB_DIR)/libonnxruntime.so*),)
+        ORT_LIB_DIR ?= $(ORT_ARCH_LIB_DIR)
     else
-        ORT_LIB_DIR ?= $(ORT_DIR)/lib/x86_64
+        ORT_LIB_DIR ?= $(ORT_DIR)/lib
     endif
     # The run path is the library's directory, relative to the binary when ORT_LIB_DIR is a relative path.
     ifneq ($(filter /%,$(ORT_LIB_DIR)),)
@@ -564,14 +572,15 @@ $(1)_name_$(2):
 
 endef
 
-# The files $(3) as table $(1), with their count as $(2): each file's entry, then the table.
+# The files $(3) as table $(1), with their count as $(2): each file's entry, then the table. The entries are numbered
+# 1 to the count, and none for no file (seq 1 0 on macOS, BSD's seq, counts down: 1 0).
 define EMBED_TABLE_ASM
-$(foreach i,$(shell seq 1 $(words $(3))),$(call EMBED_FILE_ASM,$(1),$(i),$(word $(i),$(3))))
+$(foreach i,$(if $(3),$(shell seq 1 $(words $(3)))),$(call EMBED_FILE_ASM,$(1),$(i),$(word $(i),$(3))))
     .section $(ASM_RELRO)
     .balign 8
     .globl $(ASM_SYM)$(1)
 $(ASM_SYM)$(1):
-$(foreach i,$(shell seq 1 $(words $(3))),    .quad $(1)_name_$(i), $(1)_data_$(i), \
+$(foreach i,$(if $(3),$(shell seq 1 $(words $(3)))),    .quad $(1)_name_$(i), $(1)_data_$(i), \
                                    $(1)_end_$(i) - $(1)_data_$(i)$(newline))
     .globl $(ASM_SYM)$(2)
 $(ASM_SYM)$(2):
@@ -693,14 +702,14 @@ endif
 # (make release_notices NOTICES_DIR=<dir>) as 3rd_party/NOTICES lists them. The shipped third-party items are every
 # entry of 3rd_party/ (but README.md and NOTICES), every library ONNX Runtime's build fetched (the source folders
 # bin_out/onnxruntime/_deps/*-src: it builds ONNX Runtime first when it is not built), every directory in models/ with
-# a LICENSE file, and every profile bundle whose film_model block names a licence. With ORT_DIR, the prebuilt ONNX
-# Runtime's folder (its notices cover the libraries in it) takes the place of 3rd_party/onnxruntime and the libraries
-# its build fetched, and on macOS so does Homebrew's libomp; NOTICES names them @ORT_DIR@ and @LIBOMP_PREFIX@. The rows
-# of the items a build does not ship are left out. It fails, copying nothing, when a row of NOTICES is not three
-# non-empty tab-separated fields, one of the items has no row in NOTICES, a row names an item that is not there or a
-# notice file that is missing, two rows give one name in the archive to two files, or a bundle's film_model name,
-# source, licence or modification is not quoted in its notice; and it fails when a notice file cannot be copied. It
-# runs with macOS's sed and grep as well as GNU's.
+# a LICENSE or NOTICE file, and every profile bundle whose film_model block names a licence. With ORT_DIR, the
+# prebuilt ONNX Runtime's folder (its notices cover the libraries in it) takes the place of 3rd_party/onnxruntime and
+# the libraries its build fetched, and on macOS so does Homebrew's libomp; NOTICES names them @ORT_DIR@ and
+# @LIBOMP_PREFIX@. The rows of the items a build does not ship are left out. It fails, copying nothing, when a row of
+# NOTICES (the rows left out included) is not three non-empty tab-separated fields, one of the items has no row in
+# NOTICES, a row names an item that is not there or a notice file that is missing, two rows give one name in the
+# archive to two files, or a bundle's film_model name, source, licence or modification is not quoted in its notice; and
+# it fails when a notice file cannot be copied. It runs with macOS's sed and grep as well as GNU's.
 ifeq ($(ORT_DIR),)
     NOTICES_ORT_ITEMS = ls -d $(ORT_BUILD_DIR)/_deps/*-src
     NOTICES_NOT_SHIPPED = -e '^@ORT_DIR@' -e '^@LIBOMP_PREFIX@'
@@ -711,17 +720,17 @@ else
 endif
 release_notices: $(if $(ORT_DIR),,$(ORT_STATIC_LIB))
 	@test -n "$(NOTICES_DIR)" || { echo "make release_notices NOTICES_DIR=<dir>" >&2; exit 1; }
-	@m=3rd_party/NOTICES; t=$$(printf '\t'); \
-	rows=$$(grep -v '^#' $$m | grep . | grep -v $(NOTICES_NOT_SHIPPED) | \
+	@m=3rd_party/NOTICES; t=$$(printf '\t'); all=$$(grep -v '^#' $$m | grep .); \
+	rows=$$(printf '%s\n' "$$all" | grep -v $(NOTICES_NOT_SHIPPED) | \
 	        sed -e 's|@ORT_DIR@|$(ORT_DIR)|g' -e 's|@LIBOMP_PREFIX@|$(LIBOMP_PREFIX)|g'); \
 	film() { sed -En "/^ \"film_model\": \{/,/^  \"wavelength_nm\"/s/^  \"(name|source|licence|modified)\": \"(.*)\",?\$$/\1$$t\2/p" "$$1"; }; \
 	shipped=$$( { ls -d 3rd_party/* | grep -vxF -e 3rd_party/README.md -e 3rd_party/NOTICES \
 	                  $(if $(ORT_DIR),-e 3rd_party/onnxruntime); \
 	              $(NOTICES_ORT_ITEMS); \
-	              ls -d models/*/LICENSE* | xargs -n1 dirname; \
+	              ls -d models/*/LICENSE* models/*/NOTICE* | xargs -n1 dirname; \
 	              for b in profiles/*/bundle.json; do film $$b | grep -q '^licence' && echo $$b; done; } | sort -u); \
 	listed=$$(printf '%s\n' "$$rows" | cut -f1 | sort -u); \
-	errors=$$(printf '%s\n' "$$rows" | grep -v "^[^$$t][^$$t]*$$t[^$$t][^$$t]*$$t[^$$t][^$$t]*\$$" | \
+	errors=$$(printf '%s\n' "$$all" | grep -v "^[^$$t][^$$t]*$$t[^$$t][^$$t]*$$t[^$$t][^$$t]*\$$" | \
 	        sed "s|^|$$m: not three non-empty tab-separated fields: |"; \
 	    printf '%s\n' "$$shipped" | grep -vxF "$$listed" | sed "s|$$|: shipped in neg_process, but $$m gives it no notice|"; \
 	    printf '%s\n' "$$listed" | grep -vxF "$$shipped" | sed "s|$$|: listed in $$m, but not a shipped third-party item|"; \
@@ -764,7 +773,12 @@ vpath %.cc $(sort $(dir $(TEST_SRCS)))
 $(TEST_OUT)/obj/%.o: %.cc $(NP_HDRS) $(BUILD_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(TEST_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) $(ARGPARSE_INC) -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
-	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) -c $< -o $@
+	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) \
+	    $(TEST_OBJ_DEFS) -c $< -o $@
+
+# The version sidecar.cc names, as in bin_out/sidecar.o.
+$(TEST_OUT)/obj/sidecar.o: $(VERSION_STAMP)
+$(TEST_OUT)/obj/sidecar.o: TEST_OBJ_DEFS = -DNEGICC_GIT_VERSION="\"$(GIT_VERSION)\""
 
 $(TEST_LIB): $(TEST_OBJS)
 	rm -f $@
@@ -785,21 +799,27 @@ $(TEST_OUT)/decode_inputs_test: tests/decode_inputs_test.cc $(TEST_DECODE_SRCS) 
 	    $(TEST_LDFLAGS) -o $@
 
 # ONNX Runtime's workers reserved before its session: built without the sanitizers, whose shadow memory does not fit
-# the address-space limit the test sets, and linked against the library as a caller links it.
+# the address-space limit the test sets, and linked against the library as a caller links it. The library holds
+# print_data_files.o, so it is not linked a second time.
 $(TEST_OUT)/ort_worker_reserve_test: tests/ort_worker_reserve_test.cc bin_out/libnegicc_dinov3.a $(TEST_LIBS) $(NP_HDRS)
 	@mkdir -p $(TEST_OUT)
-	$(CXX) $(TEST_CXXFLAGS_NOSAN) $(DINOV3_EXTRA_INC) $< bin_out/libnegicc_dinov3.a $(TEST_LDFLAGS) \
-	    $(DINOV3_EXTRA_LIBS) -lpthread -o $@
+	$(CXX) $(TEST_CXXFLAGS_NOSAN) $(DINOV3_EXTRA_INC) $< bin_out/libnegicc_dinov3.a \
+	    $(filter-out bin_out/print_data_files.o,$(TEST_LDFLAGS)) $(DINOV3_EXTRA_LIBS) -lpthread -o $@
 
 test: $(addprefix $(TEST_OUT)/,$(TESTS))
 	set -e; for t in $(TESTS); do echo "== $$t"; ./$(TEST_OUT)/$$t; done
 
+# clean and clean_lib remove negicc's own build (the library, its objects, the tests); clean_all also the third-party
+# libraries (LibRaw, Little-CMS, zlib, libtiff, libjpeg-turbo and ONNX Runtime, whose build takes the longest).
 clean: clean_lib
 
 clean_lib:
-	rm -f bin_out/*.o bin_out/*.a bin_out/*.S bin_out/.use_cuda_* $(EMBED_MANIFEST) $(VERSION_STAMP)
+	rm -f bin_out/*.o bin_out/libnegicc_dinov3.a bin_out/*.S bin_out/.use_cuda_* bin_out/.lib_links_alone \
+	      $(EMBED_MANIFEST) $(VERSION_STAMP)
+	rm -rf $(TEST_OUT)
 
 clean_all: clean_lib
 	rm -rf bin_out/libraw bin_out/libraw.a bin_out/libraw.ldlibs bin_out/.libraw_jpeg_* bin_out/lcms2 bin_out/zlib \
-	       bin_out/libjpeg bin_out/libtiff bin_out/onnxruntime bin_out/libonnxruntime.a
+	       bin_out/libjpeg bin_out/libtiff bin_out/onnxruntime bin_out/libonnxruntime.a bin_out/liblcms2.a \
+	       bin_out/libz.a bin_out/libjpeg.a bin_out/libtiff.a
 	rm -f bin_out/neg_process

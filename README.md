@@ -173,7 +173,8 @@ ONNX Runtime release for aarch64 instead. If you build the default on aarch64, c
 `make STATIC=1 neg_process` also links the compiler's runtime libraries in. The binary then needs only the C library
 (glibc 2.38 or later when built on Ubuntu 24.04). The Linux release archive is built this way. `make ORT_DIR=<folder>`
 links an ONNX Runtime you already have instead, as a shared library: the folder holds its `include/` and
-`lib/<arch>/libonnxruntime.so`.
+`lib/libonnxruntime.so`, as ONNX Runtime's release archives unpack (`lib/<arch>/libonnxruntime.so` is taken too).
+`ORT_LIB_DIR=<folder>` names the library's folder when it is elsewhere.
 
 On macOS (Apple Silicon), build with Homebrew's GNU make and libomp, and a prebuilt ONNX Runtime: the
 `onnxruntime-osx-arm64-<version>` archive from ONNX Runtime's GitHub releases, in the version
