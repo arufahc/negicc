@@ -505,8 +505,40 @@ static bool ascii_icontains(const std::string& haystack, const char* needle) {
   return false;
 }
 
-// Describes non-linear Adobe Camera Raw rendering baked into a TIFF/JPEG according to its XMP packet, or returns empty
-// when no baked-in non-linear camera profile, look, tone curve or tone adjustment is indicated.
+// The <crs:Look> element of an XMP packet: from its start tag to its end tag, or its start tag alone when that closes
+// itself (<crs:Look/>, as written when no look is applied) or no end tag follows. Empty when the packet has none; a
+// tag whose name only begins with crs:Look (<crs:LookName>) is not it.
+static std::string xmp_look_block(const std::string& xmp) {
+  static const char kOpen[] = "<crs:Look";
+  const size_t n = sizeof(kOpen) - 1;
+  for (size_t pos = xmp.find(kOpen); pos != std::string::npos; pos = xmp.find(kOpen, pos + n)) {
+    if (pos + n >= xmp.size()) break;
+    const char c = xmp[pos + n];
+    if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '/' && c != '>') continue;
+    // The start tag's '>', outside quoted attribute values.
+    size_t gt = pos + n;
+    char quote = 0;
+    for (; gt < xmp.size(); ++gt) {
+      const char d = xmp[gt];
+      if (quote) {
+        if (d == quote) quote = 0;
+      } else if (d == '"' || d == '\'') {
+        quote = d;
+      } else if (d == '>') {
+        break;
+      }
+    }
+    if (gt == xmp.size()) return xmp.substr(pos);
+    if (xmp[gt - 1] == '/') return xmp.substr(pos, gt + 1 - pos);
+    const size_t end = xmp.find("</crs:Look>", gt);
+    return xmp.substr(pos, (end != std::string::npos ? end : gt + 1) - pos);
+  }
+  return {};
+}
+
+// Describes non-linear Adobe Camera Raw rendering baked into a TIFF according to its XMP packet, or returns empty
+// when no baked-in non-linear camera profile, look, tone curve or tone adjustment is indicated. A JPEG's XMP is not
+// read (read_jpeg leaves RgbImage::xmp empty), so a JPEG is never described.
 static std::string describe_nonlinear_xmp(const std::string& xmp) {
   if (!ascii_ieq(xmp_crs_value(xmp, "AlreadyApplied"), "true")) return {};
   std::vector<std::string> reasons;
@@ -514,15 +546,9 @@ static std::string describe_nonlinear_xmp(const std::string& xmp) {
   if (!profile.empty() && !ascii_icontains(profile, "linear")) {
     reasons.push_back("camera profile \"" + control_escaped(profile) + "\"");
   }
-  const size_t look_start = xmp.find("<crs:Look");
-  if (look_start != std::string::npos) {
-    const size_t look_end = xmp.find("</crs:Look>", look_start);
-    const std::string look_block =
-        look_end != std::string::npos ? xmp.substr(look_start, look_end - look_start) : xmp.substr(look_start);
-    const std::string look_name = xmp_crs_value(look_block, "Name");
-    if (!look_name.empty() && !ascii_icontains(look_name, "linear")) {
-      reasons.push_back("look \"" + control_escaped(look_name) + "\"");
-    }
+  const std::string look_name = xmp_crs_value(xmp_look_block(xmp), "Name");
+  if (!look_name.empty() && !ascii_icontains(look_name, "linear")) {
+    reasons.push_back("look \"" + control_escaped(look_name) + "\"");
   }
   std::string curve = xmp_crs_value(xmp, "ToneCurveName2012");
   if (curve.empty()) curve = xmp_crs_value(xmp, "ToneCurveName");

@@ -773,9 +773,10 @@ $(TEST_LIB): $(TEST_OBJS)
 $(TEST_OUT)/%_test: tests/%_test.cc $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
 	$(CXX) $(TEST_CXXFLAGS) $< $(TEST_LIB) $(TEST_LDFLAGS) -o $@
 
-# The input checks of the decode and the search include raw_input.cc (its white-light preparation is file-local) and
-# compile the search, the bundle loader, the renderers and the tone stage with them, all stopped as well by a float
-# converted to an int out of its range (float-cast-overflow is not in the sanitizer's undefined set).
+# The input checks of the decode and the search include raw_input.cc and rgb_input.cc (the white-light preparation and
+# the XMP check are file-local) and compile the search, the bundle loader, the renderers and the tone stage with them,
+# all stopped as well by a float converted to an int out of its range (float-cast-overflow is not in the sanitizer's
+# undefined set).
 TEST_DECODE_SRCS = src/search/dinov3_engine.cc src/search/search_common.cc src/search/scene_search.cc \
                    src/search/fit_curves.cc src/search/fit_clut.cc src/search/print_search.cc \
                    src/profiles/profile_bundle.cc src/convert/preview_renderer.cc src/search/tone_stage.cc
