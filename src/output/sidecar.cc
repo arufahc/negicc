@@ -1053,6 +1053,8 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // without it looks for every format, which may place the base's patch elsewhere. None when the base's detection
   // looked for every format (the CFA path's, which runs again for the base), as its replay does.
   if (!sc.film_format.empty()) cli.insert(cli.end(), {"--film_format", sc.film_format});
+  // The skin stage, on the picture the arguments before it give.
+  if (sc.skin) cli.insert(cli.end(), {"--skin", sc.skin->arg});
   j["cli_equivalent"] = cli;
 }
 
@@ -1302,6 +1304,77 @@ static void put_timings(ordered_json& j, const Sidecar& sc) {
   j["timings_ms"] = t;
 }
 
+// The skin stage (--skin): only on a run that gave it, so that a record without it is as it was.
+static void put_skin(ordered_json& j, const Sidecar& sc) {
+  if (!sc.skin) return;
+  const SkinRecord& r = *sc.skin;
+  auto move = [](const negicc::SkinMove& m) {
+    return ordered_json{{"lightness_stops", num(m.lightness)}, {"saturation", num(m.saturation)},
+                        {"hue_degrees", num(m.hue)}};
+  };
+  auto lab = [](const double v[3]) {
+    return ordered_json::array({num(v[0], "%.4g"), num(v[1], "%.4g"), num(v[2], "%.4g")});
+  };
+  auto pair = [](double x, double y) { return ordered_json::array({num(x, "%.4g"), num(y, "%.4g")}); };
+  auto share = [&](long long n) { return num(r.counts.pixels ? (double)n / r.counts.pixels : 0.0, "%.6g"); };
+  char crc[16];
+  std::snprintf(crc, sizeof(crc), "%08x", r.head_fp.crc);
+  ordered_json k;
+  k["value"] = r.arg;
+  k["given"] = move(r.given);
+  if (r.portra) {
+    k["portra"] = {{"strength", num(r.portra_strength)},
+                   {"applied", r.portra_applied},
+                   {"target_lab", r.portra_applied ? lab(r.portra_target_lab) : ordered_json(nullptr)}};
+  } else {
+    k["portra"] = nullptr;
+  }
+  k["applied"] = move(r.applied);
+  k["head"] = {{"path", r.head_path},
+               {"bytes", r.head_fp.ok ? ordered_json(r.head_fp.size) : ordered_json(nullptr)},
+               {"crc32", r.head_fp.ok ? ordered_json(crc) : ordered_json(nullptr)}};
+  k["adapter"] = r.adapter;
+  k["cells"] = {{"grid", ordered_json::array({r.grid_w, r.grid_h})},
+                {"at_least_half_skin", r.cells_half},
+                {"closer_looks", {{"half_frame_tiles", r.half_tiles}, {"quarter_frame_tiles", r.quarter_tiles}}}};
+  const negicc::SkinColours& c = r.colours;
+  ordered_json colours = nullptr;
+  if (c.valid) {
+    colours = {{"l_mean", num(c.l_mean, "%.4g")},
+               {"a", pair(c.offset[0], c.slope[0])},
+               {"b", pair(c.offset[1], c.slope[1])},
+               {"spread", ordered_json::array({num(c.cov[0], "%.4g"), num(c.cov[1], "%.4g"), num(c.cov[2], "%.4g")})},
+               {"l_range", pair(c.l_lo, c.l_hi)},
+               {"l_median", num(c.l_median, "%.4g")}};
+  }
+  ordered_json corrections = nullptr;
+  if (!r.mask_in.empty()) {
+    corrections = {{"file", r.mask_in},
+                   {"painted_skin", num(r.in_skin, "%.6g")},
+                   {"painted_skin_in_mask", num(r.in_skin_taken, "%.6g")},
+                   {"painted_not_skin", num(r.in_not_skin, "%.6g")},
+                   {"kept_from_overlay", num(r.in_kept, "%.6g")},
+                   {"not_read", num(r.in_unread, "%.6g")},
+                   {"difference_to_picture", num(r.in_difference, "%.3g")},
+                   {"share_before", num(r.mask_share_own, "%.6g")}};
+  }
+  k["mask"] = {{"size", ordered_json::array({r.mask_w, r.mask_h})},
+               {"share", num(r.mask_share, "%.6g")},
+               {"parts_with_own_colours", r.mask_parts_own},
+               {"overlay_file", r.mask_out.empty() ? ordered_json(nullptr) : ordered_json(r.mask_out)},
+               {"corrections", corrections},
+               {"skin_colours", colours},
+               {"skin_lab", r.mask_share > 0.0 ? lab(r.skin_lab) : ordered_json(nullptr)}};
+  k["picture"] = {{"in_mask", share(r.counts.moved)},
+                  {"changed", share(r.counts.changed)},
+                  {"white_before", share(r.counts.white_before)},
+                  {"white_after", share(r.counts.white_after)},
+                  {"black_before", share(r.counts.black_before)},
+                  {"black_after", share(r.counts.black_after)}};
+  k["ms"] = num(r.ms, "%.1f");
+  j["skin"] = k;
+}
+
 bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   ordered_json j;
   j["schema"] = "negicc.neg_process.sidecar/1";
@@ -1320,6 +1393,7 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   put_fit_clut(j, sc);
   put_knobs(j, sc);
   put_tone(j, sc);
+  put_skin(j, sc);
   put_output(j, sc);
   put_timings(j, sc);
 

@@ -471,9 +471,29 @@ static const std::vector<OptionSpec>& option_specs() {
           "Output file location.").required_value().not_in_result(),
       string_option({"--dino"},
           "Models in place of the built-in ones, as a comma-separated list of <head>:<path> entries, head one of "
-          "intent (the intent adapter: adapter.onnx or a directory holding it), neutral (a neutral_head.bin) or tone "
-          "(a tone_head.bin); an entry without a head is the intent adapter. Heads not named stay built in. Paths "
-          "cannot contain commas; everything after the head's colon is the path."),
+          "intent (the intent adapter: adapter.onnx or a directory holding it), neutral (a neutral_head.bin), tone "
+          "(a tone_head.bin) or skin (a skin_head.bin, read with --skin); an entry without a head is the intent "
+          "adapter. Heads not named stay built in. Paths cannot contain commas; everything after the head's colon is "
+          "the path."),
+      string_option({"--skin"},
+          "Adjusts the picture's skin and nothing else, as a comma-separated list of settings: lightness=<stops> (-2 "
+          "to 2; a lift rolls off toward white, so it clips nothing), saturation=<x> (-1 to 1: the change of chroma, "
+          "0.3 is 30 % more), hue=<degrees> (-20 to 20 of CIELAB hue: plus toward yellow, minus toward pink), "
+          "portra[=<strength>] (moves the skin's hue and chroma toward the skin of the Portra 400 lab scans the "
+          "intent adapter learned; strength 0 to 1, 1 when not given; its moves add to saturation and hue), "
+          "mask_out=<file> (also writes the mask to that file, a .tif or a .jpg, as a green overlay on the picture "
+          "before the move, 2048 pixels on its long side) and mask_in=<file> (reads such an overlay back with "
+          "corrections painted on it: green where skin was missed, which is then trimmed to the colours of the skin "
+          "there, so a rough fill is enough; red where the mask is wrong. The overlay written after corrections "
+          "holds them, so they add up over several rounds. It must be of this picture as it is converted now; a "
+          "TIFF or a JPEG of any size). Paths cannot contain commas. The skin is found on the finished picture by "
+          "the DINOv3 backbone with the skin "
+          "head, per 16-pixel cell, and trimmed to the picture's own skin colours, so a wall or sand of skin's colour "
+          "stays as it is; a picture in which no skin is found is written unchanged, with a warning. It runs after "
+          "the conversion and the tone stage on any picture with -P srgb, srgb-g10 or prophoto, a print or a scene, "
+          "on white light and TriLED alike, and leaves every pixel outside the mask as the conversion made it. Not "
+          "with a density output or an ICC output profile. The skin head built in is a first one, trained on "
+          "digital photographs and checked on one film frame (models/skin_head/README.md).").not_in_result(),
       flag_option({"--list_profiles"},
           "List the film stocks and light sources of the built-in profile bundles and exit."),
       string_option({"--tone_stage"}, "auto",
@@ -895,9 +915,9 @@ static bool validate_dino(const argparse::ArgumentParser& parser, Options& o) {
     o.dino_arg = v;
     std::stringstream ss(v);
     std::string entry;
-    bool seen[3] = {false, false, false};
-    const char* heads[3] = {"intent", "neutral", "tone"};
-    std::string* dst[3] = {&o.dino_adapter, &o.neutral_head_file, &o.tone_head_file};
+    bool seen[4] = {false, false, false, false};
+    const char* heads[4] = {"intent", "neutral", "tone", "skin"};
+    std::string* dst[4] = {&o.dino_adapter, &o.neutral_head_file, &o.tone_head_file, &o.skin_head_file};
     bool any = false;
     while (std::getline(ss, entry, ',')) {
       any = true;
@@ -911,7 +931,7 @@ static bool validate_dino(const argparse::ArgumentParser& parser, Options& o) {
       if (colon != std::string::npos) {
         const std::string name = entry.substr(0, colon);
         int k = -1;
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 4; ++i)
           if (name == heads[i]) k = i;
         bool word = name.size() >= 2;
         for (char ch : name) word = word && (std::isalpha((unsigned char)ch) || ch == '_');
@@ -919,7 +939,8 @@ static bool validate_dino(const argparse::ArgumentParser& parser, Options& o) {
           h = k;
           path = entry.substr(colon + 1);
         } else if (word) {
-          log_error("--dino: unknown head '%s' in '%s' (heads: intent, neutral, tone)\n", control_escaped(name).c_str(),
+          log_error("--dino: unknown head '%s' in '%s' (heads: intent, neutral, tone, skin)\n",
+                    control_escaped(name).c_str(),
                     control_escaped(entry).c_str());
           return false;
         }
@@ -944,6 +965,109 @@ static bool validate_dino(const argparse::ArgumentParser& parser, Options& o) {
       log_error("--dino: an empty entry in '%s'\n", control_escaped(v).c_str());
       return false;
     }
+  }
+  return true;
+}
+
+static bool ends_with_any(const std::string& path, std::initializer_list<const char*> endings) {
+  std::string lower = path;
+  for (char& ch : lower) ch = (char)std::tolower((unsigned char)ch);
+  for (const char* e : endings) {
+    const size_t n = std::strlen(e);
+    if (lower.size() > n && lower.compare(lower.size() - n, n, e) == 0) return true;
+  }
+  return false;
+}
+
+bool skin_overlay_is_tiff(const std::string& path) { return ends_with_any(path, {".tif", ".tiff"}); }
+bool skin_overlay_is_jpeg(const std::string& path) { return ends_with_any(path, {".jpg", ".jpeg"}); }
+
+// --skin: its settings, each given once and within its range, and at least one of them.
+static bool validate_skin(const argparse::ArgumentParser& parser, Options& o) {
+  if (!parser.is_used("--skin")) return true;
+  const std::string v = parser.get<std::string>("--skin");
+  o.skin = true;
+  o.skin_arg = v;
+  const char* usage = "settings: lightness=<stops>, saturation=<x>, hue=<degrees>, portra[=<strength>], "
+                      "mask_out=<file>, mask_in=<file>";
+  struct Setting {
+    const char* name;
+    float* value;
+    float lo, hi;
+    bool seen;
+  };
+  Setting settings[4] = {{"lightness", &o.skin_move.lightness, -kSkinLightnessMax, kSkinLightnessMax, false},
+                         {"saturation", &o.skin_move.saturation, -kSkinSaturationMax, kSkinSaturationMax, false},
+                         {"hue", &o.skin_move.hue, -kSkinHueMax, kSkinHueMax, false},
+                         {"portra", &o.skin_portra_strength, 0.0f, 1.0f, false}};
+  std::stringstream ss(v);
+  std::string entry;
+  bool any = false;
+  while (std::getline(ss, entry, ',')) {
+    any = true;
+    const size_t eq = entry.find('=');
+    const std::string name = entry.substr(0, eq);
+    if (name == "mask_out" || name == "mask_in") {
+      std::string& file = name == "mask_out" ? o.skin_mask_out : o.skin_mask_in;
+      if (!file.empty()) {
+        log_error("--skin: %s is given twice\n", name.c_str());
+        return false;
+      }
+      if (eq == std::string::npos || eq + 1 == entry.size()) {
+        log_error("--skin: %s needs a file (%s=<file>)\n", name.c_str(), name.c_str());
+        return false;
+      }
+      file = entry.substr(eq + 1);
+      if (name == "mask_in") {
+        // Before the conversion runs, not after it: the file is there to be read.
+        FILE* f = fopen(file.c_str(), "rb");
+        if (!f) {
+          log_error("--skin: mask_in cannot read '%s' (%s)\n", control_escaped(file).c_str(), strerror(errno));
+          return false;
+        }
+        fclose(f);
+      }
+      if (name == "mask_out" && !skin_overlay_is_tiff(file) && !skin_overlay_is_jpeg(file)) {
+        log_error("--skin: mask_out writes a TIFF or a JPEG: the file's name ends in .tif, .tiff, .jpg or .jpeg, "
+                  "not as '%s' does\n", control_escaped(file).c_str());
+        return false;
+      }
+      continue;
+    }
+    Setting* st = nullptr;
+    for (Setting& k : settings)
+      if (name == k.name) st = &k;
+    if (!st) {
+      log_error("--skin: unknown setting '%s' (%s)\n", control_escaped(entry).c_str(), usage);
+      return false;
+    }
+    if (st->seen) {
+      log_error("--skin: %s is given twice\n", st->name);
+      return false;
+    }
+    st->seen = true;
+    if (eq == std::string::npos) {
+      if (name != "portra") {
+        log_error("--skin: %s needs a value (%s=<number>)\n", st->name, st->name);
+        return false;
+      }
+      o.skin_portra = true;
+      continue;
+    }
+    const std::string num = entry.substr(eq + 1);
+    char* end = nullptr;
+    const float x = std::strtof(num.c_str(), &end);
+    if (num.empty() || !end || *end != '\0' || !std::isfinite(x) || x < st->lo || x > st->hi) {
+      log_error("--skin: %s takes a number from %g to %g, not '%s'\n", st->name, st->lo, st->hi,
+                control_escaped(num).c_str());
+      return false;
+    }
+    *st->value = x;
+    if (name == "portra") o.skin_portra = true;
+  }
+  if (!any || (!v.empty() && v.back() == ',')) {
+    log_error("--skin: an empty setting in '%s' (%s)\n", control_escaped(v).c_str(), usage);
+    return false;
   }
   return true;
 }
@@ -1199,10 +1323,15 @@ int parse_options(int ac, char* av[], Options& o) {
   if (o.target_given) o.target = parser.get<std::string>("--target");
   if (!validate_fit_curves(parser, o) || !validate_dino(parser, o)) return 1;
   o.dino_backend = parser.get<std::string>("--dino_backend");
-  if (!validate_tone_stage(parser, o) || !validate_fit_clut(parser, o)) return 1;
+  if (!validate_tone_stage(parser, o) || !validate_fit_clut(parser, o) || !validate_skin(parser, o)) return 1;
   o.quality = parser.get<int>("--quality");
   o.no_crop = parser.get<bool>("--no_crop");
   o.output = parser.get<std::string>("--output");
+  if (!o.skin_mask_out.empty() && (o.skin_mask_out == o.output || o.skin_mask_out == o.output + ".json")) {
+    log_error("--skin: mask_out names the picture's own file or its sidecar ('%s')\n",
+              control_escaped(o.skin_mask_out).c_str());
+    return 1;
+  }
   if (parser.is_used("--colorspace")) o.colorspace = parser.get<std::string>("--colorspace");
   o.no_metadata = parser.get<bool>("--no-metadata");
   if (!validate_film_base(parser, o) || !validate_print(parser, o) || !validate_density(parser, o) ||

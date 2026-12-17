@@ -104,6 +104,7 @@ int main(int ac, char* av[]) {
     if (render(o, s, scan, backend)) return 1;
     if (solve(o, s, scan, c)) return 1;
     if (convert(o, s, scan, c, backend)) return 1;
+    if (skin(o, s, scan, c)) return 1;
     return write(o, s, scan, c);
   } catch (const negicc::GpuError& e) {
     log_error("%s (a step on the GPU failed: --dino_backend cpu keeps everything on the CPU)\n",

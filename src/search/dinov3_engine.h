@@ -97,6 +97,8 @@ struct DinoV3InferenceResult {
     std::vector<float> tone_mass;     // [3] Shadows, mid-tones, highlights mass fractions
     std::vector<float> features_3459; // [3459] Contiguous concatenated: pooled + pooled_tone + tone_mass
     std::vector<float> neutral_p;     // [N] p(neutral grey) per patch, when a neutral head is set (else empty)
+    std::vector<float> skin_p;        // [N] the share of each patch that is skin, when a skin head is set and its
+                                      // pass is on (DinoV3Engine::set_skin_pass), else empty
     std::vector<float> token_sd;      // [768] the tokens' standard deviation over the patches (N - 1 in the
                                       // denominator), with DinoV3Engine::set_token_spread(true) (else empty)
     double neutral_ms = 0.0;          // time of the neutral head, included in duration_ms
@@ -181,75 +183,20 @@ bool cuda_device_available();
 // Token heads
 // The small heads that read the DINOv3 tokens alongside the intent adapter, each a plain C++ implementation that
 // needs no runtime of its own: the neutral-patch head (NeutralHead), which gives the white-light curve fit its neutral
-// anchors, and the tone heads (ToneHead), which give the tone stage its targets on both lights.
+// anchors, the skin head (SkinHead), which gives the skin stage its cells, and the tone heads (ToneHead), which give
+// the tone stage its targets on both lights.
 // --------------------------------------------------------------------------------------------------------------------
 
 // The exact GELU (Hendrycks and Gimpel, 2016; torch.nn.GELU's default), x Phi(x), in double: the heads' activation.
 // 0.7071... is 1 / sqrt(2).
 inline double exact_gelu(double a) { return 0.5 * a * (1.0 + std::erf(a * 0.70710678118654752440)); }
 
-// The neutral-patch head: per DINOv3 patch, the probability that the patch is neutral grey in a good rendering of
-// the frame, from the backbone's layer 9 + 12 tokens [N, 768] (DinoV3Runner "tokens", the adapters' input).
-// p = sigmoid(w2 . gelu(W1 ((t - mean) / std) + b1) + b2), W1 [256][768], exact (erf) GELU, as the PyTorch model it
-// was trained as. Weights: models/neutral_head/neutral_head.bin (models/neutral_head/export_neutral_head.py writes
-// it from neutral_head.pt; README.md there has the training and validation).
-// A plain C++ implementation (about 0.2 GFLOP per 672-patch preview), so the head needs no runtime of its own and
-// runs wherever the tokens are on the host.
-class NeutralHead {
+// A head on single patches: p = sigmoid(w2 . gelu(W1 ((t - mean) / std) + b1) + b2) of each patch's token t, exact
+// (erf) GELU, as the PyTorch model's forward. The neutral-patch head and the skin head are both one, each with its own
+// file magic. A plain C++ implementation (about 0.2 GFLOP per 672-patch preview for 768 inputs and 256 hidden units),
+// so a head needs no runtime of its own and runs wherever the tokens are on the host.
+class PatchHead {
 public:
-    // Parses neutral_head.bin (magic "NPH1", uint32 in_dim and hidden, then float32 mean, std, w1, b1, w2, b2).
-    // False, with the reason in error, when the data is not such a file.
-    bool load(const void* data, size_t size, std::string& error) {
-        in_dim_ = hidden_ = 0;
-        const uint8_t* p = static_cast<const uint8_t*>(data);
-        if (!p || size < 12 || std::memcmp(p, "NPH1", 4) != 0) {
-            error = "not a neutral head file (magic NPH1)";
-            return false;
-        }
-        uint32_t d = 0, h = 0;
-        std::memcpy(&d, p + 4, 4);
-        std::memcpy(&h, p + 8, 4);
-        const size_t floats = 2 * (size_t)d + (size_t)h * d + 2 * (size_t)h + 1;
-        if (d == 0 || h == 0 || d > 65536 || h > 65536 || size != 12 + 4 * floats) {
-            error = "neutral head file has the wrong size for in_dim " + std::to_string(d) + ", hidden " +
-                    std::to_string(h);
-            return false;
-        }
-        std::vector<float> v(floats);
-        std::memcpy(v.data(), p + 12, 4 * floats);
-        const float* f = v.data();
-        mean_.assign(f, f + d);
-        f += d;
-        std_.assign(f, f + d);  // divided by, as in PyTorch (not multiplied by a reciprocal)
-        f += d;
-        // w1 transposed to [in][hidden], so the inner loop runs over contiguous hidden units (vectorises without
-        // reassociating the sums, which -ffp-contract=off and the absence of -ffast-math keep in order).
-        w1t_.resize((size_t)d * h);
-        for (uint32_t j = 0; j < h; ++j)
-            for (uint32_t k = 0; k < d; ++k) w1t_[(size_t)k * h + j] = f[(size_t)j * d + k];
-        f += (size_t)h * d;
-        b1_.assign(f, f + h);
-        f += h;
-        w2_.assign(f, f + h);
-        f += h;
-        b2_ = *f;
-        for (const float x : v) {
-            if (!std::isfinite(x)) {
-                error = "neutral head file has a weight that is not finite";
-                return false;
-            }
-        }
-        for (const float s : std_) {
-            if (!(s > 0.0f)) {
-                error = "neutral head file has a standard deviation that is not positive";
-                return false;
-            }
-        }
-        in_dim_ = (int)d;
-        hidden_ = (int)h;
-        return true;
-    }
-
     bool loaded() const { return in_dim_ > 0; }
     int in_dim() const { return in_dim_; }
 
@@ -275,10 +222,90 @@ public:
         }
     }
 
+protected:
+    // Parses a head file: its 4-byte magic, uint32 in_dim and hidden, then float32 mean, std, w1, b1, w2, b2. False,
+    // with the reason in error (which names the head as `what`), when the data is not such a file.
+    bool load_as(const char magic[4], const char* what, const void* data, size_t size, std::string& error) {
+        in_dim_ = hidden_ = 0;
+        const uint8_t* p = static_cast<const uint8_t*>(data);
+        if (!p || size < 12 || std::memcmp(p, magic, 4) != 0) {
+            error = std::string("not a ") + what + " file (magic " + std::string(magic, 4) + ")";
+            return false;
+        }
+        uint32_t d = 0, h = 0;
+        std::memcpy(&d, p + 4, 4);
+        std::memcpy(&h, p + 8, 4);
+        const size_t floats = 2 * (size_t)d + (size_t)h * d + 2 * (size_t)h + 1;
+        if (d == 0 || h == 0 || d > 65536 || h > 65536 || size != 12 + 4 * floats) {
+            error = std::string(what) + " file has the wrong size for in_dim " + std::to_string(d) + ", hidden " +
+                    std::to_string(h);
+            return false;
+        }
+        std::vector<float> v(floats);
+        std::memcpy(v.data(), p + 12, 4 * floats);
+        const float* f = v.data();
+        mean_.assign(f, f + d);
+        f += d;
+        std_.assign(f, f + d);  // divided by, as in PyTorch (not multiplied by a reciprocal)
+        f += d;
+        // w1 transposed to [in][hidden], so the inner loop runs over contiguous hidden units (vectorises without
+        // reassociating the sums, which -ffp-contract=off and the absence of -ffast-math keep in order).
+        w1t_.resize((size_t)d * h);
+        for (uint32_t j = 0; j < h; ++j)
+            for (uint32_t k = 0; k < d; ++k) w1t_[(size_t)k * h + j] = f[(size_t)j * d + k];
+        f += (size_t)h * d;
+        b1_.assign(f, f + h);
+        f += h;
+        w2_.assign(f, f + h);
+        f += h;
+        b2_ = *f;
+        for (const float x : v) {
+            if (!std::isfinite(x)) {
+                error = std::string(what) + " file has a weight that is not finite";
+                return false;
+            }
+        }
+        for (const float s : std_) {
+            if (!(s > 0.0f)) {
+                error = std::string(what) + " file has a standard deviation that is not positive";
+                return false;
+            }
+        }
+        in_dim_ = (int)d;
+        hidden_ = (int)h;
+        return true;
+    }
+
 private:
     int in_dim_ = 0, hidden_ = 0;
     std::vector<float> mean_, std_, w1t_, b1_, w2_;
     float b2_ = 0.0f;
+};
+
+// The neutral-patch head: per DINOv3 patch, the probability that the patch is neutral grey in a good rendering of
+// the frame, from the backbone's layer 9 + 12 tokens [N, 768] (DinoV3Runner "tokens", the adapters' input): a
+// PatchHead with W1 [256][768], as the PyTorch model it was trained as. Weights: models/neutral_head/neutral_head.bin
+// (models/neutral_head/export_neutral_head.py writes it from neutral_head.pt; README.md there has the training and
+// validation).
+class NeutralHead : public PatchHead {
+public:
+    // Parses neutral_head.bin (magic "NPH1", uint32 in_dim and hidden, then float32 mean, std, w1, b1, w2, b2).
+    // False, with the reason in error, when the data is not such a file.
+    bool load(const void* data, size_t size, std::string& error) {
+        return load_as("NPH1", "neutral head", data, size, error);
+    }
+};
+
+// The skin head of the skin stage (convert/skin_stage.h): per DINOv3 patch, the share of the patch that is skin, from
+// the same tokens, a PatchHead with W1 [256][768]. Weights: models/skin_head/skin_head.bin (README.md there has the
+// training and what was measured).
+class SkinHead : public PatchHead {
+public:
+    // Parses skin_head.bin (magic "SKH1", then the neutral head's layout). False, with the reason in error, when the
+    // data is not such a file.
+    bool load(const void* data, size_t size, std::string& error) {
+        return load_as("SKH1", "skin head", data, size, error);
+    }
 };
 
 // The tone heads of the tone stage (both lights): from the frozen DINOv3 features of a preview, the tone a lab scan of
@@ -425,7 +452,7 @@ public:
     // make_ort_runner).
     // max_size, patch_size: patch_size at least 1, max_size at least patch_size, and the largest preview's values
     // ((max_size / patch_size + 1) * patch_size pixels a side, times 3) within an int: max_size at most 26751 for a
-    // patch_size of 16. A load drops what an earlier one set: the adapter and the neutral head.
+    // patch_size of 16. A load drops what an earlier one set: the adapter, the neutral head and the skin head.
     // Throws std::runtime_error (std::invalid_argument for a bad backend or sizes) when the model cannot be loaded.
     void load(const std::string& model_spec, const std::string& backend = "auto", int num_threads = 0,
               int max_size = 512, int patch_size = 16);
@@ -468,6 +495,12 @@ public:
     // a bad file or a fused model (no tokens to read).
     void set_neutral_head(const void* data, size_t size);
     bool has_neutral_head() const { return neutral_head_ != nullptr; }
+    // The skin head (SkinHead) from a skin_head.bin held in memory, as the neutral head. It runs only while its pass is
+    // on (set_skin_pass), when infer() also gives DinoV3InferenceResult::skin_p: the skin stage reads one picture with
+    // it, and the search's inferences do not pay for it.
+    void set_skin_head(const void* data, size_t size);
+    bool has_skin_head() const { return skin_head_ != nullptr; }
+    void set_skin_pass(bool on) { skin_pass_ = on; }
     // With it on, infer() also gives DinoV3InferenceResult::token_sd, the spread of the backbone's tokens over the
     // patches: with the pooled features, the input of the tone heads (ToneHead). Like the neutral head
     // it needs the tokens on the host (one copy per inference when the backbone and adapter run on the GPU).
@@ -492,6 +525,8 @@ private:
     std::unique_ptr<DinoV3Runner> runner_;
     std::unique_ptr<DinoV3AdapterRunner> adapter_;
     std::unique_ptr<NeutralHead> neutral_head_;
+    std::unique_ptr<SkinHead> skin_head_;
+    bool skin_pass_ = false;
     bool token_spread_ = false;
     std::vector<uint8_t> adapter_file_;
     std::string adapter_name_;

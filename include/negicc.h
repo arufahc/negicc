@@ -26,6 +26,7 @@
 //   search/fit_curves.h           the white-light input curves and their joint fit
 //   search/fit_clut.h             the CLUT fit
 //   search/tone_stage.h           the tone stage and its plan
+//   convert/skin_stage.h          the skin stage: the mask of the picture's skin and the move through it
 //   preprocess/film_base.h        the film base detector
 //   profiles/embedded_data.h      the index of the embedded data
 //   ---- the parts that need a third-party header (LittleCMS's lcms2.h, LibRaw's libraw/libraw.h) ----
@@ -90,6 +91,7 @@
 #include "search/fit_curves.h"
 #include "search/fit_clut.h"
 #include "search/tone_stage.h"
+#include "convert/skin_stage.h"
 #include "preprocess/film_base.h"
 #include "profiles/embedded_data.h"
 

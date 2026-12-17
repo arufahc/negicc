@@ -952,6 +952,11 @@ static bool keep_clut_fit(Setup& s, const negicc::ClutFitCells& cells, const std
   return true;
 }
 
+// The skin stage's models (--skin): its head, and the intent adapter its pass runs the backbone with, whose field
+// the Portra setting reads.
+static constexpr const char* kSkinHeadFile = "models/skin_head/skin_head.bin";
+static constexpr const char* kSkinAdapterDir = "models/dinov3-small_portra400";
+
 // --brightness on a scene held at the print's exposure whose balance is the search's own (no curve fit and no CLUT
 // fit, so RGB LED by default): the knob sets the E the scene is held at and its g and b are searched again there
 // (solve_knobs_and_rolloff), so the picture is the one the search makes at that exposure. So such a run searches, and
@@ -1191,6 +1196,50 @@ static int prepare_renderer(const Options& o, Setup& s) {
   return 0;
 }
 
+// --skin: refused before anything is read where the stage cannot run.
+static int prepare_skin(const Options& o, const Setup& s) {
+  if (!o.skin) return 0;
+  if (s.density) {
+    log_error("--skin adjusts a picture's skin; a density output (-P statusm, rp180 or apd) is not a picture\n");
+    return 1;
+  }
+  if (o.colorspace != "srgb" && o.colorspace != "srgb-g10" && o.colorspace != "srgb-linear" &&
+      o.colorspace != "prophoto") {
+    log_error("--skin needs -P srgb, srgb-g10 or prophoto: it reads the finished picture in one of these encodings "
+              "(not an ICC output profile, and not a conversion without -P)\n");
+    return 1;
+  }
+  if (!find_embedded_backbone(true) && !find_embedded_backbone(false)) {
+    log_error("--skin finds the skin with the DINOv3 backbone, which this neg_process was built without (make "
+              "dinov3_model, or make dinov3_engine for USE_CUDA=1, then rebuild)\n");
+    return 1;
+  }
+  if (!find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.onnx")) {
+    log_error("--skin runs the backbone with the Portra 400 intent adapter (%s), which this neg_process was built "
+              "without\n", kSkinAdapterDir);
+    return 1;
+  }
+  if (o.skin_head_file.empty() && !find_embedded_file(kSkinHeadFile)) {
+    log_error("--skin needs the skin head (%s), which this neg_process was built without; --dino skin:<file> gives "
+              "one\n", kSkinHeadFile);
+    return 1;
+  }
+  // A head given by --dino is read here once, so that a file that is not a skin head stops the run before the
+  // conversion it would follow.
+  if (!o.skin_head_file.empty()) {
+    std::ifstream in(o.skin_head_file, std::ios::binary);
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    SkinHead head;
+    std::string why;
+    if (!in || in.bad() || !head.load(bytes.data(), bytes.size(), why) || head.in_dim() != 768) {
+      log_error("--dino skin: %s: %s\n", control_escaped(o.skin_head_file).c_str(),
+                why.empty() ? "cannot be read as a skin head of 768-D tokens" : why.c_str());
+      return 1;
+    }
+  }
+  return 0;
+}
+
 int prepare(const Options& o, Setup& s) {
   if (o.check_renderer) negicc::cpu_pass_hook = audit_cpu_pass;
   if (!o.flat.empty()) {
@@ -1205,6 +1254,7 @@ int prepare(const Options& o, Setup& s) {
   if (int rc = prepare_profile(o, s)) return rc;
   if (int rc = prepare_light(o, s)) return rc;
   if (int rc = prepare_density(o, s)) return rc;
+  if (int rc = prepare_skin(o, s)) return rc;
   if (int rc = prepare_print(o, s)) return rc;
   if (int rc = prepare_crosstalk(o, s)) return rc;
   if (int rc = plan_search(o, s)) return rc;
@@ -4005,6 +4055,230 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   return 0;
 }
 
+// ---- skin: the skin stage on the converted picture ------------------------------------------------------------------
+
+// The backbone, the Portra 400 intent adapter and the skin head, ready for the stage's one pass. The search's engine
+// is used where one is loaded (a run with given values or one that reuses a previous record loads none); its adapter
+// is replaced where it is another stock's and the Portra setting reads the field, which nothing after the conversion
+// reads again. Throws what the engine throws.
+static void ready_skin_engine(const Options& o, Setup& s, SkinRecord& rec) {
+  if (!s.engine.is_loaded()) {
+    const EmbeddedFile* trt = find_embedded_backbone(true);
+    const EmbeddedFile* onnx = find_embedded_backbone(false);
+    s.engine.load_memory(trt ? trt->data : nullptr, trt ? trt->size : 0, onnx ? onnx->data : nullptr,
+                         onnx ? onnx->size : 0, o.dino_backend);
+  }
+  if (!s.engine.needs_adapter())
+    throw std::runtime_error("--skin: the skin head reads the backbone's tokens; a fused model has none");
+  const bool built_in_portra = s.engine.adapter_name() == kSkinAdapterDir && s.engine.adapter_path().empty();
+  if (s.engine.adapter_name().empty() || (o.skin_portra && !built_in_portra)) {
+    const EmbeddedFile* a = find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.onnx");
+    const EmbeddedFile* ae = find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.engine");
+    if (!a) throw std::runtime_error(std::string("--skin: the intent adapter ") + kSkinAdapterDir + " is not built in");
+    s.engine.set_adapter(a->data, a->size, kSkinAdapterDir, 0, ae ? ae->data : nullptr, ae ? ae->size : 0);
+  }
+  rec.adapter = s.engine.adapter_path().empty() ? std::string("[built-in] ") + s.engine.adapter_name()
+                                                 : s.engine.adapter_path();
+  if (o.skin_head_file.empty()) {
+    const EmbeddedFile* f = find_embedded_file(kSkinHeadFile);
+    if (!f) throw std::runtime_error(std::string("--skin: the skin head ") + kSkinHeadFile + " is not built in");
+    s.engine.set_skin_head(f->data, f->size);
+    rec.head_path = std::string("[built-in] ") + kSkinHeadFile;
+    rec.head_fp = memory_fingerprint(f->data, f->size);
+  } else {
+    std::ifstream in(o.skin_head_file, std::ios::binary);
+    if (!in) throw std::runtime_error("--dino skin: cannot read " + control_escaped(o.skin_head_file));
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in.bad()) throw std::runtime_error("--dino skin: cannot read all of " + control_escaped(o.skin_head_file));
+    try {
+      s.engine.set_skin_head(bytes.data(), bytes.size());
+    } catch (const std::exception& e) {
+      throw std::runtime_error("--dino skin: " + control_escaped(o.skin_head_file) + ": " + e.what());
+    }
+    rec.head_path = o.skin_head_file;
+    rec.head_fp = memory_fingerprint(bytes.data(), bytes.size());
+  }
+}
+
+int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
+  if (!o.skin) return 0;
+  const double t0 = omp_get_wtime();
+  const OutputSpec& out = c.out;
+  if (out.encoding != ENCODE_SRGB && out.encoding != ENCODE_SRGB_LINEAR && out.encoding != ENCODE_PROPHOTO) {
+    log_error("--skin needs a picture with -P srgb, srgb-g10 or prophoto\n");
+    return 1;
+  }
+  const negicc::SkinEncoding enc = out.encoding == ENCODE_PROPHOTO      ? negicc::kSkinProphoto
+                                   : out.encoding == ENCODE_SRGB_LINEAR ? negicc::kSkinSrgbLinear
+                                                                        : negicc::kSkinSrgb;
+  LibRaw* tp = scan.proc.get();
+  uint16_t* rgb = !scan.rgb3.empty() ? scan.rgb3.data() : &tp->imgdata.image[0][0];
+  const int channels = !scan.rgb3.empty() ? 3 : 4;
+  const int iw = tp->imgdata.sizes.iwidth, ih = tp->imgdata.sizes.iheight;
+
+  SkinRecord& rec = scan.skin;
+  rec.arg = o.skin_arg;
+  rec.given = o.skin_move;
+  rec.applied = o.skin_move;
+  rec.portra = o.skin_portra;
+  rec.portra_strength = o.skin_portra_strength;
+
+  // The finished picture once more through the backbone: the skin head's cells, and the Portra 400 field.
+  int pw = 0, ph = 0;
+  const std::vector<uint8_t> preview =
+      negicc::skin_preview(rgb, iw, ih, channels, enc, &out.wide, negicc::kSkinMaskSide, pw, ph);
+  // The whole frame, then closer: half-frame tiles, and quarter-frame tiles where a trace of skin is undecided
+  // (negicc::skin_field). Each look is one pass of the backbone on a window of the copy.
+  DinoV3InferenceResult res;
+  negicc::SkinField field;
+  try {
+    ready_skin_engine(o, s, rec);
+    s.engine.set_skin_pass(true);
+    res = s.engine.infer(preview.data(), pw, ph, pw * 3);
+    if (res.skin_p.size() != (size_t)res.num_patches || res.num_patches < 1) {
+      s.engine.set_skin_pass(false);
+      log_error("--skin: the skin head gave no cells\n");
+      return 1;
+    }
+    const negicc::SkinLook look = [&](int x, int y, int w, int h) {
+      DinoV3InferenceResult r = s.engine.infer(preview.data() + ((size_t)y * pw + x) * 3, w, h, pw * 3);
+      negicc::SkinCells cells;
+      if (r.skin_p.size() == (size_t)r.num_patches) {
+        cells.share = std::move(r.skin_p);
+        cells.grid_w = r.grid_w;
+        cells.grid_h = r.grid_h;
+      }
+      return cells;
+    };
+    field = negicc::skin_field(pw, ph, res.skin_p.data(), res.grid_w, res.grid_h, look);
+    s.engine.set_skin_pass(false);
+  } catch (const std::exception& e) {
+    s.engine.set_skin_pass(false);
+    log_error("--skin: %s\n", control_escaped(e.what()).c_str());
+    return 1;
+  }
+  rec.grid_w = res.grid_w;
+  rec.grid_h = res.grid_h;
+  rec.half_tiles = field.half_tiles;
+  rec.quarter_tiles = field.quarter_tiles;
+  for (const float p : res.skin_p) rec.cells_half += p >= 0.5f;
+
+  negicc::SkinMask mask = negicc::build_skin_mask(preview.data(), pw, ph, field.where);
+  // mask_in: a person's corrections, painted on an overlay of this picture, and the mask made again with them.
+  std::vector<float> corrected_cells;
+  if (!o.skin_mask_in.empty()) {
+    negicc::RgbImage file;
+    std::string err;
+    const bool read = negicc::is_jpeg_file(o.skin_mask_in) ? negicc::read_jpeg(o.skin_mask_in, file, err)
+                                                           : negicc::read_tiff(o.skin_mask_in, file, err);
+    if (!read) {
+      log_error("--skin mask_in: %s\n", control_escaped(err).c_str());
+      return 1;
+    }
+    // The overlay has the picture's shape, to a hundredth: an editor may have saved it at another size.
+    if (std::fabs((double)file.width * ph / ((double)file.height * pw) - 1.0) > 0.01) {
+      log_error("--skin mask_in: '%s' is %d x %d, not the shape of this picture (%d x %d); write its overlay with "
+                "mask_out\n", control_escaped(o.skin_mask_in).c_str(), file.width, file.height, iw, ih);
+      return 1;
+    }
+    const std::vector<uint8_t> painted =
+        negicc::skin_overlay_resized(file.pixels.data(), file.width, file.height, file.channels, pw, ph);
+    const negicc::SkinEdits edits = negicc::read_skin_overlay(preview.data(), mask, painted.data());
+    if (edits.difference > negicc::kSkinOverlayDifferenceMax) {
+      log_error("--skin mask_in: '%s' is not an overlay of this picture as it is converted now (half of its pixels "
+                "differ by %.0f of 255 or more); write a new one with mask_out and paint on that\n",
+                control_escaped(o.skin_mask_in).c_str(), edits.difference);
+      return 1;
+    }
+    rec.mask_in = o.skin_mask_in;
+    rec.in_skin = edits.skin_share;
+    rec.in_not_skin = edits.not_skin_share;
+    rec.in_kept = edits.value_share;
+    rec.in_unread = edits.unread_share;
+    rec.in_difference = edits.difference;
+    rec.mask_share_own = mask.share;
+    if (edits.any()) {
+      mask = negicc::build_skin_mask(preview.data(), pw, ph, field.where, &edits);
+      double taken = 0.0;
+      for (size_t i = 0; i < mask.weight.size(); ++i)
+        if (edits.paint[i] == negicc::kSkinPaintSkin) taken += mask.weight[i];
+      rec.in_skin_taken = taken / (double)mask.weight.size();
+      corrected_cells = negicc::skin_mask_cells(mask, res.grid_w, res.grid_h);
+    }
+    log_info("Skin stage, mask_in: painted as skin %.2f%% of the picture, of which %.2f%% has the colour of the skin "
+             "there and is in the mask; painted as not skin %.2f%%; kept from the overlay %.2f%%; the mask goes from "
+             "%.2f%% to %.2f%% of the picture\n", 100.0 * edits.skin_share, 100.0 * rec.in_skin_taken,
+             100.0 * edits.not_skin_share, 100.0 * edits.value_share, 100.0 * rec.mask_share_own, 100.0 * mask.share);
+    if (!edits.any())
+      log_warn("--skin mask_in: no correction found in '%s'; paint green where skin was missed and red where the "
+               "mask is wrong\n", control_escaped(o.skin_mask_in).c_str());
+    if (edits.unread_share > 0.005)
+      log_warn("--skin mask_in: %.2f%% of the overlay is neither the picture, the mask's green, green paint nor red "
+               "paint; the mask is negicc's own there\n", 100.0 * edits.unread_share);
+    if (edits.skin_share > 0.0 && rec.in_skin_taken < 0.25 * edits.skin_share)
+      log_warn("--skin mask_in: little of what is painted green has the colour of skin (%.2f%% of the picture out of "
+               "%.2f%% painted)\n", 100.0 * rec.in_skin_taken, 100.0 * edits.skin_share);
+  }
+  // The cells the Portra setting reads the field's skin on: the skin head's of the whole frame, or the corrected
+  // mask's share of each.
+  const float* portra_cells = corrected_cells.empty() ? res.skin_p.data() : corrected_cells.data();
+  rec.mask_w = mask.width;
+  rec.mask_h = mask.height;
+  rec.mask_share = mask.share;
+  rec.mask_parts_own = mask.parts_with_own_colours;
+  rec.colours = mask.colours;
+  for (int k = 0; k < 3; ++k) rec.skin_lab[k] = mask.skin_lab[k];
+
+  if (o.skin_portra && !mask.empty()) {
+    rec.portra_applied = negicc::portra_skin_move(mask, portra_cells, res.mu.data(), res.sigma.data(),
+                                                  res.num_patches, o.skin_portra_strength, rec.applied,
+                                                  rec.portra_target_lab);
+    if (!rec.portra_applied) {
+      log_warn("--skin portra: no cell at least half skin to read the Portra field on, or skin with no colour; "
+               "the setting moves nothing\n");
+    } else {
+      // The sum of the setting's move and the given one stays within the settings' own ranges.
+      const float hue = std::min(std::max(rec.applied.hue, -kSkinHueMax), kSkinHueMax);
+      const float sat = std::min(std::max(rec.applied.saturation, -kSkinSaturationMax), kSkinSaturationMax);
+      if (hue != rec.applied.hue || sat != rec.applied.saturation) {
+        log_warn("--skin portra: its move with the given ones (hue %+.1f degrees, saturation %+.0f %%) is held to the "
+                 "settings' ranges (hue %+.1f, saturation %+.0f %%)\n", rec.applied.hue,
+                 100.0 * rec.applied.saturation, hue, 100.0 * sat);
+      }
+      rec.applied.hue = hue;
+      rec.applied.saturation = sat;
+      const double* t = rec.portra_target_lab;
+      log_info("Skin stage, Portra: the field's skin is a* %.1f b* %.1f (chroma %.1f, hue %.1f deg), the picture's "
+               "a* %.1f b* %.1f (chroma %.1f, hue %.1f deg); strength %.2f\n", t[1], t[2], std::hypot(t[1], t[2]),
+               std::atan2(t[2], t[1]) * 180.0 / M_PI, rec.skin_lab[1], rec.skin_lab[2],
+               std::hypot(rec.skin_lab[1], rec.skin_lab[2]),
+               std::atan2(rec.skin_lab[2], rec.skin_lab[1]) * 180.0 / M_PI, o.skin_portra_strength);
+    }
+  }
+
+  rec.counts = negicc::apply_skin(rgb, iw, ih, channels, enc, &out.wide, mask, rec.applied);
+  rec.ran = true;
+  rec.ms = (omp_get_wtime() - t0) * 1000.0;
+  const double px = (double)rec.counts.pixels;
+  if (mask.empty()) {
+    log_warn("--skin: no skin found in this picture (%d of %d cells at least half skin, %d closer looks%s); it is "
+             "written unchanged\n", rec.cells_half, res.num_patches, rec.half_tiles + rec.quarter_tiles,
+             rec.cells_half > 0 && !mask.colours.valid ? ", none of a skin hue" : "");
+  } else {
+    log_info("Skin stage: at white %.4f%% -> %.4f%%, at black %.4f%% -> %.4f%% of the picture; lightness %+.2f stops, "
+             "saturation %+.0f %%, hue %+.1f degrees through a mask of %.2f%% of the picture (%d of %d cells at "
+             "least half skin, %d + %d closer looks; skin L* %.1f a* %.1f b* %.1f before); %.2f%% of the pixels "
+             "changed; %.0f ms\n",
+             100.0 * rec.counts.white_before / px, 100.0 * rec.counts.white_after / px,
+             100.0 * rec.counts.black_before / px, 100.0 * rec.counts.black_after / px, rec.applied.lightness,
+             100.0 * rec.applied.saturation, rec.applied.hue, 100.0 * mask.share, rec.cells_half, res.num_patches,
+             rec.half_tiles, rec.quarter_tiles, rec.skin_lab[0], rec.skin_lab[1], rec.skin_lab[2],
+             100.0 * rec.counts.changed / px, rec.ms);
+  }
+  if (!o.skin_mask_out.empty()) scan.skin_overlay = negicc::skin_overlay(preview.data(), mask);
+  return 0;
+}
+
 // ---- write: the output file and its sidecar -------------------------------------------------------------------------
 // The picture's TIFF, or the density file with its print CLFs, and the JSON sidecar that records the conversion.
 
@@ -4332,6 +4606,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
     sc.tone_stage_plan = &scan.cand.tone_stage;
     sc.tone_plan = &scan.cand.tone_plan;
   }
+  if (scan.skin.ran) sc.skin = &scan.skin;
 }
 
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
@@ -4359,6 +4634,21 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
       log_info("Writing TIFF '%s'\n", control_escaped(o.output).c_str());
       ret = write_tiff(proc, attach_profile, out_tmp, s.is_bundle ? c.embedded_icc : std::vector<uint8_t>{},
                        scan.rgb3.empty() ? nullptr : scan.rgb3.data(), &opened);
+    }
+    // --skin mask_out: the mask as a green overlay on the picture before the move, at the mask's size.
+    if (ret == 0 && !o.skin_mask_out.empty() && scan.skin.ran) {
+      const std::string mask_tmp = outs.stage(o.skin_mask_out);
+      if (mask_tmp.empty()) {
+        ret = 1;
+      } else {
+        log_info("Writing the skin mask's overlay '%s'\n", control_escaped(o.skin_mask_out).c_str());
+        const int mw = scan.skin.mask_w, mh = scan.skin.mask_h;
+        ret = skin_overlay_is_jpeg(o.skin_mask_out)
+                  ? write_rgb8_jpeg(mask_tmp, scan.skin_overlay.data(), mw, mh)
+                  : write_rgb8_tiff(mask_tmp, scan.skin_overlay.data(), mw, mh,
+                                    std::string("neg_process ") + neg_process_version());
+        scan.skin.mask_out = o.skin_mask_out;
+      }
     }
   }
   scan.t_tiff_write_ms = (omp_get_wtime() - t_tiff_0) * 1000.0;

@@ -334,14 +334,14 @@ CORE_HDRS = $(GPU_PASSES_HDRS) src/search/fit_curves.h src/search/fit_clut.h src
 NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
               src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
               src/search/search_common.h src/search/scene_search.h src/search/print_search.h src/print/density.h \
-              src/print/print_material.h src/print/print_clf.h src/print/print_icc.h
+              src/print/print_material.h src/print/print_clf.h src/print/print_icc.h src/convert/skin_stage.h
 
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
 # shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
 # search, the preview renderers, the print materials and the print, with the print materials' data).
 DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/render_cpu.o bin_out/debayer.o \
               bin_out/renderers.o bin_out/frame_detector.o \
-              bin_out/film_base.o bin_out/tone_stage.o bin_out/profile_bundle.o \
+              bin_out/film_base.o bin_out/tone_stage.o bin_out/skin_stage.o bin_out/profile_bundle.o \
               bin_out/search_common.o bin_out/scene_search.o bin_out/fit_curves.o bin_out/fit_clut.o \
               bin_out/print_search.o bin_out/density.o bin_out/print_material.o bin_out/print_icc.o bin_out/print_clf.o \
               bin_out/sp3000_emulation.o bin_out/print_data_files.o
@@ -493,6 +493,11 @@ bin_out/tone_stage.o: src/search/tone_stage.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c src/search/tone_stage.cc -o $@
 
+# The skin stage's mask and move (neg_process --skin).
+bin_out/skin_stage.o: src/convert/skin_stage.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/convert/skin_stage.cc -o $@
+
 # Data files built into neg_process: the profile bundles and the intent adapters, exported from the companion
 # application, and the DINOv3 backbone: backbone.onnx (make dinov3_model), and in USE_CUDA=1 builds
 # also its TensorRT engine (make dinov3_engine, on the machine that runs it), which falls back to the .onnx when it
@@ -503,7 +508,8 @@ bin_out/tone_stage.o: src/search/tone_stage.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 # the adapter runs on TensorRT too, reading the backbone's tokens on the device (no CPU adapter behind a GPU backbone).
 # models/neutral_head/neutral_head.bin is the neutral-patch head (NeutralHead, dinov3_engine.h) of the white-light
 # curve fit's neutral anchors; models/tone_head/tone_head.bin the tone heads (ToneHead, dinov3_engine.h) of the
-# tone stage (both lights).
+# tone stage (both lights); models/skin_head/skin_head.bin the skin head (SkinHead, dinov3_engine.h) of the skin stage
+# (--skin).
 # A USE_CUDA=1 build embeds an engine for the backbone (when it is there) and for every adapter: listed whether or
 # not they exist, so that a missing or stale one stops the build (the rules after dinov3_engine).
 BACKBONE_ONNX = $(wildcard models/dinov3-small/backbone.onnx)
@@ -511,7 +517,7 @@ ENGINE_FILES = $(if $(filter 1,$(USE_CUDA)),$(BACKBONE_ONNX:.onnx=.engine) \
                  $(patsubst %.onnx,%.engine,$(wildcard models/dinov3-small_*/adapter.onnx)))
 EMBED_FILES = $(sort $(wildcard profiles/*/bundle.json profiles/*/*.icc \
                                 models/dinov3-small_*/adapter.onnx models/neutral_head/neutral_head.bin \
-                                models/tone_head/tone_head.bin)) \
+                                models/tone_head/tone_head.bin models/skin_head/skin_head.bin)) \
               $(BACKBONE_ONNX) $(ENGINE_FILES)
 # The print materials' data, built into the library (print_data_files, print_material.cc): the spektrafilm print
 # profiles and the tables of the looks that mimic the SP-3000 look.
@@ -623,9 +629,10 @@ bin_out/options.o: src/cli/options.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
+# image_writer.cc writes the skin overlay's JPEG with libjpeg-turbo.
 bin_out/image_writer.o: src/output/image_writer.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+	$(CXX) $(NP_CXXFLAGS) $(JPEG_INC) -c $< -o $@
 
 # The version the TIFF, the sidecar and --version name.
 bin_out/sidecar.o: src/output/sidecar.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STAMP)

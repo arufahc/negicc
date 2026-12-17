@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <csetjmp>
 
 #include <algorithm>
 #include <cstdint>
@@ -37,6 +38,8 @@
 #include "elle_icc_profiles/sRGB_elle_V2_g10.h"
 #include "elle_icc_profiles/sRGB_elle_V2_srgbtrc.h"
 #include "elle_icc_profiles/LargeRGB_elle_V2_g18.h"
+#include <jpeglib.h>  // after <cstdio>: it needs FILE and size_t
+
 #include "common.h"
 #include "libraw/libraw.h"
 #include "print/print_icc.h"
@@ -475,6 +478,142 @@ int write_density_tiff(const std::string& path, const uint16_t* pixels, int widt
   }
   ok = (fclose(fp) == 0) && ok;
   return finish_write(path, ok);
+}
+
+int write_rgb8_tiff(const std::string& path, const uint8_t* rgb, int width, int height, const std::string& software) {
+  const uint64_t strip_bytes = (uint64_t)width * (uint64_t)height * 3;
+  std::vector<TiffEntry> entries;
+  std::vector<uint8_t> extra;
+  const int n_entries = 15;
+  const uint32_t ifd_offset = 8;
+  const uint32_t extra_offset = ifd_offset + 2 + (uint32_t)n_entries * 12 + 4;
+  auto add_extra = [&](const void* data, size_t n) {
+    const uint32_t at = extra_offset + (uint32_t)extra.size();
+    const uint8_t* p = (const uint8_t*)data;
+    extra.insert(extra.end(), p, p + n);
+    if (extra.size() % 2) extra.push_back(0);
+    return at;
+  };
+  entries.push_back({254, 4, 1, 0});                       // NewSubfileType
+  entries.push_back({256, 4, 1, (uint32_t)width});         // ImageWidth
+  entries.push_back({257, 4, 1, (uint32_t)height});        // ImageLength
+  {
+    std::vector<uint8_t> b;
+    for (int c = 0; c < 3; ++c) put16(b, 8);
+    entries.push_back({258, 3, 3, add_extra(b.data(), b.size())});   // BitsPerSample
+  }
+  entries.push_back({259, 3, 1, 1});                       // Compression: none
+  entries.push_back({262, 3, 1, 2});                       // PhotometricInterpretation: RGB
+  const size_t strip_entry = entries.size();
+  entries.push_back({273, 4, 1, 0});                       // StripOffsets (filled below)
+  entries.push_back({274, 3, 1, 1});                       // Orientation: top left
+  entries.push_back({277, 3, 1, 3});                       // SamplesPerPixel
+  entries.push_back({278, 4, 1, (uint32_t)height});        // RowsPerStrip
+  entries.push_back({279, 4, 1, (uint32_t)strip_bytes});   // StripByteCounts
+  {
+    std::vector<uint8_t> b;
+    put32(b, 300);
+    put32(b, 1);
+    const uint32_t at = add_extra(b.data(), b.size());
+    entries.push_back({282, 5, 1, at});                    // XResolution
+    entries.push_back({283, 5, 1, at});                    // YResolution
+  }
+  entries.push_back({296, 3, 1, 2});                       // ResolutionUnit: inch
+  entries.push_back({305, 2, (uint32_t)software.size() + 1, add_extra(software.c_str(), software.size() + 1)});
+  if ((int)entries.size() != n_entries) {
+    log_error("Internal error: the TIFF directory has %d entries, expected %d\n", (int)entries.size(), n_entries);
+    return -1;
+  }
+  if ((uint64_t)extra_offset + extra.size() + strip_bytes > 0xffffff00ull) {
+    log_error("The image is too large for a TIFF file (%dx%d)\n", width, height);
+    return -1;
+  }
+  entries[strip_entry].value = extra_offset + (uint32_t)extra.size();
+
+  std::vector<uint8_t> head;
+  head.push_back('I');
+  head.push_back('I');
+  put16(head, 42);
+  put32(head, ifd_offset);
+  put16(head, (uint16_t)entries.size());
+  for (const TiffEntry& e : entries) {
+    put16(head, e.tag);
+    put16(head, e.type);
+    put32(head, e.count);
+    if (e.type == 3 && e.count == 1) {
+      put16(head, (uint16_t)e.value);
+      put16(head, 0);
+    } else {
+      put32(head, e.value);
+    }
+  }
+  put32(head, 0);  // no further directory
+  head.insert(head.end(), extra.begin(), extra.end());
+
+  FILE* fp = fopen(path.c_str(), "wb");
+  if (!fp) {
+    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
+    return -1;
+  }
+  bool ok = fwrite(head.data(), 1, head.size(), fp) == head.size();
+  ok = ok && fwrite(rgb, 1, (size_t)strip_bytes, fp) == (size_t)strip_bytes;
+  ok = (fclose(fp) == 0) && ok;
+  return finish_write(path, ok);
+}
+
+namespace {
+
+struct JpegWriteError {
+  jpeg_error_mgr mgr;
+  jmp_buf jump;
+  char message[JMSG_LENGTH_MAX];
+};
+
+void jpeg_write_error_exit(j_common_ptr cinfo) {
+  JpegWriteError* e = reinterpret_cast<JpegWriteError*>(cinfo->err);
+  (*cinfo->err->format_message)(cinfo, e->message);
+  longjmp(e->jump, 1);
+}
+
+}  // namespace
+
+int write_rgb8_jpeg(const std::string& path, const uint8_t* rgb, int width, int height) {
+  FILE* fp = fopen(path.c_str(), "wb");
+  if (!fp) {
+    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
+    return -1;
+  }
+  jpeg_compress_struct cinfo;
+  JpegWriteError jerr;
+  cinfo.err = jpeg_std_error(&jerr.mgr);
+  jerr.mgr.error_exit = jpeg_write_error_exit;
+  if (setjmp(jerr.jump)) {
+    jpeg_destroy_compress(&cinfo);
+    fclose(fp);
+    log_error("JPEG: %s\n", control_escaped(jerr.message).c_str());
+    return finish_write(path, false);
+  }
+  jpeg_create_compress(&cinfo);
+  jpeg_stdio_dest(&cinfo, fp);
+  cinfo.image_width = (JDIMENSION)width;
+  cinfo.image_height = (JDIMENSION)height;
+  cinfo.input_components = 3;
+  cinfo.in_color_space = JCS_RGB;
+  jpeg_set_defaults(&cinfo);
+  // Quality 95 with the colour at full resolution: a correction is read from the difference of colour to the picture.
+  jpeg_set_quality(&cinfo, 95, TRUE);
+  for (int c = 0; c < 3; ++c) {
+    cinfo.comp_info[c].h_samp_factor = 1;
+    cinfo.comp_info[c].v_samp_factor = 1;
+  }
+  jpeg_start_compress(&cinfo, TRUE);
+  while (cinfo.next_scanline < cinfo.image_height) {
+    JSAMPROW row = const_cast<JSAMPROW>(rgb + (size_t)cinfo.next_scanline * width * 3);
+    jpeg_write_scanlines(&cinfo, &row, 1);
+  }
+  jpeg_finish_compress(&cinfo);
+  jpeg_destroy_compress(&cinfo);
+  return finish_write(path, fclose(fp) == 0);
 }
 
 int write_density_dpx(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
