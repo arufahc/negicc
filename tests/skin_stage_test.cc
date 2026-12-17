@@ -292,6 +292,131 @@ void overlay_tests() {
     CHECK(skin_overlay_resized(same16.data(), W, H, 3, W, H) == painted, "and one of the mask's size as it is");
 }
 
+// The closer looks. A head that sees what a real one does: the share of each cell of its window that is skin, with
+// 32 cells across the window whatever its size, so that a small disc is a trace in the whole frame and skin in a
+// tile.
+constexpr int FW = 2048, FH = 1536;
+struct Disc {
+    double x, y, r;
+};
+SkinCells disc_cells(const std::vector<Disc>& discs, int x0, int y0, int w, int h) {
+    SkinCells c;
+    c.grid_w = 32;
+    c.grid_h = 24;
+    c.share.assign(32 * 24, 0.0f);
+    const int cw = w / 32, ch = h / 24;
+    for (int gy = 0; gy < 24; ++gy)
+        for (int gx = 0; gx < 32; ++gx) {
+            int in = 0;
+            for (int y = 0; y < ch; ++y)
+                for (int x = 0; x < cw; ++x) {
+                    const double px = x0 + gx * cw + x + 0.5, py = y0 + gy * ch + y + 0.5;
+                    for (const Disc& d : discs)
+                        if ((px - d.x) * (px - d.x) + (py - d.y) * (py - d.y) < d.r * d.r) {
+                            ++in;
+                            break;
+                        }
+                }
+            c.share[(size_t)gy * 32 + gx] = (float)in / (float)(cw * ch);
+        }
+    return c;
+}
+
+void field_tests() {
+    // A large disc, and a small one: a twentieth of a whole-frame cell, a fifth of a half-frame tile's, most of a
+    // quarter-frame tile's.
+    const std::vector<Disc> discs = {{600.0, 700.0, 300.0}, {1608.0, 1000.0, 8.0}};
+    const SkinCells whole = disc_cells(discs, 0, 0, FW, FH);
+    int looks = 0;
+    const SkinLook look = [&](int x, int y, int w, int h) {
+        ++looks;
+        return disc_cells(discs, x, y, w, h);
+    };
+    const std::vector<float> coarse = skin_cells_field(whole.share.data(), 32, 24, FW, FH);
+    const SkinField none = skin_field(FW, FH, whole.share.data(), 32, 24, SkinLook());
+    CHECK(none.half_tiles == 0 && none.quarter_tiles == 0 && none.where == coarse,
+          "with no look the field is the whole frame's cells, enlarged");
+    const SkinField f = skin_field(FW, FH, whole.share.data(), 32, 24, look);
+    auto at = [&](const std::vector<float>& v, int x, int y) { return v[(size_t)y * FW + x]; };
+    CHECK(f.half_tiles == 9, "nine half-frame tiles (%d)", f.half_tiles);
+    CHECK(f.quarter_tiles >= 1 && f.quarter_tiles <= 4, "quarter-frame tiles only at the small disc (%d)",
+          f.quarter_tiles);
+    CHECK(looks == f.half_tiles + f.quarter_tiles, "one look per tile (%d)", looks);
+    CHECK(at(coarse, 1608, 1000) < 0.08f, "the whole frame does not find the small disc (%.3f)",
+          at(coarse, 1608, 1000));
+    CHECK(at(f.where, 1608, 1000) > 0.6f, "the closer looks find it (%.3f)", at(f.where, 1608, 1000));
+    CHECK(at(f.where, 600, 700) > 0.95f, "the large disc's middle stays (%.3f)", at(f.where, 600, 700));
+    CHECK(at(f.where, 1300, 300) < 0.01f && at(f.where, 1900, 1400) < 0.01f, "nothing far from both (%.3f, %.3f)",
+          at(f.where, 1300, 300), at(f.where, 1900, 1400));
+    // Beside the large disc, a quarter of a whole-frame cell beyond its edge: the coarse cells spill there, the finer
+    // ones less.
+    CHECK(at(coarse, 916, 700) > 0.1f && at(f.where, 916, 700) < 0.5f * at(coarse, 916, 700),
+          "the finer field spills less over the disc's edge (%.3f against %.3f)", at(f.where, 916, 700),
+          at(coarse, 916, 700));
+    const SkinField again = skin_field(FW, FH, whole.share.data(), 32, 24, look);
+    CHECK(again.where == f.where, "the field is the same when made again");
+
+    // A picture too small for tiles to show the network more: none are looked at.
+    looks = 0;
+    const std::vector<float> small_cells(24 * 18, 0.5f);
+    const SkinField small = skin_field(640, 480, small_cells.data(), 24, 18, look);
+    CHECK(looks == 0 && small.half_tiles == 0 && small.quarter_tiles == 0, "no tiles for a small picture (%d)", looks);
+    // One level only for a picture between.
+    const SkinCells mid_whole = disc_cells({{400.0, 300.0, 150.0}}, 0, 0, 1024, 768);
+    const SkinLook mid_look = [&](int x, int y, int w, int h) {
+        return disc_cells({{400.0, 300.0, 150.0}}, x, y, w, h);
+    };
+    const SkinField mid = skin_field(1024, 768, mid_whole.share.data(), 32, 24, mid_look);
+    CHECK(mid.half_tiles == 9 && mid.quarter_tiles == 0, "half-frame tiles only for a picture of 1024 (%d, %d)",
+          mid.half_tiles, mid.quarter_tiles);
+
+    // Small discs all over the frame: no more than sixteen quarter-frame tiles.
+    std::vector<Disc> many;
+    for (int j = 0; j < 6; ++j)
+        for (int i = 0; i < 8; ++i) many.push_back({16.0 * (8 + 15 * i) + 8.0, 16.0 * (8 + 14 * j) + 8.0, 8.0});
+    const SkinCells many_whole = disc_cells(many, 0, 0, FW, FH);
+    const SkinLook many_look = [&](int x, int y, int w, int h) { return disc_cells(many, x, y, w, h); };
+    const SkinField crowd = skin_field(FW, FH, many_whole.share.data(), 32, 24, many_look);
+    CHECK(crowd.quarter_tiles == 16, "at most sixteen quarter-frame tiles (%d)", crowd.quarter_tiles);
+
+    // A head that gives no cells for a tile stops the stage.
+    bool threw = false;
+    try {
+        skin_field(FW, FH, whole.share.data(), 32, 24, [](int, int, int, int) { return SkinCells(); });
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw, "a look without cells is an error");
+}
+
+// The edge step: the ground around the skin has the skin's own colour. With an outline between them (a limb's edge
+// against a road of its colour) the ground beside the skin leaves the mask; with none (the cells stop short on one
+// surface of skin) nothing is cut.
+void edge_tests() {
+    const uint8_t tone[3] = {200, 140, 115};
+    for (int outlined = 0; outlined < 2; ++outlined) {
+        std::vector<uint8_t> rgb((size_t)W * H * 3);
+        std::vector<float> cells((size_t)GW * GH, 0.0f);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                uint8_t* p = &rgb[((size_t)y * W + x) * 3];
+                const double dx = (x + 0.5 - CX) / RX, dy = (y + 0.5 - CY) / RY, d = std::sqrt(dx * dx + dy * dy);
+                // The outline: three pixels of dark just outside the ellipse.
+                const bool line = outlined && d >= 1.0 && d < 1.0 + 3.0 / RX;
+                for (int c = 0; c < 3; ++c) p[c] = line ? 30 : tone[c];
+                if (in_skin(x, y)) cells[(size_t)(y / CELL) * GW + x / CELL] += 1.0f / (CELL * CELL);
+            }
+        const SkinMask m = build_skin_mask(rgb.data(), W, H, cells.data(), GW, GH);
+        const int xe = (int)(CX + RX), yc = (int)CY;
+        const float inside = m.at(xe - 8, yc, W, H), outside = m.at(xe + 10, yc, W, H);
+        CHECK(inside > 0.8f, "skin beside its edge stays (%s: %.3f)", outlined ? "outlined" : "open", inside);
+        if (outlined)
+            CHECK(outside < 0.05f, "ground of skin's colour beyond an outline leaves the mask (%.3f)", outside);
+        else
+            CHECK(outside > 0.15f, "with no edge between, nothing is cut (%.3f)", outside);
+    }
+}
+
 void apply_tests() {
     const uint8_t tone[3] = {200, 140, 115};
     Scene s = scene(tone, true);
@@ -513,6 +638,8 @@ int main() {
     mask_tests();
     part_tests();
     overlay_tests();
+    field_tests();
+    edge_tests();
     apply_tests();
     move_tests();
     portra_tests();

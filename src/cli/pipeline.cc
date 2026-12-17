@@ -4062,25 +4062,43 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   int pw = 0, ph = 0;
   const std::vector<uint8_t> preview =
       negicc::skin_preview(rgb, iw, ih, channels, enc, &out.wide, negicc::kSkinMaskSide, pw, ph);
+  // The whole frame, then closer: half-frame tiles, and quarter-frame tiles where a trace of skin is undecided
+  // (negicc::skin_field). Each look is one pass of the backbone on a window of the copy.
   DinoV3InferenceResult res;
+  negicc::SkinField field;
   try {
     ready_skin_engine(o, s, rec);
     s.engine.set_skin_pass(true);
     res = s.engine.infer(preview.data(), pw, ph, pw * 3);
+    if (res.skin_p.size() != (size_t)res.num_patches || res.num_patches < 1) {
+      s.engine.set_skin_pass(false);
+      log_error("--skin: the skin head gave no cells\n");
+      return 1;
+    }
+    const negicc::SkinLook look = [&](int x, int y, int w, int h) {
+      DinoV3InferenceResult r = s.engine.infer(preview.data() + ((size_t)y * pw + x) * 3, w, h, pw * 3);
+      negicc::SkinCells cells;
+      if (r.skin_p.size() == (size_t)r.num_patches) {
+        cells.share = std::move(r.skin_p);
+        cells.grid_w = r.grid_w;
+        cells.grid_h = r.grid_h;
+      }
+      return cells;
+    };
+    field = negicc::skin_field(pw, ph, res.skin_p.data(), res.grid_w, res.grid_h, look);
     s.engine.set_skin_pass(false);
   } catch (const std::exception& e) {
-    log_error("%s\n", control_escaped(e.what()).c_str());
-    return 1;
-  }
-  if (res.skin_p.size() != (size_t)res.num_patches || res.num_patches < 1) {
-    log_error("--skin: the skin head gave no cells\n");
+    s.engine.set_skin_pass(false);
+    log_error("--skin: %s\n", control_escaped(e.what()).c_str());
     return 1;
   }
   rec.grid_w = res.grid_w;
   rec.grid_h = res.grid_h;
+  rec.half_tiles = field.half_tiles;
+  rec.quarter_tiles = field.quarter_tiles;
   for (const float p : res.skin_p) rec.cells_half += p >= 0.5f;
 
-  negicc::SkinMask mask = negicc::build_skin_mask(preview.data(), pw, ph, res.skin_p.data(), res.grid_w, res.grid_h);
+  negicc::SkinMask mask = negicc::build_skin_mask(preview.data(), pw, ph, field.where);
   // mask_in: a person's corrections, painted on an overlay of this picture, and the mask made again with them.
   std::vector<float> corrected_cells;
   if (!o.skin_mask_in.empty()) {
@@ -4115,7 +4133,7 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
     rec.in_difference = edits.difference;
     rec.mask_share_own = mask.share;
     if (edits.any()) {
-      mask = negicc::build_skin_mask(preview.data(), pw, ph, res.skin_p.data(), res.grid_w, res.grid_h, &edits);
+      mask = negicc::build_skin_mask(preview.data(), pw, ph, field.where, &edits);
       double taken = 0.0;
       for (size_t i = 0; i < mask.weight.size(); ++i)
         if (edits.paint[i] == negicc::kSkinPaintSkin) taken += mask.weight[i];
@@ -4136,7 +4154,8 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
       log_warn("--skin mask_in: little of what is painted green has the colour of skin (%.2f%% of the picture out of "
                "%.2f%% painted)\n", 100.0 * rec.in_skin_taken, 100.0 * edits.skin_share);
   }
-  // The cells the Portra setting reads the field's skin on: the skin head's, or the corrected mask's.
+  // The cells the Portra setting reads the field's skin on: the skin head's of the whole frame, or the corrected
+  // mask's share of each.
   const float* portra_cells = corrected_cells.empty() ? res.skin_p.data() : corrected_cells.data();
   rec.mask_w = mask.width;
   rec.mask_h = mask.height;
@@ -4177,17 +4196,19 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   rec.ms = (omp_get_wtime() - t0) * 1000.0;
   const double px = (double)rec.counts.pixels;
   if (mask.empty()) {
-    log_warn("--skin: no skin found in this picture (%d of %d cells at least half skin%s); it is written unchanged\n",
-             rec.cells_half, res.num_patches,
+    log_warn("--skin: no skin found in this picture (%d of %d cells at least half skin, %d closer looks%s); it is "
+             "written unchanged\n", rec.cells_half, res.num_patches, rec.half_tiles + rec.quarter_tiles,
              rec.cells_half > 0 && !mask.colours.valid ? ", none of a skin hue" : "");
   } else {
     log_info("Skin stage: at white %.4f%% -> %.4f%%, at black %.4f%% -> %.4f%% of the picture; lightness %+.2f stops, "
              "saturation %+.0f %%, hue %+.1f degrees through a mask of %.2f%% of the picture (%d of %d cells at "
-             "least half skin; skin L* %.1f a* %.1f b* %.1f before); %.2f%% of the pixels changed; %.0f ms\n",
+             "least half skin, %d + %d closer looks; skin L* %.1f a* %.1f b* %.1f before); %.2f%% of the pixels "
+             "changed; %.0f ms\n",
              100.0 * rec.counts.white_before / px, 100.0 * rec.counts.white_after / px,
              100.0 * rec.counts.black_before / px, 100.0 * rec.counts.black_after / px, rec.applied.lightness,
              100.0 * rec.applied.saturation, rec.applied.hue, 100.0 * mask.share, rec.cells_half, res.num_patches,
-             rec.skin_lab[0], rec.skin_lab[1], rec.skin_lab[2], 100.0 * rec.counts.changed / px, rec.ms);
+             rec.half_tiles, rec.quarter_tiles, rec.skin_lab[0], rec.skin_lab[1], rec.skin_lab[2],
+             100.0 * rec.counts.changed / px, rec.ms);
   }
   if (!o.skin_mask_out.empty()) scan.skin_overlay = negicc::skin_overlay(preview.data(), mask);
   return 0;

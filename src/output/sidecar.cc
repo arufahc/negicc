@@ -1321,7 +1321,9 @@ static void put_skin(ordered_json& j, const Sidecar& sc) {
                {"bytes", r.head_fp.ok ? ordered_json(r.head_fp.size) : ordered_json(nullptr)},
                {"crc32", r.head_fp.ok ? ordered_json(crc) : ordered_json(nullptr)}};
   k["adapter"] = r.adapter;
-  k["cells"] = {{"grid", ordered_json::array({r.grid_w, r.grid_h})}, {"at_least_half_skin", r.cells_half}};
+  k["cells"] = {{"grid", ordered_json::array({r.grid_w, r.grid_h})},
+                {"at_least_half_skin", r.cells_half},
+                {"closer_looks", {{"half_frame_tiles", r.half_tiles}, {"quarter_frame_tiles", r.quarter_tiles}}}};
   const negicc::SkinColours& c = r.colours;
   ordered_json colours = nullptr;
   if (c.valid) {

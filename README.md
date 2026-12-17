@@ -357,6 +357,10 @@ bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_
 toward the skin of Portra 400 lab scans (`portra=0.5` goes half way). It works on a scene picture and on a print, with
 `-P srgb`, `srgb-g10` or `prophoto`. A picture with no skin is written unchanged.
 
+The skin is looked for on the whole frame and then closer, in tiles, so that small figures are found too, and the
+mask follows the picture's edges where the ground beside a limb has the limb's colour. That is ten to twenty-six
+passes of the network: 3 to 5 s on four processor threads.
+
 `mask_out=<file>` (a `.tif` or a `.jpg`) also writes what was taken as skin, as a green overlay on the picture. To
 correct it, paint on that file in any editor, green where skin was missed and red where the mask is wrong, and give
 it back with `mask_in=<file>`. A rough green fill is enough: it is trimmed to the skin under it. The overlay written

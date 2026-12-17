@@ -891,10 +891,25 @@ print, on white light and on TriLED, and after the tone stage; it needs `-P srgb
 `--skin` nothing of it runs and the output is unchanged.
 
 **Finding the skin.** The finished picture goes once more through the backbone, and the skin head (3.5) gives the share
-of each cell that is skin. A cell is 16 pixels of a 512-pixel preview, far coarser than the edge of a face against hair,
-so the mask has two parts:
+of each cell that is skin. The network sees the frame at 512 pixels, and the head knows people at the size they have in
+ordinary photographs: a face a fortieth of the frame is smaller than one cell there, and is not found. A larger input
+does not help (one pass at 1024 or 1536 pixels found less on a frame of two small figures, at 1536 nothing); the same
+head on a window of the picture does. So the stage looks closer, each look one more pass on a window of the frame's
+shape:
 
-- *where*: the cells' shares, enlarged smoothly to the mask's size;
+- nine *half-frame tiles*, three by three and half over each other. Their field leads; the whole frame's counts beside
+  it only where it is sure (not below a cell share of 0.5, whole from 0.8), which keeps the middle of a large face and
+  drops what coarse cells spill over an edge;
+- *quarter-frame tiles*, of a seven by seven grid, only those in whose middle half the field so far has a trace of skin
+  and no more (a peak from 0.1 to below 0.6), at most sixteen. They add to the field and never take away: a tile
+  that sees a part of a large arm and nothing around it does not know it for skin, and on one portrait a rule that let
+  these tiles decide dropped a shaded part of an upper arm.
+
+Tiles are taken only while one is at least 384 pixels of the mask's copy on its long side, so a picture under 768
+pixels gets none and one under 1536 only the first nine. Even a cell of a quarter-frame tile is far coarser than the
+edge of a face against hair, so the mask has three parts:
+
+- *where*: the cells' shares of all the looks, enlarged smoothly to the mask's size;
 - *what*: this picture's own skin colours. From the pixels of the cells that are surely skin and have a skin hue, `a*`
   and `b*` are fitted as straight lines over `L*`, with the spread about them: a skin range as a minilab scanner
   has one, but fitted to each picture instead of fixed. A pixel counts as skin-coloured within two spreads of the
@@ -904,11 +919,23 @@ so the mask has two parts:
   pixels, and a pixel's colour counts by the better of the two; the part's own lines count only for colours of a
   skin hue.
 
+- *edges*: the picture's own edges, in the band the cells leave undecided. A road in evening light has the colour of
+  the leg that stands on it, and the cells reach a little past the leg. For each pixel of the band the stage takes
+  the cheapest path to a pixel that is surely skin (a cell share from 0.3 to 0.8, and skin's colour) and the cheapest
+  to one that is surely not (beyond the cells, or not of skin's colour), a path costing the colour change along it
+  beyond half a CIELAB unit a step, which is what grain leaves. A pixel whose way to skin costs more than its way out,
+  by 1 to 4 units, leaves the mask over that span: the road reaches more road for nothing and the leg only across the
+  leg's outline. Where neither is clearly dearer nothing changes, so skin on which the cells stop short keeps what
+  the other two parts give it. No edge detector and no threshold on gradients is involved, and what a person painted
+  as skin is not cut.
+
 Deep inside skin the cells decide alone, so the shadowed parts of a face (the side of the nose, the lips, the eye
 sockets) move with the skin around them. Toward the region's edge the colour part trims the mask against hair, clothes
-and background. Holes smaller than about 1 % of the picture's long side are closed and the edge is softened. A colour
-alone never puts a pixel in the mask: sand, wood or a wall of skin's colour stays out unless the cells there say skin.
-The mask is made on a copy of the picture 2048 pixels on its long side and read between its pixels at full size.
+and background, and the edges against what has skin's colour. Holes smaller than about 1 % of the picture's long side
+are closed and the edge is softened. A colour alone never puts a pixel in the mask: sand, wood or a wall of skin's
+colour stays out unless the cells there say skin. The mask is made on a copy of the picture 2048 pixels on its long
+side and read between its pixels at full size. The looks cost a pass of the backbone each, ten to twenty-six in all:
+2.6 to 5.4 s for the stage on four processor threads, against 0.7 to 1.4 s with the one pass, on the five frames below.
 
 A picture in which no cell is surely skin, or none of those has a skin hue (black-and-white film, say), gets no mask and
 is written unchanged, with a warning.
@@ -924,12 +951,12 @@ is written unchanged, with a warning.
 - `portra[=<strength>]` sets hue and saturation for you. The Portra 400 intent head (3.5) predicts, for the cells at
   least half skin, the colour skin has in the lab scans it learned from; the setting is the turn of hue and the change
   of chroma that take this picture's skin there, times the strength. It adds to `hue` and `saturation` and does not
-  move lightness. On the Portra Endura print of one test portrait it came to +9° and +40 %.
+  move lightness. On the Portra Endura print of one test portrait it came to +9° and +37 %.
 - `mask_out=<file>` also writes the mask to that file (a `.tif` or a `.jpg`) as a green overlay: the picture as it is
   before the move, 2048 pixels on its long side, each pixel taken half way to green by its mask weight.
 - `mask_in=<file>` reads such an overlay back with a person's corrections painted on it (below).
 
-**Corrections by hand.** The head misses small figures and can take in something that is not skin, so the mask can be
+**Corrections by hand.** The head can still miss a figure or take in something that is not skin, so the mask can be
 corrected: write the overlay with `mask_out`, paint on it in any editor, and give it back with `mask_in`. The stage
 compares the file with the overlay it would write itself, pixel by pixel:
 
@@ -951,24 +978,28 @@ gives the corrections back exactly. A JPEG does not keep the overlay's values (o
 to 92 of 255 on one of two frames saved again at quality 75 to 90), so it is read through a blur of 2 pixels of the
 overlay, which left errors of 15 or less on those; the edges of corrections kept from a JPEG soften by that much each
 round. The file can have any size.
-The Portra setting reads its target on cells at least half in the mask, so it moves nothing for a figure smaller than
-about a thirtieth of the picture's long side, painted in or not.
+The Portra setting reads its target on the whole frame's cells that are at least half skin (the head's, or after a
+correction the mask's), so it moves nothing for a figure smaller than about a thirtieth of the picture's long side,
+found by a closer look or painted in.
 
 Pixels with no mask weight are not written, so the picture outside the mask is the conversion's, value for value. The
-sidecar's `skin` block records the settings, the moves applied, the head, the mask's share, what was read from a
-corrected overlay, the skin's colour before the move and the picture's clipping at both ends before and after. A
-channel that was not at white or at black before the move is not put there by it, to the code.
+sidecar's `skin` block records the settings, the moves applied, the head, the closer looks taken, the mask's share,
+what was read from a corrected overlay, the skin's colour before the move and the picture's clipping at both ends
+before and after. A channel that was not at white or at black before the move is not put there by it, to the code.
 
 **Limits.** The skin head is a first one: trained on digital photographs with a segmenter's labels and checked on one
-film portrait, where the mask holds 96 % of the segmenter's skin and 0.1 % of everything else (print) and 94 % and 0.01 %
-(scene). Five TriLED frames with people (Portra 400, as prints and as scenes) were looked at, not measured against a
-segmenter: two portraits and a child's full figure are masked, of two people small on a road only parts, and a child
-0.02 of the picture's long side tall in the face is not found at all (`mask_in` adds such a figure). People of other
-skin lightness on film and groups have not been tried. The mask's numbers were set on the one white-light frame. A lift
-of the skin leaves hair and clothes where they were; how large a lift still looks natural has not been judged.
-Corrections by hand were tried on those frames with paint made by a script, not by people with an editor. Because the
-mask depends on position, the stage cannot be part of a colour table, an ICC profile or a CLF, and is refused for a
-density output.
+film portrait, where the mask holds 95.9 % of the segmenter's skin and 0.008 % of everything else (print) and 93.3 % and
+under 0.001 % (scene); with the one pass alone it held 96.4 % and 0.12 %, and 93.7 % and 0.011 %. Five TriLED frames
+with people (Portra 400, as prints and as scenes) were looked at, not measured against a segmenter: two portraits and a
+child's full figure are masked as before; of two people small on a road the one pass took parts of the limbs with a
+bag and the road beside them, and the looks take the limbs, both faces and a hand, without the bag; a child 0.02 of
+the picture's long side tall in the face, not found by the one pass, is found (face and arms; a hand held up beside
+the face only faintly). The rules for the looks and the edge step's numbers were set on these seven pictures, so
+they are not a test of them. A figure smaller again, of which the half-frame tiles show no trace, is still missed, and
+`mask_in` adds it. People of other skin lightness on film and groups have not been tried. A lift of the skin leaves
+hair and clothes where they were; how large a lift still looks natural has not been judged. Corrections by hand were
+tried on those frames with paint made by a script, not by people with an editor. Because the mask depends on position,
+the stage cannot be part of a colour table, an ICC profile or a CLF, and is refused for a density output.
 
 Code: `src/convert/skin_stage.cc`, `src/search/dinov3_engine.h` (`SkinHead`), `src/cli/pipeline.cc` (`skin`).
 
@@ -1498,7 +1529,7 @@ Code: `src/print/sp3000_looks.cc` (`build_look`); the file layout is in `profile
   drift has not been judged.
 - **Mid grey at printing density 0.70, printed as an 18 % grey.** A Cineon scan puts an 18 % card at 0.75; both are
   stated values.
-- **The skin stage finds skin with a first head** trained on digital photographs and checked on one film frame (4.6);
+- **The skin stage finds skin with a first head** trained on digital photographs and checked on a few film frames (4.6);
   its mask is worth a look (`--skin ...,mask_out=<file>`) on pictures that matter, and can be corrected by hand
   (`mask_in`).
 - **Reproducibility.** A re-run reproduces a print to the byte on the same build, machine and backend. Another compiler,

@@ -6,8 +6,9 @@ own skin colours, fitted to the pixels of the patches the head is sure of, trim 
 stage's settings (lightness, saturation, hue, the Portra setting) act through the mask the two make.
 
 **This is a first head.** It was trained on digital photographs with a segmenter's labels and checked on one film
-frame. A head trained and checked on film scans, with people of every skin lightness and with frames without people,
-is planned to replace it; until then, check the mask (`--skin ...,mask_out=<file>`) on pictures that matter, and
+frame against a segmenter, and by eye on five more. A head trained and checked on film scans, with people of every
+skin lightness and with frames without people, is planned to replace it; until then, check the mask
+(`--skin ...,mask_out=<file>`) on pictures that matter, and
 correct it by hand where it is wrong (`mask_in`).
 
 - Input: the [N, 768] patch tokens of the frozen DINOv3 ViT-S/16 backbone (layers 9 and 12, the tokens the intent
@@ -40,28 +41,45 @@ On one film frame (a 6 x 6 Portra 400 portrait scanned on white light), through 
 
 | output | the mask holds of the segmenter's skin | of everything else | of the frame |
 |---|---|---|---|
-| print on Kodak Portra Endura | 96.4 % | 0.12 % | 9.1 % |
-| print on Kodak 2383 | 95.9 % | 0.05 % | 8.9 % |
-| scene | 93.7 % | 0.01 % | 8.6 % |
+| print on Kodak Portra Endura | 95.9 % | 0.008 % | 8.8 % |
+| print on Kodak 2383 | 95.5 % | 0.003 % | 8.7 % |
+| scene | 93.3 % | under 0.001 % | 8.4 % |
+
+That is with the stage's closer looks and its edge step (below). With the head's one pass on the whole frame alone the
+three were 96.4 % and 0.12 %, 95.9 % and 0.05 %, 93.7 % and 0.01 %.
 
 On two TriLED frames without people (`test_imgs` of the companion application: an IT8 chart with skin-coloured
 patches, and a close-up of printed bar codes) no cell reaches half skin, no mask is made and the picture is written
 unchanged.
 
+**The head and the size of people.** The head sees the frame at 512 pixels on its long side and learned people at the
+size they have in ordinary photographs. A face a fortieth of the frame's long side is 12 pixels there, less than one
+cell, and the head does not find it: on a frame of a child on a slide no cell passed 0.14. The same head finds that
+child on a window a quarter of the frame wide (cells up to 0.7). A larger input is not a way round it: one pass at
+1024 pixels gave a peak of 0.37 on a frame of two small figures where the 512 pass gave 0.67, and at 1536 pixels 0.21
+and no mask. So the stage looks at the whole frame, at nine half-frame tiles, and at up to sixteen quarter-frame tiles
+where a trace of skin is undecided (`skin_field` in `src/convert/skin_stage.cc`), each a pass at 512 pixels.
+
 On five TriLED frames with people (Portra 400, each as a print and as a scene; looked at, with no segmenter to
 compare against):
 
-| frame | cells at least half skin | mask, share of the picture | what the mask holds |
-|---|---|---|---|
-| a woman's portrait, face in open shade and an arm in the sun | 104 to 107 of 992 | 11.6 to 11.9 % | face, neck, shoulder, both arms and the hand |
-| a small child close up, in the sun | 25 of 800 | 3.6 to 3.8 % | face and both hands |
-| a small child's full figure, overcast | 9 to 10 of 1024 | 1.4 to 1.5 % | face and hands |
-| two people small on a road | 1 to 3 of 992 | 0.9 to 1.2 % | the adult's arms and legs, part of the child's face |
-| a child on a slide, the face 0.02 of the picture's long side | 0 of 800 | none | nothing: the picture is written unchanged |
+| frame | cells at least half skin, whole frame | closer looks | mask, share of the picture | what the mask holds |
+|---|---|---|---|---|
+| a woman's portrait, face in open shade and an arm in the sun | 104 to 107 of 992 | 9 + 6 | 11.6 to 11.7 % | face, neck, shoulder, both arms and the hand |
+| a small child close up, in the sun | 25 of 800 | 9 + 7 | 3.5 % | face and both hands |
+| a small child's full figure, overcast | 9 to 10 of 1024 | 9 + 4 | 1.4 % | face and hands |
+| two people small on a road | 1 to 3 of 992 | 9 + 7 | 1.1 % | the adult's face, arm, leg and feet, the child's face and hand |
+| a child on a slide, the face 0.02 of the picture's long side | 0 of 800 | 9 + 1 | 0.08 % | face and both arms; a hand held up only faintly |
+
+With the one pass alone the fourth frame's mask held parts of the limbs together with the adult's bag and the road
+beside arm and leg, and missed both faces; the fifth frame had no mask. The road went with the edge step: it has the
+leg's colour in evening light, and only the leg's outline separates them.
 
 On the first of these the sunlit forearm lay outside the skin colours the shaded face set, and only a third of it was
-in the mask, until parts of the mask that do not touch got colours of their own (`skin_stage.cc`). The last frame's
-child was added by hand (`mask_in`, a rough green fill over face and arms, saved as a JPEG): 0.15 % of the picture.
+in the mask, until parts of the mask that do not touch got colours of their own (`skin_stage.cc`).
+
+The rules for the looks and the edge step's numbers were set on these frames and the portrait above, seven pictures in
+all, so the tables describe them and do not test them.
 
 Not measured: film frames other than these, people of other skin lightness on film, groups, black-and-white film (a
 picture with no skin hue gets no mask by design).
@@ -90,10 +108,11 @@ neg_process ... -P srgb --skin lightness=0.8,mask_in=painted.jpg   # with that o
 neg_process ... -P srgb --skin hue=3 --dino skin:path/to/skin_head.bin   # another head of the same format
 ```
 
-The head runs once, on the finished picture, only with `--skin` (1 to 2 s for the whole stage on a 31 megapixel
-picture with 4 threads, the backbone's pass included). The sidecar's `skin` block records the head's file with its
-size and CRC-32, the cells at least half skin, the mask's share of the picture, the skin's colour, the moves applied
-and the picture's clipping before and after.
+The head runs only with `--skin`, on the finished picture: once on the whole frame and then on ten to twenty-five
+tiles (2.6 to 5.4 s for the whole stage on a 31 to 41 megapixel picture with 4 threads, the backbone's passes
+included; 1 to 2 s with the one pass). The sidecar's `skin` block records the head's file with its size and CRC-32,
+the cells at least half skin, the closer looks taken, the mask's share of the picture, the skin's colour, the moves
+applied and the picture's clipping before and after.
 
 ## Provenance
 

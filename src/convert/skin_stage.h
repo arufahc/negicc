@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "convert/color_chain.h"
@@ -32,20 +33,26 @@ namespace negicc {
 // The stage runs on the finished picture (its output encoding, after the conversion and the tone stage), so it is
 // the same step on a scene picture and a print, on white light and TriLED, searched or given. It reads the picture
 // once more through the DINOv3 backbone and the skin head (SkinHead, dinov3_engine.h), which gives, per 16-pixel cell
-// of the network's preview, the share of the cell that is skin. A cell is far coarser than an edge of skin against
-// hair or cloth, so the mask is made of two parts:
+// of the network's preview, the share of the cell that is skin. The network sees the whole frame at 512 pixels, where
+// a face a fortieth of the frame is smaller than one cell and the head does not find it, so the stage also looks
+// closer (skin_field): at nine half-frame tiles, and at quarter-frame tiles where a trace of skin is left undecided.
+// A cell is still far coarser than an edge of skin against hair or cloth, so the mask is made of three parts:
 //
-//   - where: the cells' shares, enlarged smoothly to the mask's size;
+//   - where: the cells' shares of all the looks, enlarged smoothly to the mask's size;
 //   - what:  the picture's own skin colours, a line through CIELAB fitted to the pixels of the cells that are surely
 //            skin (a* and b* as straight lines over L*, with the spread about them), which says of each pixel
 //            whether it has the colour this picture's skin has.
 //            A part of the "where" that does not touch the rest (a forearm, a hand) and stands in other light
 //            also gets lines of its own, from its own pixels.
 //
+//   - edges: in the band the cells leave undecided, a pixel of skin's colour stays only as far as the picture's
+//            edges do not cut it off from the skin: the road beside a leg, of the leg's colour, goes.
+//
 // Deep inside skin the cells decide alone, so the shadowed parts of a face (the side of the nose, the lips, the eye
 // sockets) move with the skin around them; toward the region's edge the colour part trims the mask against hair,
-// clothes and background. Small holes are closed and the edge is softened. A colour alone never puts a pixel in the
-// mask: sand, wood or a wall of skin's colour stays out unless the cells there say skin.
+// clothes and background, and the edges against what has skin's colour. Small holes are closed and the edge is
+// softened. A colour alone never puts a pixel in the mask: sand, wood or a wall of skin's colour stays out unless the
+// cells there say skin.
 //
 // The move through the mask w (0 to 1) of one pixel: its lightness by lightness * w stops, its chroma by a factor
 // 1 + saturation * w and its hue by hue * w degrees in CIELAB (plus: toward yellow). Where w is 0 the pixel is not
@@ -139,6 +146,33 @@ constexpr double kSkinOverlayDifferenceMax = 6.0;
 // surely skin, or none of them of a skin hue, and no correction, the mask is empty.
 SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float* cells, int grid_w, int grid_h,
                          const SkinEdits* edits = nullptr);
+
+// The cells' shares enlarged smoothly to a width x height field (the "where" above), and the mask from such a field:
+// what build_skin_mask does with the cells of one pass, apart, for a field put together from several looks.
+std::vector<float> skin_cells_field(const float* cells, int grid_w, int grid_h, int width, int height);
+SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, std::vector<float> where,
+                         const SkinEdits* edits = nullptr);
+
+// One look of the skin head at a window of the mask's copy of the picture: the skin shares of its cells, row by row.
+struct SkinCells {
+    std::vector<float> share;
+    int grid_w = 0, grid_h = 0;
+};
+using SkinLook = std::function<SkinCells(int x, int y, int width, int height)>;
+
+// The "where" of a picture from the whole frame's cells and closer looks, each a pass of the backbone on a window
+// (look; none are taken when it is empty):
+//   - nine half-frame tiles, three by three and half over each other, when the copy is large enough that the network
+//     sees more in them than in the frame. Their field leads; the whole frame's counts beside it only where it is
+//     sure, which keeps the middle of a large face and drops what its coarse cells spill over an edge;
+//   - quarter-frame tiles, of a seven by seven grid, only those in whose middle the field so far has a trace of skin
+//     and no more (a figure too small for the looks before), at most 16. They add to the field and never take away.
+// A window is looked at at the frame's own shape, so its cells are a half or a quarter of the whole frame's.
+struct SkinField {
+    std::vector<float> where;              // width * height
+    int half_tiles = 0, quarter_tiles = 0; // the closer looks taken
+};
+SkinField skin_field(int width, int height, const float* cells, int grid_w, int grid_h, const SkinLook& look);
 
 // The overlay of a mask on the copy of the picture it was made on (rgb: mask.width * mask.height * 3), 8-bit sRGB.
 std::vector<uint8_t> skin_overlay(const uint8_t* rgb, const SkinMask& mask);

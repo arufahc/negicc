@@ -19,6 +19,7 @@
 #include <cmath>
 #include <functional>
 #include <numeric>
+#include <stdexcept>
 
 namespace negicc {
 
@@ -88,6 +89,26 @@ constexpr float kOverlayWeak = 0.05f, kOverlayWeakExact = 0.02f;
 // The copy the colours are read from is blurred by kGrainBlur pixels (film grain is not a colour of the skin); holes
 // up to kCloseRadius pixels are closed; the finished mask is blurred by kEdgeBlur.
 constexpr double kGrainBlur = 2.0, kCloseRadius = 10.0, kEdgeBlur = 1.5;
+// The edge step (build_skin_mask), in CIELAB units of colour change along a path. A step between two pixels costs its
+// colour difference beyond kEdgeGrain; a pixel is surely skin when its cell share reaches kEdgeSkinHigh (not at all
+// below kEdgeSkinLow) and its colour is skin, and starts kEdgeUnsure away as far as it is not; a pixel goes from the
+// mask as its path to skin costs more than its path to what is not skin, by kEdgeLow (still whole) to kEdgeLow +
+// kEdgeSpan (gone). These and the closer looks' numbers below were set on seven pictures (README.md of
+// models/skin_head).
+constexpr float kEdgeGrain = 0.5f, kEdgeUnsure = 6.0f, kEdgeLow = 1.0f, kEdgeSpan = 3.0f, kEdgeFar = 1e6f;
+constexpr float kEdgeSkinLow = 0.30f, kEdgeSkinHigh = 0.80f;
+// Sweeps over the picture, each down and back up: a path may turn that often.
+constexpr int kEdgeRounds = 2;
+// The closer looks (skin_field). A level of tiles is looked at when a tile's long side is at least kTileSideMin
+// pixels of the preview (below, the network would only see the same pixels enlarged). A coarser level counts beside a
+// finer one where it is sure: not at all below kSureLow, whole from kSureHigh. A quarter-frame tile is looked at when
+// the field so far peaks, in the tile's middle half, from kCloseLow (a trace of skin) to below kCloseHigh (skin the
+// field already holds); at most kCloseTilesMax of them, the highest peaks first. A tile's weight falls to its border,
+// not below kTileFloor for the half-frame tiles, which cover the frame; the quarter-frame tiles count in full where
+// their weights add up to kCloseCover.
+constexpr int kTileSideMin = 384, kCloseTilesMax = 16;
+constexpr float kSureLow = 0.50f, kSureHigh = 0.80f, kCloseLow = 0.10f, kCloseHigh = 0.60f;
+constexpr float kTileFloor = 0.02f, kCloseCover = 0.25f;
 
 inline float clamp01f(float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
 
@@ -434,14 +455,116 @@ float SkinMask::at(int x, int y, int pic_w, int pic_h) const {
     return (ra[xa] * (1.0f - fx) + ra[xb] * fx) * (1.0f - fy) + (rb[xa] * (1.0f - fx) + rb[xb] * fx) * fy;
 }
 
+std::vector<float> skin_cells_field(const float* cells, int grid_w, int grid_h, int width, int height) {
+    if (!cells || grid_w < 1 || grid_h < 1 || width < 1 || height < 1) return {};
+    return enlarge_cells(cells, grid_w, grid_h, width, height);
+}
+
+SkinField skin_field(int width, int height, const float* cells, int grid_w, int grid_h, const SkinLook& look) {
+    SkinField out;
+    out.where = skin_cells_field(cells, grid_w, grid_h, width, height);
+    if (out.where.empty() || !look) return out;
+    const size_t n = (size_t)width * height;
+    const int side = std::max(width, height);
+    auto sure = [](float v) { return clamp01f((v - kSureLow) / (kSureHigh - kSureLow)); };
+    // One tile's cells, enlarged, added to the sums with a weight that falls from the tile's middle to its border.
+    auto add_tile = [&](int x0, int y0, int tw, int th, float floor, std::vector<float>& sum, std::vector<float>& cnt) {
+        const SkinCells c = look(x0, y0, tw, th);
+        if (c.grid_w < 1 || c.grid_h < 1 || c.share.size() != (size_t)c.grid_w * c.grid_h)
+            throw std::runtime_error("the skin head gave no cells for a tile");
+        const std::vector<float> f = enlarge_cells(c.share.data(), c.grid_w, c.grid_h, tw, th);
+        for (int y = 0; y < th; ++y) {
+            const float wy = std::min(y + 0.5f, th - y - 0.5f) / (0.5f * th);
+            for (int x = 0; x < tw; ++x) {
+                const float wx = std::min(x + 0.5f, tw - x - 0.5f) / (0.5f * tw);
+                const float k = std::max(floor, wx * wy);
+                const size_t i = (size_t)(y0 + y) * width + x0 + x;
+                sum[i] += k * f[(size_t)y * tw + x];
+                cnt[i] += k;
+            }
+        }
+    };
+    // Half-frame tiles, three by three and half over each other: each cell a quarter of the whole frame's.
+    if (side / 2 >= kTileSideMin) {
+        const int tw = width / 2, th = height / 2;
+        std::vector<float> sum(n, 0.0f), cnt(n, 0.0f);
+        for (int ty = 0; ty < 3; ++ty)
+            for (int tx = 0; tx < 3; ++tx) {
+                add_tile((width - tw) * tx / 2, (height - th) * ty / 2, tw, th, kTileFloor, sum, cnt);
+                ++out.half_tiles;
+            }
+        for (size_t i = 0; i < n; ++i) {
+            const float whole = out.where[i];
+            out.where[i] = std::max(cnt[i] > 0.0f ? sum[i] / cnt[i] : 0.0f, whole * sure(whole));
+        }
+    }
+    // Quarter-frame tiles, seven by seven and half over each other, only where the field so far is undecided: a
+    // figure too small for it shows as a trace. They add and never take away: a tile that sees a part of a large arm
+    // and nothing around it does not know it.
+    if (out.half_tiles > 0 && side / 4 >= kTileSideMin) {
+        const int tw = width / 4, th = height / 4;
+        struct Tile {
+            int x0, y0;
+            float peak;
+        };
+        std::vector<Tile> tiles;
+        for (int ty = 0; ty < 7; ++ty)
+            for (int tx = 0; tx < 7; ++tx) {
+                const int x0 = (width - tw) * tx / 6, y0 = (height - th) * ty / 6;
+                // The tile's middle half; for a tile at the frame's border, out to the border.
+                const int cx0 = tx == 0 ? 0 : x0 + tw / 4, cx1 = tx == 6 ? width : x0 + tw - tw / 4;
+                const int cy0 = ty == 0 ? 0 : y0 + th / 4, cy1 = ty == 6 ? height : y0 + th - th / 4;
+                float peak = 0.0f;
+                for (int y = cy0; y < cy1; ++y)
+                    for (int x = cx0; x < cx1; ++x) peak = std::max(peak, out.where[(size_t)y * width + x]);
+                if (peak >= kCloseLow && peak < kCloseHigh) tiles.push_back({x0, y0, peak});
+            }
+        if ((int)tiles.size() > kCloseTilesMax) {
+            // The highest peaks, then back in the order of the frame; equal peaks in that order too.
+            std::vector<Tile> by_peak = tiles;
+            std::stable_sort(by_peak.begin(), by_peak.end(),
+                             [](const Tile& a, const Tile& b) { return a.peak > b.peak; });
+            const float last = by_peak[(size_t)kCloseTilesMax - 1].peak;
+            std::vector<Tile> kept;
+            int at_last = 0;
+            for (int i = 0; i < kCloseTilesMax; ++i) at_last += by_peak[(size_t)i].peak == last;
+            for (const Tile& t : tiles) {
+                if (t.peak > last) kept.push_back(t);
+                else if (t.peak == last && at_last > 0) {
+                    kept.push_back(t);
+                    --at_last;
+                }
+            }
+            tiles.swap(kept);
+        }
+        if (!tiles.empty()) {
+            std::vector<float> sum(n, 0.0f), cnt(n, 0.0f);
+            for (const Tile& t : tiles) {
+                add_tile(t.x0, t.y0, tw, th, 0.0f, sum, cnt);
+                ++out.quarter_tiles;
+            }
+            for (size_t i = 0; i < n; ++i) {
+                if (!(cnt[i] > 0.0f)) continue;
+                const float cover = std::min(1.0f, cnt[i] / kCloseCover), so_far = out.where[i];
+                out.where[i] = cover * std::max(sum[i] / cnt[i], so_far) + (1.0f - cover) * so_far;
+            }
+        }
+    }
+    return out;
+}
+
 SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float* cells, int grid_w, int grid_h,
                          const SkinEdits* edits) {
+    return build_skin_mask(rgb, width, height, skin_cells_field(cells, grid_w, grid_h, width, height), edits);
+}
+
+SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, std::vector<float> up, const SkinEdits* edits) {
     SkinMask mask;
     mask.width = width;
     mask.height = height;
     const size_t n = (size_t)width * height;
     mask.weight.assign(n, 0.0f);
-    if (!rgb || !cells || width < 1 || height < 1 || grid_w < 1 || grid_h < 1) return mask;
+    if (!rgb || width < 1 || height < 1 || up.size() != n) return mask;
     const double scale = (double)std::max(width, height) / kSkinMaskSide;
     if (edits && (edits->width != width || edits->height != height || edits->paint.size() != n ||
                   edits->value.size() != n || !edits->any()))
@@ -449,7 +572,6 @@ SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float*
 
     // Where: the cells enlarged, with a person's paint: skin here, or none. Nothing more to do when no cell reaches
     // the mask at all and no weight is to be kept.
-    std::vector<float> up = enlarge_cells(cells, grid_w, grid_h, width, height);
     bool painted = false, valued = false;
     if (edits) {
         for (size_t i = 0; i < n; ++i) {
@@ -622,23 +744,82 @@ SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float*
     }
 
     // The two together, the holes closed, then no more than the cells allow, and the edge softened.
-    std::vector<float> w0(n), where(n);
+    std::vector<float> w0(n), where(n), core(n), colour(n);
     // Each pixel alone: the same at any thread count. In the blurs' measurement (gaussian_blur).
     #pragma omp parallel for schedule(static)
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             const size_t i = (size_t)y * width + x;
             where[i] = clamp01f((up[i] - kWhereLow) / (kWhereHigh - kWhereLow));
-            if (where[i] <= 0.0f) {
-                w0[i] = 0.0f;
-                continue;
-            }
-            const float core = clamp01f((up[i] - kCoreLow) / kCoreSpan);
+            core[i] = colour[i] = 0.0f;
+            if (where[i] <= 0.0f) continue;
+            core[i] = clamp01f((up[i] - kCoreLow) / kCoreSpan);
             const Lab c = {lab[i * 3], lab[i * 3 + 1], lab[i * 3 + 2]};
             float wc = colour_weight(c, m, icov);
             const PartColours& o = own[(size_t)part[i]];
             if (o.m.valid) wc = std::max(wc, colour_weight(c, o.m, o.icov) * hue_prior(c));
-            w0[i] = where[i] * (core + (1.0f - core) * wc);
+            colour[i] = wc;
+        }
+    }
+    // The picture's edges, for the band the cells leave undecided: a pixel there with a skin colour stays only as far
+    // as it is not cut off from the skin. Two costs per pixel, each the colour change (beyond what grain leaves) along
+    // the cheapest path to a pixel surely skin, and to one surely not: a pixel beside a limb, on a road of the limb's
+    // colour, reaches the road beyond the cells for nothing and the limb only across its outline, and goes; skin at
+    // the end of a limb reaches the limb for nothing, and stays. Where neither is clearly dearer, nothing changes.
+    // One thread: each sweep reads what it has just written.
+    {
+        const float far = kEdgeFar;
+        std::vector<float> to_skin(n, far), to_rest(n, 0.0f);
+        for (size_t i = 0; i < n; ++i) {
+            if (where[i] <= 0.0f) continue;
+            const float sure = colour[i] * clamp01f((up[i] - kEdgeSkinLow) / (kEdgeSkinHigh - kEdgeSkinLow));
+            to_skin[i] = kEdgeUnsure * (1.0f - sure);
+            const float not_skin = std::max(1.0f - where[i], (1.0f - colour[i]) * (1.0f - core[i]));
+            to_rest[i] = kEdgeUnsure * (1.0f - not_skin);
+        }
+        auto step_cost = [&](size_t a, size_t b) {
+            const float dl = lab[a * 3] - lab[b * 3], da = lab[a * 3 + 1] - lab[b * 3 + 1];
+            const float db = lab[a * 3 + 2] - lab[b * 3 + 2];
+            return std::max(0.0f, std::sqrt(dl * dl + da * da + db * db) - kEdgeGrain);
+        };
+        auto relax = [&](size_t i, size_t j) {
+            const float c = step_cost(i, j);
+            to_skin[i] = std::min(to_skin[i], to_skin[j] + c);
+            to_rest[i] = std::min(to_rest[i], to_rest[j] + c);
+        };
+        for (int round = 0; round < kEdgeRounds; ++round) {
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x) {
+                    const size_t i = (size_t)y * width + x;
+                    if (where[i] <= 0.0f) continue;
+                    if (x > 0) relax(i, i - 1);
+                    if (y > 0) {
+                        relax(i, i - (size_t)width);
+                        if (x > 0) relax(i, i - (size_t)width - 1);
+                        if (x + 1 < width) relax(i, i - (size_t)width + 1);
+                    }
+                }
+            for (int y = height - 1; y >= 0; --y)
+                for (int x = width - 1; x >= 0; --x) {
+                    const size_t i = (size_t)y * width + x;
+                    if (where[i] <= 0.0f) continue;
+                    if (x + 1 < width) relax(i, i + 1);
+                    if (y + 1 < height) {
+                        relax(i, i + (size_t)width);
+                        if (x + 1 < width) relax(i, i + (size_t)width + 1);
+                        if (x > 0) relax(i, i + (size_t)width - 1);
+                    }
+                }
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (where[i] <= 0.0f) {
+                w0[i] = 0.0f;
+                continue;
+            }
+            // What a person painted as skin stays.
+            const bool kept = painted && edits->paint[i] == kSkinPaintSkin;
+            const float cut = kept ? 0.0f : clamp01f((to_skin[i] - to_rest[i] - kEdgeLow) / kEdgeSpan);
+            w0[i] = where[i] * (core[i] + (1.0f - core[i]) * colour[i] * (1.0f - cut));
         }
     }
     // Inside a person's fill, what the colours left out but skin encloses. A flood through the pixels that are not

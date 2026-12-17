@@ -60,6 +60,7 @@ struct SkinRecord {
   std::string adapter;                   // the intent adapter the pass ran with (the Portra setting reads its field)
   int grid_w = 0, grid_h = 0;            // the network's cells
   int cells_half = 0;                    // those at least half skin
+  int half_tiles = 0, quarter_tiles = 0; // the closer looks taken (negicc::skin_field)
   int mask_w = 0, mask_h = 0;
   double mask_share = 0.0;               // the mean mask weight over the picture
   int mask_parts_own = 0;                // parts of the mask apart from the rest, with skin colours of their own
