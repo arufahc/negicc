@@ -81,8 +81,30 @@ in the mask, until parts of the mask that do not touch got colours of their own 
 The rules for the looks and the edge step's numbers were set on these frames and the portrait above, seven pictures in
 all, so the tables describe them and do not test them.
 
-Not measured: film frames other than these, people of other skin lightness on film, groups, black-and-white film (a
-picture with no skin hue gets no mask by design).
+On nineteen finished white-light pictures other people made with the companion web application (Portra 400, Portra
+160 and Ektar 100 profiles, 35 mm and 6 x 6), none of them used to set the rules. The mask was built by `skin_field`
+and `build_skin_mask` on each picture's 2048-pixel JPEG preview, not by `neg_process` from the scan, and was looked
+at, with no segmenter to compare against:
+
+| picture | mask with one pass | with the closer looks | closer looks | what the mask holds |
+|---|---|---|---|---|
+| a dark-skinned person, the face in the sun | 2.05 % | 2.10 % | 9 + 14 | the face; a spot on the cheek the one pass left out is filled |
+| a dark-skinned woman by a window, in sun and shade | 23.5 % | 21.3 % | 9 + 6 | face, neck, chest, arm and hand, and wrongly part of a brown leather bag on her lap |
+| a light-skinned man on a wooden floor of a like colour | 22.9 % | 24.4 % | 9 + 5 | back, face, arm and hand without the floor; the brightest sunlit patches of the back are left out |
+| a figure small on a bench under a tree | none | 0.18 % | 9 + 2 | face and forearm |
+| the 6 x 6 portrait above, rendered dark with the Ektar profile | 8.74 % | 8.72 % | 9 + 3 | face, arms and hands |
+| fourteen pictures without people (among them a harbour and a pillar under red leaves) | none | none | 9 + 0 | nothing |
+
+The masked skin's median lightness in these pictures runs from L* 20 to L* 45. The colour part of the mask is fitted
+to each picture's own skin and holds no fixed range of lightness, which is why dark skin is taken like light skin
+here; two pictures are not a measurement of it. The head's training photographs were not counted by skin lightness.
+
+**What a pass costs.** Nearly all of it is the backbone. On four processor threads one 512 by 512 window takes the
+backbone about 250 ms, the stock's adapter 5 ms and the skin head under 1 ms, so a frame's 10 to 26 looks are 10 to
+26 runs of the backbone. On one thread the backbone takes about 810 ms a window.
+
+Not measured: skin lightness against outlines drawn by hand, groups, black-and-white film (a picture with no skin hue
+gets no mask by design).
 
 ## Files
 

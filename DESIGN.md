@@ -996,7 +996,10 @@ bag and the road beside them, and the looks take the limbs, both faces and a han
 the picture's long side tall in the face, not found by the one pass, is found (face and arms; a hand held up beside
 the face only faintly). The rules for the looks and the edge step's numbers were set on these seven pictures, so
 they are not a test of them. A figure smaller again, of which the half-frame tiles show no trace, is still missed, and
-`mask_in` adds it. People of other skin lightness on film and groups have not been tried. A lift of the skin leaves
+`mask_in` adds it. On nineteen white-light pictures from other people's films, none used to set the rules, the mask was
+looked at on the finished previews: two dark-skinned people are masked (face; face, neck, chest, arm and hand), one
+with part of a brown leather bag; a man on a wooden floor of his skin's colour is masked without the floor; fourteen
+pictures without people get no mask (`models/skin_head/README.md`). Groups have not been tried. A lift of the skin leaves
 hair and clothes where they were; how large a lift still looks natural has not been judged. Corrections by hand were
 tried on those frames with paint made by a script, not by people with an editor. Because the mask depends on position,
 the stage cannot be part of a colour table, an ICC profile or a CLF, and is refused for a density output.
