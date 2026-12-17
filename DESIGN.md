@@ -724,13 +724,12 @@ Then each light has its own parts:
 
 6. **The curves** (white light). The curve fit (4.3) runs as on any scene picture (`--fit_curves` auto, on or off),
    with `E` held: it fits `g`, `b` and the green and blue slopes and keeps the search's median lightness without moving
-   `E`. Between two brackets its cells are rendered through the two brackets' outputs mixed in light, of which the
-   profile at `t` is an interpolation. RGB LED has no curve fit.
+   `E`. Its cells are rendered through the profile at `t` with the shade's grey in it (step 8), so it fits what that
+   leaves. RGB LED has no curve fit.
 7. **The CLUT fit** (4.4) runs as on any scene picture: by default on white light, its colour part shrunk at a quarter
    of a cell; on RGB LED only with `--fit_clut on`, at 4 cells as on any RGB-LED picture.
-8. **The shade's grey** (RGB LED). After the search and before the CLUT fit, the grey balance of what lies below the
-   place is taken from the brackets at home there (below). White light is left as it is: its curve fit balances the
-   greys along the density.
+8. **The shade's grey.** On both lights, after the search and before the curve fit and the CLUT fit, the grey
+   balance of what lies below the place is taken from the brackets at home there (below).
 
 **The shade's grey.** A bracket's profile is exact where its chart's tones fell, and the chart's greys cover about two
 stops around its mid grey. The print places the scene by its mid grey, so on a frame with deep shade the shade's
@@ -768,14 +767,17 @@ On that frame the gains are red 1.13 to 1.15, green 0.96 and blue 0.94 to 0.97 f
 shaded wall from −2.4 to 0.3, and the sky and the clouds do not move; 0.18 % of the picture is at black after the tone
 stage, against 0.28 % without it. On `Portra400_A7R4_TriLED_raw_0050.ARW`, a portrait in the shade, the forehead's
 `a*` goes from 10.1 to 12.9 at the same lightness. Over twelve RGB-LED frames the share at black was lower on seven,
-equal on one and higher on four, the largest rise from 0.24 % to 0.36 %. On white light the same correction moved
-nineteen frames by a mean of 0.2 to 1.1 ΔE and raised the share at black on twelve of them. A bundle without grey
-balance curves, or whose brackets' mid greys do not rise, gets none. `--target` alone keeps it, on the given bracket;
+equal on one and higher on four, the largest rise from 0.24 % to 0.36 %. On white light the direction depends on the
+film and the place: on nineteen frames the gains at the floor run from red 0.90 and blue 1.17 (Ektar 100) to red 1.7
+and blue 0.63 (red at the limit of 2 on one nearly black frame), the picture moves by a mean of 0.2 to 2.4 ΔE, and the share at black is lower on ten, equal on one and
+higher on eight, the largest rise from 0.31 % to 1.11 %, in red, on a dark Ektar 100 frame whose curve fit answers
+the cooler shade with a higher `b`. A bundle without grey balance curves, or whose brackets' mid greys do not rise,
+gets none. `--target` alone keeps it, on the given bracket;
 on the first bracket nothing lies below.
 
 The print's search takes the base a print takes (5.8); the scene converts on its own base. The bracket nearest `t` is the
-one the record names, and its place in the profile set holds the profile at `t` (on RGB LED with the shade's grey) for
-the rest of the conversion. A
+one the record names, and its place in the profile set holds the profile at `t` with the shade's grey for the rest of
+the conversion. A
 profile that cannot print, brackets whose `A_mid` do not rise, and `--probe_intent` keep the steps above. The sidecar's
 `auto.print_exposure` records `A`, `t`, `E` and the factor its base was raised by, and the auto block's `g` and `b` are
 the scene's own. A record is reused (by `--brightness`, `--tint` or `--warmth`) only by a conversion that holds the
