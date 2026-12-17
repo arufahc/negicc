@@ -21,6 +21,8 @@
 // 8. --fit_clut takes auto (the default), on and off, and nothing else. Its rule (fit_clut_runs): auto on every
 //    white-light picture and not on an RGB-LED one, on on both, off on neither.
 //    A CLUT fit that finds no usable cell (fit_clut_skips_no_cell): auto writes the picture without it, on refuses.
+// 9. The sidecar's inputs.option_files: the values options read as files (--flag=value too), not the values of other
+//    options that a file in the folder is named like.
 #include "cli/options.h"
 #include "cli/pipeline.h"
 #include "negicc.h"
@@ -28,6 +30,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -309,6 +312,45 @@ int main() {
     const std::vector<std::string> cli = cli_of(sc);
     check(has(cli, "--print", "kodak_portra_endura") && !has(cli, "--scene") && !has(cli, "-E"),
           "cli_equivalent of the default print: --print kodak_portra_endura, no --scene, no values");
+  }
+
+  // 9. The files the options name (inputs.option_files): the values options read as files, "--flag=value" too, and
+  //    not the values of other options that a file in the folder happens to be named like.
+  {
+    const fs::path dir = fs::temp_directory_path() / ("print_default_test_files_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    const fs::path was = fs::current_path();
+    fs::current_path(dir);
+    for (const char* f : {"0.2", "srgb", "portra400", "lightness=1", "flat.npz", "prof.icc", "out.icc", "head.bin"})
+      std::ofstream(f) << f;
+    std::vector<std::string> args = {"neg_process", "--tint", "0.2", "-P", "srgb", "--film_stock", "portra400",
+                                     "--skin", "lightness=1", "--flat=flat.npz", "--film_profile=prof.icc",
+                                     "--dino=skin:head.bin", "-o", "out.tif", "in.arw"};
+    std::vector<char*> av;
+    for (std::string& a : args) av.push_back(a.data());
+    Sidecar sc;
+    sc.argc = (int)av.size();
+    sc.argv = av.data();
+    sc.files = {"in.arw"};
+    sc.output_path = "out.tif";
+    std::vector<std::string> named;
+    const nlohmann::ordered_json j = json_of(sc);
+    if (j.is_object() && j.contains("inputs") && j["inputs"].contains("option_files"))
+      for (const auto& f : j["inputs"]["option_files"]) named.push_back(f["arg"].get<std::string>());
+    check(named == std::vector<std::string>({"head.bin", "prof.icc", "flat.npz"}),
+          "option_files: --dino=, --film_profile= and --flat= files, in result_args' order, nothing else (got " +
+              std::to_string(named.size()) + ")");
+    args[4] = "out.icc";   // -P with a file: recorded; -P srgb above was not
+    av.clear();
+    for (std::string& a : args) av.push_back(a.data());
+    sc.argv = av.data();
+    named.clear();
+    const nlohmann::ordered_json k = json_of(sc);
+    if (k.is_object() && k.contains("inputs") && k["inputs"].contains("option_files"))
+      for (const auto& f : k["inputs"]["option_files"]) named.push_back(f["arg"].get<std::string>());
+    check(std::find(named.begin(), named.end(), "out.icc") != named.end(), "option_files: -P <file> is recorded");
+    fs::current_path(was);
+    fs::remove_all(dir);
   }
 
   if (!g_fail) std::printf("print_default_test: all assertions passed.\n");
