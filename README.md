@@ -254,7 +254,7 @@ frames (which default to the identity crosstalk matrix) also work.
 | `--fit_curves auto\|off\|on` | The white-light curve fit: of the scene with `--scene`, else the print's own green and blue curves (off: none). |
 | `--fit_clut auto\|on\|off` | The CLUT fit: the colours in the picture's colour table (a CLUT) moved toward the predicted ones, lightness kept; auto: on white light, on: also RGB LED, off: none. |
 | `--tone_stage auto\|off\|on\|highlights_first\|least_total` | The scene's tone curve that sets the contrast (other than auto: with `--scene`). |
-| `--skin lightness=<stops>,saturation=<x>,hue=<degrees>,portra[=<strength>],mask` | Adjust the skin and nothing else: any of its settings; `mask` also writes the mask as a grey TIFF. |
+| `--skin lightness=<stops>,saturation=<x>,hue=<degrees>,portra[=<strength>],mask_out=<file>,mask_in=<file>` | Adjust the skin and nothing else: any of its settings; `mask_out` writes the mask as a green overlay on the picture, `mask_in` reads one back with corrections painted on it. |
 | `--rot`, `--hflip`, `--vflip` | Orientation of the output. |
 | `-q`, `--quality` | Demosaic: −1 automatic (grain-aware on Sony RGB LED, else AHD 3), or a LibRaw quality (0 bilinear, 4 DCB, 12 AAHD). |
 | `-r`, `-g`, `-b` | Rows of the crosstalk matrix (default: the profile set's). |
@@ -354,14 +354,24 @@ bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_
 
 `--skin` finds the skin in the finished picture and changes only that: `lightness` in stops, `saturation` (0.15 is
 15 % more), `hue` in degrees (plus toward yellow, minus toward pink), and `portra`, which sets hue and saturation
-toward the skin of Portra 400 lab scans (`portra=0.5` goes half way). `mask` also writes the mask as
-`<output>.skin_mask.tif`. It works on a scene picture and on a print, with `-P srgb`, `srgb-g10` or `prophoto`. A
-picture with no skin is written unchanged. See DESIGN.md 4.6 for how it works and what has not been measured.
+toward the skin of Portra 400 lab scans (`portra=0.5` goes half way). It works on a scene picture and on a print, with
+`-P srgb`, `srgb-g10` or `prophoto`. A picture with no skin is written unchanged.
+
+`mask_out=<file>` (a `.tif` or a `.jpg`) also writes what was taken as skin, as a green overlay on the picture. To
+correct it, paint on that file in any editor, green where skin was missed and red where the mask is wrong, and give
+it back with `mask_in=<file>`. A rough green fill is enough: it is trimmed to the skin under it. The overlay written
+after that shows the corrected mask and can be painted on again. An overlay belongs to the picture as it was converted:
+after changing the conversion, write a new one. A TIFF keeps corrections exactly; a JPEG works and softens their edges
+a little each round. See DESIGN.md 4.6 for how it works and what has not been measured.
 
 ```bash
-# Skin 0.8 stop lighter and half way to Portra's skin colour; also write the mask to check it.
+# Skin 0.8 stop lighter and half way to Portra's skin colour; also write the mask's overlay to check it.
 bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm \
-    -P srgb --skin lightness=0.8,portra=0.5,mask -o print.tif scan.RAW
+    -P srgb --skin lightness=0.8,portra=0.5,mask_out=mask.jpg -o print.tif scan.RAW
+
+# The same with the overlay corrected by hand (painted.jpg: mask.jpg with green and red paint on it).
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm \
+    -P srgb --skin lightness=0.8,portra=0.5,mask_in=painted.jpg,mask_out=mask.jpg -o print.tif scan.RAW
 
 # Skin lightness, saturation and hue by hand, on the same print (reuses print.tif.json).
 bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm \

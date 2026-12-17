@@ -153,15 +153,21 @@ struct Options {
   // --skin: the skin stage (convert/skin_stage.h) on a picture output, after the conversion and the tone stage. Its
   // settings move the picture's skin through a mask of it and nothing else: lightness (stops), saturation (a fraction
   // of chroma) and hue (degrees) in skin_move; portra, the move of hue and chroma toward the skin of the Portra 400
-  // intent field, at skin_portra_strength; mask, which also writes the mask beside the picture. skin_arg is the
-  // value as given, which the record repeats.
+  // intent field, at skin_portra_strength; mask_out, the file the mask is written to as a green overlay on the
+  // picture (skin_mask_out, a TIFF or a JPEG by its name); mask_in, such an overlay with a person's corrections
+  // painted on it, read before the mask is used (skin_mask_in). skin_arg is the value as given, which the record
+  // repeats.
   bool skin = false;
   std::string skin_arg;
   negicc::SkinMove skin_move;
   bool skin_portra = false;
   float skin_portra_strength = 1.0f;
-  bool skin_mask = false;
+  std::string skin_mask_out, skin_mask_in;
 };
+
+// The file --skin mask_out writes, by its name's ending (any case): .tif or .tiff, .jpg or .jpeg.
+bool skin_overlay_is_tiff(const std::string& path);
+bool skin_overlay_is_jpeg(const std::string& path);
 
 // The ranges of --skin's settings.
 inline constexpr float kSkinLightnessMax = 2.0f;    // stops, either way

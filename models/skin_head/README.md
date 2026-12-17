@@ -7,7 +7,8 @@ stage's settings (lightness, saturation, hue, the Portra setting) act through th
 
 **This is a first head.** It was trained on digital photographs with a segmenter's labels and checked on one film
 frame. A head trained and checked on film scans, with people of every skin lightness and with frames without people,
-is planned to replace it; until then, check the mask (`--skin ...,mask`) on pictures that matter.
+is planned to replace it; until then, check the mask (`--skin ...,mask_out=<file>`) on pictures that matter, and
+correct it by hand where it is wrong (`mask_in`).
 
 - Input: the [N, 768] patch tokens of the frozen DINOv3 ViT-S/16 backbone (layers 9 and 12, the tokens the intent
   adapters of `../dinov3-small_*` and the neutral head read), standardised with the stored `mean` and `std`.
@@ -47,8 +48,23 @@ On two TriLED frames without people (`test_imgs` of the companion application: a
 patches, and a close-up of printed bar codes) no cell reaches half skin, no mask is made and the picture is written
 unchanged.
 
-Not measured: film frames other than that one, people of other skin lightness on film, groups and small figures,
-TriLED frames with people, black-and-white film (a picture with no skin hue gets no mask by design).
+On five TriLED frames with people (Portra 400, each as a print and as a scene; looked at, with no segmenter to
+compare against):
+
+| frame | cells at least half skin | mask, share of the picture | what the mask holds |
+|---|---|---|---|
+| a woman's portrait, face in open shade and an arm in the sun | 104 to 107 of 992 | 11.6 to 11.9 % | face, neck, shoulder, both arms and the hand |
+| a small child close up, in the sun | 25 of 800 | 3.6 to 3.8 % | face and both hands |
+| a small child's full figure, overcast | 9 to 10 of 1024 | 1.4 to 1.5 % | face and hands |
+| two people small on a road | 1 to 3 of 992 | 0.9 to 1.2 % | the adult's arms and legs, part of the child's face |
+| a child on a slide, the face 0.02 of the picture's long side | 0 of 800 | none | nothing: the picture is written unchanged |
+
+On the first of these the sunlit forearm lay outside the skin colours the shaded face set, and only a third of it was
+in the mask, until parts of the mask that do not touch got colours of their own (`skin_stage.cc`). The last frame's
+child was added by hand (`mask_in`, a rough green fill over face and arms, saved as a JPEG): 0.15 % of the picture.
+
+Not measured: film frames other than these, people of other skin lightness on film, groups, black-and-white film (a
+picture with no skin hue gets no mask by design).
 
 ## Files
 
@@ -69,7 +85,8 @@ python3 models/skin_head/train_skin_head.py --sets sets --out heads
 
 ```bash
 neg_process ... -P srgb --skin lightness=0.8,portra=0.5        # the built-in head
-neg_process ... -P srgb --skin lightness=0.8,mask              # also <output>.skin_mask.tif
+neg_process ... -P srgb --skin lightness=0.8,mask_out=mask.jpg # also the mask, as a green overlay on the picture
+neg_process ... -P srgb --skin lightness=0.8,mask_in=painted.jpg   # with that overlay corrected by hand
 neg_process ... -P srgb --skin hue=3 --dino skin:path/to/skin_head.bin   # another head of the same format
 ```
 

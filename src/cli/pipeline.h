@@ -504,9 +504,10 @@ struct Scan {
   // The bracket analysis on the half-size frame outside Auto's time: the knobs and the roll-off.
   double t_analysis_ms = 0.0;
   double t_full_conversion_ms = 0.0, t_tiff_write_ms = 0.0;
-  // The skin stage (--skin), as it ran on the finished picture, and its mask while the mask setting has it to write.
+  // The skin stage (--skin), as it ran on the finished picture, and the overlay of its mask on the picture (8-bit RGB
+  // of the mask's size) while mask_out has it to write.
   SkinRecord skin;
-  negicc::SkinMask skin_mask;
+  std::vector<uint8_t> skin_overlay;
   // Where the full-size steps ran, "cpu" or "gpu": the debayer or the merge of a mosaic (the CPU's for any other
   // decode), and the conversion to the output encoding.
   const char* full_size_decode = "cpu";

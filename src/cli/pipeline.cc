@@ -4081,14 +4081,72 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   for (const float p : res.skin_p) rec.cells_half += p >= 0.5f;
 
   negicc::SkinMask mask = negicc::build_skin_mask(preview.data(), pw, ph, res.skin_p.data(), res.grid_w, res.grid_h);
+  // mask_in: a person's corrections, painted on an overlay of this picture, and the mask made again with them.
+  std::vector<float> corrected_cells;
+  if (!o.skin_mask_in.empty()) {
+    negicc::RgbImage file;
+    std::string err;
+    const bool read = negicc::is_jpeg_file(o.skin_mask_in) ? negicc::read_jpeg(o.skin_mask_in, file, err)
+                                                           : negicc::read_tiff(o.skin_mask_in, file, err);
+    if (!read) {
+      log_error("--skin mask_in: %s\n", control_escaped(err).c_str());
+      return 1;
+    }
+    // The overlay has the picture's shape, to a hundredth: an editor may have saved it at another size.
+    if (std::fabs((double)file.width * ph / ((double)file.height * pw) - 1.0) > 0.01) {
+      log_error("--skin mask_in: '%s' is %d x %d, not the shape of this picture (%d x %d); write its overlay with "
+                "mask_out\n", control_escaped(o.skin_mask_in).c_str(), file.width, file.height, iw, ih);
+      return 1;
+    }
+    const std::vector<uint8_t> painted =
+        negicc::skin_overlay_resized(file.pixels.data(), file.width, file.height, file.channels, pw, ph);
+    const negicc::SkinEdits edits = negicc::read_skin_overlay(preview.data(), mask, painted.data());
+    if (edits.difference > negicc::kSkinOverlayDifferenceMax) {
+      log_error("--skin mask_in: '%s' is not an overlay of this picture as it is converted now (half of its pixels "
+                "differ by %.0f of 255 or more); write a new one with mask_out and paint on that\n",
+                control_escaped(o.skin_mask_in).c_str(), edits.difference);
+      return 1;
+    }
+    rec.mask_in = o.skin_mask_in;
+    rec.in_skin = edits.skin_share;
+    rec.in_not_skin = edits.not_skin_share;
+    rec.in_kept = edits.value_share;
+    rec.in_unread = edits.unread_share;
+    rec.in_difference = edits.difference;
+    rec.mask_share_own = mask.share;
+    if (edits.any()) {
+      mask = negicc::build_skin_mask(preview.data(), pw, ph, res.skin_p.data(), res.grid_w, res.grid_h, &edits);
+      double taken = 0.0;
+      for (size_t i = 0; i < mask.weight.size(); ++i)
+        if (edits.paint[i] == negicc::kSkinPaintSkin) taken += mask.weight[i];
+      rec.in_skin_taken = taken / (double)mask.weight.size();
+      corrected_cells = negicc::skin_mask_cells(mask, res.grid_w, res.grid_h);
+    }
+    log_info("Skin stage, mask_in: painted as skin %.2f%% of the picture, of which %.2f%% has the colour of the skin "
+             "there and is in the mask; painted as not skin %.2f%%; kept from the overlay %.2f%%; the mask goes from "
+             "%.2f%% to %.2f%% of the picture\n", 100.0 * edits.skin_share, 100.0 * rec.in_skin_taken,
+             100.0 * edits.not_skin_share, 100.0 * edits.value_share, 100.0 * rec.mask_share_own, 100.0 * mask.share);
+    if (!edits.any())
+      log_warn("--skin mask_in: no correction found in '%s'; paint green where skin was missed and red where the "
+               "mask is wrong\n", control_escaped(o.skin_mask_in).c_str());
+    if (edits.unread_share > 0.005)
+      log_warn("--skin mask_in: %.2f%% of the overlay is neither the picture, the mask's green, green paint nor red "
+               "paint; the mask is negicc's own there\n", 100.0 * edits.unread_share);
+    if (edits.skin_share > 0.0 && rec.in_skin_taken < 0.25 * edits.skin_share)
+      log_warn("--skin mask_in: little of what is painted green has the colour of skin (%.2f%% of the picture out of "
+               "%.2f%% painted)\n", 100.0 * rec.in_skin_taken, 100.0 * edits.skin_share);
+  }
+  // The cells the Portra setting reads the field's skin on: the skin head's, or the corrected mask's.
+  const float* portra_cells = corrected_cells.empty() ? res.skin_p.data() : corrected_cells.data();
   rec.mask_w = mask.width;
   rec.mask_h = mask.height;
   rec.mask_share = mask.share;
+  rec.mask_parts_own = mask.parts_with_own_colours;
   rec.colours = mask.colours;
   for (int k = 0; k < 3; ++k) rec.skin_lab[k] = mask.skin_lab[k];
 
   if (o.skin_portra && !mask.empty()) {
-    rec.portra_applied = negicc::portra_skin_move(mask, res.skin_p.data(), res.mu.data(), res.sigma.data(),
+    rec.portra_applied = negicc::portra_skin_move(mask, portra_cells, res.mu.data(), res.sigma.data(),
                                                   res.num_patches, o.skin_portra_strength, rec.applied,
                                                   rec.portra_target_lab);
     if (!rec.portra_applied) {
@@ -4131,7 +4189,7 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
              100.0 * rec.applied.saturation, rec.applied.hue, 100.0 * mask.share, rec.cells_half, res.num_patches,
              rec.skin_lab[0], rec.skin_lab[1], rec.skin_lab[2], 100.0 * rec.counts.changed / px, rec.ms);
   }
-  if (o.skin_mask) scan.skin_mask = std::move(mask);
+  if (!o.skin_mask_out.empty()) scan.skin_overlay = negicc::skin_overlay(preview.data(), mask);
   return 0;
 }
 
@@ -4483,20 +4541,19 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
       ret = write_tiff(proc, attach_profile, out_tmp, s.is_bundle ? c.embedded_icc : std::vector<uint8_t>{},
                        scan.rgb3.empty() ? nullptr : scan.rgb3.data(), &opened);
     }
-    // --skin mask: the mask beside the picture, at the picture's size, white where the settings act in full.
-    if (ret == 0 && o.skin_mask && scan.skin.ran) {
-      const std::string mask_path = o.output + ".skin_mask.tif";
-      const std::string mask_tmp = outs.stage(mask_path);
-      const int iw = proc->imgdata.sizes.iwidth, ih = proc->imgdata.sizes.iheight;
-      const negicc::SkinMask& mask = scan.skin_mask;
+    // --skin mask_out: the mask as a green overlay on the picture before the move, at the mask's size.
+    if (ret == 0 && !o.skin_mask_out.empty() && scan.skin.ran) {
+      const std::string mask_tmp = outs.stage(o.skin_mask_out);
       if (mask_tmp.empty()) {
         ret = 1;
       } else {
-        log_info("Writing the skin mask '%s'\n", control_escaped(mask_path).c_str());
-        ret = write_grey_tiff(mask_tmp, [&](int y, uint8_t* line) {
-          for (int x = 0; x < iw; ++x) line[x] = (uint8_t)std::lround(255.0f * mask.at(x, y, iw, ih));
-        }, iw, ih, std::string("neg_process ") + neg_process_version());
-        scan.skin.mask_file = mask_path;
+        log_info("Writing the skin mask's overlay '%s'\n", control_escaped(o.skin_mask_out).c_str());
+        const int mw = scan.skin.mask_w, mh = scan.skin.mask_h;
+        ret = skin_overlay_is_jpeg(o.skin_mask_out)
+                  ? write_rgb8_jpeg(mask_tmp, scan.skin_overlay.data(), mw, mh)
+                  : write_rgb8_tiff(mask_tmp, scan.skin_overlay.data(), mw, mh,
+                                    std::string("neg_process ") + neg_process_version());
+        scan.skin.mask_out = o.skin_mask_out;
       }
     }
   }

@@ -39,6 +39,8 @@ namespace negicc {
 //   - what:  the picture's own skin colours, a line through CIELAB fitted to the pixels of the cells that are surely
 //            skin (a* and b* as straight lines over L*, with the spread about them), which says of each pixel
 //            whether it has the colour this picture's skin has.
+//            A part of the "where" that does not touch the rest (a forearm, a hand) and stands in other light
+//            also gets lines of its own, from its own pixels.
 //
 // Deep inside skin the cells decide alone, so the shadowed parts of a face (the side of the nose, the lips, the eye
 // sockets) move with the skin around them; toward the region's edge the colour part trims the mask against hair,
@@ -80,6 +82,7 @@ struct SkinMask {
     std::vector<float> weight;           // [height * width], 0 to 1
     SkinColours colours;
     double share = 0.0;                  // the mean weight: the part of the picture the stage moves
+    int parts_with_own_colours = 0;      // parts of the mask that do not touch the others and got lines of their own
     // The skin's colour under the mask, its weighted mean in CIELAB (D65, of the blurred copy): what the stage's
     // record and the Portra setting read. Zero when the mask is empty.
     double skin_lab[3] = {0.0, 0.0, 0.0};
@@ -88,9 +91,71 @@ struct SkinMask {
     float at(int x, int y, int pic_w, int pic_h) const;
 };
 
+// ---- The mask as a picture, and a person's corrections of it --------------------------------------------------------
+//
+// The mask is shown as an overlay (mask_out): the 8-bit copy of the picture the mask was made on, as it is before the
+// move, each pixel taken kSkinOverlayTint of the way to green by its weight. A person corrects the mask by painting on
+// that picture, green where skin was missed and red where the mask is wrong, and the stage reads the painted picture
+// back (mask_in) against the same copy and its own mask:
+//
+//   - a pixel as the stage's own overlay has it says nothing;
+//   - green paint says skin is here. The place then counts as cells surely skin and is trimmed at its edge by the
+//     colours of the skin there, so a rough fill is enough: a fill that runs over hair or cloth does not put them in
+//     the mask, and what skin encloses on every side (eyes, lips, a shadow) stays in;
+//   - red paint says there is no skin here: the place gets no weight;
+//   - a pixel on the way from the picture to green carries a weight. Where that differs from the stage's own weight
+//     it is a correction made earlier, and is kept as it is: the overlay written after a correction, read again,
+//     gives the same mask, so corrections add up over several rounds;
+//   - anything else (another colour of paint, a retouch) is not read, and the stage's own mask stays there.
+//
+// The overlay must be of this picture as it is converted now: the corrections are read from the difference to it.
+// A file that keeps the overlay's values (a TIFF) gives the corrections back exactly. One that does not (a JPEG) is
+// read through a small blur, so the edges of corrections kept from it soften a little each time round.
+
+constexpr float kSkinOverlayTint = 0.5f;
+
+enum SkinPaint : uint8_t { kSkinPaintNone = 0, kSkinPaintSkin = 1, kSkinPaintNotSkin = 2 };
+
+// What a painted overlay says of each of the mask's pixels.
+struct SkinEdits {
+    int width = 0, height = 0;
+    std::vector<uint8_t> paint;          // [height * width], a SkinPaint
+    std::vector<float> value;            // [height * width], a weight to keep as it is, or negative for none
+    // The shares of the picture painted green, painted red, with a weight to keep, and not read.
+    double skin_share = 0.0, not_skin_share = 0.0, value_share = 0.0, unread_share = 0.0;
+    // The median over the picture of the difference to the stage's own overlay (the largest of a pixel's three, in
+    // 8-bit codes; of the blurred copies when the file is read through a blur, as a JPEG is): how far the overlay's
+    // picture is from this one. A file saved as a JPEG stays within 2.
+    double difference = 0.0;
+    bool any() const { return skin_share > 0.0 || not_skin_share > 0.0 || value_share > 0.0; }
+};
+
+// An overlay whose picture differs from this one by more than this (SkinEdits::difference) was not made from this
+// picture as it is converted now, and its corrections cannot be read.
+constexpr double kSkinOverlayDifferenceMax = 6.0;
+
 // The mask from an 8-bit sRGB copy of the picture (rgb: width * height * 3) and the skin head's shares of its cells
-// (cells: grid_h rows of grid_w). With no cell surely skin, or none of them of a skin hue, the mask is empty.
-SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float* cells, int grid_w, int grid_h);
+// (cells: grid_h rows of grid_w), with a person's corrections when edits is given (of the mask's size). With no cell
+// surely skin, or none of them of a skin hue, and no correction, the mask is empty.
+SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float* cells, int grid_w, int grid_h,
+                         const SkinEdits* edits = nullptr);
+
+// The overlay of a mask on the copy of the picture it was made on (rgb: mask.width * mask.height * 3), 8-bit sRGB.
+std::vector<uint8_t> skin_overlay(const uint8_t* rgb, const SkinMask& mask);
+
+// A picture read from a file (pixels: height rows of width, `channels` 16-bit samples each, one for grey or the first
+// three R, G, B) as 8-bit RGB of out_w x out_h: each pixel the mean of those it covers, or read between them when the
+// file is the smaller.
+std::vector<uint8_t> skin_overlay_resized(const uint16_t* pixels, int width, int height, int channels, int out_w,
+                                          int out_h);
+
+// The corrections a painted overlay holds (overlay: own.width * own.height * 3), read against the copy of the picture
+// and the stage's own mask of it.
+SkinEdits read_skin_overlay(const uint8_t* rgb, const SkinMask& own, const uint8_t* overlay);
+
+// The share of each of the network's cells the mask covers (grid_h rows of grid_w): what the Portra setting reads
+// the field's skin on when the mask has a person's corrections, which the skin head's own shares do not know of.
+std::vector<float> skin_mask_cells(const SkinMask& mask, int grid_w, int grid_h);
 
 // The picture's encodings the stage reads and writes.
 enum SkinEncoding {

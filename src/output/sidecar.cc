@@ -1332,9 +1332,22 @@ static void put_skin(ordered_json& j, const Sidecar& sc) {
                {"l_range", pair(c.l_lo, c.l_hi)},
                {"l_median", num(c.l_median, "%.4g")}};
   }
+  ordered_json corrections = nullptr;
+  if (!r.mask_in.empty()) {
+    corrections = {{"file", r.mask_in},
+                   {"painted_skin", num(r.in_skin, "%.6g")},
+                   {"painted_skin_in_mask", num(r.in_skin_taken, "%.6g")},
+                   {"painted_not_skin", num(r.in_not_skin, "%.6g")},
+                   {"kept_from_overlay", num(r.in_kept, "%.6g")},
+                   {"not_read", num(r.in_unread, "%.6g")},
+                   {"difference_to_picture", num(r.in_difference, "%.3g")},
+                   {"share_before", num(r.mask_share_own, "%.6g")}};
+  }
   k["mask"] = {{"size", ordered_json::array({r.mask_w, r.mask_h})},
                {"share", num(r.mask_share, "%.6g")},
-               {"file", r.mask_file.empty() ? ordered_json(nullptr) : ordered_json(r.mask_file)},
+               {"parts_with_own_colours", r.mask_parts_own},
+               {"overlay_file", r.mask_out.empty() ? ordered_json(nullptr) : ordered_json(r.mask_out)},
+               {"corrections", corrections},
                {"skin_colours", colours},
                {"skin_lab", r.mask_share > 0.0 ? lab(r.skin_lab) : ordered_json(nullptr)}};
   k["picture"] = {{"in_mask", share(r.counts.moved)},

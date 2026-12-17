@@ -62,10 +62,17 @@ struct SkinRecord {
   int cells_half = 0;                    // those at least half skin
   int mask_w = 0, mask_h = 0;
   double mask_share = 0.0;               // the mean mask weight over the picture
+  int mask_parts_own = 0;                // parts of the mask apart from the rest, with skin colours of their own
   negicc::SkinColours colours;
   double skin_lab[3] = {0.0, 0.0, 0.0};  // the skin's mean colour under the mask, before the move
   negicc::SkinApplied counts;
-  std::string mask_file;                 // the mask's file, when the mask setting wrote one
+  std::string mask_out;                  // the overlay's file, when mask_out wrote one
+  // mask_in: the painted overlay's file and what was read from it (negicc::SkinEdits), and the share of the picture
+  // painted as skin that the mask then holds.
+  std::string mask_in;
+  double in_skin = 0.0, in_not_skin = 0.0, in_kept = 0.0, in_unread = 0.0, in_difference = 0.0;
+  double in_skin_taken = 0.0;
+  double mask_share_own = 0.0;           // the mask's share before the corrections
   double ms = 0.0;
 };
 

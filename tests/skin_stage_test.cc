@@ -114,6 +114,184 @@ void mask_tests() {
     CHECK(m1.empty() && !m1.colours.valid, "cells without a skin hue under them: no mask");
 }
 
+// A second piece of skin apart from the first and in other light: a thin sunlit bar, yellower and lighter than the
+// lines the shaded ellipse sets, under cells that are three quarters skin (too few for the cells to decide alone).
+void part_tests() {
+    const uint8_t tone[3] = {200, 140, 115};
+    Scene s = scene(tone, true);
+    const int x0 = 244, x1 = 256, y0 = 64, y1 = 192;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            uint8_t* p = &s.rgb[((size_t)y * W + x) * 3];
+            const double shade = 0.9 + 0.1 * (y - y0) / (y1 - y0);
+            p[0] = (uint8_t)(250 * shade); p[1] = (uint8_t)(205 * shade); p[2] = (uint8_t)(140 * shade);
+            s.cells[(size_t)(y / CELL) * GW + x / CELL] += 1.0f / (CELL * CELL);
+        }
+    const SkinMask m = build_skin_mask(s.rgb.data(), W, H, s.cells.data(), GW, GH);
+    CHECK(m.parts_with_own_colours == 2, "the ellipse and the bar each get lines of their own (%d parts)",
+          m.parts_with_own_colours);
+    double bar = 0.0, wall = 0.0, in = 0.0;
+    long long n_bar = 0, n_in = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const float w = m.weight[(size_t)y * W + x];
+            if (x >= x0 + 3 && x < x1 - 3 && y >= y0 + 16 && y < y1 - 16) { bar += w; ++n_bar; }
+            if (in_wall(x, y)) wall += w;
+            const double dx = (x + 0.5 - CX) / RX, dy = (y + 0.5 - CY) / RY;
+            if (!in_shadow(x, y) && std::sqrt(dx * dx + dy * dy) < 0.8) { in += w; ++n_in; }
+        }
+    CHECK(bar / n_bar > 0.9, "skin in other light, apart from the rest, is in the mask (mean weight %.3f)", bar / n_bar);
+    CHECK(in / n_in > 0.97, "and the first piece is as before (mean weight %.3f)", in / n_in);
+    CHECK(wall == 0.0, "a wall of skin's colour without cells still stays out (weight sum %.3f)", wall);
+
+    // One piece only: no lines of its own beside the picture's.
+    const Scene one = scene(tone, true);
+    CHECK(build_skin_mask(one.rgb.data(), W, H, one.cells.data(), GW, GH).parts_with_own_colours == 0,
+          "one piece of skin has the picture's lines alone");
+}
+
+// A solid rectangle of one colour painted on an overlay.
+void paint(std::vector<uint8_t>& overlay, int x0, int y0, int x1, int y1, uint8_t r, uint8_t g, uint8_t b) {
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            uint8_t* p = &overlay[((size_t)y * W + x) * 3];
+            p[0] = r; p[1] = g; p[2] = b;
+        }
+}
+
+double mean_weight(const SkinMask& m, int x0, int y0, int x1, int y1) {
+    double s = 0.0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) s += m.weight[(size_t)y * W + x];
+    return s / ((double)(x1 - x0) * (y1 - y0));
+}
+
+// The mask as an overlay, and a person's corrections painted on it and read back.
+void overlay_tests() {
+    const uint8_t tone[3] = {200, 140, 115};
+    const Scene s = scene(tone, true);
+    const SkinMask own = build_skin_mask(s.rgb.data(), W, H, s.cells.data(), GW, GH);
+    const std::vector<uint8_t> shown = skin_overlay(s.rgb.data(), own);
+    const size_t mid = ((size_t)128 * W + 100) * 3, cloth = ((size_t)128 * W + 260) * 3;
+    CHECK(shown[mid] < s.rgb[mid] - 60 && shown[mid + 1] > s.rgb[mid + 1] + 40, "the overlay is green on the skin");
+    CHECK(shown[cloth] == s.rgb[cloth] && shown[cloth + 1] == s.rgb[cloth + 1] && shown[cloth + 2] == s.rgb[cloth + 2],
+          "and the picture itself elsewhere");
+
+    // Untouched: nothing to read, and the mask made with it is the stage's own.
+    const SkinEdits none = read_skin_overlay(s.rgb.data(), own, shown.data());
+    CHECK(!none.any() && none.unread_share == 0.0 && none.difference == 0.0,
+          "an overlay nobody painted on holds no correction (skin %.4f, not skin %.4f, kept %.4f, not read %.4f)",
+          none.skin_share, none.not_skin_share, none.value_share, none.unread_share);
+    const SkinMask same = build_skin_mask(s.rgb.data(), W, H, s.cells.data(), GW, GH, &none);
+    CHECK(same.weight == own.weight, "and leaves the mask as it is");
+
+    // Green over the wall of skin's colour, roughly: the fill runs over the cloth beside it. Red over a piece of the
+    // ellipse. Blue somewhere else.
+    std::vector<uint8_t> painted = shown;
+    paint(painted, 296, 30, W, 226, 0, 255, 0);
+    paint(painted, 80, 60, 130, 110, 255, 0, 0);
+    paint(painted, 230, 100, 250, 120, 0, 0, 255);
+    const SkinEdits e = read_skin_overlay(s.rgb.data(), own, painted.data());
+    const double px = (double)W * H;
+    CHECK(std::fabs(e.skin_share - (W - 296) * 196 / px) < 1e-9, "green paint is read as skin (%.4f)", e.skin_share);
+    CHECK(std::fabs(e.not_skin_share - 50 * 50 / px) < 1e-9, "red paint as not skin (%.4f)", e.not_skin_share);
+    CHECK(std::fabs(e.unread_share - 20 * 20 / px) < 1e-9, "another colour is not read (%.4f)", e.unread_share);
+    CHECK(e.value_share == 0.0 && e.difference == 0.0, "and the rest is the picture's own");
+    const SkinMask fixed = build_skin_mask(s.rgb.data(), W, H, s.cells.data(), GW, GH, &e);
+    CHECK(mean_weight(fixed, 326, 48, W - 6, 208) > 0.95, "skin painted in is in the mask (mean weight %.3f)",
+          mean_weight(fixed, 326, 48, W - 6, 208));
+    CHECK(mean_weight(fixed, 296, 30, 314, 226) < 0.01, "the cloth under the same fill is not (mean weight %.4f)",
+          mean_weight(fixed, 296, 30, 314, 226));
+    CHECK(mean_weight(fixed, 86, 66, 124, 104) == 0.0, "skin painted out has no weight (mean %.4f)",
+          mean_weight(fixed, 86, 66, 124, 104));
+    CHECK(mean_weight(fixed, 100, 150, 160, 190) > 0.97, "the skin not painted on is as before (mean weight %.3f)",
+          mean_weight(fixed, 100, 150, 160, 190));
+    CHECK(mean_weight(fixed, 230, 100, 250, 120) == 0.0, "nothing where the paint was not read");
+
+    // The corrected mask's overlay read again, with no new paint: the same mask.
+    const std::vector<uint8_t> shown2 = skin_overlay(s.rgb.data(), fixed);
+    const SkinEdits again = read_skin_overlay(s.rgb.data(), own, shown2.data());
+    CHECK(again.skin_share == 0.0 && again.not_skin_share == 0.0 && again.unread_share == 0.0 &&
+              again.value_share > 0.0,
+          "a corrected overlay holds its corrections as weights (kept %.4f, paint %.4f, not read %.4f)",
+          again.value_share, again.skin_share + again.not_skin_share, again.unread_share);
+    const SkinMask kept = build_skin_mask(s.rgb.data(), W, H, s.cells.data(), GW, GH, &again);
+    double sum = 0.0, worst = 0.0;
+    for (size_t i = 0; i < kept.weight.size(); ++i) {
+        const double d = std::fabs(kept.weight[i] - fixed.weight[i]);
+        sum += d;
+        worst = std::max(worst, d);
+    }
+    CHECK(sum / kept.weight.size() < 0.001 && worst < 0.16,
+          "and gives the corrected mask again (mean difference %.5f, largest %.3f)", sum / kept.weight.size(), worst);
+
+    // The same painted overlay as a file that does not keep its values (a JPEG's errors, here a fixed pattern of up to
+    // 6 codes on every sample), with a soft edge on the green: read through the blur, it says the same.
+    std::vector<uint8_t> lossy = painted;
+    for (int y = 30; y < 226; ++y)
+        for (int c = 0; c < 3; ++c) {   // the paint's left edge half way to the picture
+            const size_t at = ((size_t)y * W + 295) * 3 + c;
+            lossy[at] = (uint8_t)((shown[at] + (c == 1 ? 255 : 0)) / 2);
+        }
+    uint32_t state = 12345u;
+    for (uint8_t& v : lossy) {
+        state = state * 1664525u + 1013904223u;
+        v = (uint8_t)std::min(255, std::max(0, (int)v + (int)((state >> 24) % 13) - 6));
+    }
+    const SkinEdits el = read_skin_overlay(s.rgb.data(), own, lossy.data());
+    // (At this picture's size the blur is a third of a pixel, so the difference stays near the errors' own.)
+    CHECK(el.difference > 1.0 && el.difference <= kSkinOverlayDifferenceMax,
+          "a file with a JPEG's errors is still this picture's (difference %.0f)", el.difference);
+    CHECK(std::fabs(el.skin_share - e.skin_share) < 0.01 && std::fabs(el.not_skin_share - e.not_skin_share) < 0.004 &&
+              el.value_share < 0.002,
+          "and holds the same paint (skin %.4f for %.4f, not skin %.4f for %.4f, kept %.4f)", el.skin_share,
+          e.skin_share, el.not_skin_share, e.not_skin_share, el.value_share);
+    const SkinMask fixed_l = build_skin_mask(s.rgb.data(), W, H, s.cells.data(), GW, GH, &el);
+    CHECK(mean_weight(fixed_l, 326, 48, W - 6, 208) > 0.95 && mean_weight(fixed_l, 296, 46, 312, 210) < 0.01 &&
+              mean_weight(fixed_l, 88, 68, 122, 102) == 0.0 && mean_weight(fixed_l, 100, 150, 160, 190) > 0.97,
+          "with the same mask from it (painted in %.3f, cloth %.4f, painted out %.4f, the rest %.3f)",
+          mean_weight(fixed_l, 326, 48, W - 6, 208), mean_weight(fixed_l, 296, 46, 312, 210),
+          mean_weight(fixed_l, 88, 68, 122, 102), mean_weight(fixed_l, 100, 150, 160, 190));
+
+    // No cell at all, and the skin painted in by hand.
+    const Scene bare = scene(tone, false);
+    const SkinMask empty = build_skin_mask(bare.rgb.data(), W, H, bare.cells.data(), GW, GH);
+    std::vector<uint8_t> by_hand = skin_overlay(bare.rgb.data(), empty);
+    CHECK(by_hand == bare.rgb, "an empty mask's overlay is the picture");
+    paint(by_hand, 50, 30, 210, 226, 0, 255, 0);
+    const SkinEdits hand = read_skin_overlay(bare.rgb.data(), empty, by_hand.data());
+    const SkinMask manual = build_skin_mask(bare.rgb.data(), W, H, bare.cells.data(), GW, GH, &hand);
+    CHECK(!manual.empty() && mean_weight(manual, 100, 150, 160, 190) > 0.95,
+          "skin the cells missed altogether can be painted in (mean weight %.3f)",
+          mean_weight(manual, 100, 150, 160, 190));
+    CHECK(mean_weight(manual, 122, 120, 138, 136) > 0.95, "with the shadow the skin encloses (mean weight %.3f)",
+          mean_weight(manual, 122, 120, 138, 136));
+    CHECK(mean_weight(manual, 52, 180, 58, 224) < 0.01 && mean_weight(manual, 180, 32, 208, 38) < 0.01,
+          "without the foliage and the hair under the fill (%.4f, %.4f)", mean_weight(manual, 52, 180, 58, 224),
+          mean_weight(manual, 180, 32, 208, 38));
+    const std::vector<float> cells = skin_mask_cells(manual, GW, GH);
+    CHECK(cells.size() == (size_t)GW * GH && cells[(size_t)(170 / CELL) * GW + 130 / CELL] > 0.95f &&
+              cells[(size_t)(128 / CELL) * GW + 260 / CELL] == 0.0f,
+          "the mask's share of a cell: all of one inside the skin, none of one on the cloth");
+
+    // An overlay of another picture (this one a third lighter) is told apart.
+    std::vector<uint8_t> other = shown;
+    for (uint8_t& v : other) v = (uint8_t)std::min(255, v * 4 / 3);
+    CHECK(read_skin_overlay(s.rgb.data(), own, other.data()).difference > kSkinOverlayDifferenceMax,
+          "an overlay of another rendering is not this picture's (difference %.0f)",
+          read_skin_overlay(s.rgb.data(), own, other.data()).difference);
+
+    // A file of another size: twice as large, each pixel four times, comes back as it was.
+    std::vector<uint16_t> big((size_t)W * 2 * H * 2 * 3);
+    for (int y = 0; y < 2 * H; ++y)
+        for (int x = 0; x < 2 * W; ++x)
+            for (int c = 0; c < 3; ++c)
+                big[((size_t)y * 2 * W + x) * 3 + c] = (uint16_t)(painted[((size_t)(y / 2) * W + x / 2) * 3 + c] * 257);
+    CHECK(skin_overlay_resized(big.data(), 2 * W, 2 * H, 3, W, H) == painted, "a file twice the size reads the same");
+    const std::vector<uint16_t> same16 = to16(painted);
+    CHECK(skin_overlay_resized(same16.data(), W, H, 3, W, H) == painted, "and one of the mask's size as it is");
+}
+
 void apply_tests() {
     const uint8_t tone[3] = {200, 140, 115};
     Scene s = scene(tone, true);
@@ -147,6 +325,26 @@ void apply_tests() {
     CHECK(std::fabs(std::atan2(l1.b, l1.a) - std::atan2(l0.b, l0.a)) < 0.03f, "and keeps its hue");
     const size_t hi = ((size_t)100 * W + 130) * 3;
     CHECK(pic[hi] == 65535 && pic[hi + 1] == 65535 && pic[hi + 2] == 65535, "white stays white under a lift");
+
+    // A channel one code under white, and one a code above black, inside the skin: the strongest moves round them
+    // onto the ends; they are kept one code off.
+    {
+        std::vector<uint16_t> edge = before;
+        const size_t e0 = ((size_t)110 * W + 120) * 3, e1 = ((size_t)112 * W + 120) * 3;
+        edge[e0] = 65534; edge[e0 + 1] = 65000; edge[e0 + 2] = 64000;
+        edge[e1] = 300; edge[e1 + 1] = 2; edge[e1 + 2] = 1;
+        SkinMove hard;
+        hard.lightness = 2.0f;
+        const SkinApplied up = apply_skin(edge.data(), W, H, 3, kSkinSrgb, nullptr, m, hard);
+        CHECK(edge[e0] == 65534 && up.white_after == up.white_before,
+              "a channel a code under white is not put at white (%u)",
+              (unsigned)edge[e0]);
+        hard.lightness = -2.0f;
+        const SkinApplied down = apply_skin(edge.data(), W, H, 3, kSkinSrgb, nullptr, m, hard);
+        CHECK(edge[e1 + 2] >= 1 && edge[e1 + 1] >= 1 && down.black_after == down.black_before,
+              "a channel a code above black is not put at black (%u %u)", (unsigned)edge[e1 + 1],
+              (unsigned)edge[e1 + 2]);
+    }
 
     SkinMove cut;
     cut.lightness = -1.0f;
@@ -313,6 +511,8 @@ void head_tests() {
 
 int main() {
     mask_tests();
+    part_tests();
+    overlay_tests();
     apply_tests();
     move_tests();
     portra_tests();

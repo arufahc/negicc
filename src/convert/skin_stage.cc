@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <numeric>
 
 namespace negicc {
@@ -47,6 +48,43 @@ constexpr double kFitTrim = 2.2, kSpreadWiden = 1.3;
 constexpr float kColourIn = 2.0f, kColourOut = 3.5f, kLightnessRamp = 18.0f;
 // The seeds are every kSeedStep-th pixel each way; a fit needs seeds worth this share of the picture.
 constexpr double kSeedStep = 4.0, kSeedShareMin = 1e-4;
+// Parts of the "where" that do not touch (a face, a forearm, a hand) can stand in different light, and one pair of
+// lines does not hold a face in shade and an arm in the sun: on one TriLED portrait the sunlit forearm lay 4.5 spreads
+// from the lines the shaded face set, and only a third of it was in the mask. So a part that has a cell at kRegionPeak
+// and seeds worth kRegionSeeds pixels also gets lines of its own, fitted to its own seeds, and a pixel's colour counts
+// by the better of the picture's lines and its part's. The part's lines count only for a colour of a skin hue (the
+// seeds' prior): lines fitted to sunlit skin run on to near white, where a pale cushion or a bracelet would pass.
+constexpr float kRegionPeak = 0.60f;
+constexpr double kRegionSeeds = 1500.0;
+// Green paint on an overlay (SkinPaint) counts as a cell's share of kPaintShare: all of the "where", a seed of the
+// colours, and nothing of "deep inside", so the colours trim all of it. A painted part gets lines of its own from
+// seeds worth kPaintSeeds pixels: a person pointed at it, and a small face in other light is what gets painted.
+constexpr float kPaintShare = kRegionPeak;
+constexpr double kPaintSeeds = 100.0;
+// A fill by hand runs over hair, and brown hair has a skin hue. So where paint gave the seeds, those whose L* lies
+// more than kFenceSpans interquartile ranges outside the seeds' quartiles are dropped before the fit (the range at
+// least kFenceRangeMin L*): skin is most of a fill, and hair is far darker than it. What the colours then leave out
+// inside the fill but skin encloses on every side (eyes, lips, a shadow) is taken back in, weights above kEnclosing
+// counting as skin; what they leave out at the fill's edge stays out.
+constexpr double kFenceSpans = 1.5, kFenceRangeMin = 4.0;
+constexpr float kEnclosing = 0.5f;
+// Reading an overlay, in 8-bit codes: a pixel within kOverlaySame of the stage's own overlay is untouched; one within
+// kOverlayLine of the line from the picture's pixel to green carries a weight, which is a correction where it differs
+// from the stage's own by more than kOverlayValue; from kOverlayPaint of the way along that line it is green paint.
+// Off the line, a colour whose green (or red) is at least kPaintLevel and kPaintOver above its other two is paint,
+// and differs from the stage's own overlay by at least kPaintStep (a red flower in a re-saved JPEG is not red paint).
+// A file whose untouched pixels are not the overlay's own (half of them differ by more than kOverlayExact: a JPEG,
+// which also carries the film's grain badly) is read through a blur of kOverlayBlur pixels, the stage's overlay
+// with it: measured on the 2048-pixel overlays of two frames saved again at JPEG quality 75 to 90, the largest
+// difference left is 3 to 15 codes (above kOverlaySame on 0.0007 % of the pixels at most), against 31 to 92 without
+// the blur.
+constexpr int kOverlaySame = 12, kOverlayExact = 1, kPaintStep = 40;
+constexpr float kOverlayLine = 24.0f, kOverlayPaintLine = 40.0f, kOverlayPaint = 0.62f, kOverlayValue = 0.15f;
+constexpr int kPaintLevel = 100, kPaintOver = 60;
+constexpr double kOverlayBlur = 2.0;
+// A correction made earlier fades out at its edge. Beside a weight that differs by kOverlayValue, weights that differ
+// by as little as kOverlayWeak (kOverlayWeakExact in a file read without the blur) belong to it too.
+constexpr float kOverlayWeak = 0.05f, kOverlayWeakExact = 0.02f;
 // The copy the colours are read from is blurred by kGrainBlur pixels (film grain is not a colour of the skin); holes
 // up to kCloseRadius pixels are closed; the finished mask is blurred by kEdgeBlur.
 constexpr double kGrainBlur = 2.0, kCloseRadius = 10.0, kEdgeBlur = 1.5;
@@ -187,10 +225,30 @@ inline float hue_prior(const Lab& c) {
 }
 
 // The picture's skin colours from its seeds (L*, a*, b* and a weight each): the weighted lines of a* and b* over L*,
-// refitted kFitRounds times without the seeds far from them.
-SkinColours fit_colours(const std::vector<float>& lab, const std::vector<float>& seed_w) {
+// refitted kFitRounds times without the seeds far from them. fenced: without the seeds whose lightness is an outlier
+// among them (kFenceSpans), for seeds a person's fill gave.
+SkinColours fit_colours(const std::vector<float>& lab, std::vector<float> seed_w, bool fenced = false) {
     SkinColours m;
     const size_t n = seed_w.size();
+    if (fenced && n > 0) {
+        std::vector<size_t> order(n);
+        std::iota(order.begin(), order.end(), (size_t)0);
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return lab[a * 3] < lab[b * 3]; });
+        double total = 0.0;
+        for (const float v : seed_w) total += v;
+        auto quantile = [&](double f) {
+            double c = 0.0;
+            for (size_t i : order) {
+                c += seed_w[i];
+                if (c >= f * total) return (double)lab[i * 3];
+            }
+            return (double)lab[order.back() * 3];
+        };
+        const double q1 = quantile(0.25), q3 = quantile(0.75);
+        const double reach = kFenceSpans * std::max(q3 - q1, kFenceRangeMin);
+        for (size_t i = 0; i < n; ++i)
+            if (lab[i * 3] < q1 - reach || lab[i * 3] > q3 + reach) seed_w[i] = 0.0f;
+    }
     std::vector<double> w(seed_w.begin(), seed_w.end());
     double cov[3] = {1.0, 0.0, 1.0};
     for (int round = 0; round < kFitRounds; ++round) {
@@ -376,7 +434,8 @@ float SkinMask::at(int x, int y, int pic_w, int pic_h) const {
     return (ra[xa] * (1.0f - fx) + ra[xb] * fx) * (1.0f - fy) + (rb[xa] * (1.0f - fx) + rb[xb] * fx) * fy;
 }
 
-SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float* cells, int grid_w, int grid_h) {
+SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float* cells, int grid_w, int grid_h,
+                         const SkinEdits* edits) {
     SkinMask mask;
     mask.width = width;
     mask.height = height;
@@ -384,12 +443,28 @@ SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float*
     mask.weight.assign(n, 0.0f);
     if (!rgb || !cells || width < 1 || height < 1 || grid_w < 1 || grid_h < 1) return mask;
     const double scale = (double)std::max(width, height) / kSkinMaskSide;
+    if (edits && (edits->width != width || edits->height != height || edits->paint.size() != n ||
+                  edits->value.size() != n || !edits->any()))
+        edits = nullptr;
 
-    // Where: the cells enlarged. Nothing more to do when no cell reaches the mask at all.
-    const std::vector<float> up = enlarge_cells(cells, grid_w, grid_h, width, height);
+    // Where: the cells enlarged, with a person's paint: skin here, or none. Nothing more to do when no cell reaches
+    // the mask at all and no weight is to be kept.
+    std::vector<float> up = enlarge_cells(cells, grid_w, grid_h, width, height);
+    bool painted = false, valued = false;
+    if (edits) {
+        for (size_t i = 0; i < n; ++i) {
+            if (edits->paint[i] == kSkinPaintSkin) {
+                up[i] = std::max(up[i], kPaintShare);
+                painted = true;
+            } else if (edits->paint[i] == kSkinPaintNotSkin) {
+                up[i] = 0.0f;
+            }
+            valued = valued || edits->value[i] >= 0.0f;
+        }
+    }
     bool any = false;
     for (size_t i = 0; i < n && !any; ++i) any = up[i] > kWhereLow;
-    if (!any) return mask;
+    if (!any && !valued) return mask;
 
     // The picture's colours without its grain, in CIELAB.
     std::vector<float> lab(n * 3);
@@ -414,9 +489,63 @@ SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float*
         }
     }
 
+    // The mask's last step, whichever way it was made: the weights a person's overlay keeps, then the mask's share of
+    // the picture and the colour under it.
+    auto finish = [&]() {
+        double sw = 0.0, sl[3] = {0.0, 0.0, 0.0};
+        for (size_t i = 0; i < n; ++i) {
+            // The blur's sums can leave a value a rounding step outside 0 to 1, and a trace of weight far from skin.
+            float& w = mask.weight[i];
+            w = w < 1.0f / 1024.0f ? 0.0f : std::min(w, 1.0f);
+            if (valued && edits->value[i] >= 0.0f) w = std::min(edits->value[i], 1.0f);
+            sw += w;
+            for (int k = 0; k < 3; ++k) sl[k] += (double)w * lab[i * 3 + k];
+        }
+        mask.share = sw / (double)n;
+        if (sw > 0.0)
+            for (int k = 0; k < 3; ++k) mask.skin_lab[k] = sl[k] / sw;
+    };
+    if (!any) {
+        finish();
+        return mask;
+    }
+
+    // The parts of the "where" that do not touch, numbered from 1 in the order a scan by rows meets them, each with its
+    // largest cell share. One thread: a flood from each part's first pixel.
+    std::vector<int> part(n, 0);
+    std::vector<float> part_peak(1, 0.0f);
+    std::vector<char> part_painted(1, 0);
+    {
+        std::vector<size_t> stack;
+        for (size_t start = 0; start < n; ++start) {
+            if (part[start] != 0 || !(up[start] > kWhereLow)) continue;
+            const int id = (int)part_peak.size();
+            part_peak.push_back(0.0f);
+            part_painted.push_back(0);
+            part[start] = id;
+            stack.push_back(start);
+            while (!stack.empty()) {
+                const size_t i = stack.back();
+                stack.pop_back();
+                part_peak[(size_t)id] = std::max(part_peak[(size_t)id], up[i]);
+                if (painted && edits->paint[i] == kSkinPaintSkin) part_painted[(size_t)id] = 1;
+                const int x = (int)(i % (size_t)width), y = (int)(i / (size_t)width);
+                const size_t next[4] = {i - 1, i + 1, i - (size_t)width, i + (size_t)width};
+                const bool inside[4] = {x > 0, x + 1 < width, y > 0, y + 1 < height};
+                for (int k = 0; k < 4; ++k)
+                    if (inside[k] && part[next[k]] == 0 && up[next[k]] > kWhereLow) {
+                        part[next[k]] = id;
+                        stack.push_back(next[k]);
+                    }
+            }
+        }
+    }
+
     // What: the skin colours of this picture, from the pixels of the cells surely skin that have a skin hue.
     const int step = std::max(1, (int)std::lround(kSeedStep * scale));
     std::vector<float> seed_lab, seed_w;
+    std::vector<int> seed_part;
+    std::vector<char> seed_painted;
     for (int y = 0; y < height; y += step)
         for (int x = 0; x < width; x += step) {
             const size_t i = (size_t)y * width + x;
@@ -426,19 +555,71 @@ SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float*
             if (w > 0.0f) {
                 seed_lab.insert(seed_lab.end(), {c.L, c.a, c.b});
                 seed_w.push_back(w);
+                seed_part.push_back(part[i]);
+                seed_painted.push_back(painted && edits->paint[i] == kSkinPaintSkin);
             }
         }
-    double seeds = 0.0;
-    for (const float w : seed_w) seeds += w;
-    mask.colours.seed_share = seeds * step * step / (double)n;
-    if (mask.colours.seed_share < kSeedShareMin) return mask;
+    // The picture's lines are fitted to the seeds the cells gave, as without paint. A picture with too few of those
+    // has its lines from the painted seeds as well, when a person painted skin in: any seed will do then.
+    double seeds = 0.0, seeds_all = 0.0;
+    for (size_t k = 0; k < seed_w.size(); ++k) {
+        seeds_all += seed_w[k];
+        if (!seed_painted[k]) seeds += seed_w[k];
+    }
+    const bool own_seeds = seeds * step * step / (double)n >= kSeedShareMin;
+    mask.colours.seed_share = (own_seeds ? seeds : seeds_all) * step * step / (double)n;
+    if (!own_seeds && !(painted && seeds_all > 0.0)) {
+        finish();
+        return mask;
+    }
     const double seed_share = mask.colours.seed_share;
-    mask.colours = fit_colours(seed_lab, seed_w);
+    if (own_seeds && painted) {
+        std::vector<float> cells_w = seed_w;
+        for (size_t k = 0; k < cells_w.size(); ++k)
+            if (seed_painted[k]) cells_w[k] = 0.0f;
+        mask.colours = fit_colours(seed_lab, cells_w);
+    } else {
+        mask.colours = fit_colours(seed_lab, seed_w, !own_seeds);
+    }
     mask.colours.seed_share = seed_share;
-    if (!mask.colours.valid) return mask;
+    if (!mask.colours.valid) {
+        finish();
+        return mask;
+    }
     const SkinColours& m = mask.colours;
     const double det = m.cov[0] * m.cov[2] - m.cov[1] * m.cov[1];
     const double icov[3] = {m.cov[2] / det, -m.cov[1] / det, m.cov[0] / det};
+
+    // The parts' own lines.
+    struct PartColours {
+        SkinColours m;
+        double icov[3] = {1.0, 0.0, 1.0};
+    };
+    std::vector<PartColours> own(part_peak.size());
+    if (part_peak.size() > 2 || (painted && own_seeds)) {   // with one part and no paint its seeds are the picture's
+        std::vector<double> part_seeds(part_peak.size(), 0.0);
+        for (size_t k = 0; k < seed_w.size(); ++k) part_seeds[(size_t)seed_part[k]] += seed_w[k];
+        std::vector<float> pl, pw;
+        for (size_t id = 1; id < part_peak.size(); ++id) {
+            const double seeds_min = (part_painted[id] ? kPaintSeeds : kRegionSeeds) * scale * scale;
+            if (part_peak[id] < kRegionPeak || part_seeds[id] * step * step < seeds_min) continue;
+            pl.clear();
+            pw.clear();
+            for (size_t k = 0; k < seed_w.size(); ++k)
+                if ((size_t)seed_part[k] == id) {
+                    pl.insert(pl.end(), {seed_lab[k * 3], seed_lab[k * 3 + 1], seed_lab[k * 3 + 2]});
+                    pw.push_back(seed_w[k]);
+                }
+            PartColours& o = own[id];
+            o.m = fit_colours(pl, pw, part_painted[id] != 0);
+            if (!o.m.valid) continue;
+            const double d = o.m.cov[0] * o.m.cov[2] - o.m.cov[1] * o.m.cov[1];
+            o.icov[0] = o.m.cov[2] / d;
+            o.icov[1] = -o.m.cov[1] / d;
+            o.icov[2] = o.m.cov[0] / d;
+            ++mask.parts_with_own_colours;
+        }
+    }
 
     // The two together, the holes closed, then no more than the cells allow, and the edge softened.
     std::vector<float> w0(n), where(n);
@@ -453,9 +634,43 @@ SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float*
                 continue;
             }
             const float core = clamp01f((up[i] - kCoreLow) / kCoreSpan);
-            const float wc = colour_weight({lab[i * 3], lab[i * 3 + 1], lab[i * 3 + 2]}, m, icov);
+            const Lab c = {lab[i * 3], lab[i * 3 + 1], lab[i * 3 + 2]};
+            float wc = colour_weight(c, m, icov);
+            const PartColours& o = own[(size_t)part[i]];
+            if (o.m.valid) wc = std::max(wc, colour_weight(c, o.m, o.icov) * hue_prior(c));
             w0[i] = where[i] * (core + (1.0f - core) * wc);
         }
+    }
+    // Inside a person's fill, what the colours left out but skin encloses. A flood through the pixels that are not
+    // skin, from those outside the fill and from the picture's border: a painted pixel it does not reach is enclosed.
+    // One thread.
+    if (painted) {
+        std::vector<char> open(n, 0);
+        std::vector<size_t> stack;
+        auto low = [&](size_t i) { return !(w0[i] > kEnclosing); };
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x) {
+                const size_t i = (size_t)y * width + x;
+                const bool border = x == 0 || y == 0 || x + 1 == width || y + 1 == height;
+                if (low(i) && (border || edits->paint[i] != kSkinPaintSkin)) {
+                    open[i] = 1;
+                    stack.push_back(i);
+                }
+            }
+        while (!stack.empty()) {
+            const size_t i = stack.back();
+            stack.pop_back();
+            const int x = (int)(i % (size_t)width), y = (int)(i / (size_t)width);
+            const size_t next[4] = {i - 1, i + 1, i - (size_t)width, i + (size_t)width};
+            const bool inside[4] = {x > 0, x + 1 < width, y > 0, y + 1 < height};
+            for (int k = 0; k < 4; ++k)
+                if (inside[k] && !open[next[k]] && low(next[k])) {
+                    open[next[k]] = 1;
+                    stack.push_back(next[k]);
+                }
+        }
+        for (size_t i = 0; i < n; ++i)
+            if (edits->paint[i] == kSkinPaintSkin && low(i) && !open[i]) w0[i] = where[i];
     }
     std::vector<float> closed = w0;
     const int r = std::max(1, (int)std::lround(kCloseRadius * scale));
@@ -463,19 +678,223 @@ SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float*
     square_extreme(closed, width, height, r, false);
     for (size_t i = 0; i < n; ++i) mask.weight[i] = std::min(where[i], std::max(w0[i], closed[i]));
     gaussian_blur(mask.weight, width, height, kEdgeBlur * scale);
-
-    double sw = 0.0, sl[3] = {0.0, 0.0, 0.0};
-    for (size_t i = 0; i < n; ++i) {
-        // The blur's sums can leave a value a rounding step outside 0 to 1, and a trace of weight far from skin.
-        float& w = mask.weight[i];
-        w = w < 1.0f / 1024.0f ? 0.0f : std::min(w, 1.0f);
-        sw += w;
-        for (int k = 0; k < 3; ++k) sl[k] += (double)w * lab[i * 3 + k];
-    }
-    mask.share = sw / (double)n;
-    if (sw > 0.0)
-        for (int k = 0; k < 3; ++k) mask.skin_lab[k] = sl[k] / sw;
+    finish();
     return mask;
+}
+
+std::vector<uint8_t> skin_overlay(const uint8_t* rgb, const SkinMask& mask) {
+    const size_t n = (size_t)mask.width * mask.height;
+    std::vector<uint8_t> out(n * 3);
+    const float green[3] = {0.0f, 255.0f, 0.0f};
+    for (size_t i = 0; i < n; ++i) {
+        const float t = kSkinOverlayTint * mask.weight[i];
+        for (int c = 0; c < 3; ++c) {
+            const float p = (float)rgb[i * 3 + c];
+            out[i * 3 + c] = (uint8_t)std::lround(p + t * (green[c] - p));
+        }
+    }
+    return out;
+}
+
+std::vector<uint8_t> skin_overlay_resized(const uint16_t* pixels, int width, int height, int channels, int out_w,
+                                          int out_h) {
+    std::vector<uint8_t> out((size_t)out_w * out_h * 3, 0);
+    if (!pixels || width < 1 || height < 1 || channels < 1 || out_w < 1 || out_h < 1) return out;
+    auto sample = [&](int x, int y, int c) {
+        return (double)pixels[((size_t)y * width + x) * channels + (channels >= 3 ? c : 0)];
+    };
+    const double sx = (double)width / out_w, sy = (double)height / out_h;
+    for (int y = 0; y < out_h; ++y) {
+        for (int x = 0; x < out_w; ++x) {
+            double v[3] = {0.0, 0.0, 0.0};
+            if (sx >= 1.0 && sy >= 1.0) {
+                // The file's pixels this one covers: at least one each way.
+                const int x0 = std::min((int)std::floor(x * sx), width - 1);
+                const int y0 = std::min((int)std::floor(y * sy), height - 1);
+                const int x1 = std::min(std::max((int)std::ceil((x + 1) * sx), x0 + 1), width);
+                const int y1 = std::min(std::max((int)std::ceil((y + 1) * sy), y0 + 1), height);
+                for (int j = y0; j < y1; ++j)
+                    for (int i = x0; i < x1; ++i)
+                        for (int c = 0; c < 3; ++c) v[c] += sample(i, j, c);
+                for (int c = 0; c < 3; ++c) v[c] /= (double)(x1 - x0) * (y1 - y0);
+            } else {
+                const double fx = std::min(std::max((x + 0.5) * sx - 0.5, 0.0), (double)(width - 1));
+                const double fy = std::min(std::max((y + 0.5) * sy - 0.5, 0.0), (double)(height - 1));
+                const int x0 = (int)fx, y0 = (int)fy;
+                const int x1 = std::min(x0 + 1, width - 1), y1 = std::min(y0 + 1, height - 1);
+                const double tx = fx - x0, ty = fy - y0;
+                for (int c = 0; c < 3; ++c)
+                    v[c] = (1.0 - ty) * ((1.0 - tx) * sample(x0, y0, c) + tx * sample(x1, y0, c)) +
+                           ty * ((1.0 - tx) * sample(x0, y1, c) + tx * sample(x1, y1, c));
+            }
+            for (int c = 0; c < 3; ++c)
+                out[((size_t)y * out_w + x) * 3 + c] = (uint8_t)std::min(255L, std::lround(v[c] / 257.0));
+        }
+    }
+    return out;
+}
+
+SkinEdits read_skin_overlay(const uint8_t* rgb, const SkinMask& own, const uint8_t* overlay) {
+    SkinEdits e;
+    e.width = own.width;
+    e.height = own.height;
+    const int width = own.width, height = own.height;
+    const size_t n = (size_t)width * height;
+    e.paint.assign(n, (uint8_t)kSkinPaintNone);
+    e.value.assign(n, -1.0f);
+    if (!rgb || !overlay || n == 0 || own.weight.size() != n) return e;
+    std::vector<uint8_t> mine = skin_overlay(rgb, own);
+    // The median, over the picture, of a pixel's largest difference to the stage's own overlay.
+    auto median_difference = [&](const uint8_t* file) {
+        std::vector<size_t> differ(256, 0);
+        for (size_t i = 0; i < n; ++i) {
+            int d = 0;
+            for (int c = 0; c < 3; ++c) d = std::max(d, std::abs((int)file[i * 3 + c] - (int)mine[i * 3 + c]));
+            ++differ[(size_t)d];
+        }
+        size_t below = 0;
+        for (int d = 0; d < 256; ++d) {
+            below += differ[(size_t)d];
+            if (below * 2 >= n) return d;
+        }
+        return 255;
+    };
+    // A file that is not the overlay's own values where nobody painted: all of it read through a blur.
+    std::vector<uint8_t> soft_rgb, soft_file;
+    std::vector<float> soft_weight;
+    const uint8_t* p8 = rgb;
+    const uint8_t* o8 = overlay;
+    const float* w_own = own.weight.data();
+    float weak = kOverlayWeakExact;
+    if (median_difference(overlay) > kOverlayExact) {
+        weak = kOverlayWeak;
+        const double sigma = kOverlayBlur * std::max(width, height) / kSkinMaskSide;
+        std::vector<float> plane(n);
+        auto soften = [&](const uint8_t* src, std::vector<uint8_t>& dst) {
+            dst.resize(n * 3);
+            for (int c = 0; c < 3; ++c) {
+                for (size_t i = 0; i < n; ++i) plane[i] = (float)src[i * 3 + c];
+                gaussian_blur(plane, width, height, sigma);
+                for (size_t i = 0; i < n; ++i)
+                    dst[i * 3 + c] = (uint8_t)std::min(255L, std::max(0L, std::lround(plane[i])));
+            }
+        };
+        soften(rgb, soft_rgb);
+        soften(overlay, soft_file);
+        std::vector<uint8_t> soft_mine;
+        soften(mine.data(), soft_mine);
+        mine.swap(soft_mine);
+        soft_weight = own.weight;
+        gaussian_blur(soft_weight, width, height, sigma);
+        p8 = soft_rgb.data();
+        o8 = soft_file.data();
+        w_own = soft_weight.data();
+    }
+    e.difference = median_difference(o8);
+
+    std::vector<float> faint(n, -1.0f);   // a weight that differs a little: kept beside one that differs clearly
+    std::vector<size_t> stack;
+    for (size_t i = 0; i < n; ++i) {
+        const uint8_t* o = o8 + i * 3;
+        int d = 0;
+        for (int c = 0; c < 3; ++c) d = std::max(d, std::abs((int)o[c] - (int)mine[i * 3 + c]));
+        const bool touched = d > kOverlaySame;
+        // Where the pixel lies on the way from the picture's to green, and how far beside that line.
+        const float p[3] = {(float)p8[i * 3], (float)p8[i * 3 + 1], (float)p8[i * 3 + 2]};
+        const float v[3] = {-p[0], 255.0f - p[1], -p[2]};
+        const float q[3] = {o[0] - p[0], o[1] - p[1], o[2] - p[2]};
+        const float vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        float along = 0.0f, beside = 1e9f;
+        if (vv > kOverlayPaintLine * kOverlayPaintLine) {   // a pixel that is green already shows no tint
+            along = (q[0] * v[0] + q[1] * v[1] + q[2] * v[2]) / vv;
+            beside = std::sqrt(std::max(0.0f, q[0] * q[0] + q[1] * q[1] + q[2] * q[2] - along * along * vv));
+        }
+        const int green_over = (int)o[1] - std::max((int)o[0], (int)o[2]);
+        const int red_over = (int)o[0] - std::max((int)o[1], (int)o[2]);
+        if (beside <= kOverlayLine && along >= -0.1f && along <= kOverlayPaint) {
+            const float w = clamp01f(along / kSkinOverlayTint);
+            const float differs = std::fabs(w - w_own[i]);
+            if (touched && differs > kOverlayValue) {
+                e.value[i] = w;
+                stack.push_back(i);
+            } else if (differs > weak) {
+                faint[i] = w;
+            }
+        } else if (!touched) {
+            continue;
+        } else if ((beside <= kOverlayPaintLine && along > kOverlayPaint) ||
+                   (d >= kPaintStep && o[1] >= kPaintLevel && green_over >= kPaintOver)) {
+            e.paint[i] = kSkinPaintSkin;
+        } else if (d >= kPaintStep && o[0] >= kPaintLevel && red_over >= kPaintOver) {
+            e.paint[i] = kSkinPaintNotSkin;
+        } else {
+            e.paint[i] = 255;   // not read; cleared below
+        }
+    }
+    // Two floods, each on one thread. The first gives a correction made earlier its faint edge: from the weights that
+    // differ clearly through those that differ a little.
+    auto flood = [&](const std::function<bool(size_t)>& take) {
+        while (!stack.empty()) {
+            const size_t i = stack.back();
+            stack.pop_back();
+            const int x = (int)(i % (size_t)width), y = (int)(i / (size_t)width);
+            const size_t next[4] = {i - 1, i + 1, i - (size_t)width, i + (size_t)width};
+            const bool inside[4] = {x > 0, x + 1 < width, y > 0, y + 1 < height};
+            for (int k = 0; k < 4; ++k)
+                if (inside[k] && take(next[k])) stack.push_back(next[k]);
+        }
+    };
+    flood([&](size_t i) {
+        if (!(faint[i] >= 0.0f)) return false;
+        e.value[i] = faint[i];
+        faint[i] = -1.0f;
+        return true;
+    });
+    // The second: a soft brush, or the blur above, leaves a rim around green paint that reads as weights. Those are
+    // the paint's edge, not a correction made earlier: a weight above the stage's own that touches green paint,
+    // directly or through others, is paint as well, and is trimmed with it.
+    for (size_t i = 0; i < n; ++i)
+        if (e.paint[i] == kSkinPaintSkin) stack.push_back(i);
+    flood([&](size_t i) {
+        if (!(e.value[i] >= 0.0f && e.value[i] > w_own[i])) return false;
+        e.value[i] = -1.0f;
+        e.paint[i] = kSkinPaintSkin;
+        return true;
+    });
+    size_t skin = 0, not_skin = 0, valued = 0, unread = 0;
+    for (size_t i = 0; i < n; ++i) {
+        skin += e.paint[i] == kSkinPaintSkin;
+        not_skin += e.paint[i] == kSkinPaintNotSkin;
+        valued += e.value[i] >= 0.0f;
+        if (e.paint[i] == 255) {
+            ++unread;
+            e.paint[i] = kSkinPaintNone;
+        }
+    }
+    e.skin_share = (double)skin / (double)n;
+    e.not_skin_share = (double)not_skin / (double)n;
+    e.value_share = (double)valued / (double)n;
+    e.unread_share = (double)unread / (double)n;
+    return e;
+}
+
+std::vector<float> skin_mask_cells(const SkinMask& mask, int grid_w, int grid_h) {
+    std::vector<float> cells((size_t)std::max(grid_w, 0) * std::max(grid_h, 0), 0.0f);
+    if (grid_w < 1 || grid_h < 1 || mask.width < 1 || mask.height < 1) return cells;
+    for (int gy = 0; gy < grid_h; ++gy) {
+        const int y0 = (int)((long long)gy * mask.height / grid_h);
+        const int y1 = std::max(y0 + 1, (int)((long long)(gy + 1) * mask.height / grid_h));
+        for (int gx = 0; gx < grid_w; ++gx) {
+            const int x0 = (int)((long long)gx * mask.width / grid_w);
+            const int x1 = std::max(x0 + 1, (int)((long long)(gx + 1) * mask.width / grid_w));
+            double s = 0.0;
+            int count = 0;
+            for (int y = y0; y < y1 && y < mask.height; ++y)
+                for (int x = x0; x < x1 && x < mask.width; ++x, ++count) s += mask.weight[(size_t)y * mask.width + x];
+            cells[(size_t)gy * grid_w + gx] = count ? (float)(s / count) : 0.0f;
+        }
+    }
+    return cells;
 }
 
 std::vector<uint8_t> skin_preview(const uint16_t* pixels, int width, int height, int channels, SkinEncoding encoding,
@@ -564,7 +983,14 @@ SkinApplied apply_skin(uint16_t* pixels, int width, int height, int channels, Sk
             if (encoding == kSkinSrgb) v = {srgb_encode(v.r), srgb_encode(v.g), srgb_encode(v.b)};
             else if (encoding == kSkinProphoto)
                 v = {std::pow(v.r, wide->inv_gamma), std::pow(v.g, wide->inv_gamma), std::pow(v.b, wide->inv_gamma)};
-            const uint16_t q[3] = {quantize_u16(clamp01f(v.r)), quantize_u16(clamp01f(v.g)), quantize_u16(clamp01f(v.b))};
+            uint16_t q[3] = {quantize_u16(clamp01f(v.r)), quantize_u16(clamp01f(v.g)), quantize_u16(clamp01f(v.b))};
+            // The shoulder and the range hold keep a value inside the range, but rounding to a code can still land a
+            // channel one code from an end on that end (one pixel of 40 million on a TriLED scene, measured). A
+            // channel that was not at white or black is not put there.
+            for (int c = 0; c < 3; ++c) {
+                if (q[c] == 65535 && p[c] != 65535) q[c] = 65534;
+                if (q[c] == 0 && p[c] != 0) q[c] = 1;
+            }
             changed += q[0] != p[0] || q[1] != p[1] || q[2] != p[2];
             p[0] = q[0];
             p[1] = q[1];
@@ -598,7 +1024,8 @@ bool portra_skin_move(const SkinMask& mask, const float* cells, const float* mu,
     const double t[3] = {s[0] / sq, s[1] / sq, s[2] / sq};
     const double c_target = std::hypot(t[1], t[2]), c_skin = std::hypot(mask.skin_lab[1], mask.skin_lab[2]);
     if (!(c_target > 1.0) || !(c_skin > 1.0)) return false;
-    double dh = (std::atan2(t[2], t[1]) - std::atan2(mask.skin_lab[2], mask.skin_lab[1])) * (180.0 / 3.14159265358979323846);
+    double dh = (std::atan2(t[2], t[1]) - std::atan2(mask.skin_lab[2], mask.skin_lab[1])) *
+                (180.0 / 3.14159265358979323846);
     while (dh > 180.0) dh -= 360.0;
     while (dh < -180.0) dh += 360.0;
     move.hue += (float)(strength * dh);

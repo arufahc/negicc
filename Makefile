@@ -629,9 +629,10 @@ bin_out/options.o: src/cli/options.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
+# image_writer.cc writes the skin overlay's JPEG with libjpeg-turbo.
 bin_out/image_writer.o: src/output/image_writer.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
-	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+	$(CXX) $(NP_CXXFLAGS) $(JPEG_INC) -c $< -o $@
 
 # The version the TIFF, the sidecar and --version name.
 bin_out/sidecar.o: src/output/sidecar.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STAMP)
