@@ -11,11 +11,14 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-#include "negicc.h"
+#include "profiles/embedded_data.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+
+#include "common.h"
+#include "profiles/profile_bundle.h"
 
 namespace negicc {
 

@@ -11,7 +11,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-#include "negicc.h"
+#include "convert/preview_renderer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -25,6 +25,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "common.h"
+#include "convert/render_gpu.h"
 
 namespace negicc {
 

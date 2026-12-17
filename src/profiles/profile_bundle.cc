@@ -11,7 +11,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-#include "negicc.h"
+#include "profiles/profile_bundle.h"
 
 #include <lcms2_plugin.h>
 #include <netinet/in.h>
@@ -29,6 +29,8 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "common.h"
 
 namespace negicc {
 

@@ -16,7 +16,7 @@
 // preprocessing, DinoV3Engine with the ONNX Runtime CPU runners, the TensorRT runners (or their stubs in a USE_CUDA=0
 // build), and the Auto solver.
 
-#include "negicc.h"
+#include "search/dinov3_engine.h"
 
 #include <omp.h>
 #include <pthread.h>
@@ -40,6 +40,11 @@
 #include <vector>
 
 #include <onnxruntime_cxx_api.h>
+
+#include "common.h"
+#include "convert/color_chain.h"
+#include "preprocess/rgb_view.h"
+#include "search/search_common.h"
 
 namespace negicc {
 
