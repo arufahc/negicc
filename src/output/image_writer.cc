@@ -519,7 +519,17 @@ int write_rgb8_tiff(const std::string& path, const uint8_t* rgb, int width, int 
     entries.push_back({283, 5, 1, at});                    // YResolution
   }
   entries.push_back({296, 3, 1, 2});                       // ResolutionUnit: inch
-  entries.push_back({305, 2, (uint32_t)software.size() + 1, add_extra(software.c_str(), software.size() + 1)});
+  {
+    // Software, with its terminating NUL; four bytes or fewer are stored in the entry itself (TIFF 6.0).
+    const uint32_t n = (uint32_t)software.size() + 1;
+    uint32_t v = 0;
+    if (n <= 4) {
+      for (uint32_t k = 0; k < n; ++k) v |= (uint32_t)(uint8_t)software[k] << (8 * k);   // the bytes in file order
+    } else {
+      v = add_extra(software.c_str(), n);
+    }
+    entries.push_back({305, 2, n, v});
+  }
   if ((int)entries.size() != n_entries) {
     log_error("Internal error: the TIFF directory has %d entries, expected %d\n", (int)entries.size(), n_entries);
     return -1;

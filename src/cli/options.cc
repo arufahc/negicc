@@ -472,9 +472,9 @@ static const std::vector<OptionSpec>& option_specs() {
       string_option({"--dino"},
           "Models in place of the built-in ones, as a comma-separated list of <head>:<path> entries, head one of "
           "intent (the intent adapter: adapter.onnx or a directory holding it), neutral (a neutral_head.bin), tone "
-          "(a tone_head.bin) or skin (a skin_head.bin, read with --skin); an entry without a head is the intent "
-          "adapter. Heads not named stay built in. Paths cannot contain commas; everything after the head's colon is "
-          "the path."),
+          "(a tone_head.bin) or skin (a skin_head.bin, read with --skin and refused without it); an entry without a "
+          "head is the intent adapter. Heads not named stay built in. Paths cannot contain commas; everything after "
+          "the head's colon is the path."),
       string_option({"--skin"},
           "Adjusts the picture's skin and nothing else, as a comma-separated list of settings: lightness=<stops> (-2 "
           "to 2; a lift rolls off toward white, so it clips nothing), saturation=<x> (-1 to 1: the change of chroma, "
@@ -1019,7 +1019,13 @@ static bool validate_skin(const argparse::ArgumentParser& parser, Options& o) {
       }
       file = entry.substr(eq + 1);
       if (name == "mask_in") {
-        // Before the conversion runs, not after it: the file is there to be read.
+        // Before the conversion runs, not after it: the file is there to be read, and is a file (a folder opens on
+        // Linux, and a pipe would block here).
+        std::error_code ec;
+        if (std::filesystem::exists(file, ec) && !is_regular_file(file)) {
+          log_error("--skin: mask_in '%s' is not a file\n", control_escaped(file).c_str());
+          return false;
+        }
         FILE* f = fopen(file.c_str(), "rb");
         if (!f) {
           log_error("--skin: mask_in cannot read '%s' (%s)\n", control_escaped(file).c_str(), strerror(errno));
@@ -1327,9 +1333,30 @@ int parse_options(int ac, char* av[], Options& o) {
   o.quality = parser.get<int>("--quality");
   o.no_crop = parser.get<bool>("--no_crop");
   o.output = parser.get<std::string>("--output");
-  if (!o.skin_mask_out.empty() && (o.skin_mask_out == o.output || o.skin_mask_out == o.output + ".json")) {
-    log_error("--skin: mask_out names the picture's own file or its sidecar ('%s')\n",
-              control_escaped(o.skin_mask_out).c_str());
+  if (!o.skin_mask_out.empty()) {
+    // The same file however named: through ./, another folder's .., or a link. paths_match knows an existing file;
+    // weakly_canonical compares a path not yet written, through the links of the folders it is in.
+    auto same_file = [](const std::string& a, const std::string& b) {
+      if (paths_match(a, b)) return true;
+      std::error_code ea, eb;
+      const std::filesystem::path ca = std::filesystem::weakly_canonical(std::filesystem::absolute(a, ea), ea);
+      const std::filesystem::path cb = std::filesystem::weakly_canonical(std::filesystem::absolute(b, eb), eb);
+      return !ea && !eb && ca == cb;
+    };
+    if (same_file(o.skin_mask_out, o.output) || same_file(o.skin_mask_out, o.output + ".json")) {
+      log_error("--skin: mask_out names the picture's own file or its sidecar ('%s')\n",
+                control_escaped(o.skin_mask_out).c_str());
+      return 1;
+    }
+    for (const std::string& f : o.files) {
+      if (same_file(o.skin_mask_out, f)) {
+        log_error("--skin: mask_out names an input ('%s')\n", control_escaped(o.skin_mask_out).c_str());
+        return 1;
+      }
+    }
+  }
+  if (!o.skin_head_file.empty() && !o.skin) {
+    log_error("--dino skin: the skin head is read by --skin, which is not given\n");
     return 1;
   }
   if (parser.is_used("--colorspace")) o.colorspace = parser.get<std::string>("--colorspace");

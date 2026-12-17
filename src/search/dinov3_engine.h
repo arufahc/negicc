@@ -96,11 +96,13 @@ struct DinoV3InferenceResult {
     std::vector<float> pooled_tone;   // [1, 3, 768] Tone-stratified ranker features
     std::vector<float> tone_mass;     // [3] Shadows, mid-tones, highlights mass fractions
     std::vector<float> features_3459; // [3459] Contiguous concatenated: pooled + pooled_tone + tone_mass
-    std::vector<float> neutral_p;     // [N] p(neutral grey) per patch, when a neutral head is set (else empty)
+    std::vector<float> neutral_p;     // [N] p(neutral grey) per patch, when a neutral head is set and the skin pass
+                                      // is off (else empty)
     std::vector<float> skin_p;        // [N] the share of each patch that is skin, when a skin head is set and its
                                       // pass is on (DinoV3Engine::set_skin_pass), else empty
     std::vector<float> token_sd;      // [768] the tokens' standard deviation over the patches (N - 1 in the
-                                      // denominator), with DinoV3Engine::set_token_spread(true) (else empty)
+                                      // denominator), with DinoV3Engine::set_token_spread(true) and the skin
+                                      // pass off (else empty)
     double neutral_ms = 0.0;          // time of the neutral head, included in duration_ms
     bool has_pooled = false;
     bool has_pooled_tone = false;
@@ -497,7 +499,8 @@ public:
     bool has_neutral_head() const { return neutral_head_ != nullptr; }
     // The skin head (SkinHead) from a skin_head.bin held in memory, as the neutral head. It runs only while its pass is
     // on (set_skin_pass), when infer() also gives DinoV3InferenceResult::skin_p: the skin stage reads one picture with
-    // it, and the search's inferences do not pay for it.
+    // it, and the search's inferences do not pay for it. While the pass is on, the neutral head and the token spread do
+    // not run (neutral_p and token_sd stay empty): the skin stage reads neither.
     void set_skin_head(const void* data, size_t size);
     bool has_skin_head() const { return skin_head_ != nullptr; }
     void set_skin_pass(bool on) { skin_pass_ = on; }

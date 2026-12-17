@@ -1219,6 +1219,12 @@ static int prepare_skin(const Options& o, const Setup& s) {
               "without\n", kSkinAdapterDir);
     return 1;
   }
+  // The stage loads the backbone after the conversion where the search did not load it: a backend it would refuse is
+  // refused here.
+  if (o.dino_backend != "auto" && o.dino_backend != "cpu" && o.dino_backend != "gpu") {
+    log_error("--dino_backend: '%s' is not auto, cpu or gpu\n", control_escaped(o.dino_backend).c_str());
+    return 1;
+  }
   if (o.skin_head_file.empty() && !find_embedded_file(kSkinHeadFile)) {
     log_error("--skin needs the skin head (%s), which this neg_process was built without; --dino skin:<file> gives "
               "one\n", kSkinHeadFile);
@@ -4167,22 +4173,26 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   // mask_in: a person's corrections, painted on an overlay of this picture, and the mask made again with them.
   std::vector<float> corrected_cells;
   if (!o.skin_mask_in.empty()) {
-    negicc::RgbImage file;
-    std::string err;
-    const bool read = negicc::is_jpeg_file(o.skin_mask_in) ? negicc::read_jpeg(o.skin_mask_in, file, err)
-                                                           : negicc::read_tiff(o.skin_mask_in, file, err);
-    if (!read) {
-      log_error("--skin mask_in: %s\n", control_escaped(err).c_str());
-      return 1;
+    // The file at the mask's size; the file itself is let go before the mask is made again (a 60 MP 16-bit TIFF holds
+    // about 360 MB).
+    std::vector<uint8_t> painted;
+    {
+      negicc::RgbImage file;
+      std::string err;
+      const bool read = negicc::is_jpeg_file(o.skin_mask_in) ? negicc::read_jpeg(o.skin_mask_in, file, err)
+                                                             : negicc::read_tiff(o.skin_mask_in, file, err);
+      if (!read) {
+        log_error("--skin mask_in: %s\n", control_escaped(err).c_str());
+        return 1;
+      }
+      // The overlay has the picture's shape, to a hundredth: an editor may have saved it at another size.
+      if (std::fabs((double)file.width * ph / ((double)file.height * pw) - 1.0) > 0.01) {
+        log_error("--skin mask_in: '%s' is %d x %d, not the shape of this picture (%d x %d); write its overlay with "
+                  "mask_out\n", control_escaped(o.skin_mask_in).c_str(), file.width, file.height, iw, ih);
+        return 1;
+      }
+      painted = negicc::skin_overlay_resized(file.pixels.data(), file.width, file.height, file.channels, pw, ph);
     }
-    // The overlay has the picture's shape, to a hundredth: an editor may have saved it at another size.
-    if (std::fabs((double)file.width * ph / ((double)file.height * pw) - 1.0) > 0.01) {
-      log_error("--skin mask_in: '%s' is %d x %d, not the shape of this picture (%d x %d); write its overlay with "
-                "mask_out\n", control_escaped(o.skin_mask_in).c_str(), file.width, file.height, iw, ih);
-      return 1;
-    }
-    const std::vector<uint8_t> painted =
-        negicc::skin_overlay_resized(file.pixels.data(), file.width, file.height, file.channels, pw, ph);
     const negicc::SkinEdits edits = negicc::read_skin_overlay(preview.data(), mask, painted.data());
     if (edits.difference > negicc::kSkinOverlayDifferenceMax) {
       log_error("--skin mask_in: '%s' is not an overlay of this picture as it is converted now (half of its pixels "
