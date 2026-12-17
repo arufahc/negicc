@@ -586,8 +586,10 @@ omitting `-P` writes the corrected RGB after the soft knee with the film profile
 their range, 3.2) and holds colour up to about a third above it (about 1.33 on the grey axis). Rather than clip that
 headroom at white, the shoulder rolls each channel off smoothly to a ceiling just below white (sRGB code 252, ramped
 down from 255 for mild roll-offs). Where it starts is chosen per frame so that the brightest 0.5 % of the
-picture lands near sRGB 242 (and is left off when it already sits at or below 242, or capped at `x_hi = 2.5`). Prints
-take no shoulder: the paper's own curve rolls the highlights off.
+picture lands near sRGB 242 (and is left off when it already sits at or below 242, or capped at `x_hi = 2.5`). That
+0.5 % is measured on the picture as it is written: at the final settings, after the curve fit and the CLUT fit (4.3,
+4.4), on every run alike (a fresh one, one with the knobs, one that reuses a record). Prints take no shoulder: the
+paper's own curve rolls the highlights off.
 
 Code: `src/convert/color_chain.h` (`convert_pixel`, `convert_pixel_prophoto`), `src/cli/pipeline.cc`,
 `src/output/image_writer.cc` (`prophoto_output`), `src/convert/render_gpu.cu`.
@@ -912,7 +914,10 @@ keeps 4.
 colour; where none does (past the shoulder's ceiling), the channel moves by the change itself. So every output of the
 picture carries the CLUT fit, the print ICC and a density file's CLF included (5.4, 5.9), and the tone stage, the
 shoulder and the output curve act on the moved picture. `--brightness`, `--tint` and `--warmth` act on it as on any
-picture.
+picture. The shoulder a node is read through is the one measured before the CLUT fit, at the settings the curve fit
+ends at (the sidecar's `fit_clut.composed_for.roll_off_x_hi`; a reused record composes for it again), and the tone
+stage's plan is made with it; the shoulder the picture is written with is measured again on the moved picture (4.1),
+so that it follows the highlights as the CLUT fit left them. The table is not composed again for that one.
 
 **When it runs.** `--fit_clut auto` (the default) runs it on every white-light picture: every print, the SP-3000 looks
 and `--scene`. On TriLED it is off by default, as the curve fit is (4.3). `--fit_clut on` runs it under

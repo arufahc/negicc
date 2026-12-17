@@ -1726,9 +1726,16 @@ struct DecodeShared {
 
 }  // namespace
 
+// The curve fit's roll-off is the export's where no scene CLUT fit was composed after it: the curve fit measures it
+// before the CLUT fit (which is composed for it), and the export's is measured on the table with the CLUT fit in it,
+// as a run that reuses the record, or gives the knobs, measures it.
+static bool curve_fit_rolloff_stands(const Scan& scan) {
+  return scan.cand.has_curve_params && scan.cand.curve_fit.rolloff_measured && !scan.cand.clut_fit.clut_fit;
+}
+
 // The bracket's final E, g, b: Auto's (or the curve fit's) or the given values, moved by --brightness, --tint and
 // --warmth when given (grey-point knobs, solved on the bracket's profile, combined when curves apply); then the
-// highlight roll-off measured at them.
+// highlight roll-off measured at them, on the bracket as it renders (its curves and its CLUT fit composed).
 static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
                                     double scan_shutter_s, double scan_iso) {
   ProfileBundle& bundle = s.bundle;
@@ -1782,7 +1789,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     // which its clip check is made on: the roll-off as a run without them measures it, and the bracket's profile
     // before the knobs re-anchor its curves in place.
     if (s.tone_active && !s.has_cached_sidecar && s.print_id.empty()) {
-      if (scan.cand.has_curve_params && scan.cand.curve_fit.rolloff_measured) {
+      if (curve_fit_rolloff_stands(scan)) {
         scan.cand.plain_x_hi = scan.cand.curve_fit.x_hi;
         scan.cand.plain_q995 = scan.cand.curve_fit.x_hi_q995;
       } else {
@@ -1920,9 +1927,10 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
   }
   // A print keeps no highlight shoulder (solve: the paper rolls the highlights off), so no roll-off is measured.
   if (!s.print_id.empty()) return true;
-  if (!scan.cand.has_knob_res && scan.cand.has_curve_params && scan.cand.curve_fit.rolloff_measured) {
+  if (!scan.cand.has_knob_res && curve_fit_rolloff_stands(scan)) {
     // The curve fit measured the roll-off on this frame, at these E, g and b, on this combined profile, as below
-    // (its last re-meter pass): the same numbers, not measured a third time.
+    // (its last re-meter pass): the same numbers, not measured a third time. Not where a CLUT fit was composed
+    // after it, which moves the highlights the roll-off is measured on.
     scan.cand.rolloff_x_hi = scan.cand.curve_fit.x_hi;
     scan.cand.rolloff_q995 = scan.cand.curve_fit.x_hi_q995;
   } else {
@@ -2361,8 +2369,8 @@ static bool scene_clut_fit_done(const Options& o, const negicc::ClutFitResult& m
 }
 
 // A scene picture's CLUT fit with no curve fit (TriLED, --fit_curves off): on the search's result at the roll-off
-// the conversion measures there (as solve_knobs_and_rolloff measures it, before the CLUT fit), composed into the
-// bracket's table before the tone stage's plan.
+// measured there before the CLUT fit (the sRGB encoding's; 1 otherwise), composed into the bracket's table for it
+// before the tone stage's plan. The export's roll-off is measured after it (solve_knobs_and_rolloff).
 static bool scene_clut_fit_unfitted(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
                                     double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
   const ParamSearchResult& res = scan.cand.auto_res;
