@@ -12,7 +12,9 @@
 // 5. The knobs and --fit_curves auto, off and on are taken with the default print, as with --print.
 // 6. --scene is part of the arguments a sidecar is matched by (result_args).
 // 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too); a
-//    scene held at the print's exposure (either light) gives --scene alone, its searches run again. The auto block's
+//    scene held at the print's exposure (either light) gives --scene alone, its searches run again; a scene with a
+//    CLUT fit on a pinned search gives the given -E, gains and --target for its search run again; a scene replayed
+//    from its values with --skin gives --dino skin:<file> and --dino_backend as given. The auto block's
 //    print_exposure records A, t and E, and read back (read_print_exposure) gives them; one that holds the print's g, b
 //    or curves (a scene that took its balance from the print) is not read, so the conversion searches again, nor is one
 //    without E or with t outside the brackets.
@@ -250,6 +252,54 @@ int main() {
       bad["t"] = 7.5;
       check(!read_print_exposure(bad, 7, back, why), "print_exposure with t past the brackets: not reused");
     }
+  }
+  {
+    // A scene with a CLUT fit on a pinned search: its replay runs the search again, holding the given -E, gains and
+    // --target (not the recorded values, which the search solved around them).
+    static const ClutFitCells cells{};
+    Sidecar sc;
+    sc.is_bundle = true;
+    sc.scene = true;
+    sc.clut_fit_scene = true;
+    sc.clut_fit_cells = &cells;
+    sc.exposure_comp = 2.0f;
+    sc.bundle_target_idx = 4;
+    sc.pin_mask = PIN_E | PIN_G | PIN_B;
+    sc.pin_values[0] = 1.5f;
+    sc.pin_values[1] = 1.25f;
+    sc.pin_values[2] = 0.75f;
+    sc.pin_target = 2;
+    std::vector<std::string> cli = cli_of(sc);
+    check(has(cli, "--scene") && has(cli, "-E", "1.5") && has(cli, "--gain_g", "1.25") &&
+              has(cli, "--gain_b", "0.75") && has(cli, "--target", "2") && !has(cli, "--target", "4") &&
+              !has(cli, "--fit_curves"),
+          "cli_equivalent of a pinned scene with a CLUT fit: the given -E, gains and --target, searched again");
+    sc.pin_mask = PIN_E;
+    sc.pin_target = -1;
+    cli = cli_of(sc);
+    check(has(cli, "-E", "1.5") && !has(cli, "--gain_g") && !has(cli, "--gain_b") && !has(cli, "--target"),
+          "cli_equivalent of a scene with a CLUT fit and -E alone: -E alone");
+  }
+  {
+    // A scene replayed from its values with --skin and a skin head given by --dino: the skin entry alone, and the
+    // backend its pass ran on.
+    SkinRecord skin;
+    skin.arg = "lightness=0.5";
+    Sidecar sc;
+    sc.is_bundle = true;
+    sc.scene = true;
+    sc.skin = &skin;
+    sc.skin_head_file = "custom.bin";
+    sc.dino_arg = "intent:adapter_dir,skin:custom.bin";
+    sc.dino_backend_arg = "cpu";
+    const std::vector<std::string> cli = cli_of(sc);
+    check(has(cli, "-E") && has(cli, "--dino", "skin:custom.bin") && has(cli, "--dino_backend", "cpu") &&
+              has(cli, "--skin", "lightness=0.5"),
+          "cli_equivalent of a scene from its values with --skin: --dino skin:<file> and --dino_backend");
+    sc.skin = nullptr;
+    const std::vector<std::string> plain = cli_of(sc);
+    check(!has(plain, "--dino") && !has(plain, "--dino_backend"),
+          "cli_equivalent of a scene from its values without --skin: no --dino");
   }
   {
     Sidecar sc;

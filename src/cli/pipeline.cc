@@ -4505,6 +4505,12 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.gain_b = c.gain_b;
   sc.station_params = c.station_params ? c.station_params->data() : nullptr;
   sc.pin_mask = c.pin_mask;
+  if (s.pinned_search) {
+    sc.pin_values[0] = o.exposure_comp;
+    sc.pin_values[1] = o.gain_g;
+    sc.pin_values[2] = o.gain_b;
+    sc.pin_target = s.manual_target_idx;
+  }
   sc.knee = c.knee;
   sc.shoulder = c.shoulder;
   if (encoding != ENCODE_SRGB && encoding != ENCODE_PROPHOTO && sc.shoulder.active()) {
@@ -4607,6 +4613,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
     sc.tone_plan = &scan.cand.tone_plan;
   }
   if (scan.skin.ran) sc.skin = &scan.skin;
+  sc.skin_head_file = o.skin_head_file;
 }
 
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {

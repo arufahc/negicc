@@ -1003,6 +1003,15 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
     // The scene at the print's exposure on a given bracket: the bracket is the one value it was given.
     if (rerun_scene && sc.scene_at_print && sc.scene_print_target >= 0)
       cli.insert(cli.end(), {"--target", std::to_string(sc.scene_print_target)});
+    // A pinned search's given values (a scene with a CLUT fit): the search run again holds them as this one did, and
+    // without them it would search what they held (and, with no value given, hold the scene at the print's exposure).
+    if (rerun_scene) {
+      if (sc.pin_target >= 0 && !(sc.scene_at_print && sc.scene_print_target >= 0))
+        cli.insert(cli.end(), {"--target", std::to_string(sc.pin_target)});
+      if (sc.pin_mask & PIN_E) cli.insert(cli.end(), {"-E", num_str(sc.pin_values[0], "%.9g")});
+      if (sc.pin_mask & PIN_G) cli.insert(cli.end(), {"--gain_g", num_str(sc.pin_values[1], "%.9g")});
+      if (sc.pin_mask & PIN_B) cli.insert(cli.end(), {"--gain_b", num_str(sc.pin_values[2], "%.9g")});
+    }
     if (!sc.dino_arg.empty()) cli.insert(cli.end(), {"--dino", sc.dino_arg});
     if (sc.dino_iters_given) cli.insert(cli.end(), {"--dino_iters", std::to_string(sc.dino_iters)});
     if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
@@ -1015,6 +1024,11 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
       if (sc.tint != 0.0f) cli.insert(cli.end(), {"--tint", num_str(sc.tint, "%.9g")});
       if (sc.warmth != 0.0f) cli.insert(cli.end(), {"--warmth", num_str(sc.warmth, "%.9g")});
     }
+  } else if (sc.skin && sc.density_json.empty()) {
+    // The given values replayed run no search, but the skin stage still runs the backbone: its head given by --dino
+    // (the skin entry alone: the search's models are refused where no search runs) and where its pass ran.
+    if (!sc.skin_head_file.empty()) cli.insert(cli.end(), {"--dino", "skin:" + sc.skin_head_file});
+    if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
   }
   // A print: the replay renders it too, the material as given (a built-in id or a path) with its settings that are
   // not their defaults (print_settings_value).
