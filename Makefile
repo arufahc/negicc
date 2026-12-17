@@ -347,12 +347,12 @@ NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/ra
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
 # shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
 # search, the preview renderers, the print materials and the print, with the print materials' data).
-DINOV3_OBJS = bin_out/dinov3.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/render_cpu.o bin_out/debayer.o \
-              bin_out/renderers.o bin_out/frame_detector.o \
+DINOV3_OBJS = bin_out/dinov3_engine.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/render_cpu.o bin_out/debayer.o \
+              bin_out/preview_renderer.o bin_out/frame_detector.o \
               bin_out/film_base.o bin_out/tone_stage.o bin_out/skin_stage.o bin_out/profile_bundle.o \
               bin_out/search_common.o bin_out/scene_search.o bin_out/fit_curves.o bin_out/fit_clut.o \
               bin_out/print_search.o bin_out/density.o bin_out/print_material.o bin_out/print_icc.o bin_out/print_clf.o \
-              bin_out/sp3000_emulation.o bin_out/print_data_files.o
+              bin_out/sp3000_looks.o bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
 ifeq ($(USE_CUDA),1)
@@ -373,7 +373,7 @@ bin_out/render_gpu.o: src/convert/render_gpu.cu $(GPU_PASSES_HDRS) $(BUILD_STAMP
 
 # The DINOv3 engine and the Auto solver, with the TensorRT runners with USE_CUDA=1 (which defines NEGICC_USE_CUDA),
 # their stubs otherwise.
-bin_out/dinov3.o: src/search/dinov3_engine.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+bin_out/dinov3_engine.o: src/search/dinov3_engine.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c src/search/dinov3_engine.cc -o $@
 
@@ -393,7 +393,7 @@ bin_out/render_cpu.o: src/convert/render_cpu.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c src/convert/render_cpu.cc -o $@
 
-bin_out/renderers.o: src/convert/preview_renderer.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+bin_out/preview_renderer.o: src/convert/preview_renderer.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c src/convert/preview_renderer.cc -o $@
 
@@ -445,7 +445,7 @@ bin_out/print_clf.o: src/print/print_clf.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	$(CXX) $(DINOV3_CXXFLAGS) -c src/print/print_clf.cc -o $@
 
 # The built-in looks that mimic the SP-3000 look: their data and their kind of print material.
-bin_out/sp3000_emulation.o: src/print/sp3000_looks.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+bin_out/sp3000_looks.o: src/print/sp3000_looks.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/print/sp3000_looks.cc -o $@
 

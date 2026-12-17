@@ -38,7 +38,7 @@ constexpr float kCoreLow = 0.60f, kCoreSpan = 0.25f;
 // reaches 1 at full "where", times the hue prior below.
 constexpr float kSeedLow = 0.60f;
 // A generic skin hue for the fit's seed only: CIELAB hue 23 to 91 degrees (the range of the SP-3000 skin locus,
-// sp3000_emulation.cc), each end widened by 15 degrees of ramp, and a chroma above 3 with 4 of ramp.
+// sp3000_looks.cc), each end widened by 15 degrees of ramp, and a chroma above 3 with 4 of ramp.
 constexpr float kHueLow = 8.0f, kHueHigh = 106.0f, kHueRamp = 15.0f, kChromaLow = 3.0f, kChromaRamp = 4.0f;
 // The fit: this many rounds, each dropping the seeds farther than kFitTrim spreads from the lines; the final spread is
 // widened by kSpreadWiden. A pixel's colour counts fully within kColourIn spreads of the lines and not at all from
