@@ -45,6 +45,9 @@
 // 4. The CLUT fit's colour prior (ClutFitCells::colour_prior): kClutFitPrior by default; at
 //    kClutFitColourPriorAtPrint the colour part moves a colour near few cells further toward its target than at
 //    kClutFitPrior, while the tone part (no cell near the colour) is the same.
+// 5. The CLUT fit with no curve fit (run_scene_clut_fit) on both bundles, on a scan at four times the reference's
+//    exposure (e_norm not 1): its cells are the preview at the search's E in the search's units (on RGB LED the
+//    result's E times e_norm), which on RGB LED are not the cells at the result's E as it is.
 #include "negicc.h"
 
 #include <algorithm>
@@ -459,6 +462,61 @@ static void given_e(const ProfileBundle& bundle, DinoV3Engine& engine, const std
             std::to_string(full) + ", colour " + std::to_string(colour) + ") (" + light + ")");
 }
 
+// The CLUT fit with no curve fit (run_scene_clut_fit) on a scan whose exposure is not the reference's (e_norm not 1):
+// its cells are the preview at the search's E in the search's units (on RGB LED the result's E times e_norm), not at
+// the result's E as it is.
+static void clut_fit_units(const ProfileBundle& bundle, DinoV3Engine& engine, const std::string& light) {
+  const int w = 192, h = 128;
+  std::vector<uint16_t> rgb((size_t)w * h * 3);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {   // as scene_held's
+      const double v = 0.15 + 0.7 * x / (w - 1) * (0.6 + 0.4 * y / (h - 1));
+      uint16_t* q = &rgb[((size_t)y * w + x) * 3];
+      q[0] = (uint16_t)(60000 * v);
+      q[1] = (uint16_t)(38000 * v);
+      q[2] = (uint16_t)(22000 * v);
+    }
+  const negicc::RgbView frame = negicc::RgbView::from_interleaved_rgb(rgb.data(), w, h);
+  const double shutter = 0.5, iso = 100.0;   // four times the reference scan's exposure
+  const std::string at = " (" + light + ")";
+  ParamSearchOptions opts;
+  opts.verbose = false;
+  ParamSearchResult r;
+  if (!search_conversion_params(bundle, engine, frame, shutter, iso, opts, r)) {
+    check(false, "CLUT fit units: the search runs" + at);
+    return;
+  }
+  check(std::fabs(r.e_norm - 1.0f) > 0.1f, "CLUT fit units: e_norm is not 1 (" + std::to_string(r.e_norm) + ")" + at);
+  // The cells as the search's preview reads them, at E in its units and at E as the result gives it.
+  auto cells_at = [&](float e) {
+    ParamSearchResult scratch;
+    SearchFrame fr(bundle, engine, false, 8, scratch);
+    fr.set_shoulder(1.0f, true);
+    fr.set_frame(frame, opts.crop_ratio);
+    const FrameScale scale = frame_scale(bundle, (float)shutter, (float)iso, opts);
+    fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
+    ConversionParams p = r.params;
+    p.e = e;
+    p.shoulder = 1.0f;   // the roll-off the CLUT fit is given below
+    std::vector<uint8_t> preview;
+    fr.render_preview(r.target_idx, p, preview);
+    std::vector<double> lab;
+    for (float v : fr.patch_lab(preview)) lab.push_back(as_recorded(v, kClutFitLabFormat));
+    return lab;
+  };
+  const float e_search = bundle.has_crosstalk ? r.params.e * r.e_norm : r.params.e;
+  const std::vector<double> want = cells_at(e_search), frame_units = cells_at(r.params.e);
+  ProfileBundle b = bundle;
+  ClutFitResult out;
+  if (!run_scene_clut_fit(b, engine, frame, shutter, iso, opts, r, ::ENCODE_SRGB, 1.0f, out) || !out.cells) {
+    check(false, "CLUT fit units: the CLUT fit runs and has cells" + at);
+    return;
+  }
+  check(out.cells->lab == want, "CLUT fit units: the cells are the preview at E in the search's units" + at);
+  if (bundle.has_crosstalk)
+    check(want != frame_units, "CLUT fit units: E in the frame's units would read other cells" + at);
+}
+
 static void colour_prior() {
   ClutFitCells cells;
   cells.n = 3;
@@ -508,6 +566,8 @@ int main() {
     scene_held(rgb_led, engine, "RGB LED");
     given_e(bundle, engine, "white light");
     given_e(rgb_led, engine, "RGB LED");
+    clut_fit_units(bundle, engine, "white light");
+    clut_fit_units(rgb_led, engine, "RGB LED");
   } catch (const std::exception& e) {
     check(false, std::string("held: no engine (") + e.what() + "): the search cannot run");
   }

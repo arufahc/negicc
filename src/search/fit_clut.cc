@@ -414,6 +414,9 @@ bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negic
   }
   ConversionParams p = res.params;
   p.shoulder = x_hi;
+  // The preview renders in the search's units: a TriLED search runs on M_frame / e_norm with E in the reference's
+  // units, while res.params.e is in this frame's (white light searches in the frame's units).
+  if (bundle.has_crosstalk) p.e = frame_scaled(p.e * fr.e_norm(), "E in the reference's units");
   std::vector<uint8_t> preview;
   fr.render_preview(idx, p, preview);
   const std::vector<float> c0 = fr.patch_lab(preview);
