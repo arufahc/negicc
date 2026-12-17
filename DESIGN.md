@@ -681,13 +681,15 @@ flowchart TB
 
 On a profile bundle, `--target`, `-E`, `--gain_g` and `--gain_b` each fix one value, and the rest is still searched (on
 a single ICC profile, giving `--gain_g` or `--gain_b` turns the search off); with a picture output they need `--scene`.
-`--brightness`, `--tint` and `--warmth` move the result afterwards without searching again.
+`--brightness`, `--tint` and `--warmth` move the result afterwards without searching again (except `--brightness` on a
+scene held at the print's exposure, below).
 
 ### The scene at the print's exposure
 
-A scene picture whose settings are all automatic (`--scene` with `-P`, none of `--target`, `-E`, `--gain_g`, `--gain_b`
-given) takes its exposure from the print and searches its balance there, in place of the steps above. The search is the
-same on white light and on RGB LED. The default print's search (5.6, on `kodak_portra_endura`, its own curve fit
+A scene picture whose exposure and gains are automatic (`--scene` with `-P`, none of `-E`, `--gain_g`, `--gain_b`
+given) takes its exposure from the print and searches its balance there, in place of the steps above. With no
+`--target` the print also gives its place between the brackets; `--target` alone gives the bracket and keeps the
+print's exposure (**A given bracket**, below). The search is the same on white light and on RGB LED. The default print's search (5.6, on `kodak_portra_endura`, its own curve fit
 included on white light, since that fit moves `A`, and no CLUT fit) runs on the same frame and makes no print; it gives
 the print's mid grey `A`. Then:
 
@@ -730,15 +732,91 @@ Then each light has its own parts:
    profile at `t` is an interpolation. RGB LED has no curve fit.
 7. **The CLUT fit** (4.4) runs as on any scene picture: by default on white light, its colour part shrunk at a quarter
    of a cell; on RGB LED only with `--fit_clut on`, at 4 cells as on any RGB-LED picture.
+8. **The shade's grey** (RGB LED). After the search and before the CLUT fit, the grey balance of what lies below the
+   place is taken from the brackets at home there (below). White light is left as it is: its curve fit balances the
+   greys along the density.
+
+**The shade's grey.** A bracket's profile is exact where its chart's tones fell, and the chart's greys cover about two
+stops around its mid grey. The print places the scene by its mid grey, so on a frame with deep shade the shade's
+densities lie at the dark end of the brackets at `t`, where their charts had the fewest tones, and in the middle of
+lower brackets. On `2026_10_06_Portra400_A7R4_TriLED_2_raw_0007.ARW`, placed at `t` 3.50, a shaded grey fence
+rendered at one exposure and balance and at equal lightness has `a*` 0.1 and −0.1 through brackets 1 and 2, and −3.3,
+−6.1 and −6.2 through brackets 3, 4 and 5: an olive cast in the shade that the gains cannot remove without tinting
+the sunlit part. So below the place the grey balance comes from the brackets whose chart measured those densities:
+
+- **At home.** A bracket is at home at the density of its chart's mid grey, as mean light density above the film base
+  over the three channels (0.26, 0.40, 0.49, 0.69, 0.82, 0.99 and 1.13 for the seven RGB-LED Portra 400 brackets);
+  between two brackets' mid greys, their mix in light, as in step 3.
+- **The gains.** Along the film's own grey (the bundle's grey balance curve, 5.2), at each density `d` below the
+  place's mid grey:
+
+  ```
+  gain_c(d) = (c / Y of the grey through the brackets at home at d) / (c / Y of it through the brackets at t)
+  ```
+
+  with `c` each of linear sRGB's red, green and blue and `Y` the luminance. A gain is held to 0.5 to 2, smoothed over
+  ±0.03 of density, and held constant below the density one bracket's spacing under the first bracket's mid grey (0.12
+  here), where that bracket's own dark end would be read. From the place's mid grey up it is 1.
+- **The table.** Each node of the profile at `t` whose input lies below the place's mid grey (its mean density over
+  the three channels) is scaled by the gains at its density, channel by channel in linear sRGB, and put back at the
+  luminance it had. A channel below 0 (a colour outside sRGB) is not scaled up, and a node whose luminance would need
+  a scale outside 0.5 to 2 stays as it is. The input tables, and every node at the place's mid grey or above, are
+  unchanged, so the exposure, the lightness and the lit part of the picture stay.
+- **After the search.** The search (steps 4 and 5) renders through the brackets' own mix, and the shade's grey goes
+  into the profile once it has finished. A search that sees it answers the warmer shade with a cooler balance for the
+  whole frame: on the frame above `g` fell from 1.06 to 1.02 and `b` from 1.15 to 1.10, half of the correction was
+  undone, and 5.5 % of the picture came out at black in red.
+
+On that frame the gains are red 1.13 to 1.15, green 0.96 and blue 0.94 to 0.97 for densities 0.24 to 0.40, and red
+1.32, green 0.93 and blue 0.84 at the floor. The shaded fence goes from `a*` −2.8 to 0.0 at the same `L*` 18.3, a
+shaded wall from −2.4 to 0.3, and the sky and the clouds do not move; 0.18 % of the picture is at black after the tone
+stage, against 0.28 % without it. On `Portra400_A7R4_TriLED_raw_0050.ARW`, a portrait in the shade, the forehead's
+`a*` goes from 10.1 to 12.9 at the same lightness. Over twelve RGB-LED frames the share at black was lower on seven,
+equal on one and higher on four, the largest rise from 0.24 % to 0.36 %. On white light the same correction moved
+nineteen frames by a mean of 0.2 to 1.1 ΔE and raised the share at black on twelve of them. A bundle without grey
+balance curves, or whose brackets' mid greys do not rise, gets none. `--target` alone keeps it, on the given bracket;
+on the first bracket nothing lies below.
 
 The print's search takes the base a print takes (5.8); the scene converts on its own base. The bracket nearest `t` is the
-one the record names, and its place in the profile set holds the profile at `t` for the rest of the conversion. A
+one the record names, and its place in the profile set holds the profile at `t` (on RGB LED with the shade's grey) for
+the rest of the conversion. A
 profile that cannot print, brackets whose `A_mid` do not rise, and `--probe_intent` keep the steps above. The sidecar's
 `auto.print_exposure` records `A`, `t`, `E` and the factor its base was raised by, and the auto block's `g` and `b` are
 the scene's own. A record is reused (by `--brightness`, `--tint` or `--warmth`) only by a conversion that holds the
 scene at the print's exposure, and only when it has `print_exposure` without a print's gains or curves; any other
 record, such as one of the scene's own search, is not reused, and the conversion searches again. The recorded command
 is `--scene` without values, so running it again runs both searches again.
+
+**A given bracket.** `--target` alone (no `-E`, `--gain_g` or `--gain_b`) holds the scene on that bracket, at the
+print's exposure there: `t` is the bracket, and `E = 10^(A − A_mid)` of it puts the print's mid grey at the bracket's
+own, as step 2 does past the brackets' range. Steps 4 to 8 follow as above, and so does **Brightness there**. It is
+the way to keep the print's exposure and choose another profile: the place the print gives renders the film's toe as
+the brackets near it measured it, and a higher bracket renders the same exposure with lighter shadows and more colour.
+On one RGB-LED portrait with the face in the shade the print places the scene at `t` 3.59 with `E` 1; with bracket 6
+given, `E` is 0.38, the forehead is 7 `L*` lighter (35.4 against 28.1) and its `a*` 12.7 against 10.1. The record's
+`print_exposure` has `bracket_given: true`, the recorded command carries `--target`, and a record is reused only by a
+run that gives the same bracket, or none when the record has none. A bracket without an `A_mid` keeps the scene's
+own search on it, said. With `-E` or a gain given, `--target` is held by the scene's own search as before.
+
+**Brightness there.** The scene's `g` and `b` are what the search finds with `E` held, and they depend on `E`: on the
+frames measured, a lighter exposure gives a lower `g` and `b`. The knobs' own solve moves `g` and `b` with `E`
+so that one grey stays neutral, which is not the balance the search finds at the new `E`. So on a scene held at the
+print's exposure whose balance is the search's own (no curve fit and no CLUT fit, which is RGB LED by default),
+`--brightness` gives the picture the search makes with the scene held at the new exposure:
+
+1. `--brightness` alone is solved on the profile at `t` as on any picture, and gives `E`.
+2. The scene's search (steps 4 and 5) runs again with that `E` held, at the same `A` and `t`, and gives `g` and `b`.
+3. `--tint` and `--warmth` move that result.
+
+The tone curve is still the one of the picture without the knobs (4.5). Such a run always searches, and reuses no
+record; `--tint` and `--warmth` alone reuse one as before. The sidecar's `knobs.searched` records the `E` of step 1 and
+the `g`, `b` and score of step 2 (`null` on any other picture), and the recorded command carries `--brightness`. Where
+a curve fit or a CLUT fit runs (white light by default, `--fit_clut on` on RGB LED), the balance is theirs, and
+`--brightness` moves `E`, `g` and `b` as on any picture.
+
+On one RGB-LED portrait with the face in the shade (`--brightness 0.6`, `E` 1 to 0.85): the knobs' solve alone takes
+`g` from 1.26 to 1.18 and `b` from 1.13 to 1.07; the search at that `E` gives 1.22 and 1.09. The face's lightness is the
+same either way (`L*` 37 on the forehead), and its `a*` is 11.2 with the searched balance against 9.9 with the solve's.
 
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
 brackets are wide enough, when the fallback and the pullback act, the tolerances of 3.3) are stated values, not derived.

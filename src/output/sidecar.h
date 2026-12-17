@@ -148,6 +148,10 @@ struct Sidecar {
   float brightness = 0.0f, tint = 0.0f, warmth = 0.0f;
   float knob_base[3] = {1.0f, 1.0f, 1.0f};
   KnobSolveResult knob_res;
+  // CandidateState::has_knob_searched, knob_searched and knob_searched_residual (knobs.searched; null without).
+  bool has_knob_searched = false;
+  float knob_searched[3] = {1.0f, 1.0f, 1.0f};
+  float knob_searched_residual = 0.0f;
   std::string colorspace;
   double t_raw_decode_ms = 0.0, t_frame_det_ms = 0.0, t_full_conversion_ms = 0.0, t_tiff_write_ms = 0.0;
   double t_auto_ms = 0.0;
@@ -213,6 +217,7 @@ struct Sidecar {
   // value --target takes. The auto block's print_exposure records it, with the print's material and the
   // factor its base was raised by for the print's search (Scan::scene_print_base_k).
   bool scene_at_print = false;
+  int scene_print_target = -1;   // the bracket --target gave it there, or -1: its place is the print's A's own
   std::string scene_print_id;
   float scene_print_base_k = 1.0f;
   float clut_fit_x_hi = 1.0f;

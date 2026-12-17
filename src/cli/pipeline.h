@@ -355,6 +355,11 @@ struct CandidateState {
   bool has_knob_res = false;             // --brightness, --tint or --warmth solved
   float knob_base[3] = {1.0f, 1.0f, 1.0f};
   KnobSolveResult knob_res;
+  // --brightness on a scene held at the print's exposure whose balance is the search's own: the E brightness alone
+  // gives and the g and b searched again there (knob_searched: E, g, b), before --tint and --warmth; its residual.
+  bool has_knob_searched = false;
+  float knob_searched[3] = {1.0f, 1.0f, 1.0f};
+  float knob_searched_residual = 0.0f;
   // The curves re-anchored at the knobs' E, g and b, which the bracket renders through after the knobs and the
   // cli_equivalent replays (input_curves stays the record at the knobs' base, as the sidecar keeps it).
   bool has_knob_curves = false;

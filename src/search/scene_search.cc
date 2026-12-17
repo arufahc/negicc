@@ -1062,56 +1062,20 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
 
 // ---- The scene at the print's exposure (DESIGN.md 4.2) --------------------------------------------------------------
 
-bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile& out) {
-  const int n = (int)bundle.targets.size();
-  if (n < 1 || !std::isfinite(t)) {
-    std::cerr << "ERROR! The profile between the brackets needs a bundle with brackets and a finite place" << std::endl;
-    return false;
-  }
-  t = std::clamp(t, 1.0, (double)n);
-  const int lo = n < 2 ? 0 : std::min((int)std::floor(t) - 1, n - 2);
-  const double w = n < 2 ? 0.0 : t - 1.0 - lo;
-  if (w == 0.0) {
-    out = bundle.targets[lo].film_prof;
-    return true;
-  }
-  if (w == 1.0) {
-    out = bundle.targets[lo + 1].film_prof;
-    return true;
-  }
-  const ParsedFilmProfile& A = bundle.targets[lo].film_prof;
-  const ParsedFilmProfile& B = bundle.targets[lo + 1].film_prof;
-  // The two outputs are mixed as given: a matrix (or offset) after the table would be left out of the mixed table.
-  auto plain = [](const ParsedFilmProfile& p) {
-    if (!p.data.has_profile || p.clut.empty()) return false;
-    if (!p.data.has_matrix) return true;
-    const float* m = p.data.matrix;
-    for (int i = 0; i < 9; ++i)
-      if (m[i] != (i % 4 == 0 ? 1.0f : 0.0f)) return false;
-    return p.data.offset[0] == 0.0f && p.data.offset[1] == 0.0f && p.data.offset[2] == 0.0f;
-  };
-  bool alike = plain(A) && plain(B) && A.clut.size() == B.clut.size();
-  for (int c = 0; c < 3 && alike; ++c)
-    alike = A.in_trc[c].size() == B.in_trc[c].size() && A.in_trc[c].size() >= 2 &&
-            A.data.clut_dim[c] == B.data.clut_dim[c] && A.data.clut_dim[c] >= 2;
-  if (!alike) {
-    std::cerr << "ERROR! The brackets " << control_escaped(bundle.targets[lo].name) << " and "
-              << control_escaped(bundle.targets[lo + 1].name)
-              << " cannot be mixed: their tables differ in size, or one has a matrix or no table" << std::endl;
-    return false;
-  }
-  ParsedFilmProfile p = A;
-  for (int c = 0; c < 3; ++c) {
-    for (size_t i = 0; i < A.in_trc[c].size(); ++i)
-      p.in_trc[c][i] = (float)((1.0 - w) * A.in_trc[c][i] + w * B.in_trc[c][i]);
-    p.out_trc[c] = {0.0f, 1.0f};
-    p.data.out_trc_size[c] = 2;
-  }
-  p.data.has_matrix = 0;
-  const int* D = A.data.clut_dim;
-  // The input each node's coordinate comes from: the mixed input table inverted. The tables are monotonic (a bundle's
-  // fall from 1 at the film base's level toward 0); past their ends the end nearer.
-  std::vector<float> x[3];
+// p has a table and no matrix or offset beside it (or the identity and none).
+static bool plain_table(const ParsedFilmProfile& p) {
+  if (!p.data.has_profile || p.clut.empty()) return false;
+  if (!p.data.has_matrix) return true;
+  const float* m = p.data.matrix;
+  for (int i = 0; i < 9; ++i)
+    if (m[i] != (i % 4 == 0 ? 1.0f : 0.0f)) return false;
+  return p.data.offset[0] == 0.0f && p.data.offset[1] == 0.0f && p.data.offset[2] == 0.0f;
+}
+
+// The input each node of p's table comes from: p's input table inverted. The tables are monotonic (a bundle's fall
+// from 1 at the film base's level toward 0); past their ends the end nearer.
+static void node_inputs(const ParsedFilmProfile& p, std::vector<float> x[3]) {
+  const int* D = p.data.clut_dim;
   for (int c = 0; c < 3; ++c) {
     const std::vector<float>& f = p.in_trc[c];
     const int m = (int)f.size();
@@ -1138,6 +1102,203 @@ bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile
       x[c][k] = (float)(((double)a + s) / (double)(m - 1));
     }
   }
+}
+
+// The shade's grey (shade_grey_from_brackets): the gains' grid step in mean light density above the base, the half
+// width of their smoothing in grid cells (a triangle, +-0.03), and the range a gain is held to, which is also the
+// range of the scale that puts a node back at its luminance (outside it the node stays).
+static const double kShadeGreyStep = 0.005;
+static const int kShadeGreySmooth = 6;
+static const double kShadeGreyGainLo = 0.5, kShadeGreyGainHi = 2.0;
+
+bool shade_grey_from_brackets(const ProfileBundle& bundle, double t, ParsedFilmProfile& p, ShadeGrey* said) {
+  if (said) *said = ShadeGrey{};
+  const int n = (int)bundle.targets.size();
+  const GreyBalanceCurves& g = bundle.grey_balance;
+  if (n < 2 || !plain_table(p) || !g.present || g.apd[0].size() < 2 || g.apd[1].size() != g.apd[0].size() ||
+      g.apd[2].size() != g.apd[0].size() || !(g.step > 0.0) || !(bundle.normalization_target > 0.0f))
+    return false;
+  for (int c = 0; c < 3; ++c) {   // p's nodes are read and written as PCS XYZ: no curve after the table
+    const std::vector<float>& o = p.out_trc[c];
+    const size_t m = o.size();
+    if (m < 2 || p.in_trc[c].size() < 2 || p.data.clut_dim[c] < 2) return false;
+    for (size_t i = 0; i < m; ++i)
+      if (std::fabs(o[i] - (float)i / (float)(m - 1)) > 1e-6f) return false;
+  }
+  // Each bracket's chart mid grey, as mean light density above the base: where the bracket is at home.
+  std::vector<double> mid(n, NAN);
+  for (int k = 0; k < n; ++k)
+    for (const DensityBracket& b : bundle.density_brackets)
+      if (b.name == bundle.targets[k].name) mid[k] = (b.grey_light[0] + b.grey_light[1] + b.grey_light[2]) / 3.0;
+  for (int k = 0; k < n; ++k)
+    if (!std::isfinite(mid[k]) || (k > 0 && !(mid[k] > mid[k - 1]))) return false;
+  for (int k = 0; k < n; ++k)
+    if (!bundle.targets[k].film_prof.data.has_profile) return false;
+  t = std::clamp(t, 1.0, (double)n);
+  const double tp = t - 1.0;
+  const int lo = std::min((int)std::floor(t) - 1, n - 2);
+  const double w = tp - lo;
+  const double base = bundle.normalization_target / 65535.0;
+  // The place between the brackets (0 .. n - 1) whose mid grey has the mean density d.
+  auto home = [&](double d) {
+    if (d <= mid[0]) return 0.0;
+    if (d >= mid[n - 1]) return n - 1.0;
+    int q = 0;
+    while (d > mid[q + 1]) ++q;
+    return q + (d - mid[q]) / (mid[q + 1] - mid[q]);
+  };
+  // Linear sRGB of v through brackets k0 and k0 + 1 mixed in light (weights 1 - f and f), and its luminance Y.
+  auto render = [&](int k0, double f, Rgb v, double lin[3]) {
+    const Rgb a = apply_profile(bundle.targets[k0].film_prof.data, v);
+    const Rgb b = apply_profile(bundle.targets[k0 + 1].film_prof.data, v);
+    const Rgb l = pcs_to_linear_srgb_unclamped({(float)((1.0 - f) * a.r + f * b.r), (float)((1.0 - f) * a.g + f * b.g),
+                                                (float)((1.0 - f) * a.b + f * b.b)});
+    lin[0] = l.r;
+    lin[1] = l.g;
+    lin[2] = l.b;
+    return (1.0 - f) * a.g + f * b.g;
+  };
+  // The film's grey at the equal density a: in channel c, the light density where the grey balance curve reaches a.
+  const size_t m = g.apd[0].size();
+  auto grey_light = [&](double a, double l[3]) {
+    for (int c = 0; c < 3; ++c) {
+      const std::vector<double>& y = g.apd[c];
+      size_t i = 0;
+      while (i + 2 < m && y[i + 1] < a) ++i;
+      const double dy = y[i + 1] - y[i];
+      l[c] = g.start + g.step * ((double)i + (dy > 0.0 ? (a - y[i]) / dy : 0.0));
+    }
+    return (l[0] + l[1] + l[2]) / 3.0;
+  };
+  const double a_lo = std::max({g.apd[0][0], g.apd[1][0], g.apd[2][0]});
+  const double a_hi = std::min({g.apd[0][m - 1], g.apd[1][m - 1], g.apd[2][m - 1]});
+  if (!(a_hi > a_lo)) return false;
+  // The gains along the grey axis, on a grid of the mean density up to the upper neighbour's mid grey: per channel,
+  // what the film's grey of that density is through the brackets at home there over what it is through the brackets
+  // at t, each relative to its luminance. 1 where the grey is at home at t or above it.
+  const int cells = (int)std::ceil(mid[lo + 1] / kShadeGreyStep) + 2;
+  std::vector<std::array<double, 3>> raw(cells, std::array<double, 3>{1.0, 1.0, 1.0});
+  for (int q = 0; q < cells; ++q) {
+    const double d = q * kShadeGreyStep;
+    double x0 = a_lo, x1 = a_hi, l[3];
+    for (int it = 0; it < 50; ++it) {   // the equal density whose grey has the mean light density d
+      const double xm = 0.5 * (x0 + x1);
+      if (grey_light(xm, l) < d) x0 = xm;
+      else x1 = xm;
+    }
+    const double h = home(grey_light(0.5 * (x0 + x1), l));
+    if (h >= tp) continue;
+    const Rgb v = {(float)std::min(1.0, base * std::pow(10.0, -l[0])),
+                   (float)std::min(1.0, base * std::pow(10.0, -l[1])),
+                   (float)std::min(1.0, base * std::pow(10.0, -l[2]))};
+    const int k0 = std::min((int)std::floor(h), n - 2);
+    double sh[3], st[3];
+    const double yh = render(k0, h - k0, v, sh);
+    const double yt = render(lo, w, v, st);
+    if (!(yh > 1e-6) || !(yt > 1e-6)) continue;
+    for (int c = 0; c < 3; ++c)
+      if (sh[c] > 1e-6 && st[c] > 1e-6)
+        raw[q][c] = std::clamp((sh[c] / yh) / (st[c] / yt), kShadeGreyGainLo, kShadeGreyGainHi);
+  }
+  // Smoothed over the density, and held below the density one bracket's spacing under the lowest bracket's mid grey:
+  // that bracket's own dark end is not consulted.
+  std::vector<std::array<double, 3>> gain(cells);
+  for (int q = 0; q < cells; ++q) {
+    double wsum = 0.0, acc[3] = {0.0, 0.0, 0.0};
+    for (int e = -kShadeGreySmooth; e <= kShadeGreySmooth; ++e) {
+      const int qq = std::clamp(q + e, 0, cells - 1);
+      const double wt = kShadeGreySmooth + 1 - std::abs(e);
+      wsum += wt;
+      for (int c = 0; c < 3; ++c) acc[c] += wt * raw[qq][c];
+    }
+    for (int c = 0; c < 3; ++c) gain[q][c] = acc[c] / wsum;
+  }
+  const int q_floor = std::clamp((int)std::lround((2.0 * mid[0] - mid[1]) / kShadeGreyStep), 0, cells - 1);
+  for (int q = 0; q < q_floor; ++q) gain[q] = gain[q_floor];
+
+  // The table's nodes below the place: scaled channel by channel in linear sRGB, at the luminance they had.
+  std::vector<float> x[3];
+  node_inputs(p, x);
+  const int* D = p.data.clut_dim;
+  size_t moved = 0;
+  for (int i = 0; i < D[0]; ++i)
+    for (int j = 0; j < D[1]; ++j)
+      for (int k = 0; k < D[2]; ++k) {
+        const double d = -(std::log10(std::max(1e-5, (double)x[0][i] / base)) +
+                           std::log10(std::max(1e-5, (double)x[1][j] / base)) +
+                           std::log10(std::max(1e-5, (double)x[2][k] / base))) / 3.0;
+        if (home(d) >= tp) continue;
+        float* o = &p.clut[(((size_t)i * D[1] + j) * D[2] + k) * 3];
+        const double qf = std::clamp(d / kShadeGreyStep, 0.0, (double)cells - 1.0);
+        const int q0 = std::min((int)qf, cells - 2);
+        const double f = qf - (double)q0;
+        const Rgb l = pcs_to_linear_srgb_unclamped({o[0] * kPcsScale, o[1] * kPcsScale, o[2] * kPcsScale});
+        double lin[3] = {l.r, l.g, l.b}, c[3];
+        // A channel below 0 (a colour outside sRGB) is not pushed further out: a gain above 1 leaves it.
+        for (int ch = 0; ch < 3; ++ch) {
+          const double gn = (1.0 - f) * gain[q0][ch] + f * gain[q0 + 1][ch];
+          lin[ch] *= lin[ch] < 0.0 ? std::min(gn, 1.0) : gn;
+        }
+        linear_srgb_to_pcs(lin, c);
+        // Back at its luminance. A node that would need a scale outside the gains' range for that stays as it is
+        // (its Y is at or near 0: a colour far outside the chart's).
+        if (!(c[1] > 0.0)) continue;
+        const double s = (double)o[1] * kPcsScale / c[1];
+        if (!(s >= kShadeGreyGainLo && s <= kShadeGreyGainHi)) continue;
+        for (int ch = 0; ch < 3; ++ch) o[ch] = (float)std::clamp(c[ch] * s / kPcsScale, 0.0, 1.0);
+        ++moved;
+      }
+  if (said) {
+    said->nodes = moved;
+    said->below = t >= (double)n ? mid[n - 1] : (1.0 - w) * mid[lo] + w * mid[lo + 1];
+    said->floor = q_floor * kShadeGreyStep;
+    for (int c = 0; c < 3; ++c) said->floor_gain[c] = gain[q_floor][c];
+  }
+  return true;
+}
+
+bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile& out) {
+  const int n = (int)bundle.targets.size();
+  if (n < 1 || !std::isfinite(t)) {
+    std::cerr << "ERROR! The profile between the brackets needs a bundle with brackets and a finite place" << std::endl;
+    return false;
+  }
+  t = std::clamp(t, 1.0, (double)n);
+  const int lo = n < 2 ? 0 : std::min((int)std::floor(t) - 1, n - 2);
+  const double w = n < 2 ? 0.0 : t - 1.0 - lo;
+  if (w == 0.0) {
+    out = bundle.targets[lo].film_prof;
+    return true;
+  }
+  if (w == 1.0) {
+    out = bundle.targets[lo + 1].film_prof;
+    return true;
+  }
+  const ParsedFilmProfile& A = bundle.targets[lo].film_prof;
+  const ParsedFilmProfile& B = bundle.targets[lo + 1].film_prof;
+  // The two outputs are mixed as given: a matrix (or offset) beside the table would be left out of the mixed table.
+  bool alike = plain_table(A) && plain_table(B) && A.clut.size() == B.clut.size();
+  for (int c = 0; c < 3 && alike; ++c)
+    alike = A.in_trc[c].size() == B.in_trc[c].size() && A.in_trc[c].size() >= 2 &&
+            A.data.clut_dim[c] == B.data.clut_dim[c] && A.data.clut_dim[c] >= 2;
+  if (!alike) {
+    std::cerr << "ERROR! The brackets " << control_escaped(bundle.targets[lo].name) << " and "
+              << control_escaped(bundle.targets[lo + 1].name)
+              << " cannot be mixed: their tables differ in size, or one has a matrix or no table" << std::endl;
+    return false;
+  }
+  ParsedFilmProfile p = A;
+  for (int c = 0; c < 3; ++c) {
+    for (size_t i = 0; i < A.in_trc[c].size(); ++i)
+      p.in_trc[c][i] = (float)((1.0 - w) * A.in_trc[c][i] + w * B.in_trc[c][i]);
+    p.out_trc[c] = {0.0f, 1.0f};
+    p.data.out_trc_size[c] = 2;
+  }
+  p.data.has_matrix = 0;
+  const int* D = A.data.clut_dim;
+  // The input each node's coordinate comes from: the mixed input table inverted.
+  std::vector<float> x[3];
+  node_inputs(p, x);
   p.clut.assign((size_t)D[0] * D[1] * D[2] * 3, 0.0f);
   // Serial, no parallel region: 9 ms for a 45^3 table on one core of a 192-thread machine, at most four tables per
   // conversion (search_scene_at_print), under 1 % of its search.
@@ -1152,6 +1313,15 @@ bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile
         o[2] = (float)(((1.0 - w) * a.b + w * b.b) / kPcsScale);
       }
   p.rebind_pointers();
+  out = std::move(p);
+  return true;
+}
+
+bool scene_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile& out, ShadeGrey* said) {
+  if (said) *said = ShadeGrey{};
+  ParsedFilmProfile p;   // out may be a slot of bundle, whose brackets the shade's grey reads as the bundle gave them
+  if (!bracket_profile_at(bundle, t, p)) return false;
+  if (bundle.has_crosstalk) shade_grey_from_brackets(bundle, t, p, said);
   out = std::move(p);
   return true;
 }
@@ -1176,6 +1346,13 @@ bool print_exposure_position(const std::vector<double>& a_mid, double a, double&
   while (a > a_mid[k + 1]) ++k;
   t = (double)(k + 1) + (a - a_mid[k]) / (a_mid[k + 1] - a_mid[k]);
   return true;
+}
+
+bool print_exposure_at_bracket(const std::vector<double>& a_mid, double a, int idx, double& t, float& e) {
+  if (idx < 0 || idx >= (int)a_mid.size() || !std::isfinite(a) || !std::isfinite(a_mid[idx])) return false;
+  t = (double)(idx + 1);
+  e = (float)std::pow(10.0, a - a_mid[idx]);
+  return std::isfinite(e) && e > 0.0f;
 }
 
 bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
@@ -1302,6 +1479,12 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
     held->hi = std::make_shared<const ParsedFilmProfile>(bundle.targets[lo + 1].film_prof);
     held->w = w;
   }
+  // On RGB LED the shade's grey, after the search: the search ran on the brackets' own mix, the picture is made with
+  // the shade's grey of the brackets at home there (scene_profile_at). At a whole t the slot's own bracket is kept,
+  // as lo and hi are between two, for a search on this bundle again.
+  ShadeGrey shade;
+  if (bundle.has_crosstalk && shade_grey_from_brackets(bundle, t, prof, &shade) && !(w > 0.0 && w < 1.0))
+    held->whole = std::make_shared<const ParsedFilmProfile>(bundle.targets[idx].film_prof);
   out.print_exposure = held;
   bundle.targets[idx].film_prof = prof;   // the profile at t, which the search rendered through
   fr.write_timings();
@@ -1311,8 +1494,47 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
               << " (slot " << control_escaped(out.target_name) << "), E " << fixed(p.e, 4) << ", g " << fixed(p.g, 4)
               << ", b " << fixed(p.b, 4) << ", residual " << fixed(err, 4) << ", x_hi " << fixed(p.shoulder, 3)
               << "\n";
+    if (shade.nodes > 0)
+      std::cout << "Shade's grey: " << shade.nodes << " nodes below density " << fixed((float)shade.below, 3)
+                << " take their grey from the brackets at home there; gains R " << fixed((float)shade.floor_gain[0], 3)
+                << " G " << fixed((float)shade.floor_gain[1], 3) << " B " << fixed((float)shade.floor_gain[2], 3)
+                << " at density " << fixed((float)shade.floor, 3) << " and below\n";
   }
   return true;
+}
+
+bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                             double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                             const ParamSearchResult& res, float e, ParamSearchResult& out) {
+  if (!res.print_exposure) {
+    std::cerr << "ERROR! The balance is searched again only on a scene held at the print's exposure" << std::endl;
+    return false;
+  }
+  const PrintExposure& held = *res.print_exposure;
+  const int n = (int)bundle.targets.size();
+  if (held.lo && held.hi) {   // between two brackets: the slot of the one nearest t holds the profile at t
+    const int lo = std::min((int)std::floor(held.t) - 1, n - 2);
+    if (lo < 0) {
+      std::cerr << "ERROR! The scene's place between the brackets is outside this bundle" << std::endl;
+      return false;
+    }
+    bundle.targets[lo].film_prof = *held.lo;
+    bundle.targets[lo + 1].film_prof = *held.hi;
+  } else if (held.whole) {   // at a whole t whose slot holds the shade's grey: the bracket's own profile
+    const int idx = (int)std::lround(held.t) - 1;
+    if (idx < 0 || idx >= n) {
+      std::cerr << "ERROR! The scene's bracket is outside this bundle" << std::endl;
+      return false;
+    }
+    bundle.targets[idx].film_prof = *held.whole;
+  }
+  PrintExposure px;
+  px.a = held.a;
+  px.t = held.t;
+  px.e = e;
+  px.bracket_given = held.bracket_given;
+  return search_scene_at_print(bundle, engine, frame, scan_shutter_s, scan_iso, opts, px,
+                               static_cast<const FrameStats*>(res.frame_stats.get()), out);
 }
 
 }  // namespace negicc

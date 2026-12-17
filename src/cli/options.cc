@@ -371,8 +371,13 @@ static const std::vector<OptionSpec>& option_specs() {
           "the curve lifts (on 198 test frames, +0.5 put 16 over half a percent of the frame at white, the worst "
           "14.5 %); on a print (--print) it "
           "moves the print's mid grey A while E is held (a density output takes it only with --print, for its CLFs). "
-          "Reuses the Auto or DINOv3 result in <output>.json when this build wrote it from the same input files (size "
-          "and CRC-32) and the same arguments apart from -o and the knobs; otherwise searches again.").not_in_result(),
+          "On a scene held at the print's exposure whose balance is the search's own (--scene with no given values, "
+          "no curve fit and no CLUT fit: RGB LED by default) it sets the E the scene is held at, and g and b are "
+          "searched again there, since the balance the search finds depends on that exposure; --tint and --warmth "
+          "then move that result, and such a run always searches. Otherwise it "
+          "reuses the Auto or DINOv3 result in <output>.json when this build wrote it from the same input files (size "
+          "and CRC-32) and the same arguments apart from -o and the knobs, and searches again when there is "
+          "none.").not_in_result(),
       float_option({"--tint"}, 0.0f,
           "Tint offset after the parameter search, in CIELAB a* units of the reference grey (negative: green, "
           "positive: magenta). Applied after Auto and the tone curve are fixed, as --brightness. Reuses <output>.json "
@@ -554,7 +559,10 @@ static const std::vector<OptionSpec>& option_specs() {
           "Target index (0-based) or target name in JSON profile bundle. The bundle search runs on that bracket alone "
           "and everything else is as without --target: E and the gains are solved (unless given), and the curve fit "
           "(white light) and the tone stage run. The clip fallback, which only changes the bracket, is left out. With "
-          "a picture output it sets the scene picture and needs --scene (the default is the print)."),
+          "a picture output it sets the scene picture and needs --scene (the default is the print). Given alone "
+          "(no -E, --gain_g or --gain_b) on a --scene picture, the scene stays at the default print's exposure, as "
+          "without --target: on that bracket E is the one that puts the print's mid grey at the bracket's own, and "
+          "the gains are searched there; --brightness moves it from there."),
       // Fitted G/B input curves (the input curves part of negicc.h).
       string_option({"--fit_curves"}, "auto",
           "auto (default), off, on, or recorded curves: ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB (one value, comma-"

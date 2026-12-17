@@ -223,7 +223,8 @@ bin_out/neg_process --film_stock portra400 --light_source tri --scene --target 4
 ```
 
 `--target`, `-E`, `--gain_g` and `--gain_b` set the scene's values: they need `--scene`, since a print finds its own.
-Each fixes one value and leaves the rest automatic. Next to `out.tif` it
+Each fixes one value and leaves the rest automatic. `--target` alone keeps the exposure the automatic scene takes
+from the default print, on that bracket. Next to `out.tif` it
 writes `out.tif.json` with everything it decided and the command that reproduces it; `--brightness`, `--tint` and
 `--warmth` then adjust the result without running the search again. `-P prophoto` keeps the colours sRGB cannot hold,
 in a 16-bit ProPhoto TIFF for a colour-managed editor.
