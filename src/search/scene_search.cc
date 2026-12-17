@@ -1321,7 +1321,7 @@ bool scene_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile& 
   if (said) *said = ShadeGrey{};
   ParsedFilmProfile p;   // out may be a slot of bundle, whose brackets the shade's grey reads as the bundle gave them
   if (!bracket_profile_at(bundle, t, p)) return false;
-  if (bundle.has_crosstalk) shade_grey_from_brackets(bundle, t, p, said);
+  shade_grey_from_brackets(bundle, t, p, said);
   out = std::move(p);
   return true;
 }
@@ -1479,11 +1479,12 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
     held->hi = std::make_shared<const ParsedFilmProfile>(bundle.targets[lo + 1].film_prof);
     held->w = w;
   }
-  // On RGB LED the shade's grey, after the search: the search ran on the brackets' own mix, the picture is made with
-  // the shade's grey of the brackets at home there (scene_profile_at). At a whole t the slot's own bracket is kept,
-  // as lo and hi are between two, for a search on this bundle again.
+  // The shade's grey, after the search: the search ran on the brackets' own mix, the picture is made with the shade's
+  // grey of the brackets at home there (scene_profile_at), and so are the fits after the search. At a whole t the
+  // slot's own bracket is kept, as lo and hi are between two, for a search on this bundle again.
   ShadeGrey shade;
-  if (bundle.has_crosstalk && shade_grey_from_brackets(bundle, t, prof, &shade) && !(w > 0.0 && w < 1.0))
+  held->shade_grey = shade_grey_from_brackets(bundle, t, prof, &shade);
+  if (held->shade_grey && !(w > 0.0 && w < 1.0))
     held->whole = std::make_shared<const ParsedFilmProfile>(bundle.targets[idx].film_prof);
   out.print_exposure = held;
   bundle.targets[idx].film_prof = prof;   // the profile at t, which the search rendered through

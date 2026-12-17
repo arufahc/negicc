@@ -190,9 +190,10 @@ struct ShadowAlternative {
 // the print's mid grey A, its place t between the bundle's brackets and the transmittance gain E that carries what lies
 // past the brackets' range (print_exposure_position). In a sidecar's auto block as print_exposure (A, t and E). Between
 // two brackets, the search also keeps the two as the bundle gave them (lo, hi) and the weight w of hi, which the curve
-// fit renders its cells through mixed in light (CurveFitData::mix); null at a whole t, and when read from a sidecar.
-// At a whole t whose slot holds the shade's grey (RGB LED, shade_grey_from_brackets), the search keeps that bracket as
-// the bundle gave it (whole); null otherwise.
+// fit renders its cells through mixed in light (CurveFitData::mix) where the slot holds that mix alone; null at a
+// whole t, and when read from a sidecar. shade_grey: the slot holds the shade's grey (shade_grey_from_brackets), so
+// the curve fit renders its cells through the slot's profile. At a whole t whose slot holds it, the search also keeps
+// that bracket as the bundle gave it (whole); null otherwise.
 struct PrintExposure {
   double a = 0.0;
   double t = 1.0;
@@ -200,6 +201,7 @@ struct PrintExposure {
   std::shared_ptr<const ParsedFilmProfile> lo, hi;
   double w = 0.0;
   std::shared_ptr<const ParsedFilmProfile> whole;
+  bool shade_grey = false;
   bool bracket_given = false;   // t is a bracket given by --target (print_exposure_at_bracket), not A's own place
 };
 
@@ -304,22 +306,22 @@ struct ShadeGrey {
 
 // The shade's grey (DESIGN.md 4.2): in p, the profile at the place t of bundle's brackets (bracket_profile_at; bundle's
 // brackets as loaded), the grey balance of what lies below the place comes from the brackets at home there. A bracket
-// is at home where its chart's mid grey sits, as mean light density above the film base (the bundle's
-// density_brackets' grey_light); between two brackets' mid greys, their mix in light. Along the film's own grey (the
-// bundle's grey balance curves) the gain of each channel is what the brackets at home at that density render it as,
-// over what the brackets at t do, each in linear sRGB relative to its luminance: held to 0.5 .. 2, smoothed over
-// +-0.03 of density, held constant below the density one bracket's spacing under the first bracket's mid grey, and 1
-// from the place's own mid grey up. Each node of p's table whose input lies below the place (its mean density over
-// the three channels) is scaled by the gains at its density, channel by channel in linear sRGB, and put back at the
-// luminance (Y) it had; a channel below 0 is not scaled up, and a node whose luminance would need a scale outside
-// 0.5 .. 2 stays as it is. The input tables and the nodes at the place or above stay to the bit. False, p untouched, when the bundle has fewer than two brackets, no grey balance curves or mid greys
-// that do not rise, or p has no table, a matrix beside it or output curves after it (the brackets' mix has none; a
-// bracket's own profile may); said (may be null) is filled.
+// is at home where its chart's mid grey sits, as mean light density above the film base (the bundle's density_brackets'
+// grey_light); between two brackets' mid greys, their mix in light. Along the film's own grey (the bundle's grey
+// balance curves) the gain of each channel is what the brackets at home at that density render it as, over what the
+// brackets at t do, each in linear sRGB relative to its luminance: held to 0.5 .. 2, smoothed over +-0.03 of density,
+// held constant below the density one bracket's spacing under the first bracket's mid grey, and 1 from the place's own
+// mid grey up. Each node of p's table whose input lies below the place (its mean density over the three channels) is
+// scaled by the gains at its density, channel by channel in linear sRGB, and put back at the luminance (Y) it had; a
+// channel below 0 is not scaled up, and a node whose luminance would need a scale outside 0.5 .. 2 stays as it is. The
+// input tables and the nodes at the place or above stay to the bit. False, p untouched, when the bundle has fewer than
+// two brackets, no grey balance curves or mid greys that do not rise, or p has no table, a matrix beside it or output
+// curves after it (the brackets' mix has none; a bracket's own profile may); said (may be null) is filled.
 bool shade_grey_from_brackets(const ProfileBundle& bundle, double t, ParsedFilmProfile& p, ShadeGrey* said = nullptr);
 
-// The profile a scene held at the place t is made with: bracket_profile_at(t), and on RGB LED (a bundle with a
-// crosstalk matrix) the shade's grey in it (shade_grey_from_brackets, where it applies). bundle's brackets are as
-// loaded; out may be one of its slots. False as bracket_profile_at.
+// The profile a scene held at the place t is made with, on either light: bracket_profile_at(t) with the shade's grey
+// in it (shade_grey_from_brackets, where it applies). bundle's brackets are as loaded; out may be one of its slots.
+// False as bracket_profile_at.
 bool scene_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile& out, ShadeGrey* said = nullptr);
 
 // A print's mid grey A placed between the brackets: t interpolates the bracket number linearly over the brackets' own
@@ -341,8 +343,8 @@ bool print_exposure_at_bracket(const std::vector<double>& a_mid, double a, int i
 // (SearchFrame::fixed_point), both with E held and no pull of E toward a centre; the loop ranks its steps on a* and b*
 // alone and stops past the score's minimum (SearchFrame::set_colour_score). Every render goes through
 // bracket_profile_at(t). The result's target_idx is the bracket nearest t, whose slot of
-// bundle holds the scene's profile at t on return (scene_profile_at: on RGB LED with the shade's grey, which the
-// search did not see), its params (E, g, b, shoulder), the loop's best step's field and
+// bundle holds the scene's profile at t on return (scene_profile_at: with the shade's grey, which the search did
+// not see and the fits after it do), its params (E, g, b, shoulder), the loop's best step's field and
 // print_exposure px. On white light the curve fit after it holds E (fit_curves.cc), and the CLUT fit shrinks its
 // colour part at kClutFitColourPriorAtPrint. stats: the frame's statistics taken already on frame at opts.crop_ratio
 // and engine's grid (the print's search's, search_print_continuous), or null. False (said) on a bundle with fewer than

@@ -1549,10 +1549,10 @@ class SceneCurveFit {
     d.e_range_hi = res_.e_range_hi;
     d.pin_mask = opts_.pin_mask;
     // Held at the print's exposure: E is held, as the search held it; g, b and the curves are fitted, between two
-    // brackets on the cells of their mix.
+    // brackets on the cells of their mix, or through the slot's profile where it holds the shade's grey.
     if (res_.print_exposure) {
       d.pin_mask |= PIN_E;
-      if (res_.print_exposure->lo && res_.print_exposure->hi) {
+      if (res_.print_exposure->lo && res_.print_exposure->hi && !res_.print_exposure->shade_grey) {
         d.mix[0] = &res_.print_exposure->lo->data;
         d.mix[1] = &res_.print_exposure->hi->data;
         d.mix_w = res_.print_exposure->w;
