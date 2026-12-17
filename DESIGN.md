@@ -677,13 +677,15 @@ flowchart TB
 
 On a profile bundle, `--target`, `-E`, `--gain_g` and `--gain_b` each fix one value, and the rest is still searched (on
 a single ICC profile, giving `--gain_g` or `--gain_b` turns the search off); with a picture output they need `--scene`.
-`--brightness`, `--tint` and `--warmth` move the result afterwards without searching again.
+`--brightness`, `--tint` and `--warmth` move the result afterwards without searching again (except `--brightness` on a
+scene held at the print's exposure, below).
 
 ### The scene at the print's exposure
 
-A scene picture whose settings are all automatic (`--scene` with `-P`, none of `--target`, `-E`, `--gain_g`, `--gain_b`
-given) takes its exposure from the print and searches its balance there, in place of the steps above. The search is the
-same on white light and on RGB LED. The default print's search (5.6, on `kodak_portra_endura`, its own curve fit
+A scene picture whose exposure and gains are automatic (`--scene` with `-P`, none of `-E`, `--gain_g`, `--gain_b`
+given) takes its exposure from the print and searches its balance there, in place of the steps above. With no
+`--target` the print also gives its place between the brackets; `--target` alone gives the bracket and keeps the
+print's exposure (**A given bracket**, below). The search is the same on white light and on RGB LED. The default print's search (5.6, on `kodak_portra_endura`, its own curve fit
 included on white light, since that fit moves `A`, and no CLUT fit) runs on the same frame and makes no print; it gives
 the print's mid grey `A`. Then:
 
@@ -735,6 +737,37 @@ the scene's own. A record is reused (by `--brightness`, `--tint` or `--warmth`) 
 scene at the print's exposure, and only when it has `print_exposure` without a print's gains or curves; any other
 record, such as one of the scene's own search, is not reused, and the conversion searches again. The recorded command
 is `--scene` without values, so running it again runs both searches again.
+
+**A given bracket.** `--target` alone (no `-E`, `--gain_g` or `--gain_b`) holds the scene on that bracket, at the
+print's exposure there: `t` is the bracket, and `E = 10^(A − A_mid)` of it puts the print's mid grey at the bracket's
+own, as step 2 does past the brackets' range. Steps 4 to 7 follow as above, and so does **Brightness there**. It is
+the way to keep the print's exposure and choose another profile: the place the print gives renders the film's toe as
+the brackets near it measured it, and a higher bracket renders the same exposure with lighter shadows and more colour.
+On one RGB-LED portrait with the face in the shade the print places the scene at `t` 3.59 with `E` 1; with bracket 6
+given, `E` is 0.38, the forehead is 7 `L*` lighter (35.4 against 28.1) and its `a*` 12.7 against 10.1. The record's
+`print_exposure` has `bracket_given: true`, the recorded command carries `--target`, and a record is reused only by a
+run that gives the same bracket, or none when the record has none. A bracket without an `A_mid` keeps the scene's
+own search on it, said. With `-E` or a gain given, `--target` is held by the scene's own search as before.
+
+**Brightness there.** The scene's `g` and `b` are what the search finds with `E` held, and they depend on `E`: on the
+frames measured, a lighter exposure gives a lower `g` and `b`. The knobs' own solve moves `g` and `b` with `E`
+so that one grey stays neutral, which is not the balance the search finds at the new `E`. So on a scene held at the
+print's exposure whose balance is the search's own (no curve fit and no CLUT fit, which is RGB LED by default),
+`--brightness` gives the picture the search makes with the scene held at the new exposure:
+
+1. `--brightness` alone is solved on the profile at `t` as on any picture, and gives `E`.
+2. The scene's search (steps 4 and 5) runs again with that `E` held, at the same `A` and `t`, and gives `g` and `b`.
+3. `--tint` and `--warmth` move that result.
+
+The tone curve is still the one of the picture without the knobs (4.5). Such a run always searches, and reuses no
+record; `--tint` and `--warmth` alone reuse one as before. The sidecar's `knobs.searched` records the `E` of step 1 and
+the `g`, `b` and score of step 2 (`null` on any other picture), and the recorded command carries `--brightness`. Where
+a curve fit or a CLUT fit runs (white light by default, `--fit_clut on` on RGB LED), the balance is theirs, and
+`--brightness` moves `E`, `g` and `b` as on any picture.
+
+On one RGB-LED portrait with the face in the shade (`--brightness 0.6`, `E` 1 to 0.85): the knobs' solve alone takes
+`g` from 1.26 to 1.18 and `b` from 1.13 to 1.07; the search at that `E` gives 1.22 and 1.09. The face's lightness is the
+same either way (`L*` 37 on the forehead), and its `a*` is 11.2 with the searched balance against 9.9 with the solve's.
 
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
 brackets are wide enough, when the fallback and the pullback act, the tolerances of 3.3) are stated values, not derived.

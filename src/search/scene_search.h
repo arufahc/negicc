@@ -197,6 +197,7 @@ struct PrintExposure {
   float e = 1.0f;
   std::shared_ptr<const ParsedFilmProfile> lo, hi;
   double w = 0.0;
+  bool bracket_given = false;   // t is a bracket given by --target (print_exposure_at_bracket), not A's own place
 };
 
 struct ParamSearchResult {
@@ -295,6 +296,11 @@ bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile
 // when a_mid does not rise from bracket to bracket (no place to read), or A is not finite.
 bool print_exposure_position(const std::vector<double>& a_mid, double a, double& t, float& e);
 
+// A print's mid grey A held on a given bracket (--target with nothing else given): t is that bracket (idx + 1) and
+// E = 10^(A - A_mid of it), the density offset that puts A at the bracket's own mid grey, as past the brackets' range
+// in print_exposure_position. False when idx is not a bracket of a_mid, or its A_mid or A is not finite.
+bool print_exposure_at_bracket(const std::vector<double>& a_mid, double a, int idx, double& t, float& e);
+
 // The scene picture of one frame at the print's exposure px (its t and E held), with g and b searched there, on
 // either light (on RGB LED E is px.e times e_norm in the search's units, as -E is). Bootstrap: the intent fields
 // predicted from the renders at t - h, t and t + h (h half a stop, the print's ContinuousPrint::boot_h, in brackets a
@@ -311,6 +317,15 @@ bool print_exposure_position(const std::vector<double>& a_mid, double a, double&
 bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                            double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                            const PrintExposure& px, const FrameStats* stats, ParamSearchResult& out);
+// The balance of a scene held at the print's exposure, searched again with another E held (--brightness on such a
+// scene): res is search_scene_at_print's result on this bundle and frame, with nothing composed into its slot since
+// (no fitted curves, no CLUT fit). The two brackets the profile at t was mixed from go back into bundle as res kept
+// them, then search_scene_at_print runs at res's A and t with E e (the result's units, as -E gives it), on res's frame
+// statistics: out is its result, and the slot of the bracket nearest t holds the profile at t again. False (said)
+// when res was not held at the print's exposure, and as search_scene_at_print.
+bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+                             double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
+                             const ParamSearchResult& res, float e, ParamSearchResult& out);
 
 // ---- Fitted G/B input curves (the input curves part of negicc.h) -------------------------------------------
 

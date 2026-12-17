@@ -4,6 +4,9 @@
 // 1. print_exposure_position: A between two brackets' A_mid gives t linearly between their numbers and E 1; at a
 //    bracket's A_mid its number; past the first or the last bracket's A_mid t stays there and E = 10^(A - A_mid of
 //    it); A_mid that do not rise, an empty list or an A that is not finite give no place.
+// 1b. print_exposure_at_bracket: on a given bracket t is its number and E = 10^(A - A_mid of it), below, at and above
+//    its A_mid, whether or not the A_mid rise; a bracket that is not in the list, an A_mid or an A that is not finite
+//    give none.
 // 2. bracket_profile_at on the white-light Portra 400 bundle:
 //    - at a whole t, and at t held to the brackets' range, the bracket's own profile to the bit;
 //    - between two brackets, its input tables are the brackets' mixed with the weights 1 - w and w, its output tables
@@ -15,9 +18,14 @@
 //    nearest t is the result's and its slot holds the profile at t; E is the one held (on RGB LED the search's E is
 //    it times e_norm); g and b are the scene's own search's, which moves them from 1; print_exposure holds the place
 //    and E, and between two brackets the two brackets as the bundle gave them and the weight of the second (the curve
-//    fit's cells), none at a whole t. Its kept step's score is the colour alone (SearchFrame::colour_residual of the
-//    step's preview rendered again), not the score with L* (SearchFrame::residual), which differs from it there. The
-//    engine's files are negicc's: without them the test fails.
+//    fit's cells), none at a whole t, and whether the bracket was given (bracket_given, as passed). Its kept step's
+//    score is the colour alone (SearchFrame::colour_residual of the step's preview rendered again), not the score
+//    with L* (SearchFrame::residual), which differs from it there. The engine's files are negicc's: without them the
+//    test fails.
+// 3c. search_scene_balance_at on each of those results, at 0.8 of its E: the new E is the one held, at the same A
+//    and t, bracket_given kept; the slot holds the profile at t again; g, b and the score are those of
+//    search_scene_at_print at that E on the bundle as loaded, so the two brackets went back before the profile at t
+//    was mixed again. A result that was not held at the print's exposure gives none.
 // 3b. The ordinary search with a given -E (search_conversion_params, PIN_E) on both bundles: E held too, and its kept
 //    step's score is still the one with L*.
 // 4. The CLUT fit's colour prior (ClutFitCells::colour_prior): kClutFitPrior by default; at
@@ -74,6 +82,19 @@ static void position() {
   check(!print_exposure_position({0.2, 0.2, 0.9}, 0.5, t, e), "position: A_mid that do not rise");
   check(!print_exposure_position({}, 0.5, t, e), "position: no brackets");
   check(!print_exposure_position(a_mid, NAN, t, e), "position: A not finite");
+  // On a given bracket (1b).
+  check(print_exposure_at_bracket(a_mid, 0.35, 2, t, e) && t == 3.0 && std::fabs(e - std::pow(10.0, -0.55)) < 1e-6,
+        "at a bracket: A below its A_mid");
+  check(print_exposure_at_bracket(a_mid, 0.5, 1, t, e) && t == 2.0 && e == 1.0f, "at a bracket: A at its A_mid");
+  check(print_exposure_at_bracket(a_mid, 0.8, 0, t, e) && t == 1.0 && std::fabs(e - std::pow(10.0, 0.6)) < 1e-5,
+        "at a bracket: A above its A_mid");
+  check(print_exposure_at_bracket({0.2, 0.2, 0.9}, 0.5, 1, t, e) && t == 2.0 &&
+            std::fabs(e - std::pow(10.0, 0.3)) < 1e-5,
+        "at a bracket: A_mid that do not rise");
+  check(!print_exposure_at_bracket(a_mid, 0.5, 3, t, e) && !print_exposure_at_bracket(a_mid, 0.5, -1, t, e),
+        "at a bracket: not in the list");
+  check(!print_exposure_at_bracket({0.2, NAN, 0.9}, 0.5, 1, t, e) && !print_exposure_at_bracket(a_mid, NAN, 1, t, e),
+        "at a bracket: an A_mid or an A not finite");
 }
 
 static void between(const ProfileBundle& bundle) {
@@ -175,6 +196,7 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     px.a = 0.7;
     px.t = c.t;
     px.e = c.e;
+    px.bracket_given = c.t == (double)n;   // the whole t stands for a bracket given by --target too
     ParamSearchOptions opts;
     opts.verbose = false;
     ParamSearchResult r;
@@ -200,6 +222,8 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
               std::to_string(r.params.b) + ")" + at);
     const PrintExposure* held = r.print_exposure.get();
     check(held && held->t == c.t && held->e == c.e && held->a == px.a, "held: print_exposure holds A, t and E" + at);
+    check(held && held->bracket_given == px.bracket_given,
+          "held: print_exposure says whether the bracket was given" + at);
     if (!held) continue;
     if (c.t == 3.4) {
       check(held->lo && held->hi && same_profile(*held->lo, bundle.targets[2].film_prof) &&
@@ -208,6 +232,32 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     } else {
       check(!held->lo && !held->hi, "held: no mix at a whole t" + at);
     }
+    // The balance searched again at another E (3c).
+    const float e2 = 0.8f * c.e;
+    ParamSearchResult again, fresh;
+    if (!search_scene_balance_at(b, engine, frame, 0.125, 100.0, opts, r, e2, again)) {
+      check(false, "again: the search runs" + at);
+      continue;
+    }
+    check(again.params.e == e2 && again.target_idx == c.idx, "again: the new E held, on the same bracket (" +
+                                                               std::to_string(again.params.e) + ")" + at);
+    check(same_profile(b.targets[c.idx].film_prof, want), "again: the slot holds the profile at t again" + at);
+    const PrintExposure* held2 = again.print_exposure.get();
+    check(held2 && held2->t == c.t && held2->e == e2 && held2->a == px.a, "again: print_exposure holds A, t and the "
+                                                                           "new E" + at);
+    check(held2 && held2->bracket_given == px.bracket_given, "again: whether the bracket was given is kept" + at);
+    ProfileBundle b2 = bundle;
+    PrintExposure px2 = px;
+    px2.e = e2;
+    check(search_scene_at_print(b2, engine, frame, 0.125, 100.0, opts, px2, nullptr, fresh) &&
+              again.params.g == fresh.params.g && again.params.b == fresh.params.b &&
+              again.residual == fresh.residual,
+          "again: g, b and the score as on the bundle as loaded (g " + std::to_string(again.params.g) + " and " +
+              std::to_string(fresh.params.g) + ", b " + std::to_string(again.params.b) + " and " +
+              std::to_string(fresh.params.b) + ")" + at);
+    ParamSearchResult not_held, none;
+    check(!search_scene_balance_at(b, engine, frame, 0.125, 100.0, opts, not_held, e2, none),
+          "again: a result not held at the print's exposure gives none" + at);
   }
 }
 

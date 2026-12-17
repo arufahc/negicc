@@ -796,7 +796,14 @@ bool search_scene_at_print_search(ProfileBundle& bundle, const PrintMaterialSear
   const ParamSearchResult& pres = *print.out;
   PrintExposure px;
   px.a = print.res->a;
-  if (!print_exposure_position(print.in->a_mid, px.a, px.t, px.e)) {
+  if (scene_opts.pin_target >= 0) {   // --target: the print's exposure on that bracket
+    if (!print_exposure_at_bracket(print.in->a_mid, px.a, scene_opts.pin_target, px.t, px.e)) {
+      std::cerr << "WARNING! The given bracket has no mid grey on the print, so its A " << px.a
+                << " has no exposure there; the scene's own search sets the exposure" << std::endl;
+      return search_conversion_params(bundle, engine, frame, scan_shutter_s, scan_iso, scene_opts, out);
+    }
+    px.bracket_given = true;
+  } else if (!print_exposure_position(print.in->a_mid, px.a, px.t, px.e)) {
     std::cerr << "WARNING! The brackets' mid greys on the print do not rise from bracket to bracket, so its A "
               << px.a << " has no place between them; the scene's own search sets the exposure"
               << std::endl;
