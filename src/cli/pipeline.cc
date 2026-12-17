@@ -979,9 +979,10 @@ static int load_search_networks(const Options& o, Setup& s) {
   ProfileBundle& bundle = s.bundle;
   // --brightness, --tint and --warmth on a previous run's output (<output>.json): its Auto or DINOv3 result is the
   // base the knobs move, so neither the backbone nor the search runs again; its fitted curves are replayed on its
-  // bracket.
+  // bracket. Likewise --skin, which runs on the finished picture and is not matched (a run that changes only --skin,
+  // or its mask_in, reuses the previous run's result).
   // Not with --probe_intent, which needs the search to run.
-  if (o.knobs_given && s.use_dino && o.probe_intent.empty() && !brightness_searches_balance(o, s) &&
+  if ((o.knobs_given || o.skin) && s.use_dino && o.probe_intent.empty() && !brightness_searches_balance(o, s) &&
       try_load_cached_sidecar(o, s)) {
     log_info("Reusing cached metadata from %s (base E %.4f g %.4f b %.4f%s%s%s)\n",
              control_escaped(o.output + ".json").c_str(),
