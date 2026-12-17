@@ -1496,10 +1496,10 @@ class SceneCurveFit {
   SceneCurveFit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
                 double scan_iso, const ParamSearchOptions& opts, const ParamSearchResult& res,
                 const negicc::CurveFitOptions& fit_opts, int encoding, const ToneHead* tone_head,
-                CurveFitResult& out, ClutFitResult* clut_fit)
+                CurveFitResult& out, ClutFitResult* clut_fit, bool clut_fit_keeps_outside)
       : bundle_(bundle), frame_(frame), scan_shutter_s_(scan_shutter_s), scan_iso_(scan_iso), opts_(opts), res_(res),
         fit_opts_(fit_opts), encoding_(encoding), tone_head_(tone_head), out_(out), clut_fit_(clut_fit),
-        fr_(bundle, engine, opts.verbose, opts.max_steps, scratch_) {}
+        clut_fit_keeps_outside_(clut_fit_keeps_outside), fr_(bundle, engine, opts.verbose, opts.max_steps, scratch_) {}
 
   bool run() {
     // White light only (see the --fit_curves gate in pipeline.cc): a TriLED bundle's curves are the measured ones.
@@ -1635,7 +1635,8 @@ class SceneCurveFit {
     // planned, so the stage's decision is made on the picture it finishes.
     if (clut_fit_ && !scene_clut_fit_at(fr_, prof, idx, cells0, out_.params, d.mu, d.sigma, q, encoding_, t_clut_fit0,
                                         *clut_fit_,
-                                        res_.print_exposure ? kClutFitColourPriorAtPrint : kClutFitPrior)) {
+                                        res_.print_exposure ? kClutFitColourPriorAtPrint : kClutFitPrior,
+                                        clut_fit_keeps_outside_)) {
       prof.in_trc[1] = own_g;
       prof.in_trc[2] = own_b;
       prof.clut = own_clut;
@@ -1669,6 +1670,7 @@ class SceneCurveFit {
   const ToneHead* tone_head_;
   CurveFitResult& out_;
   ClutFitResult* clut_fit_;   // the CLUT fit's (null: it does not run)
+  const bool clut_fit_keeps_outside_;   // its output keeps what lies outside sRGB (scene_clut_fit_at)
   ParamSearchResult scratch_;  // the inferences and timings of the frame below; not reported
   SearchFrame fr_;
 };
@@ -1684,10 +1686,10 @@ bool run_curve_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::Rg
                    double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                    const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
                    int encoding, const ToneHead* tone_head,
-                   CurveFitResult& out, ClutFitResult* clut_fit) {
+                   CurveFitResult& out, ClutFitResult* clut_fit, bool clut_fit_keeps_outside) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
   return SceneCurveFit(bundle, engine, frame, scan_shutter_s, scan_iso, opts, res, fit_opts, encoding, tone_head, out,
-                       clut_fit)
+                       clut_fit, clut_fit_keeps_outside)
       .run();
 }
 

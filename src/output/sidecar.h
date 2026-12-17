@@ -227,6 +227,7 @@ struct Sidecar {
   float scene_print_base_k = 1.0f;
   float clut_fit_x_hi = 1.0f;
   int clut_fit_encoding = 0;
+  bool clut_fit_keeps_outside = false;
   // --print, on a picture or a density output: the value its replay gives (print_settings_value), so a density run's
   // base floor (raised only with --print) and its CLF are made again. Empty: no --print.
   std::string print_value;

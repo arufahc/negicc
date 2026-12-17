@@ -95,10 +95,11 @@ std::string print_clf_nodes(const PrintMaterial& m, int curve_points, int cube, 
     for (int c = 0; c < 3; ++c) {
       rgb[idx * 3 + c] = m.to_srgb[c * 3] * xyz[0] + m.to_srgb[c * 3 + 1] * xyz[1] + m.to_srgb[c * 3 + 2] * xyz[2];
     }
-    // The print's CLUT fit, on linear sRGB as the picture's table carries it (clut_fit_profile_table).
+    // The print's CLUT fit, on linear sRGB as the picture's table carries it (clut_fit_profile_table). The CLF keeps
+    // what lies outside [0, 1], so a channel there is not pulled back inside (keeps_outside).
     if (clut_fit) {
       const double in[3] = {rgb[idx * 3], rgb[idx * 3 + 1], rgb[idx * 3 + 2]};
-      clut_fit->apply_linear_srgb(in, &rgb[idx * 3]);
+      clut_fit->apply_linear_srgb(in, &rgb[idx * 3], nullptr, true);
     }
   }
   if (!std::all_of(rgb.begin(), rgb.end(), [](double v) { return std::isfinite(v); })) return {};

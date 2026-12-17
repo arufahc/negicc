@@ -1170,7 +1170,8 @@ static void put_fit_clut(ordered_json& j, const Sidecar& sc) {
       {"q_sum", num(sc.clut_fit->q_sum, "%.4g")},
       {"composed_for",
        sc.clut_fit_scene ? ordered_json{{"roll_off_x_hi", num(sc.clut_fit_x_hi, "%.9g")},
-                                        {"encoding", sc.clut_fit_encoding == ENCODE_SRGB ? "srgb" : "srgb-linear"}}
+                                        {"encoding", sc.clut_fit_encoding == ENCODE_SRGB ? "srgb" : "srgb-linear"},
+                                        {"keeps_outside_srgb", sc.clut_fit_keeps_outside}}
                          : ordered_json(nullptr)},
       {"cells_n", c.n},
       {"L", clut_fit_column(c, 0, f)},
@@ -1614,6 +1615,7 @@ static void read_cached_clut_fit(const nlohmann::ordered_json& j, CachedSidecar&
   }
   c.clut_fit_x_hi = 1.0f;
   c.clut_fit_encoding = ENCODE_SRGB;
+  c.clut_fit_keeps_outside = false;
   if (f.contains("composed_for") && f["composed_for"].is_object()) {
     const auto& cf = f["composed_for"];
     if (!cf.contains("roll_off_x_hi") || !cf["roll_off_x_hi"].is_number() || !cf.contains("encoding") ||
@@ -1621,6 +1623,11 @@ static void read_cached_clut_fit(const nlohmann::ordered_json& j, CachedSidecar&
       return;
     c.clut_fit_x_hi = (float)cf["roll_off_x_hi"].get<double>();
     c.clut_fit_encoding = cf["encoding"].get<std::string>() == "srgb" ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+    // Absent (a record made before it was written): composed for an output held to sRGB's range, as then.
+    if (cf.contains("keeps_outside_srgb")) {
+      if (!cf["keeps_outside_srgb"].is_boolean()) return;
+      c.clut_fit_keeps_outside = cf["keeps_outside_srgb"].get<bool>();
+    }
   }
   c.clut_fit_cells = cells;
   c.clut_fit_mu = std::move(mu);

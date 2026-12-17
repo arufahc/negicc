@@ -519,33 +519,36 @@ bool run_curve_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::Rg
                    double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                    const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
                    int encoding, const ToneHead* tone_head, CurveFitResult& out,
-                   ClutFitResult* clut_fit = nullptr);
+                   ClutFitResult* clut_fit = nullptr, bool clut_fit_keeps_outside = false);
 // With clut_fit (--fit_clut), between steps 3 and 4: the CLUT fit on the picture the curves make, composed into the
-// bracket's table (scene_clut_fit_at), s from the search's result before the fit and q (the neutral head's p^2 on the
-// fit's cells) where the fit made curves.
+// bracket's table (scene_clut_fit_at, for an output that keeps what lies outside sRGB with clut_fit_keeps_outside), s
+// from the search's result before the fit and q (the neutral head's p^2 on the fit's cells) where the fit made curves.
 // On a result held at the print's exposure (res.print_exposure, search_scene_at_print) E is held (PIN_E): the fit
 // neither solves it nor re-meters it, and the CLUT fit's colour part is shrunk at kClutFitColourPriorAtPrint (white
 // light; the curve fit is white light's).
 
 // The CLUT fit on a scene picture with no curve fit (TriLED, --fit_curves off): on the search's result res at the
 // roll-off x_hi, s and the render from the same preview, no q; composed into the bracket's table for the export's
-// picture (encoding, the shoulder x_hi). False (said) on a bad bracket, a field that does not match, or no cell.
+// picture (encoding, the shoulder x_hi; keeps_outside as scene_clut_fit_at's). False (said) on a bad bracket, a
+// field that does not match, or no cell.
 bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                         double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                        const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out);
+                        const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out,
+                        bool keeps_outside = false);
 // The CLUT fit m built from cells (as recorded, with the field mu and sigma) and composed into prof's table for the
-// picture shown with the shoulder x_hi in encoding (ClutFit::apply_linear_srgb). False (said) when it has no cell
-// or prof no table to take it.
+// picture shown with the shoulder x_hi in encoding, on an output that keeps what lies outside sRGB or not
+// (keeps_outside; ClutFit::apply_linear_srgb). False (said) when it has no cell or prof no table to take it.
 bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
-                      ParsedFilmProfile& prof, ClutFit& m);
+                      bool keeps_outside, ParsedFilmProfile& prof, ClutFit& m);
 // The CLUT fit on a scene picture, composed into the bracket's table prof (run_curve_fit's and
 // run_scene_clut_fit's; fit_clut.cc), its colour part shrunk at colour_prior cells (ClutFitCells::colour_prior; both
 // callers give kClutFitColourPriorAtPrint on a white-light result held at the print's exposure,
-// ParamSearchResult::print_exposure).
+// ParamSearchResult::print_exposure). keeps_outside: the output keeps what lies outside sRGB (-P prophoto, an ICC
+// profile; ClutFit::apply_linear_srgb), recorded in out.
 bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
                        const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
                        const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out,
-                       double colour_prior = kClutFitPrior);
+                       double colour_prior = kClutFitPrior, bool keeps_outside = false);
 
 }  // namespace negicc
 

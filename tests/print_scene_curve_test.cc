@@ -31,7 +31,13 @@
 //      (the conversion then writes the picture without it under --fit_clut auto, print_default_test 8);
 //    - composed for a picture with a highlight shoulder (a scene picture's), a colour the shoulder rolls off is moved
 //      as the picture shows it: through the shoulder, the moved value shows the shown colour moved by the CLUT fit's
-//      delta (a* and b* within 0.01, L* within 0.01; the deltas are over 1).
+//      delta (a* and b* within 0.01, L* within 0.01; the deltas are over 1);
+//    - a channel the picture does not show as it is (below 0, at or above 1 without a shoulder, above x_hi with one)
+//      and that D points inward from: for an output held to sRGB's range it shows the shown colour moved (at -0.25
+//      with D > 0, D); for an output that keeps what lies outside (keeps_outside) it moves by D from where it is and
+//      stays outside;
+//    - cells fewer than n (lab or q), a negative n, a null mu or sigma, or numbers whose sums pass a double's range
+//      build no CLUT fit.
 #include "negicc.h"
 
 #include <algorithm>
@@ -483,6 +489,95 @@ static void clut_fit() {
     std::printf("CLUT fit through a shoulder: largest delta %.3f, largest miss %.4f\n", moved_most, worst);
     check(moved_most > 1.0, "the CLUT fit through a shoulder moves nothing");
     check(worst < 0.01, "the CLUT fit through a shoulder does not move the shown colour by its delta");
+  }
+  // A channel the picture does not show as it is (below 0, at or above 1 without a shoulder, at or above the
+  // shoulder's x_hi with one), against the same colour with that channel at the edge (0, or 1 without a shoulder; with
+  // a shoulder another value above x_hi), which shows the same colour and so has the same D:
+  // - for an output held to sRGB's range (keeps_outside false, as before) a channel D points inward from is what
+  //   shows the shown colour moved: the edge colour's own result (at -0.25 with D > 0, the value D);
+  // - for an output that keeps what lies outside (keeps_outside) every such channel moves by D from where it is, the
+  //   edge's move, whichever way D points, and one D points inward from stays outside.
+  {
+    clut_fit_cells(c, mu, sg, 2.0, -3.0);
+    ClutFit m;
+    m.build(c, mu.data(), sg.data());
+    ::ProfileData none{};
+    const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ::ENCODE_SRGB);
+    struct Case {
+      double in[3];
+      const PipelineConfig* shown;
+    };
+    const Case cases[] = {{{-0.25, 0.5, 0.1}, nullptr}, {{0.5, -0.1, 0.3}, nullptr}, {{1.25, 0.6, 0.5}, nullptr},
+                          {{0.4, 0.5, 1.3}, nullptr},   {{1.5, 0.6, 0.5}, &cfg},    {{0.4, 0.5, 1.6}, &cfg},
+                          {{0.5, -0.1, 0.3}, &cfg}};
+    for (bool wide : {false, true}) {
+      double worst = 0.0;
+      int inward = 0;
+      bool kept_out = true;
+      for (const Case& k : cases) {
+        const double top = k.shown ? 1.3 : 1.0;
+        double edge[3], out[3], ref[3];
+        for (int ch = 0; ch < 3; ++ch)
+          edge[ch] = k.shown && k.in[ch] > top ? k.in[ch] + 0.2 : std::clamp(k.in[ch], 0.0, top);
+        m.apply_linear_srgb(k.in, out, k.shown, wide);
+        m.apply_linear_srgb(edge, ref, k.shown, wide);
+        for (int ch = 0; ch < 3; ++ch) {
+          if (edge[ch] == k.in[ch]) {   // a channel shown as it is: as the edge colour's
+            worst = std::max(worst, std::fabs(out[ch] - ref[ch]));
+            continue;
+          }
+          const double D = ref[ch] - edge[ch];
+          const bool in_ward = (k.in[ch] < 0.0 && D > 0.0) || (k.in[ch] > top && D < 0.0);
+          if (in_ward) ++inward;
+          if (wide) {
+            worst = std::max(worst, std::fabs((out[ch] - k.in[ch]) - D));
+            if (in_ward) kept_out = kept_out && (k.in[ch] < 0.0 ? out[ch] < 0.0 : out[ch] > top);
+          } else if (in_ward) {
+            worst = std::max(worst, std::fabs(out[ch] - ref[ch]));
+          } else {
+            worst = std::max(worst, std::fabs((out[ch] - k.in[ch]) - D));
+          }
+        }
+      }
+      const char* mode = wide ? "an output that keeps what lies outside sRGB" : "an output held to sRGB's range";
+      std::printf("CLUT fit outside what the picture shows, %s: %d channels moved inward, largest miss %.3g\n", mode,
+                  inward, worst);
+      check(inward >= 3, std::string("too few channels moved inward to test (") + mode + ")");
+      check(worst < 1e-12 && kept_out,
+            std::string("a channel outside what the picture shows is not moved as it should be (") + mode + ")");
+    }
+    // The example: green at -0.25, which the cast's removal raises (D > 0): on the sRGB output it becomes D, which
+    // shows the shown colour moved (as before); on a wide one -0.25 + D.
+    const double in[3] = {0.5, -0.25, 0.3}, edge[3] = {0.5, 0.0, 0.3};
+    double held[3], wide[3], ref[3];
+    m.apply_linear_srgb(in, held, nullptr, false);
+    m.apply_linear_srgb(in, wide, nullptr, true);
+    m.apply_linear_srgb(edge, ref, nullptr, false);
+    std::printf("CLUT fit, green at -0.25: D %.4f; held to sRGB %.4f, keeping outside %.4f\n", ref[1], held[1],
+                wide[1]);
+    check(ref[1] > 0.0 && held[1] == ref[1] && std::fabs(wide[1] - (-0.25 + ref[1])) < 1e-12,
+          "green at -0.25 with D > 0 is not D held to sRGB and -0.25 + D keeping outside");
+  }
+  // Inputs that do not hold together build no CLUT fit (and leave it inactive).
+  {
+    clut_fit_cells(c, mu, sg, 2.0, -3.0);
+    const auto refused = [&](const ClutFitCells& cc, const float* m_mu, const float* m_sg) {
+      ClutFit m;
+      return !m.build(cc, m_mu, m_sg) && !m.active();
+    };
+    ClutFitCells negative = c, short_lab = c, short_q = c, extreme = c;
+    negative.n = -1;
+    short_lab.lab.resize(short_lab.lab.size() - 3);
+    short_q.q.assign((size_t)c.n - 1, 0.5);
+    std::vector<float> tiny = sg;
+    for (int i = 0; i < c.n; ++i) {   // a* and b* far beyond any colour's, with a sigma near 0: sums past a double
+      extreme.lab[3 * (size_t)i + 1] = 1e300;
+      tiny[3 * (size_t)i + 1] = 1e-30f;
+    }
+    check(refused(negative, mu.data(), sg.data()) && refused(short_lab, mu.data(), sg.data()) &&
+              refused(short_q, mu.data(), sg.data()) && refused(c, nullptr, sg.data()) &&
+              refused(c, mu.data(), nullptr) && refused(extreme, mu.data(), tiny.data()),
+          "a CLUT fit builds from inputs that do not hold together");
   }
   check(as_recorded(1.23456, kClutFitLabFormat) == 1.23 && as_recorded(0.123456, kClutFitQFormat) == 0.123,
         "as_recorded is not the sidecar's rounding");

@@ -82,7 +82,8 @@ struct ClutFitCells {
 class ClutFit {
  public:
   // From the cells and the field held (mu, sigma: n x 3, a* and b* read); false (and inactive) when no cell has a
-  // positive weight.
+  // positive weight, the cells are fewer than n (lab n x 3, q n or empty), mu or sigma is null, or the numbers pass
+  // the range of a double.
   bool build(const ClutFitCells& c, const float* mu, const float* sigma);
   bool active() const { return !L_.empty(); }
   // The move in a* and b* at a colour (L*, a*, b*).
@@ -90,10 +91,14 @@ class ClutFit {
   // A linear sRGB colour (unclamped, as a table gives it) moved as the picture shows it: the CLUT fit reads the colour
   // the picture shows, each channel held to [0, 1] after the highlight shoulder of shown (null: no shoulder), and
   // moves that shown colour by D = lin(Lab + delta) - lin(Lab). Each channel becomes the value that shows the moved
-  // one (through the shoulder's inverse); where the moved value lies beyond what any value shows (below 0, above the
-  // shoulder's ceiling), the channel moves by D from where it is, so a wider output keeps what lies outside sRGB. A
-  // colour the CLUT fit does not move is returned as it is.
-  void apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* shown = nullptr) const;
+  // one (through the shoulder's inverse); where the moved value lies beyond what any value shows (below 0, at or above
+  // the shoulder's ceiling, or 1 without a shoulder), the channel moves by D from where it is. keeps_outside: the
+  // output keeps what lies outside that range (-P prophoto, an ICC profile, a print's CLF), so a channel that itself
+  // lies outside it also moves by D from where it is, whichever way D points, and is not pulled back inside; without
+  // it (an sRGB output, which holds each channel to [0, 1]) such a channel shows the shown colour moved. A colour the
+  // CLUT fit does not move is returned as it is.
+  void apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* shown = nullptr,
+                         bool keeps_outside = false) const;
   // What the record shows: the cells used, s as used, rbar and the sum of q.
   int cells() const { return (int)L_.size(); }
   double s_used = 1.0, rbar[2] = {0.0, 0.0}, q_sum = 0.0;
@@ -111,15 +116,16 @@ double clut_fit_chroma_scale(int n, const double* lab, const float* mu, const fl
 
 // The CLUT fit composed into a colour table (PCS XYZ D50 nodes, as a profile's cLUT holds them over kPcsScale, with
 // identity output curves; p gives its size): every node's colour moved in a* and b* (ClutFit::apply_linear_srgb on
-// its linear sRGB), held to the table's [0, 1]. The nodes are shared among the program's threads (no count of their
-// own); each is computed alone, so the table is the same at any thread count. False (the table unchanged) when the
-// profile has no cLUT or output curves that are not the identity.
+// its linear sRGB, with shown and keeps_outside), held to the table's [0, 1]. The nodes are shared among the program's
+// threads (no count of their own); each is computed alone, so the table is the same at any thread count. False (the
+// table unchanged) when the profile has no cLUT or output curves that are not the identity.
 bool clut_fit_profile_table(const ClutFit& m, const negicc::ProfileData& p, std::vector<float>& clut,
-                            const PipelineConfig* shown = nullptr);
+                            const PipelineConfig* shown = nullptr, bool keeps_outside = false);
 
 // What a CLUT fit did (--fit_clut), on a print or a scene picture; cells null: it did not run. The cells and the
 // field as recorded (the sidecar's fit_clut block and intent_field), the CLUT fit built from them, and on a scene the
-// shoulder and encoding of the picture it was composed for (x_hi 1: none, a print's). no_cell: it ran and found no
+// shoulder and encoding of the picture it was composed for (x_hi 1: none, a print's) and whether its output keeps
+// what lies outside sRGB (ClutFit::apply_linear_srgb). no_cell: it ran and found no
 // usable cell, so nothing was composed (the caller warns under --fit_clut auto, refuses under on).
 struct ClutFitResult {
   std::shared_ptr<const ClutFitCells> cells;
@@ -128,6 +134,7 @@ struct ClutFitResult {
   std::vector<float> mu, sigma;
   float x_hi = 1.0f, q995 = 0.0f;
   int encoding = 0;
+  bool keeps_outside = false;
   double ms = 0.0;
 };
 
