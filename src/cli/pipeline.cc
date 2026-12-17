@@ -858,10 +858,11 @@ static int plan_search(const Options& o, Setup& s) {
   // The scene picture at the default print's exposure (prepare_print made its print), on white light (no crosstalk
   // matrix) or RGB LED (one): where the search runs with no exposure and no gain held. --target alone keeps it there,
   // on that bracket (the search is then pinned_search, with the bracket its only pin). --probe_intent writes the
-  // scene's own search's probe, so it keeps that search.
+  // scene's own search's probe, so it keeps that search. A bundle with one bracket keeps it too: the search at the
+  // print's exposure needs two (search_scene_at_print).
   s.scene_at_print = !s.scene_print.id.empty() && s.scene_picture && (s.white_light != s.has_crosstalk) &&
                      s.bundle_search && !s.exposure_given && !o.gain_g_given && !o.gain_b_given &&
-                     o.probe_intent.empty();
+                     o.probe_intent.empty() && s.bundle.targets.size() >= 2;
   return 0;
 }
 
