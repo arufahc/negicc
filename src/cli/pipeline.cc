@@ -2367,10 +2367,15 @@ static bool scene_clut_fit_unfitted(const Options& o, Setup& s, Scan& scan, cons
                                     double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
   const ParamSearchResult& res = scan.cand.auto_res;
   const int encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+  // Only the sRGB encoding applies a roll-off (as the curve fit and plan_auto_tone_stage render it): the CLUT fit of
+  // a picture written without one is read and composed without one.
   float q995 = 0.0f;
-  const float x_hi = measure_rolloff_x_hi(s.bundle, res.target_idx, frame, scan_shutter_s, scan_iso, res.params.e,
-                                          res.params.g, res.params.b, ParamSearchOptions{}.crop_ratio, &q995,
-                                          scan.film_base_rgb(), search_renderer(o, s));
+  const float x_hi = encoding == ENCODE_SRGB
+                         ? measure_rolloff_x_hi(s.bundle, res.target_idx, frame, scan_shutter_s, scan_iso,
+                                                res.params.e, res.params.g, res.params.b,
+                                                ParamSearchOptions{}.crop_ratio, &q995, scan.film_base_rgb(),
+                                                search_renderer(o, s))
+                         : 1.0f;
   if (!run_scene_clut_fit(s.bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, res, encoding, x_hi,
                           scan.cand.clut_fit, keeps_outside_srgb(o, s))) {
     log_error("The CLUT fit failed\n");
