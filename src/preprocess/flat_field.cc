@@ -1,4 +1,4 @@
-#include "negicc.h"
+#include "preprocess/flat_field.h"
 
 #include <zlib.h>
 
@@ -12,6 +12,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "common.h"
 #include "nlohmann/json.hpp"
 
 namespace negicc {

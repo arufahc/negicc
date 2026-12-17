@@ -96,6 +96,7 @@ struct CachedSidecar {
   std::vector<float> clut_fit_mu, clut_fit_sigma;
   float clut_fit_x_hi = 1.0f;
   int clut_fit_encoding = 0;
+  bool clut_fit_keeps_outside = false;
   std::string curves_source;
   std::string input_curves_json_str;
   std::string intent_field_json_str;
@@ -148,6 +149,7 @@ struct Setup {
   double clut_fit_ms = 0.0;
   float clut_fit_x_hi = 1.0f;   // a reused scene picture's: the roll-off and encoding its CLUT fit was composed for
   int clut_fit_encoding = 0;
+  bool clut_fit_keeps_outside = false;   // and whether for an output that keeps what lies outside sRGB
   bool tone_active = false;              // the tone stage runs (--tone_stage auto or on, where it applies)
   bool has_cached_sidecar = false;       // <output>.json matched and supplies the base parameters
   CachedSidecar cached_sidecar;

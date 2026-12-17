@@ -17,6 +17,8 @@
 // is resampled onto negicc's grids, generated outside this repository and embedded by the build with the print
 // materials' data (the Makefile's PRINT_EMBED_FILES, print_data_files); this file reads it (looks).
 
+#include "print/print_material.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -25,7 +27,9 @@
 #include <string>
 #include <vector>
 
-#include "negicc.h"
+#include "common.h"
+#include "convert/color_chain.h"
+#include "profiles/embedded_data.h"
 
 namespace negicc {
 

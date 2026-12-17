@@ -1033,7 +1033,8 @@ is written unchanged, with a warning.
   of chroma that take this picture's skin there, times the strength. It adds to `hue` and `saturation` and does not
   move lightness. On the Portra Endura print of one test portrait it came to +9° and +37 %.
 - `mask_out=<file>` also writes the mask to that file (a `.tif` or a `.jpg`) as a green overlay: the picture as it is
-  before the move, 2048 pixels on its long side, each pixel taken half way to green by its mask weight.
+  before the move, 2048 pixels on its long side, each pixel taken half way to green by its mask weight. A file that
+  is the picture, its sidecar or an input, however named (`./`, `..`, a link), is refused before the conversion.
 - `mask_in=<file>` reads such an overlay back with a person's corrections painted on it (below).
 
 **Corrections by hand.** The head can still miss a figure or take in something that is not skin, so the mask can be

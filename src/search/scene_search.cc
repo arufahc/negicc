@@ -1062,9 +1062,11 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
 
 // ---- The scene at the print's exposure (DESIGN.md 4.2) --------------------------------------------------------------
 
-// p has a table and no matrix or offset beside it (or the identity and none).
+// p has a table, of the size its dimensions give, and no matrix or offset beside it (or the identity and none).
 static bool plain_table(const ParsedFilmProfile& p) {
   if (!p.data.has_profile || p.clut.empty()) return false;
+  const int* D = p.data.clut_dim;
+  if (D[0] < 1 || D[1] < 1 || D[2] < 1 || p.clut.size() != (size_t)D[0] * D[1] * D[2] * 3) return false;
   if (!p.data.has_matrix) return true;
   const float* m = p.data.matrix;
   for (int i = 0; i < 9; ++i)
@@ -1115,8 +1117,9 @@ bool shade_grey_from_brackets(const ProfileBundle& bundle, double t, ParsedFilmP
   if (said) *said = ShadeGrey{};
   const int n = (int)bundle.targets.size();
   const GreyBalanceCurves& g = bundle.grey_balance;
-  if (n < 2 || !plain_table(p) || !g.present || g.apd[0].size() < 2 || g.apd[1].size() != g.apd[0].size() ||
-      g.apd[2].size() != g.apd[0].size() || !(g.step > 0.0) || !(bundle.normalization_target > 0.0f))
+  if (n < 2 || !std::isfinite(t) || !plain_table(p) || !g.present || g.apd[0].size() < 2 ||
+      g.apd[1].size() != g.apd[0].size() || g.apd[2].size() != g.apd[0].size() || !(g.step > 0.0) ||
+      !(bundle.normalization_target > 0.0f))
     return false;
   for (int c = 0; c < 3; ++c) {   // p's nodes are read and written as PCS XYZ: no curve after the table
     const std::vector<float>& o = p.out_trc[c];
@@ -1138,6 +1141,8 @@ bool shade_grey_from_brackets(const ProfileBundle& bundle, double t, ParsedFilmP
   const double tp = t - 1.0;
   const int lo = std::min((int)std::floor(t) - 1, n - 2);
   const double w = tp - lo;
+  // The gains' grid runs from the base up to the upper neighbour's mid grey: one at or below the base gives no grid.
+  if (!(mid[lo + 1] > 0.0)) return false;
   const double base = bundle.normalization_target / 65535.0;
   // The place between the brackets (0 .. n - 1) whose mid grey has the mean density d.
   auto home = [&](double d) {
@@ -1284,7 +1289,8 @@ bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile
   if (!alike) {
     std::cerr << "ERROR! The brackets " << control_escaped(bundle.targets[lo].name) << " and "
               << control_escaped(bundle.targets[lo + 1].name)
-              << " cannot be mixed: their tables differ in size, or one has a matrix or no table" << std::endl;
+              << " cannot be mixed: their tables differ in size, or one has a matrix, no table or one not the size of"
+                 " its dimensions" << std::endl;
     return false;
   }
   ParsedFilmProfile p = A;

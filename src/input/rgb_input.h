@@ -40,7 +40,7 @@ struct RgbImage {
   int bits = 0;                  // bits per sample in the file: 8 or 16
   std::vector<uint16_t> pixels;  // width * height * channels
   std::vector<uint8_t> icc;      // the file's embedded ICC profile, empty when it has none
-  std::string xmp;               // the file's XMP metadata packet, empty when it has none
+  std::string xmp;               // a TIFF's XMP metadata packet, empty when it has none (read_jpeg reads none)
 };
 
 // True when the file starts with a JPEG signature.

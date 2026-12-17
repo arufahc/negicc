@@ -21,7 +21,10 @@
 //      luminance bracket_profile_at's gives it, and its linear sRGB relative to that luminance is the first bracket's
 //      own within 0.02, where bracket_profile_at's is further from it;
 //    - the profile may be written into a slot of the bundle it is made from;
-//    - a bundle without grey balance curves, or whose brackets' mid greys do not rise, gets no shade's grey.
+//    - a bundle without grey balance curves, or whose brackets' mid greys do not rise, gets no shade's grey;
+//    - nor does a place that is not finite, mid greys that rise but whose place's upper neighbour's lies at or below
+//      the base, or a table that is not the size of its dimensions (the profile then untouched); brackets whose tables
+//      are not the size of their dimensions give no profile between them.
 // 3. search_scene_at_print on the white-light and the RGB-LED Portra 400 bundles, the engine on the CPU and a small
 //    synthetic frame, at a place between two brackets with E 1 and at the last bracket with E past it: the bracket
 //    nearest t is the result's and its slot holds the scene's profile at t (scene_profile_at, with the shade's grey:
@@ -42,6 +45,9 @@
 // 4. The CLUT fit's colour prior (ClutFitCells::colour_prior): kClutFitPrior by default; at
 //    kClutFitColourPriorAtPrint the colour part moves a colour near few cells further toward its target than at
 //    kClutFitPrior, while the tone part (no cell near the colour) is the same.
+// 5. The CLUT fit with no curve fit (run_scene_clut_fit) on both bundles, on a scan at four times the reference's
+//    exposure (e_norm not 1): its cells are the preview at the search's E in the search's units (on RGB LED the
+//    result's E times e_norm), which on RGB LED are not the cells at the result's E as it is.
 #include "negicc.h"
 
 #include <algorithm>
@@ -268,6 +274,43 @@ static void shade(const ProfileBundle& rgb, const std::string& light) {
     for (int c = 0; c < 3; ++c) b.grey_light[c] = 0.5;
   check(scene_profile_at(level, 3.4, p, &said) && same_profile(p, plain) && said.nodes == 0,
         "shade: mid greys that do not rise, no shade's grey (" + light + ")");
+
+  // Malformed input: no shade's grey, p untouched.
+  const auto refused = [&](const ProfileBundle& b, double t, ParsedFilmProfile q) {
+    const ParsedFilmProfile before = q;
+    ShadeGrey s;
+    s.nodes = 7;
+    return !shade_grey_from_brackets(b, t, q, &s) && same_profile(q, before) && s.nodes == 0;
+  };
+  check(refused(rgb, NAN, plain) && refused(rgb, INFINITY, plain) && refused(rgb, -INFINITY, plain),
+        "shade: a place that is not finite, no shade's grey (" + light + ")");
+  // Mid greys that rise but lie at or below the base: the upper neighbour's of the place 3.4 at -0.007 (a grid of one
+  // cell), at -0.5 (none) and at 0.
+  for (double top : {-0.007, -0.5, 0.0}) {
+    ProfileBundle below = rgb;
+    for (DensityBracket& b : below.density_brackets)
+      for (int k = 0; k < n; ++k)
+        if (b.name == rgb.targets[k].name)
+          for (int c = 0; c < 3; ++c) b.grey_light[c] = top + 0.1 * (k - 3);
+    check(refused(below, 3.4, plain) && scene_profile_at(below, 3.4, p, &said) && same_profile(p, plain) &&
+              said.nodes == 0,
+          "shade: mid greys at or below the base (" + std::to_string(top) + "), no shade's grey (" + light + ")");
+  }
+  ParsedFilmProfile short_table = plain;
+  short_table.clut.resize(short_table.clut.size() - 3);
+  short_table.rebind_pointers();
+  ParsedFilmProfile no_dims = plain;
+  no_dims.data.clut_dim[1] = 0;
+  check(refused(rgb, 3.4, short_table) && refused(rgb, 3.4, no_dims),
+        "shade: a table not the size of its dimensions, no shade's grey (" + light + ")");
+  ProfileBundle short_bracket = rgb;
+  for (int k : {2, 3}) {   // both, so that the two still agree in size
+    std::vector<float>& c = short_bracket.targets[k].film_prof.clut;
+    c.resize(c.size() - 3);
+    short_bracket.targets[k].film_prof.rebind_pointers();
+  }
+  check(!bracket_profile_at(short_bracket, 3.4, p), "shade: brackets whose tables are short give no profile (" +
+                                                        light + ")");
 }
 
 // The scores of a search's kept step: its preview rendered again at the step's parameters (intent_params, the
@@ -419,6 +462,61 @@ static void given_e(const ProfileBundle& bundle, DinoV3Engine& engine, const std
             std::to_string(full) + ", colour " + std::to_string(colour) + ") (" + light + ")");
 }
 
+// The CLUT fit with no curve fit (run_scene_clut_fit) on a scan whose exposure is not the reference's (e_norm not 1):
+// its cells are the preview at the search's E in the search's units (on RGB LED the result's E times e_norm), not at
+// the result's E as it is.
+static void clut_fit_units(const ProfileBundle& bundle, DinoV3Engine& engine, const std::string& light) {
+  const int w = 192, h = 128;
+  std::vector<uint16_t> rgb((size_t)w * h * 3);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {   // as scene_held's
+      const double v = 0.15 + 0.7 * x / (w - 1) * (0.6 + 0.4 * y / (h - 1));
+      uint16_t* q = &rgb[((size_t)y * w + x) * 3];
+      q[0] = (uint16_t)(60000 * v);
+      q[1] = (uint16_t)(38000 * v);
+      q[2] = (uint16_t)(22000 * v);
+    }
+  const negicc::RgbView frame = negicc::RgbView::from_interleaved_rgb(rgb.data(), w, h);
+  const double shutter = 0.5, iso = 100.0;   // four times the reference scan's exposure
+  const std::string at = " (" + light + ")";
+  ParamSearchOptions opts;
+  opts.verbose = false;
+  ParamSearchResult r;
+  if (!search_conversion_params(bundle, engine, frame, shutter, iso, opts, r)) {
+    check(false, "CLUT fit units: the search runs" + at);
+    return;
+  }
+  check(std::fabs(r.e_norm - 1.0f) > 0.1f, "CLUT fit units: e_norm is not 1 (" + std::to_string(r.e_norm) + ")" + at);
+  // The cells as the search's preview reads them, at E in its units and at E as the result gives it.
+  auto cells_at = [&](float e) {
+    ParamSearchResult scratch;
+    SearchFrame fr(bundle, engine, false, 8, scratch);
+    fr.set_shoulder(1.0f, true);
+    fr.set_frame(frame, opts.crop_ratio);
+    const FrameScale scale = frame_scale(bundle, (float)shutter, (float)iso, opts);
+    fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
+    ConversionParams p = r.params;
+    p.e = e;
+    p.shoulder = 1.0f;   // the roll-off the CLUT fit is given below
+    std::vector<uint8_t> preview;
+    fr.render_preview(r.target_idx, p, preview);
+    std::vector<double> lab;
+    for (float v : fr.patch_lab(preview)) lab.push_back(as_recorded(v, kClutFitLabFormat));
+    return lab;
+  };
+  const float e_search = bundle.has_crosstalk ? r.params.e * r.e_norm : r.params.e;
+  const std::vector<double> want = cells_at(e_search), frame_units = cells_at(r.params.e);
+  ProfileBundle b = bundle;
+  ClutFitResult out;
+  if (!run_scene_clut_fit(b, engine, frame, shutter, iso, opts, r, ::ENCODE_SRGB, 1.0f, out) || !out.cells) {
+    check(false, "CLUT fit units: the CLUT fit runs and has cells" + at);
+    return;
+  }
+  check(out.cells->lab == want, "CLUT fit units: the cells are the preview at E in the search's units" + at);
+  if (bundle.has_crosstalk)
+    check(want != frame_units, "CLUT fit units: E in the frame's units would read other cells" + at);
+}
+
 static void colour_prior() {
   ClutFitCells cells;
   cells.n = 3;
@@ -468,6 +566,8 @@ int main() {
     scene_held(rgb_led, engine, "RGB LED");
     given_e(bundle, engine, "white light");
     given_e(rgb_led, engine, "RGB LED");
+    clut_fit_units(bundle, engine, "white light");
+    clut_fit_units(rgb_led, engine, "RGB LED");
   } catch (const std::exception& e) {
     check(false, std::string("held: no engine (") + e.what() + "): the search cannot run");
   }

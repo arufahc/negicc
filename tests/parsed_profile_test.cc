@@ -23,11 +23,17 @@ void* operator new(std::size_t n) {
   if (void* p = std::malloc(n ? n : 1)) return p;
   throw std::bad_alloc();
 }
+// GCC 11 and later warn that this delete does not match its new, which is std::malloc. GCC's alone: clang's warning
+// of that name checks delete expressions, and a clang without it warns of the pragma.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11
 #pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmismatched-new-delete"   // this operator new is std::malloc
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11
 #pragma GCC diagnostic pop
+#endif
 
 // A profile with tables of its own: n-entry curves (a power t^g, g per channel) and a dim^3 clut.
 static ParsedFilmProfile make_profile(int n, int dim, float g) {

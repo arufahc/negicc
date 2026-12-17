@@ -155,6 +155,8 @@ double clut_fit_chroma_scale(int n, const double* lab, const float* mu, const fl
 
 bool ClutFit::build(const ClutFitCells& c, const float* mu, const float* sigma) {
   *this = ClutFit();
+  if (c.n <= 0 || !mu || !sigma || c.lab.size() < 3 * (size_t)c.n || (!c.q.empty() && c.q.size() < (size_t)c.n))
+    return false;
   std::vector<double> q, ma, mb;
   for (int i = 0; i < c.n; ++i) {
     if (!clut_fit_cell_ok(&c.lab[3 * (size_t)i], mu + 3 * i, sigma + 3 * i)) continue;
@@ -196,6 +198,15 @@ bool ClutFit::build(const ClutFitCells& c, const float* mu, const float* sigma) 
     tone(L_[i], t);
     ra_[i] = ta_[i] - t[0];
     rb_[i] = tb_[i] - t[1];
+  }
+  // Finite numbers whose weighted sums pass the range of a double (a* or b* far beyond any colour's, sigma near 0)
+  // give no CLUT fit rather than one that moves every colour to NaN.
+  bool finite = std::isfinite(rbar[0]) && std::isfinite(rbar[1]);
+  for (size_t i = 0; i < L_.size() && finite; ++i)
+    finite = std::isfinite(ta_[i]) && std::isfinite(tb_[i]) && std::isfinite(ra_[i]) && std::isfinite(rb_[i]);
+  if (!finite) {
+    *this = ClutFit();
+    return false;
   }
   return true;
 }
@@ -256,7 +267,8 @@ double clut_fit_unshow(const PipelineConfig* cfg, double y) {
 
 }  // namespace
 
-void ClutFit::apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* cfg) const {
+void ClutFit::apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* cfg,
+                                bool keeps_outside) const {
   for (int c = 0; c < 3; ++c) out[c] = in[c];
   const double shown[3] = {clut_fit_show(cfg, in[0]), clut_fit_show(cfg, in[1]), clut_fit_show(cfg, in[2])};
   double lab[3], d[2];
@@ -268,19 +280,24 @@ void ClutFit::apply_linear_srgb(const double in[3], double out[3], const Pipelin
   clut_fit_lab_to_rgb(lab, e0);
   clut_fit_lab_to_rgb(moved, e1);
   for (int c = 0; c < 3; ++c) {
-    const double D = e1[c] - e0[c], x = clut_fit_unshow(cfg, shown[c] + D);
+    // On an output that keeps what lies outside what the picture shows, a channel no value shows as it is (below 0,
+    // or at or above the shoulder's ceiling, or 1 without it) moves by D from where it is, whichever way D points: it
+    // is not pulled back inside.
+    const double D = e1[c] - e0[c];
+    const bool shows = !keeps_outside || (in[c] >= 0.0 && std::isfinite(clut_fit_unshow(cfg, shown[c])));
+    const double x = shows ? clut_fit_unshow(cfg, shown[c] + D) : NAN;
     out[c] = std::isfinite(x) ? x : in[c] + D;
   }
 }
 
 bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
-                      ParsedFilmProfile& prof, ClutFit& m) {
+                      bool keeps_outside, ParsedFilmProfile& prof, ClutFit& m) {
   if (!m.build(cells, mu, sigma)) {
     std::cerr << "ERROR! The CLUT fit has no usable cell (--fit_clut off converts without it)" << std::endl;
     return false;
   }
   const PipelineConfig shown = make_pipeline_config(prof.data, AUTO_KNEE, x_hi, encoding);
-  if (!clut_fit_profile_table(m, prof.data, prof.clut, &shown)) {
+  if (!clut_fit_profile_table(m, prof.data, prof.clut, &shown, keeps_outside)) {
     std::cerr << "ERROR! The CLUT fit: the profile has no table it can be composed into" << std::endl;
     return false;
   }
@@ -289,7 +306,7 @@ bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* s
 }
 
 bool clut_fit_profile_table(const ClutFit& m, const negicc::ProfileData& p, std::vector<float>& clut,
-                            const PipelineConfig* shown) {
+                            const PipelineConfig* shown, bool keeps_outside) {
   const size_t nodes = (size_t)std::max(p.clut_dim[0], 0) * std::max(p.clut_dim[1], 0) * std::max(p.clut_dim[2], 0);
   if (nodes == 0 || clut.size() != nodes * 3) return false;
   for (int c = 0; c < 3; ++c) {
@@ -300,14 +317,17 @@ bool clut_fit_profile_table(const ClutFit& m, const negicc::ProfileData& p, std:
   if (!m.active()) return true;
   const double* to_rgb = clut_fit_matrices().pcs_to_rgb;
   // The nodes, shared among the program's threads (OMP_NUM_THREADS; no count of their own); each node is computed
-  // alone and written to its own place, so the table is the same at any thread count.
+  // alone and written to its own place, so the table is the same at any thread count (the same table at 1, 2 and 4).
+  // Measured so far only on a 4-core x86-64 host shared with other jobs (a 45^3 table, a 768-cell CLUT fit, medians
+  // of 9): 1.31 s on 1 thread and 0.64 s on 4 in the quietest runs, up to 1.8 s and 2.1 s in busier ones, too noisy
+  // to set a count by. Owed: the timings on a many-core machine and on a Jetson Orin Nano, and a ThreadSanitizer run.
   #pragma omp parallel for schedule(dynamic, 64)
   for (long long k = 0; k < (long long)nodes; ++k) {
     float* v = &clut[(size_t)k * 3];
     const double pcs[3] = {(double)v[0] * kPcsScale, (double)v[1] * kPcsScale, (double)v[2] * kPcsScale};
     double rgb[3], moved[3], out[3];
     for (int r = 0; r < 3; ++r) rgb[r] = to_rgb[r * 3] * pcs[0] + to_rgb[r * 3 + 1] * pcs[1] + to_rgb[r * 3 + 2] * pcs[2];
-    m.apply_linear_srgb(rgb, moved, shown);
+    m.apply_linear_srgb(rgb, moved, shown, keeps_outside);
     if (moved[0] == rgb[0] && moved[1] == rgb[1] && moved[2] == rgb[2]) continue;
     const double d[3] = {moved[0] - rgb[0], moved[1] - rgb[1], moved[2] - rgb[2]};
     linear_srgb_to_pcs(d, out);   // linear: the node's PCS moved by the PCS of the change
@@ -325,7 +345,7 @@ bool clut_fit_profile_table(const ClutFit& m, const negicc::ProfileData& p, std:
 bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
                        const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
                        const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out,
-                       double colour_prior) {
+                       double colour_prior, bool keeps_outside) {
   out = ClutFitResult{};
   const size_t n = mu_in.size() / 3;
   std::vector<uint8_t> preview;
@@ -351,13 +371,16 @@ bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const 
   }
   out.x_hi = p1.shoulder;
   out.encoding = encoding;
+  out.keeps_outside = keeps_outside;
   if (!ClutFit().build(*cells, out.mu.data(), out.sigma.data())) {
     out = ClutFitResult{};
     out.no_cell = true;   // nothing composed: the picture as it is
     return true;
   }
   auto clut_fit = std::make_shared<ClutFit>();
-  if (!compose_clut_fit(*cells, out.mu.data(), out.sigma.data(), out.x_hi, out.encoding, prof, *clut_fit)) return false;
+  if (!compose_clut_fit(*cells, out.mu.data(), out.sigma.data(), out.x_hi, out.encoding, out.keeps_outside, prof,
+                        *clut_fit))
+    return false;
   out.cells = cells;
   out.clut_fit = clut_fit;
   out.ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -366,7 +389,8 @@ bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const 
 
 bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                         double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                        const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out) {
+                        const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out,
+                        bool keeps_outside) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
   const Clock::time_point t0 = Clock::now();
   const int idx = res.target_idx;
@@ -390,13 +414,17 @@ bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negic
   }
   ConversionParams p = res.params;
   p.shoulder = x_hi;
+  // The preview renders in the search's units: a TriLED search runs on M_frame / e_norm with E in the reference's
+  // units, while res.params.e is in this frame's (white light searches in the frame's units).
+  if (bundle.has_crosstalk) p.e = frame_scaled(p.e * fr.e_norm(), "E in the reference's units");
   std::vector<uint8_t> preview;
   fr.render_preview(idx, p, preview);
   const std::vector<float> c0 = fr.patch_lab(preview);
   const std::vector<double> cells0(c0.begin(), c0.end());
   return scene_clut_fit_at(fr, bundle.targets[idx].film_prof, idx, cells0, p, res.intent_mu, res.intent_sigma, {},
                            encoding, t0, out,
-                           res.print_exposure && !bundle.has_crosstalk ? kClutFitColourPriorAtPrint : kClutFitPrior);
+                           res.print_exposure && !bundle.has_crosstalk ? kClutFitColourPriorAtPrint : kClutFitPrior,
+                           keeps_outside);
 }
 
 }  // namespace negicc

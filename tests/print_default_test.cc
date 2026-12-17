@@ -12,13 +12,17 @@
 // 5. The knobs and --fit_curves auto, off and on are taken with the default print, as with --print.
 // 6. --scene is part of the arguments a sidecar is matched by (result_args).
 // 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too); a
-//    scene held at the print's exposure (either light) gives --scene alone, its searches run again. The auto block's
+//    scene held at the print's exposure (either light) gives --scene alone, its searches run again; a scene with a
+//    CLUT fit on a pinned search gives the given -E, gains and --target for its search run again; a scene replayed
+//    from its values with --skin gives --dino skin:<file> and --dino_backend as given. The auto block's
 //    print_exposure records A, t and E, and read back (read_print_exposure) gives them; one that holds the print's g, b
 //    or curves (a scene that took its balance from the print) is not read, so the conversion searches again, nor is one
 //    without E or with t outside the brackets.
 // 8. --fit_clut takes auto (the default), on and off, and nothing else. Its rule (fit_clut_runs): auto on every
 //    white-light picture and not on an RGB-LED one, on on both, off on neither.
 //    A CLUT fit that finds no usable cell (fit_clut_skips_no_cell): auto writes the picture without it, on refuses.
+// 9. The sidecar's inputs.option_files: the values options read as files (--flag=value too), not the values of other
+//    options that a file in the folder is named like.
 #include "cli/options.h"
 #include "cli/pipeline.h"
 #include "negicc.h"
@@ -26,6 +30,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -252,6 +257,54 @@ int main() {
     }
   }
   {
+    // A scene with a CLUT fit on a pinned search: its replay runs the search again, holding the given -E, gains and
+    // --target (not the recorded values, which the search solved around them).
+    static const ClutFitCells cells{};
+    Sidecar sc;
+    sc.is_bundle = true;
+    sc.scene = true;
+    sc.clut_fit_scene = true;
+    sc.clut_fit_cells = &cells;
+    sc.exposure_comp = 2.0f;
+    sc.bundle_target_idx = 4;
+    sc.pin_mask = PIN_E | PIN_G | PIN_B;
+    sc.pin_values[0] = 1.5f;
+    sc.pin_values[1] = 1.25f;
+    sc.pin_values[2] = 0.75f;
+    sc.pin_target = 2;
+    std::vector<std::string> cli = cli_of(sc);
+    check(has(cli, "--scene") && has(cli, "-E", "1.5") && has(cli, "--gain_g", "1.25") &&
+              has(cli, "--gain_b", "0.75") && has(cli, "--target", "2") && !has(cli, "--target", "4") &&
+              !has(cli, "--fit_curves"),
+          "cli_equivalent of a pinned scene with a CLUT fit: the given -E, gains and --target, searched again");
+    sc.pin_mask = PIN_E;
+    sc.pin_target = -1;
+    cli = cli_of(sc);
+    check(has(cli, "-E", "1.5") && !has(cli, "--gain_g") && !has(cli, "--gain_b") && !has(cli, "--target"),
+          "cli_equivalent of a scene with a CLUT fit and -E alone: -E alone");
+  }
+  {
+    // A scene replayed from its values with --skin and a skin head given by --dino: the skin entry alone, and the
+    // backend its pass ran on.
+    SkinRecord skin;
+    skin.arg = "lightness=0.5";
+    Sidecar sc;
+    sc.is_bundle = true;
+    sc.scene = true;
+    sc.skin = &skin;
+    sc.skin_head_file = "custom.bin";
+    sc.dino_arg = "intent:adapter_dir,skin:custom.bin";
+    sc.dino_backend_arg = "cpu";
+    const std::vector<std::string> cli = cli_of(sc);
+    check(has(cli, "-E") && has(cli, "--dino", "skin:custom.bin") && has(cli, "--dino_backend", "cpu") &&
+              has(cli, "--skin", "lightness=0.5"),
+          "cli_equivalent of a scene from its values with --skin: --dino skin:<file> and --dino_backend");
+    sc.skin = nullptr;
+    const std::vector<std::string> plain = cli_of(sc);
+    check(!has(plain, "--dino") && !has(plain, "--dino_backend"),
+          "cli_equivalent of a scene from its values without --skin: no --dino");
+  }
+  {
     Sidecar sc;
     sc.is_bundle = true;
     sc.print_id = "kodak_portra_endura";
@@ -259,6 +312,45 @@ int main() {
     const std::vector<std::string> cli = cli_of(sc);
     check(has(cli, "--print", "kodak_portra_endura") && !has(cli, "--scene") && !has(cli, "-E"),
           "cli_equivalent of the default print: --print kodak_portra_endura, no --scene, no values");
+  }
+
+  // 9. The files the options name (inputs.option_files): the values options read as files, "--flag=value" too, and
+  //    not the values of other options that a file in the folder happens to be named like.
+  {
+    const fs::path dir = fs::temp_directory_path() / ("print_default_test_files_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    const fs::path was = fs::current_path();
+    fs::current_path(dir);
+    for (const char* f : {"0.2", "srgb", "portra400", "lightness=1", "flat.npz", "prof.icc", "out.icc", "head.bin"})
+      std::ofstream(f) << f;
+    std::vector<std::string> args = {"neg_process", "--tint", "0.2", "-P", "srgb", "--film_stock", "portra400",
+                                     "--skin", "lightness=1", "--flat=flat.npz", "--film_profile=prof.icc",
+                                     "--dino=skin:head.bin", "-o", "out.tif", "in.arw"};
+    std::vector<char*> av;
+    for (std::string& a : args) av.push_back(a.data());
+    Sidecar sc;
+    sc.argc = (int)av.size();
+    sc.argv = av.data();
+    sc.files = {"in.arw"};
+    sc.output_path = "out.tif";
+    std::vector<std::string> named;
+    const nlohmann::ordered_json j = json_of(sc);
+    if (j.is_object() && j.contains("inputs") && j["inputs"].contains("option_files"))
+      for (const auto& f : j["inputs"]["option_files"]) named.push_back(f["arg"].get<std::string>());
+    check(named == std::vector<std::string>({"head.bin", "prof.icc", "flat.npz"}),
+          "option_files: --dino=, --film_profile= and --flat= files, in result_args' order, nothing else (got " +
+              std::to_string(named.size()) + ")");
+    args[4] = "out.icc";   // -P with a file: recorded; -P srgb above was not
+    av.clear();
+    for (std::string& a : args) av.push_back(a.data());
+    sc.argv = av.data();
+    named.clear();
+    const nlohmann::ordered_json k = json_of(sc);
+    if (k.is_object() && k.contains("inputs") && k["inputs"].contains("option_files"))
+      for (const auto& f : k["inputs"]["option_files"]) named.push_back(f["arg"].get<std::string>());
+    check(std::find(named.begin(), named.end(), "out.icc") != named.end(), "option_files: -P <file> is recorded");
+    fs::current_path(was);
+    fs::remove_all(dir);
   }
 
   if (!g_fail) std::printf("print_default_test: all assertions passed.\n");

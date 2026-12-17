@@ -38,7 +38,7 @@ constexpr float kCoreLow = 0.60f, kCoreSpan = 0.25f;
 // reaches 1 at full "where", times the hue prior below.
 constexpr float kSeedLow = 0.60f;
 // A generic skin hue for the fit's seed only: CIELAB hue 23 to 91 degrees (the range of the SP-3000 skin locus,
-// sp3000_emulation.cc), each end widened by 15 degrees of ramp, and a chroma above 3 with 4 of ramp.
+// sp3000_looks.cc), each end widened by 15 degrees of ramp, and a chroma above 3 with 4 of ramp.
 constexpr float kHueLow = 8.0f, kHueHigh = 106.0f, kHueRamp = 15.0f, kChromaLow = 3.0f, kChromaRamp = 4.0f;
 // The fit: this many rounds, each dropping the seeds farther than kFitTrim spreads from the lines; the final spread is
 // widened by kSpreadWiden. A pixel's colour counts fully within kColourIn spreads of the lines and not at all from
@@ -110,7 +110,8 @@ constexpr int kTileSideMin = 384, kCloseTilesMax = 16;
 constexpr float kSureLow = 0.50f, kSureHigh = 0.80f, kCloseLow = 0.10f, kCloseHigh = 0.60f;
 constexpr float kTileFloor = 0.02f, kCloseCover = 0.25f;
 
-inline float clamp01f(float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
+// NaN goes to 0: a share or a weight that is not a number counts as none.
+inline float clamp01f(float v) { return !(v > 0.0f) ? 0.0f : v > 1.0f ? 1.0f : v; }
 
 // A Gaussian blur of one plane, in place: separable, the kernel cut at 4 sigma and the picture mirrored at its edges
 // (the edge pixel repeated), as scipy.ndimage.gaussian_filter's defaults, which the numbers above were set with.
@@ -183,7 +184,12 @@ void square_extreme(std::vector<float>& img, int w, int h, int r, bool largest) 
 // The cells enlarged to w x h by bicubic interpolation (Keys' kernel with a = -0.5, a cell's value at its centre, the
 // taps beyond the grid dropped and the rest renormalised: Pillow's BICUBIC, which the numbers above were set with).
 // The result overshoots a little beside a step, which the ramps that read it clip.
-std::vector<float> enlarge_cells(const float* cells, int gw, int gh, int w, int h) {
+std::vector<float> enlarge_cells(const float* cells_in, int gw, int gh, int w, int h) {
+    // A cell that is not a finite number (a broken head) counts as no skin, and does not spread to its neighbours.
+    std::vector<float> finite(cells_in, cells_in + (size_t)gw * gh);
+    for (float& v : finite)
+        if (!std::isfinite(v)) v = 0.0f;
+    const float* cells = finite.data();
     auto kernel = [](double x) {
         x = std::fabs(x);
         const double a = -0.5;
@@ -205,7 +211,12 @@ std::vector<float> enlarge_cells(const float* cells, int gw, int gh, int w, int 
             const double centre = (o + 0.5) * scale;
             int lo = std::max(0, (int)(centre - support + 0.5));
             int hi = std::min(n_in, (int)(centre + support + 0.5));
-            if (hi - lo > 5) hi = lo + 5;   // enlarging takes at most 5; a reduction is cut to its nearest cells
+            if (hi - lo > 5) {
+                // Enlarging takes at most 5; a reduction is cut to the 5 cells nearest the centre (the cell it falls
+                // in and two each side), not the first 5 of its support, which lie in the kernel's negative lobe.
+                lo = std::min(std::max(lo, (int)std::floor(centre) - 2), hi - 5);
+                hi = lo + 5;
+            }
             if (hi <= lo) { lo = std::min(n_in - 1, std::max(0, (int)centre)); hi = lo + 1; }
             Taps& tp = t[(size_t)o];
             tp.first = lo;
@@ -416,6 +427,8 @@ inline Rgb hold_in_range(Rgb from, Rgb to) {
 
 // A table from a 16-bit code to its linear value.
 std::vector<float> decode_table(SkinEncoding encoding, const WideOutput* wide) {
+    if (encoding == kSkinProphoto && !wide)
+        throw std::invalid_argument("the skin stage: a ProPhoto picture needs its WideOutput (wide is null)");
     std::vector<float> t(65536);
     for (int i = 0; i < 65536; ++i) {
         const float c = (float)i / 65535.0f;
@@ -444,7 +457,7 @@ struct WideMatrices {
 }  // namespace
 
 float SkinMask::at(int x, int y, int pic_w, int pic_h) const {
-    if (weight.empty()) return 0.0f;
+    if (width < 1 || height < 1 || pic_w < 1 || pic_h < 1 || weight.size() != (size_t)width * height) return 0.0f;
     const double u = (x + 0.5) * width / pic_w - 0.5, v = (y + 0.5) * height / pic_h - 0.5;
     const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
     const float fx = (float)(u - x0), fy = (float)(v - y0);
@@ -484,8 +497,9 @@ SkinField skin_field(int width, int height, const float* cells, int grid_w, int 
             }
         }
     };
-    // Half-frame tiles, three by three and half over each other: each cell a quarter of the whole frame's.
-    if (side / 2 >= kTileSideMin) {
+    // Half-frame tiles, three by three and half over each other: each cell a quarter of the whole frame's. A tile is
+    // at least a pixel each way (a crop one pixel high and long enough would give tiles of none).
+    if (side / 2 >= kTileSideMin && std::min(width, height) / 2 >= 1) {
         const int tw = width / 2, th = height / 2;
         std::vector<float> sum(n, 0.0f), cnt(n, 0.0f);
         for (int ty = 0; ty < 3; ++ty)
@@ -560,11 +574,15 @@ SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, const float*
 
 SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, std::vector<float> up, const SkinEdits* edits) {
     SkinMask mask;
+    if (width < 1 || height < 1) return mask;
     mask.width = width;
     mask.height = height;
     const size_t n = (size_t)width * height;
     mask.weight.assign(n, 0.0f);
-    if (!rgb || width < 1 || height < 1 || up.size() != n) return mask;
+    if (!rgb || up.size() != n) return mask;
+    // A value of the field that is not a finite number counts as no skin.
+    for (float& v : up)
+        if (!std::isfinite(v)) v = 0.0f;
     const double scale = (double)std::max(width, height) / kSkinMaskSide;
     if (edits && (edits->width != width || edits->height != height || edits->paint.size() != n ||
                   edits->value.size() != n || !edits->any()))
@@ -879,8 +897,9 @@ std::vector<uint8_t> skin_overlay(const uint8_t* rgb, const SkinMask& mask) {
 
 std::vector<uint8_t> skin_overlay_resized(const uint16_t* pixels, int width, int height, int channels, int out_w,
                                           int out_h) {
+    if (out_w < 1 || out_h < 1) return {};
     std::vector<uint8_t> out((size_t)out_w * out_h * 3, 0);
-    if (!pixels || width < 1 || height < 1 || channels < 1 || out_w < 1 || out_h < 1) return out;
+    if (!pixels || width < 1 || height < 1 || channels < 1) return out;
     auto sample = [&](int x, int y, int c) {
         return (double)pixels[((size_t)y * width + x) * channels + (channels >= 3 ? c : 0)];
     };
@@ -917,6 +936,7 @@ std::vector<uint8_t> skin_overlay_resized(const uint16_t* pixels, int width, int
 
 SkinEdits read_skin_overlay(const uint8_t* rgb, const SkinMask& own, const uint8_t* overlay) {
     SkinEdits e;
+    if (own.width < 1 || own.height < 1) return e;
     e.width = own.width;
     e.height = own.height;
     const int width = own.width, height = own.height;
@@ -1080,6 +1100,8 @@ std::vector<float> skin_mask_cells(const SkinMask& mask, int grid_w, int grid_h)
 
 std::vector<uint8_t> skin_preview(const uint16_t* pixels, int width, int height, int channels, SkinEncoding encoding,
                                   const WideOutput* wide, int max_side, int& out_w, int& out_h) {
+    out_w = out_h = 0;
+    if (!pixels || width < 1 || height < 1 || channels < 3 || max_side < 1) return {};
     const int long_side = std::max(width, height);
     const double f = long_side > max_side ? (double)max_side / long_side : 1.0;
     out_w = std::max(1, (int)std::lround(width * f));
@@ -1128,6 +1150,7 @@ Rgb skin_move_pixel(Rgb linear_srgb, float w, const SkinMove& move) {
 SkinApplied apply_skin(uint16_t* pixels, int width, int height, int channels, SkinEncoding encoding,
                        const WideOutput* wide, const SkinMask& mask, const SkinMove& move) {
     SkinApplied a;
+    if (!pixels || width < 1 || height < 1 || channels < 3) return a;
     a.pixels = (long long)width * height;
     const std::vector<float> lin = decode_table(encoding, wide);
     const WideMatrices wm(encoding == kSkinProphoto ? wide : nullptr);

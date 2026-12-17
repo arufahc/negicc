@@ -127,6 +127,10 @@ struct Sidecar {
   float exposure_comp = 1.0f, gain_g = 1.0f, gain_b = 1.0f;  // absolute, on the crosstalk (matrix.*)
   const float* station_params = nullptr;  // with a bundle: E, g, b as -E, --gain_g, --gain_b take them
   unsigned pin_mask = 0;
+  // A pinned search's given values (Setup::pinned_search): -E, --gain_g and --gain_b as given (those pin_mask names)
+  // and the --target bracket (-1: none), which a replay that runs the search again holds as this run did.
+  float pin_values[3] = {1.0f, 1.0f, 1.0f};
+  int pin_target = -1;
   float knee = 0.95f;
   ShoulderInfo shoulder;
   const DinoSolveResult* dino = nullptr; // the single-profile search, when it ran
@@ -187,6 +191,7 @@ struct Sidecar {
   // with the shares, the targets and the clipping, and the replay converts without the stage.
   bool tone_moved_nothing = false;
   const SkinRecord* skin = nullptr;      // the skin stage, when --skin ran it
+  std::string skin_head_file;            // --dino skin:<file>, the skin head given in place of the built-in one
   const ToneClip* tone_clip = nullptr;
   // The curves the cli_equivalent replays when they differ from input_curves (re-anchored at the knobs' E, g and b);
   // null: input_curves.
@@ -222,6 +227,7 @@ struct Sidecar {
   float scene_print_base_k = 1.0f;
   float clut_fit_x_hi = 1.0f;
   int clut_fit_encoding = 0;
+  bool clut_fit_keeps_outside = false;
   // --print, on a picture or a density output: the value its replay gives (print_settings_value), so a density run's
   // base floor (raised only with --print) and its CLF are made again. Empty: no --print.
   std::string print_value;

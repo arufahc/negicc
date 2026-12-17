@@ -292,7 +292,7 @@ bool search_conversion_params(const ProfileBundle& bundle, DinoV3Engine& engine,
 // brackets mixed linearly in light, weights 1 - w and w with w = t - floor(t), as one profile the pipeline renders: input
 // tables (1 - w) T_lo + w T_hi, identity output tables, and a table whose node at u holds the mix at the input that the
 // mixed input tables take to u. False (said) when the bundle has no bracket, or two brackets' tables differ in size,
-// carry a matrix or have no table.
+// are not the size of their dimensions, carry a matrix or have no table.
 bool bracket_profile_at(const ProfileBundle& bundle, double t, ParsedFilmProfile& out);
 
 // What shade_grey_from_brackets did: the table's nodes it moved, the mean light density above the base below which
@@ -314,9 +314,10 @@ struct ShadeGrey {
 // mid grey up. Each node of p's table whose input lies below the place (its mean density over the three channels) is
 // scaled by the gains at its density, channel by channel in linear sRGB, and put back at the luminance (Y) it had; a
 // channel below 0 is not scaled up, and a node whose luminance would need a scale outside 0.5 .. 2 stays as it is. The
-// input tables and the nodes at the place or above stay to the bit. False, p untouched, when the bundle has fewer than
-// two brackets, no grey balance curves or mid greys that do not rise, or p has no table, a matrix beside it or output
-// curves after it (the brackets' mix has none; a bracket's own profile may); said (may be null) is filled.
+// input tables and the nodes at the place or above stay to the bit. False, p untouched, when t is not finite, the
+// bundle has fewer than two brackets, no grey balance curves, mid greys that do not rise or the place's upper
+// neighbour's mid grey at or below the base, or p has no table, one whose size is not its dimensions', a matrix beside
+// it or output curves after it (the brackets' mix has none; a bracket's own profile may); said (may be null) is filled.
 bool shade_grey_from_brackets(const ProfileBundle& bundle, double t, ParsedFilmProfile& p, ShadeGrey* said = nullptr);
 
 // The profile a scene held at the place t is made with, on either light: bracket_profile_at(t) with the shade's grey
@@ -518,33 +519,36 @@ bool run_curve_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::Rg
                    double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                    const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
                    int encoding, const ToneHead* tone_head, CurveFitResult& out,
-                   ClutFitResult* clut_fit = nullptr);
+                   ClutFitResult* clut_fit = nullptr, bool clut_fit_keeps_outside = false);
 // With clut_fit (--fit_clut), between steps 3 and 4: the CLUT fit on the picture the curves make, composed into the
-// bracket's table (scene_clut_fit_at), s from the search's result before the fit and q (the neutral head's p^2 on the
-// fit's cells) where the fit made curves.
+// bracket's table (scene_clut_fit_at, for an output that keeps what lies outside sRGB with clut_fit_keeps_outside), s
+// from the search's result before the fit and q (the neutral head's p^2 on the fit's cells) where the fit made curves.
 // On a result held at the print's exposure (res.print_exposure, search_scene_at_print) E is held (PIN_E): the fit
 // neither solves it nor re-meters it, and the CLUT fit's colour part is shrunk at kClutFitColourPriorAtPrint (white
 // light; the curve fit is white light's).
 
 // The CLUT fit on a scene picture with no curve fit (TriLED, --fit_curves off): on the search's result res at the
 // roll-off x_hi, s and the render from the same preview, no q; composed into the bracket's table for the export's
-// picture (encoding, the shoulder x_hi). False (said) on a bad bracket, a field that does not match, or no cell.
+// picture (encoding, the shoulder x_hi; keeps_outside as scene_clut_fit_at's). False (said) on a bad bracket, a
+// field that does not match, or no cell.
 bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                         double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                        const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out);
+                        const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out,
+                        bool keeps_outside = false);
 // The CLUT fit m built from cells (as recorded, with the field mu and sigma) and composed into prof's table for the
-// picture shown with the shoulder x_hi in encoding (ClutFit::apply_linear_srgb). False (said) when it has no cell
-// or prof no table to take it.
+// picture shown with the shoulder x_hi in encoding, on an output that keeps what lies outside sRGB or not
+// (keeps_outside; ClutFit::apply_linear_srgb). False (said) when it has no cell or prof no table to take it.
 bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
-                      ParsedFilmProfile& prof, ClutFit& m);
+                      bool keeps_outside, ParsedFilmProfile& prof, ClutFit& m);
 // The CLUT fit on a scene picture, composed into the bracket's table prof (run_curve_fit's and
 // run_scene_clut_fit's; fit_clut.cc), its colour part shrunk at colour_prior cells (ClutFitCells::colour_prior; both
 // callers give kClutFitColourPriorAtPrint on a white-light result held at the print's exposure,
-// ParamSearchResult::print_exposure).
+// ParamSearchResult::print_exposure). keeps_outside: the output keeps what lies outside sRGB (-P prophoto, an ICC
+// profile; ClutFit::apply_linear_srgb), recorded in out.
 bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
                        const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
                        const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out,
-                       double colour_prior = kClutFitPrior);
+                       double colour_prior = kClutFitPrior, bool keeps_outside = false);
 
 }  // namespace negicc
 

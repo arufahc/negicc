@@ -9,9 +9,12 @@
 //   measure on a bracket outside the bundle and on a scan exposure that is not finite
 // - read_film_base_capture on a base scaled past a double's range (#361 item 4)
 // - the decode of an ROI: the same pixels whatever ROI around them is asked for, and an X-Trans ROI under 512 pixels
+// - the warning on a TIFF's baked-in Adobe Camera Raw look: no look read from an empty <crs:Look/> or from a tag whose
+//   name only begins with crs:Look (#608; rgb_input.cc is compiled in for it, describe_nonlinear_xmp being file-local)
 // Each test fails on negicc before these checks: a wrong return, or the sanitizer stops at undefined behaviour.
 
 #include "input/raw_input.cc"
+#include "input/rgb_input.cc"
 #include "negicc.h"
 
 #include <algorithm>
@@ -348,6 +351,26 @@ static void test_roi_decode_independent_of_roi() {
   rmdir(dir);
 }
 
+// #608: the look named in an XMP packet is the one inside its <crs:Look> element. Before: an empty <crs:Look/> took the
+// next crs:Name of the packet (a mask's, here) as the look's, and <crs:LookTable> was taken for <crs:Look>.
+static void test_xmp_look() {
+  const std::string head = "<rdf:Description crs:AlreadyApplied=\"True\" crs:ToneCurveName2012=\"Linear\">";
+  const std::string mask =
+      "<crs:MaskGroupBasedCorrections><rdf:li crs:Name=\"Sky mask\"/></crs:MaskGroupBasedCorrections>";
+  const std::string tail = "</rdf:Description>";
+  assert(describe_nonlinear_xmp(head + "<crs:Look/>" + mask + tail).empty());
+  assert(describe_nonlinear_xmp(head + "<crs:Look crs:Name=\"\"/>" + mask + tail).empty());
+  assert(describe_nonlinear_xmp(head + "<crs:Look\n crs:Name=\"\" />" + mask + tail).empty());
+  assert(describe_nonlinear_xmp(head + "<crs:LookTable>t</crs:LookTable>" + mask + tail).empty());
+  assert(describe_nonlinear_xmp(head + "<crs:LookName crs:Name=\"Adobe Color\"/>" + tail).empty());
+  // A look that is there is still named: in an element, in the start tag's attributes, and after a prefixed tag.
+  const std::string color = "<crs:Look><rdf:Description crs:Name=\"Adobe Color\"/></crs:Look>";
+  assert(describe_nonlinear_xmp(head + color + mask + tail) == "look \"Adobe Color\"");
+  assert(describe_nonlinear_xmp(head + "<crs:Look crs:Name=\"Vivid\"/>" + mask + tail) == "look \"Vivid\"");
+  assert(describe_nonlinear_xmp(head + "<crs:LookTable>t</crs:LookTable>" + color + tail) == "look \"Adobe Color\"");
+  assert(describe_nonlinear_xmp(head + "<crs:Look><crs:Name>Linear Look</crs:Name></crs:Look>" + tail).empty());
+}
+
 int main(int argc, char** argv) {
   // The white-light bundle the knob and fit tests load (the built-in Portra 400 D65 one); argv[1]
   // runs one test by name.
@@ -361,6 +384,7 @@ int main(int argc, char** argv) {
   if (t.empty() || t == "search") test_search_entry_arguments();
   if (t.empty() || t == "film_base_capture") test_film_base_capture_not_finite();
   if (t.empty() || t == "roi") test_roi_decode_independent_of_roi();
+  if (t.empty() || t == "xmp_look") test_xmp_look();
   std::printf("decode_inputs_test%s%s: all assertions passed.\n", t.empty() ? "" : " ", t.c_str());
   return 0;
 }

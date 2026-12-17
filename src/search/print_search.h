@@ -178,10 +178,6 @@ struct PrintCurveFitData {
 bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, CurveFitResult& out,
                       PrintSceneCurve& curve, double& a, float& g, float& b);
 
-// What the print's search record says when it held g and b at 1 (PrintMaterial::gains_held).
-constexpr const char* kPrintGainsHeld =
-    "held at 1: the material's settings leave g and b without effect on colour, so only A was searched";
-
 // The print's search's view of a print (search_print_continuous): its input tables at A (pc.trc_at), the range of A,
 // the brackets' A_mid and gains_held. It refers to pc, which outlives it.
 ContinuousPrint continuous_print(const PrintContinuum& pc, bool gains_held);

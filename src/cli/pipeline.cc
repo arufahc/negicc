@@ -321,6 +321,14 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
 // in ProPhoto without the sRGB gamut's clamp at 0 (negicc.h convert_pixel_prophoto).
 static bool decides_as_srgb(const std::string& colorspace) { return colorspace == "srgb" || colorspace == "prophoto"; }
 
+// The picture's output keeps what lies outside linear sRGB's [0, 1] (-P prophoto, an ICC profile), which the sRGB
+// encodings (srgb, srgb-g10 and srgb-linear, every sample format) hold to it (encode_output): a scene's CLUT fit is
+// composed for it so (ClutFit::apply_linear_srgb's keeps_outside).
+static bool keeps_outside_srgb(const Options& o, const Setup& s) {
+  return !s.density && !o.colorspace.empty() && o.colorspace != "srgb" && o.colorspace != "srgb-g10" &&
+         o.colorspace != "srgb-linear";
+}
+
 // A custom -P profile is written through: the conversion writes three samples a pixel through a transform from PCS
 // XYZ into it (CpuBackend::convert), which LittleCMS cannot build for a Gray or CMYK profile, or for one without a
 // transform from the PCS. False, with the error logged, for one it cannot.
@@ -1026,14 +1034,15 @@ static int load_search_networks(const Options& o, Setup& s) {
           cs.clut_fit_mu.size() != (size_t)cs.clut_fit_cells->n * 3 ||
           cs.clut_fit_sigma.size() != cs.clut_fit_mu.size() ||
           !negicc::compose_clut_fit(*cs.clut_fit_cells, cs.clut_fit_mu.data(), cs.clut_fit_sigma.data(),
-                                    cs.clut_fit_x_hi, cs.clut_fit_encoding, bundle.targets[cs.target_idx].film_prof,
-                                    m) ||
+                                    cs.clut_fit_x_hi, cs.clut_fit_encoding, cs.clut_fit_keeps_outside,
+                                    bundle.targets[cs.target_idx].film_prof, m) ||
           !keep_clut_fit(s, *cs.clut_fit_cells, cs.clut_fit_mu, cs.clut_fit_sigma, 0.0)) {
         log_error("The reused CLUT fit cannot be built\n");
         return 1;
       }
       s.clut_fit_x_hi = cs.clut_fit_x_hi;
       s.clut_fit_encoding = cs.clut_fit_encoding;
+      s.clut_fit_keeps_outside = cs.clut_fit_keeps_outside;
     }
     s.fit_curves_active = false;  // the curves (or none) come from the previous run
     s.tone_active = false;        // and so does the tone curve (or none)
@@ -1217,6 +1226,12 @@ static int prepare_skin(const Options& o, const Setup& s) {
   if (!find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.onnx")) {
     log_error("--skin runs the backbone with the Portra 400 intent adapter (%s), which this neg_process was built "
               "without\n", kSkinAdapterDir);
+    return 1;
+  }
+  // The stage loads the backbone after the conversion where the search did not load it: a backend it would refuse is
+  // refused here.
+  if (o.dino_backend != "auto" && o.dino_backend != "cpu" && o.dino_backend != "gpu") {
+    log_error("--dino_backend: '%s' is not auto, cpu or gpu\n", control_escaped(o.dino_backend).c_str());
     return 1;
   }
   if (o.skin_head_file.empty() && !find_embedded_file(kSkinHeadFile)) {
@@ -2352,12 +2367,17 @@ static bool scene_clut_fit_unfitted(const Options& o, Setup& s, Scan& scan, cons
                                     double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
   const ParamSearchResult& res = scan.cand.auto_res;
   const int encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+  // Only the sRGB encoding applies a roll-off (as the curve fit and plan_auto_tone_stage render it): the CLUT fit of
+  // a picture written without one is read and composed without one.
   float q995 = 0.0f;
-  const float x_hi = measure_rolloff_x_hi(s.bundle, res.target_idx, frame, scan_shutter_s, scan_iso, res.params.e,
-                                          res.params.g, res.params.b, ParamSearchOptions{}.crop_ratio, &q995,
-                                          scan.film_base_rgb(), search_renderer(o, s));
+  const float x_hi = encoding == ENCODE_SRGB
+                         ? measure_rolloff_x_hi(s.bundle, res.target_idx, frame, scan_shutter_s, scan_iso,
+                                                res.params.e, res.params.g, res.params.b,
+                                                ParamSearchOptions{}.crop_ratio, &q995, scan.film_base_rgb(),
+                                                search_renderer(o, s))
+                         : 1.0f;
   if (!run_scene_clut_fit(s.bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, res, encoding, x_hi,
-                          scan.cand.clut_fit)) {
+                          scan.cand.clut_fit, keeps_outside_srgb(o, s))) {
     log_error("The CLUT fit failed\n");
     return false;
   }
@@ -2385,7 +2405,7 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
     const bool clut_fit = s.fit_clut_active && s.scene_picture;
     if (!run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
                        fit_opts, export_encoding, tone_head, scan.cand.curve_fit,
-                       clut_fit ? &scan.cand.clut_fit : nullptr)) {
+                       clut_fit ? &scan.cand.clut_fit : nullptr, keeps_outside_srgb(o, s))) {
       log_error("Fitting the input curves failed\n");
       return false;
     }
@@ -4167,22 +4187,26 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   // mask_in: a person's corrections, painted on an overlay of this picture, and the mask made again with them.
   std::vector<float> corrected_cells;
   if (!o.skin_mask_in.empty()) {
-    negicc::RgbImage file;
-    std::string err;
-    const bool read = negicc::is_jpeg_file(o.skin_mask_in) ? negicc::read_jpeg(o.skin_mask_in, file, err)
-                                                           : negicc::read_tiff(o.skin_mask_in, file, err);
-    if (!read) {
-      log_error("--skin mask_in: %s\n", control_escaped(err).c_str());
-      return 1;
+    // The file at the mask's size; the file itself is let go before the mask is made again (a 60 MP 16-bit TIFF holds
+    // about 360 MB).
+    std::vector<uint8_t> painted;
+    {
+      negicc::RgbImage file;
+      std::string err;
+      const bool read = negicc::is_jpeg_file(o.skin_mask_in) ? negicc::read_jpeg(o.skin_mask_in, file, err)
+                                                             : negicc::read_tiff(o.skin_mask_in, file, err);
+      if (!read) {
+        log_error("--skin mask_in: %s\n", control_escaped(err).c_str());
+        return 1;
+      }
+      // The overlay has the picture's shape, to a hundredth: an editor may have saved it at another size.
+      if (std::fabs((double)file.width * ph / ((double)file.height * pw) - 1.0) > 0.01) {
+        log_error("--skin mask_in: '%s' is %d x %d, not the shape of this picture (%d x %d); write its overlay with "
+                  "mask_out\n", control_escaped(o.skin_mask_in).c_str(), file.width, file.height, iw, ih);
+        return 1;
+      }
+      painted = negicc::skin_overlay_resized(file.pixels.data(), file.width, file.height, file.channels, pw, ph);
     }
-    // The overlay has the picture's shape, to a hundredth: an editor may have saved it at another size.
-    if (std::fabs((double)file.width * ph / ((double)file.height * pw) - 1.0) > 0.01) {
-      log_error("--skin mask_in: '%s' is %d x %d, not the shape of this picture (%d x %d); write its overlay with "
-                "mask_out\n", control_escaped(o.skin_mask_in).c_str(), file.width, file.height, iw, ih);
-      return 1;
-    }
-    const std::vector<uint8_t> painted =
-        negicc::skin_overlay_resized(file.pixels.data(), file.width, file.height, file.channels, pw, ph);
     const negicc::SkinEdits edits = negicc::read_skin_overlay(preview.data(), mask, painted.data());
     if (edits.difference > negicc::kSkinOverlayDifferenceMax) {
       log_error("--skin mask_in: '%s' is not an overlay of this picture as it is converted now (half of its pixels "
@@ -4433,6 +4457,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.clut_fit_ms = cm.cells ? cm.ms : s.clut_fit_ms;
   sc.clut_fit_x_hi = cm.cells ? cm.x_hi : s.clut_fit_x_hi;
   sc.clut_fit_encoding = cm.cells ? cm.encoding : s.clut_fit_encoding;
+  sc.clut_fit_keeps_outside = cm.cells ? cm.keeps_outside : s.clut_fit_keeps_outside;
   sc.scene_fit_off = s.scene_picture && s.white_light && o.fit_curves == Options::kFitCurvesOff;
   sc.scene_at_print = scan.cand.auto_res.print_exposure != nullptr || s.cached_sidecar.print_exposure != nullptr;
   {
@@ -4505,6 +4530,12 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.gain_b = c.gain_b;
   sc.station_params = c.station_params ? c.station_params->data() : nullptr;
   sc.pin_mask = c.pin_mask;
+  if (s.pinned_search) {
+    sc.pin_values[0] = o.exposure_comp;
+    sc.pin_values[1] = o.gain_g;
+    sc.pin_values[2] = o.gain_b;
+    sc.pin_target = s.manual_target_idx;
+  }
   sc.knee = c.knee;
   sc.shoulder = c.shoulder;
   if (encoding != ENCODE_SRGB && encoding != ENCODE_PROPHOTO && sc.shoulder.active()) {
@@ -4607,6 +4638,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
     sc.tone_plan = &scan.cand.tone_plan;
   }
   if (scan.skin.ran) sc.skin = &scan.skin;
+  sc.skin_head_file = o.skin_head_file;
 }
 
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {

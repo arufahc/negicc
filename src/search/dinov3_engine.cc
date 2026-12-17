@@ -16,7 +16,7 @@
 // preprocessing, DinoV3Engine with the ONNX Runtime CPU runners, the TensorRT runners (or their stubs in a USE_CUDA=0
 // build), and the Auto solver.
 
-#include "negicc.h"
+#include "search/dinov3_engine.h"
 
 #include <omp.h>
 #include <pthread.h>
@@ -40,6 +40,11 @@
 #include <vector>
 
 #include <onnxruntime_cxx_api.h>
+
+#include "common.h"
+#include "convert/color_chain.h"
+#include "preprocess/rgb_view.h"
+#include "search/search_common.h"
 
 namespace negicc {
 
@@ -663,7 +668,7 @@ DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, i
         if (!adapter_) throw std::runtime_error("DinoV3Engine::infer: the backbone model needs an adapter");
         // A TensorRT backbone with a TensorRT adapter: the tokens stay on the device, unless the neutral head, the skin
         // head's pass or the token spread reads them (one device-to-host copy per inference).
-        if (!device_adapter || neutral_head_ || (skin_head_ && skin_pass_) || token_spread_) {
+        if (!device_adapter || (skin_head_ && skin_pass_) || (!skin_pass_ && (neutral_head_ || token_spread_))) {
             tokens.resize((size_t)res.num_patches * 768);
             outs.tokens = tokens.data();
         }
@@ -692,7 +697,8 @@ DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, i
         adapter_->run(tokens.data(), res.num_patches, res.mu.data(), res.sigma.data());
     }
 
-    if (neutral_head_ && !tokens.empty()) {
+    // The skin pass reads the skin head's cells and the field; the search's own heads do not run on its pictures.
+    if (neutral_head_ && !skin_pass_ && !tokens.empty()) {
         const auto tn0 = std::chrono::high_resolution_clock::now();
         res.neutral_p.resize((size_t)res.num_patches);
         neutral_head_->run(tokens.data(), res.num_patches, res.neutral_p.data());
@@ -705,7 +711,7 @@ DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, i
         skin_head_->run(tokens.data(), res.num_patches, res.skin_p.data());
     }
 
-    if (token_spread_ && !tokens.empty() && res.num_patches > 1) {
+    if (token_spread_ && !skin_pass_ && !tokens.empty() && res.num_patches > 1) {
         const int n = res.num_patches;
         res.token_sd.resize(768);
         // Every dimension's sums, patch by patch: each dimension adds its patches in order, in double, as a loop

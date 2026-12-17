@@ -2,15 +2,26 @@
 // cells point at and not a wall of the same colour elsewhere, a shadow deep inside skin moves with it, a picture
 // without cells or without a skin hue gets no mask, a pixel outside the mask is not written, a lift clips nothing and
 // a cut keeps white, hue and saturation move as stated, and the Portra setting reads its move from the field. Also
-// the skin head's file: its own magic, refused as a neutral head and the other way round.
+// the skin head's file: its own magic, refused as a neutral head and the other way round. And what is around the
+// stage: the cells reduced for a crop smaller than the grid, no tile of no pixels on a narrow crop, a value that is not
+// a number, sizes below one and a null WideOutput at the library's entry points, the overlay's TIFF, and --skin's
+// files on the command line (mask_out never the picture or an input, however named).
+#include "cli/options.h"
 #include "convert/skin_stage.h"
+#include "output/image_writer.h"
 #include "search/dinov3_engine.h"
 
+#include <unistd.h>
+
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -389,6 +400,194 @@ void field_tests() {
     CHECK(threw, "a look without cells is an error");
 }
 
+// The cells reduced, for a crop smaller than the grid (32 cells to 8 pixels: each pixel the cells around its centre,
+// not the first five of the kernel's widened support, which lie in its negative lobe), and the tiles of a crop a few
+// pixels high: none of no pixels.
+void reduce_tests() {
+    // A ramp, cell i at i: each pixel near the cells' value at its centre ((o + 0.5) * 4 - 0.5).
+    std::vector<float> ramp(32);
+    for (int i = 0; i < 32; ++i) ramp[(size_t)i] = (float)i;
+    const std::vector<float> r = skin_cells_field(ramp.data(), 32, 1, 8, 1);
+    bool near = r.size() == 8;
+    for (int o = 0; near && o < 8; ++o) near = std::fabs(r[(size_t)o] - ((o + 0.5f) * 4.0f - 0.5f)) < 1.0f;
+    CHECK(near, "a ramp of 32 cells reduced to 8 pixels keeps its values (pixel 2: %.2f, not far from 9.5)",
+          r.size() == 8 ? r[2] : -1.0f);
+    // One cell of skin, cell 10, which pixel 2 covers (cells 8 to 11): pixel 2 has the most of it, and none is below 0.
+    std::vector<float> one(32, 0.0f);
+    one[10] = 1.0f;
+    const std::vector<float> f = skin_cells_field(one.data(), 32, 1, 8, 1);
+    const int peak = f.size() == 8 ? (int)(std::max_element(f.begin(), f.end()) - f.begin()) : -1;
+    CHECK(peak == 2 && *std::min_element(f.begin(), f.end()) > -0.05f,
+          "one cell of skin reduced lands on the pixel over it (peak at %d, not 2)", peak);
+
+    // A crop 800 x 1 (half-frame tiles would be 400 x 0): no look at no pixels. The look refuses one as the network
+    // does. 1600 x 3 (quarter-frame tiles would be 400 x 0) looked at none before either: a tile of no rows has no
+    // middle for the field's trace to peak in, so none is taken.
+    int looks = 0, empty = 0;
+    const SkinLook look = [&](int, int, int w, int h) {
+        ++looks;
+        if (w < 1 || h < 1) {
+            ++empty;
+            throw std::invalid_argument("a tile of no pixels");
+        }
+        SkinCells c;
+        c.grid_w = c.grid_h = 1;
+        c.share = {0.2f};   // a trace: the quarter-frame tiles are looked at where there are any
+        return c;
+    };
+    const std::vector<float> trace(32, 0.2f);
+    for (const int h : {1, 3}) {
+        const int w = h == 1 ? 800 : 1600;
+        looks = empty = 0;
+        bool threw = false;
+        SkinField nf;
+        try {
+            nf = skin_field(w, h, trace.data(), 32, 1, look);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(!threw && empty == 0 && nf.where.size() == (size_t)w * h,
+              "a %d x %d crop looks at no tile of no pixels (%d of %d looks)", w, h, empty, looks);
+    }
+    looks = 0;
+    const SkinField two = skin_field(800, 2, trace.data(), 32, 1, look);
+    CHECK(two.half_tiles == 9 && two.quarter_tiles == 0, "an 800 x 2 crop still has its half-frame tiles (%d, %d)",
+          two.half_tiles, two.quarter_tiles);
+}
+
+// What is not a number counts as no skin, and sizes below one or a null WideOutput are refused without allocating.
+void entry_tests() {
+    const uint8_t tone[3] = {200, 140, 115};
+    Scene s = scene(tone, true);
+    const SkinMask clean = build_skin_mask(s.rgb.data(), W, H, s.cells.data(), GW, GH);
+    // A NaN in a cell outside the skin.
+    s.cells[(size_t)2 * GW + GW - 2] = std::numeric_limits<float>::quiet_NaN();
+    const SkinMask m = build_skin_mask(s.rgb.data(), W, H, s.cells.data(), GW, GH);
+    bool finite = m.weight.size() == (size_t)W * H && std::isfinite(m.share);
+    for (size_t i = 0; finite && i < m.weight.size(); ++i) finite = std::isfinite(m.weight[i]);
+    CHECK(finite && std::fabs(m.share - clean.share) < 1e-6, "a NaN cell spreads no NaN (share %g against %g)",
+          m.share, clean.share);
+    std::vector<float> where = skin_cells_field(s.cells.data(), GW, GH, W, H);
+    where[(size_t)10 * W + 10] = std::numeric_limits<float>::quiet_NaN();
+    const SkinMask mw = build_skin_mask(s.rgb.data(), W, H, where);
+    CHECK(std::isfinite(mw.share), "a NaN in the field spreads no NaN either");
+
+    bool threw = false;
+    SkinMask bad;
+    std::vector<uint8_t> o1, o2;
+    SkinEdits e;
+    try {
+        bad = build_skin_mask(s.rgb.data(), -3, H, where);
+        o1 = skin_overlay_resized(to16(s.rgb).data(), W, H, 3, -2, 5);
+        o2 = skin_overlay_resized(to16(s.rgb).data(), -W, H, 3, 4, 4);
+        SkinMask neg;
+        neg.width = -4;
+        neg.height = 3;
+        e = read_skin_overlay(s.rgb.data(), neg, s.rgb.data());
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(!threw && bad.weight.empty() && bad.width == 0 && o1.empty() && o2.size() == 4 * 4 * 3 &&
+              e.paint.empty(), "sizes below one give empty results, not an allocation of a wrapped size");
+    CHECK(clean.at(5, 5, 0, H) == 0.0f && SkinMask().at(1, 1, 4, 4) == 0.0f, "a mask read at no size is 0");
+    std::vector<uint16_t> px = to16(s.rgb);
+    int pw = -1, ph = -1;
+    CHECK(skin_preview(px.data(), 0, H, 3, kSkinSrgb, nullptr, 2048, pw, ph).empty() && pw == 0 && ph == 0,
+          "a preview of no picture is empty");
+    CHECK(apply_skin(px.data(), -W, H, 3, kSkinSrgb, nullptr, clean, SkinMove{1.0f, 0.0f, 0.0f}).pixels == 0,
+          "the move on no picture counts nothing");
+    bool null_wide = false;
+    try {
+        apply_skin(px.data(), W, H, 3, kSkinProphoto, nullptr, clean, SkinMove{1.0f, 0.0f, 0.0f});
+    } catch (const std::invalid_argument&) {
+        null_wide = true;
+    }
+    CHECK(null_wide, "a ProPhoto picture without its WideOutput is refused");
+    null_wide = false;
+    try {
+        skin_preview(px.data(), W, H, 3, kSkinProphoto, nullptr, 2048, pw, ph);
+    } catch (const std::invalid_argument&) {
+        null_wide = true;
+    }
+    CHECK(null_wide, "so is its preview");
+}
+
+// The overlay's TIFF: a Software of four bytes or fewer, its NUL counted, is held in its entry (TIFF 6.0).
+void overlay_tiff_tests() {
+    namespace fs = std::filesystem;
+    const std::string path =
+        (fs::temp_directory_path() / ("skin_stage_test_" + std::to_string(::getpid()) + ".tif")).string();
+    const uint8_t rgb[6] = {10, 20, 30, 40, 50, 60};
+    for (const std::string& sw : {std::string("abc"), std::string("negicc skin stage")}) {
+        const int rc = write_rgb8_tiff(path, rgb, 2, 1, sw);
+        std::ifstream in(path, std::ios::binary);
+        const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        auto u16 = [&](size_t at) { return (unsigned)b[at] | (unsigned)b[at + 1] << 8; };
+        auto u32 = [&](size_t at) { return (uint32_t)u16(at) | (uint32_t)u16(at + 2) << 16; };
+        std::string got;
+        bool found = false;
+        if (rc == 0 && b.size() > 16) {
+            const uint32_t ifd = u32(4);
+            for (unsigned k = 0; k < u16(ifd); ++k) {
+                const size_t e = ifd + 2 + 12 * (size_t)k;
+                if (u16(e) != 305) continue;
+                found = true;
+                const uint32_t n = u32(e + 4);
+                const size_t at = n <= 4 ? e + 8 : u32(e + 8);
+                if (at + n <= b.size()) got.assign((const char*)&b[at], n);
+            }
+        }
+        CHECK(found && got == sw + std::string(1, '\0'), "the overlay's Software '%s' reads back (%zu bytes)",
+              sw.c_str(), got.size());
+    }
+    fs::remove(path);
+}
+
+// --skin's files on the command line, in a folder of their own.
+int parse(std::vector<std::string> args) {
+    static std::vector<std::vector<std::string>> keep;   // argv outlives the call (Options keeps it)
+    static std::vector<std::vector<char*>> keep_argv;
+    keep.push_back(std::move(args));
+    keep.back().insert(keep.back().begin(), "neg_process");
+    keep_argv.emplace_back();
+    for (std::string& a : keep.back()) keep_argv.back().push_back(a.data());
+    Options o;
+    return parse_options((int)keep_argv.back().size(), keep_argv.back().data(), o);
+}
+
+void option_tests() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("skin_stage_test_files_" + std::to_string(::getpid()));
+    fs::create_directories(dir / "sub");
+    const fs::path was = fs::current_path();
+    fs::current_path(dir);
+    for (const char* f : {"in.arw", "in.tif", "out.tif", "head.bin"}) std::ofstream(f) << f;
+    std::error_code ec;
+    fs::create_symlink("out.tif", "link.tif", ec);
+    const std::vector<std::string> base = {"-P", "srgb", "-o", "out.tif"};
+    auto with = [&](std::vector<std::string> extra, const char* output = nullptr) {
+        std::vector<std::string> a = base;
+        if (output) a[3] = output;
+        a.insert(a.end(), extra.begin(), extra.end());
+        a.push_back("in.arw");
+        return parse(a);
+    };
+    CHECK(with({"--skin", "lightness=0.5,mask_out=mask.tif"}) == 0, "a mask_out of its own is taken");
+    for (const char* m : {"out.tif", "./out.tif", "sub/../out.tif", "link.tif"})
+        CHECK(with({"--skin", std::string("lightness=0.5,mask_out=") + m}) != 0, "mask_out=%s is refused", m);
+    CHECK(parse({"-P", "srgb", "--skin", "lightness=0.5,mask_out=./in.tif", "-o", "out.tif", "in.tif"}) != 0,
+          "an input is no mask_out");
+    CHECK(ec || with({"--skin", "lightness=0.5,mask_out=out.tif"}, "link.tif") != 0,
+          "and the picture named through a link");
+    // A picture not yet written, named two ways.
+    CHECK(with({"--skin", "lightness=0.5,mask_out=./new.tif"}, "new.tif") != 0, "mask_out=./new.tif with -o new.tif");
+    CHECK(with({"--skin", "lightness=0.5,mask_in=sub"}) != 0, "a folder is no mask_in");
+    CHECK(with({"--skin", "lightness=0.5,mask_in=none.tif"}) != 0, "nor a file that is not there");
+    CHECK(with({"--dino", "skin:head.bin"}) != 0, "--dino skin: without --skin is refused");
+    fs::current_path(was);
+    fs::remove_all(dir, ec);
+}
+
 // The edge step: the ground around the skin has the skin's own colour. With an outline between them (a limb's edge
 // against a road of its colour) the ground beside the skin leaves the mask; with none (the cells stop short on one
 // surface of skin) nothing is cut.
@@ -639,6 +838,10 @@ int main() {
     part_tests();
     overlay_tests();
     field_tests();
+    reduce_tests();
+    entry_tests();
+    overlay_tiff_tests();
+    option_tests();
     edge_tests();
     apply_tests();
     move_tests();

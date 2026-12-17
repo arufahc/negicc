@@ -433,12 +433,16 @@ bool file_fingerprint(const std::string& path, uintmax_t& size, uint32_t& crc) {
 }
 
 
-// The files the options name, as the sidecar records them (inputs.option_files): every argument (and every comma-separated
-// piece of one, and either side of its first colon: --film_base's file:x,y,w,h, --dino's head:path) that names a
-// regular file other than the inputs and the output, in the order given, with its size and CRC-32 (--print's value only
-// by the file split_print_value reads it as, if any). A later run reuses
-// the sidecar only when its own option files are these, unchanged: a bundle, flat field, output profile, print or head
-// edited in place gives another size or CRC-32.
+static bool value_is_one_file(const std::vector<std::string>& args, size_t i);
+
+// The files the options name, as the sidecar records them (inputs.option_files): each value an option reads as a file
+// (the arguments as result_args gives them, so "--flag=value" as "--flag value"): --film_profile's, --flat's and -P's
+// by value_is_one_file's rule, --film_base's (with or without its region :x,y,w,h), each path in --dino's entries
+// (after a head's colon) and --print's by the file split_print_value reads it as, if any; each when it names a regular
+// file other than the inputs and the output, in result_args' order, with its size and CRC-32. The values of other
+// options (--film_stock, -P srgb, the knobs ...) name no file, whatever file in the folder is named like them. A later
+// run reuses the sidecar only when its own option files are these, unchanged: a bundle, flat field, output profile,
+// print or head edited in place gives another size or CRC-32.
 // bundle_files: the files a bundle given as a file reads besides itself (its brackets' and prints' ICC profiles,
 // bundle_side_files), which no argument names.
 static ordered_json option_files_json(int argc, char** argv, const std::vector<std::string>& inputs,
@@ -458,32 +462,36 @@ static ordered_json option_files_json(int argc, char** argv, const std::vector<s
     out.push_back({{"arg", utf8_replaced(p)}, {"size", ok ? ordered_json(size) : ordered_json(nullptr)},
                    {"crc32", ok ? ordered_json(crc) : ordered_json(nullptr)}});
   };
-  for (int i = 1; i < argc; ++i) {
-    const std::string a = argv[i];
-    // --print's value names a file by split_print_value's rule alone (its material, when is_print_file), not by any
-    // file named like the value or one of its parts.
-    const bool print_value = (i > 1 && std::strcmp(argv[i - 1], "--print") == 0) || a.rfind("--print=", 0) == 0;
-    if (print_value) {
+  const std::vector<std::string> args = argv ? result_args(std::vector<std::string>(argv, argv + argc))
+                                             : std::vector<std::string>();
+  std::string flag;
+  for (size_t i = 0; i < args.size() && args[i] != "--"; ++i) {   // the inputs follow "--"
+    const std::string& a = args[i];
+    if (a.compare(0, 2, "--") == 0) {
+      flag = a;
+    } else if (flag == "--print") {
       PrintChoice choice;
       std::string err;
-      if (split_print_value(a.rfind("--print=", 0) == 0 ? a.substr(8) : a, choice, err) &&
-          is_print_file(choice.material)) {
-        consider(choice.material);
+      if (split_print_value(a, choice, err) && is_print_file(choice.material)) consider(choice.material);
+    } else if (flag == "--dino") {
+      // Each entry: the path after a head's colon, else the whole entry (the intent adapter), as --dino reads it.
+      size_t from = 0;
+      while (from <= a.size()) {
+        const size_t to = std::min(a.find(',', from), a.size());
+        const std::string entry = a.substr(from, to - from);
+        const size_t colon = entry.find(':');
+        const std::string head = colon == std::string::npos ? std::string() : entry.substr(0, colon);
+        const bool headed = head == "intent" || head == "neutral" || head == "tone" || head == "skin";
+        consider(headed ? entry.substr(colon + 1) : entry);
+        from = to + 1;
       }
-      continue;
-    }
-    consider(a);
-    size_t from = 0;
-    while (from <= a.size()) {
-      const size_t to = std::min(a.find(',', from), a.size());
-      const std::string piece = a.substr(from, to - from);
-      if (piece != a) consider(piece);
-      const size_t colon = piece.find(':');
-      if (colon != std::string::npos) {
-        consider(piece.substr(0, colon));
-        consider(piece.substr(colon + 1));
-      }
-      from = to + 1;
+    } else if (flag == "--film_base") {
+      if (a == "auto" || a == "scan") continue;
+      consider(a);
+      const size_t colon = a.rfind(':');
+      if (colon != std::string::npos) consider(a.substr(0, colon));
+    } else if (value_is_one_file(args, i)) {
+      consider(a);
     }
   }
   for (const std::string& f : bundle_files) consider(f);
@@ -1003,6 +1011,15 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
     // The scene at the print's exposure on a given bracket: the bracket is the one value it was given.
     if (rerun_scene && sc.scene_at_print && sc.scene_print_target >= 0)
       cli.insert(cli.end(), {"--target", std::to_string(sc.scene_print_target)});
+    // A pinned search's given values (a scene with a CLUT fit): the search run again holds them as this one did, and
+    // without them it would search what they held (and, with no value given, hold the scene at the print's exposure).
+    if (rerun_scene) {
+      if (sc.pin_target >= 0 && !(sc.scene_at_print && sc.scene_print_target >= 0))
+        cli.insert(cli.end(), {"--target", std::to_string(sc.pin_target)});
+      if (sc.pin_mask & PIN_E) cli.insert(cli.end(), {"-E", num_str(sc.pin_values[0], "%.9g")});
+      if (sc.pin_mask & PIN_G) cli.insert(cli.end(), {"--gain_g", num_str(sc.pin_values[1], "%.9g")});
+      if (sc.pin_mask & PIN_B) cli.insert(cli.end(), {"--gain_b", num_str(sc.pin_values[2], "%.9g")});
+    }
     if (!sc.dino_arg.empty()) cli.insert(cli.end(), {"--dino", sc.dino_arg});
     if (sc.dino_iters_given) cli.insert(cli.end(), {"--dino_iters", std::to_string(sc.dino_iters)});
     if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
@@ -1015,6 +1032,11 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
       if (sc.tint != 0.0f) cli.insert(cli.end(), {"--tint", num_str(sc.tint, "%.9g")});
       if (sc.warmth != 0.0f) cli.insert(cli.end(), {"--warmth", num_str(sc.warmth, "%.9g")});
     }
+  } else if (sc.skin && sc.density_json.empty()) {
+    // The given values replayed run no search, but the skin stage still runs the backbone: its head given by --dino
+    // (the skin entry alone: the search's models are refused where no search runs) and where its pass ran.
+    if (!sc.skin_head_file.empty()) cli.insert(cli.end(), {"--dino", "skin:" + sc.skin_head_file});
+    if (!sc.dino_backend_arg.empty()) cli.insert(cli.end(), {"--dino_backend", sc.dino_backend_arg});
   }
   // A print: the replay renders it too, the material as given (a built-in id or a path) with its settings that are
   // not their defaults (print_settings_value).
@@ -1148,7 +1170,8 @@ static void put_fit_clut(ordered_json& j, const Sidecar& sc) {
       {"q_sum", num(sc.clut_fit->q_sum, "%.4g")},
       {"composed_for",
        sc.clut_fit_scene ? ordered_json{{"roll_off_x_hi", num(sc.clut_fit_x_hi, "%.9g")},
-                                        {"encoding", sc.clut_fit_encoding == ENCODE_SRGB ? "srgb" : "srgb-linear"}}
+                                        {"encoding", sc.clut_fit_encoding == ENCODE_SRGB ? "srgb" : "srgb-linear"},
+                                        {"keeps_outside_srgb", sc.clut_fit_keeps_outside}}
                          : ordered_json(nullptr)},
       {"cells_n", c.n},
       {"L", clut_fit_column(c, 0, f)},
@@ -1483,7 +1506,8 @@ static bool value_is_one_file(const std::vector<std::string>& args, size_t i) {
   if (flag == "--dino") {
     if (v.find(',') != std::string::npos) return false;
     const std::string head = v.substr(0, v.find(':'));
-    return v.find(':') == std::string::npos || (head != "intent" && head != "neutral" && head != "tone");
+    return v.find(':') == std::string::npos ||
+           (head != "intent" && head != "neutral" && head != "tone" && head != "skin");
   }
   return false;
 }
@@ -1591,6 +1615,7 @@ static void read_cached_clut_fit(const nlohmann::ordered_json& j, CachedSidecar&
   }
   c.clut_fit_x_hi = 1.0f;
   c.clut_fit_encoding = ENCODE_SRGB;
+  c.clut_fit_keeps_outside = false;
   if (f.contains("composed_for") && f["composed_for"].is_object()) {
     const auto& cf = f["composed_for"];
     if (!cf.contains("roll_off_x_hi") || !cf["roll_off_x_hi"].is_number() || !cf.contains("encoding") ||
@@ -1598,6 +1623,11 @@ static void read_cached_clut_fit(const nlohmann::ordered_json& j, CachedSidecar&
       return;
     c.clut_fit_x_hi = (float)cf["roll_off_x_hi"].get<double>();
     c.clut_fit_encoding = cf["encoding"].get<std::string>() == "srgb" ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+    // Absent (a record made before it was written): composed for an output held to sRGB's range, as then.
+    if (cf.contains("keeps_outside_srgb")) {
+      if (!cf["keeps_outside_srgb"].is_boolean()) return;
+      c.clut_fit_keeps_outside = cf["keeps_outside_srgb"].get<bool>();
+    }
   }
   c.clut_fit_cells = cells;
   c.clut_fit_mu = std::move(mu);

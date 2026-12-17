@@ -11,7 +11,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-#include "negicc.h"
+#include "search/tone_stage.h"
 
 #include <algorithm>
 #include <cmath>
@@ -19,6 +19,14 @@
 #include <iostream>
 #include <memory>
 #include <vector>
+
+#include "common.h"
+#include "convert/preview_renderer.h"
+#include "preprocess/rgb_view.h"
+#include "profiles/profile_bundle.h"
+#include "search/dinov3_engine.h"
+#include "search/scene_search.h"
+#include "search/search_common.h"
 
 namespace negicc {
 
