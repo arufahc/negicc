@@ -13,17 +13,29 @@
 //      the identity, and what it renders (PCS XYZ) is the two brackets' outputs mixed in light: on a sample of inputs
 //      within 0.005 of the direct mix (the 45-node table's interpolation; white is about 1);
 //    - two brackets whose tables differ in size, or a bundle without brackets, give no profile.
+// 2b. scene_profile_at and the shade's grey (shade_grey_from_brackets):
+//    - on the white-light bundle, and at the first bracket of the RGB-LED one (nothing lies below it), the profile is
+//      bracket_profile_at's to the bit;
+//    - on the RGB-LED bundle between two brackets and at a whole t: the input and output tables are
+//      bracket_profile_at's, nodes of the table moved, and each moved node kept its luminance (Y); the film's grey a
+//      stop above the place's mid grey renders as through bracket_profile_at's; the film's grey at the first
+//      bracket's mid grey renders at the luminance bracket_profile_at's gives it, and its linear sRGB relative to
+//      that luminance is the first bracket's own within 0.02, where bracket_profile_at's is further from it;
+//    - the profile may be written into a slot of the bundle it is made from;
+//    - a bundle without grey balance curves, or whose brackets' mid greys do not rise, gets no shade's grey.
 // 3. search_scene_at_print on the white-light and the RGB-LED Portra 400 bundles, the engine on the CPU and a small
 //    synthetic frame, at a place between two brackets with E 1 and at the last bracket with E past it: the bracket
-//    nearest t is the result's and its slot holds the profile at t; E is the one held (on RGB LED the search's E is
-//    it times e_norm); g and b are the scene's own search's, which moves them from 1; print_exposure holds the place
-//    and E, and between two brackets the two brackets as the bundle gave them and the weight of the second (the curve
-//    fit's cells), none at a whole t, and whether the bracket was given (bracket_given, as passed). Its kept step's
-//    score is the colour alone (SearchFrame::colour_residual of the step's preview rendered again), not the score
+//    nearest t is the result's and its slot holds the scene's profile at t (scene_profile_at: on RGB LED with the
+//    shade's grey; at a whole t print_exposure then keeps the bracket's own profile, whole); E is the one held (on RGB
+//    LED the search's E is it times e_norm); g and b are the scene's own search's, which moves them from 1;
+//    print_exposure holds the place and E, and between two brackets the two brackets as the bundle gave them and the
+//    weight of the second (the curve fit's cells), none at a whole t, and whether the bracket was given
+//    (bracket_given, as passed). Its kept step's score is the colour alone (SearchFrame::colour_residual of the step's
+//    preview rendered again through bracket_profile_at's profile, which the search rendered through), not the score
 //    with L* (SearchFrame::residual), which differs from it there. The engine's files are negicc's: without them the
 //    test fails.
 // 3c. search_scene_balance_at on each of those results, at 0.8 of its E: the new E is the one held, at the same A
-//    and t, bracket_given kept; the slot holds the profile at t again; g, b and the score are those of
+//    and t, bracket_given kept; the slot holds the scene's profile at t again; g, b and the score are those of
 //    search_scene_at_print at that E on the bundle as loaded, so the two brackets went back before the profile at t
 //    was mixed again. A result that was not held at the print's exposure gives none.
 // 3b. The ordinary search with a given -E (search_conversion_params, PIN_E) on both bundles: E held too, and its kept
@@ -151,6 +163,117 @@ static void between(const ProfileBundle& bundle) {
   check(!bracket_profile_at(none, 1.0, p), "between: no brackets give no profile");
 }
 
+// The light density (per channel, above the base) of the film's own grey whose mean over the channels is d: the
+// bundle's grey balance curves read as shade_grey_from_brackets reads them.
+static void film_grey(const ProfileBundle& bundle, double d, double l[3]) {
+  const GreyBalanceCurves& g = bundle.grey_balance;
+  const size_t m = g.apd[0].size();
+  auto light = [&](double a) {
+    for (int c = 0; c < 3; ++c) {
+      const std::vector<double>& y = g.apd[c];
+      size_t i = 0;
+      while (i + 2 < m && y[i + 1] < a) ++i;
+      const double dy = y[i + 1] - y[i];
+      l[c] = g.start + g.step * ((double)i + (dy > 0.0 ? (a - y[i]) / dy : 0.0));
+    }
+    return (l[0] + l[1] + l[2]) / 3.0;
+  };
+  double x0 = std::max({g.apd[0][0], g.apd[1][0], g.apd[2][0]});
+  double x1 = std::min({g.apd[0][m - 1], g.apd[1][m - 1], g.apd[2][m - 1]});
+  for (int it = 0; it < 60; ++it) {
+    const double xm = 0.5 * (x0 + x1);
+    if (light(xm) < d) x0 = xm;
+    else x1 = xm;
+  }
+  light(0.5 * (x0 + x1));
+}
+
+// Linear sRGB of the film's grey of mean density d through p, each channel over the luminance Y; y is Y.
+static std::array<double, 3> grey_through(const ProfileBundle& bundle, const ParsedFilmProfile& p, double d,
+                                          double& y) {
+  double l[3];
+  film_grey(bundle, d, l);
+  const double base = bundle.normalization_target / 65535.0;
+  const Rgb v = {(float)(base * std::pow(10.0, -l[0])), (float)(base * std::pow(10.0, -l[1])),
+                 (float)(base * std::pow(10.0, -l[2]))};
+  const Rgb xyz = apply_profile(p.data, v);
+  const Rgb lin = pcs_to_linear_srgb_unclamped(xyz);
+  y = xyz.g;
+  return {lin.r / y, lin.g / y, lin.b / y};
+}
+
+static void shade(const ProfileBundle& white, const ProfileBundle& rgb) {
+  ParsedFilmProfile plain, p;
+  ShadeGrey said;
+  check(bracket_profile_at(white, 3.4, plain) && scene_profile_at(white, 3.4, p, &said) && same_profile(p, plain) &&
+            said.nodes == 0,
+        "shade: on white light the profile is the brackets' own mix");
+  check(bracket_profile_at(rgb, 1.0, plain) && scene_profile_at(rgb, 1.0, p, &said) && same_profile(p, plain) &&
+            said.nodes == 0,
+        "shade: at the first bracket nothing lies below");
+  const int n = (int)rgb.targets.size();
+  std::vector<double> mid(n, 0.0);
+  for (int k = 0; k < n; ++k)
+    for (const DensityBracket& b : rgb.density_brackets)
+      if (b.name == rgb.targets[k].name) mid[k] = (b.grey_light[0] + b.grey_light[1] + b.grey_light[2]) / 3.0;
+  for (double t : {3.4, 4.0}) {
+    const std::string at = " (t " + std::to_string(t) + ")";
+    if (!bracket_profile_at(rgb, t, plain) || !scene_profile_at(rgb, t, p, &said)) {
+      check(false, "shade: the profile at t" + at);
+      continue;
+    }
+    bool tables = true;
+    for (int c = 0; c < 3; ++c) tables = tables && p.in_trc[c] == plain.in_trc[c] && p.out_trc[c] == plain.out_trc[c];
+    check(tables && p.clut.size() == plain.clut.size(), "shade: the input and output tables stay" + at);
+    if (p.clut.size() != plain.clut.size()) continue;
+    size_t moved = 0, y_off = 0;
+    for (size_t i = 0; i + 2 < p.clut.size(); i += 3) {
+      if (p.clut[i] == plain.clut[i] && p.clut[i + 1] == plain.clut[i + 1] && p.clut[i + 2] == plain.clut[i + 2])
+        continue;
+      ++moved;
+      if (std::fabs(p.clut[i + 1] - plain.clut[i + 1]) > 1e-5f + 1e-4f * plain.clut[i + 1]) ++y_off;
+    }
+    check(moved > 0 && moved <= said.nodes, "shade: nodes of the table moved (" + std::to_string(moved) + " of " +
+                                                std::to_string(said.nodes) + " below the place)" + at);
+    check(y_off == 0, "shade: each moved node keeps its luminance (" + std::to_string(y_off) + " did not)" + at);
+    const int lo = std::min((int)std::floor(t) - 1, n - 2);
+    const double w = t - 1.0 - lo, place = (1.0 - w) * mid[lo] + w * mid[lo + 1];
+    check(std::fabs(said.below - place) < 1e-9,
+          "shade: the place's mid grey (" + std::to_string(said.below) + ")" + at);
+    double y_p = 0.0, y_plain = 0.0, y_home = 0.0;
+    const std::array<double, 3> up_p = grey_through(rgb, p, place + 0.3, y_p);
+    const std::array<double, 3> up_plain = grey_through(rgb, plain, place + 0.3, y_plain);
+    check(up_p == up_plain && y_p == y_plain, "shade: the grey a stop above the place is untouched" + at);
+    const std::array<double, 3> g_p = grey_through(rgb, p, mid[0], y_p);
+    const std::array<double, 3> g_plain = grey_through(rgb, plain, mid[0], y_plain);
+    const std::array<double, 3> g_home = grey_through(rgb, rgb.targets[0].film_prof, mid[0], y_home);
+    double d_p = 0.0, d_plain = 0.0;
+    for (int c = 0; c < 3; ++c) {
+      d_p = std::max(d_p, std::fabs(g_p[c] - g_home[c]));
+      d_plain = std::max(d_plain, std::fabs(g_plain[c] - g_home[c]));
+    }
+    check(std::fabs(y_p - y_plain) <= 0.01 * y_plain,
+          "shade: the first bracket's mid grey keeps its luminance (" + std::to_string(y_p) + " and " +
+              std::to_string(y_plain) + ")" + at);
+    check(d_p <= 0.02 && d_plain > 2.0 * d_p,
+          "shade: the first bracket's mid grey takes that bracket's grey (off by " + std::to_string(d_p) +
+              "; the brackets' own mix by " + std::to_string(d_plain) + ")" + at);
+    ProfileBundle b = rgb;   // written into a slot of the bundle it is made from
+    check(scene_profile_at(b, t, b.targets[lo].film_prof) && same_profile(b.targets[lo].film_prof, p),
+          "shade: the profile written into a slot of its bundle" + at);
+  }
+  ProfileBundle no_curves = rgb;
+  no_curves.grey_balance.present = false;
+  check(bracket_profile_at(rgb, 3.4, plain) && scene_profile_at(no_curves, 3.4, p, &said) && same_profile(p, plain) &&
+            said.nodes == 0 && !shade_grey_from_brackets(no_curves, 3.4, p),
+        "shade: no grey balance curves, no shade's grey");
+  ProfileBundle level = rgb;
+  for (DensityBracket& b : level.density_brackets)
+    for (int c = 0; c < 3; ++c) b.grey_light[c] = 0.5;
+  check(scene_profile_at(level, 3.4, p, &said) && same_profile(p, plain) && said.nodes == 0,
+        "shade: mid greys that do not rise, no shade's grey");
+}
+
 // The scores of a search's kept step: its preview rendered again at the step's parameters (intent_params, the
 // search's units) through bundle's slot of its bracket, against the field it was scored on (L* the lightness target):
 // the score with L* (full) and the colour alone (colour). False when the field does not fit the frame's grid.
@@ -205,15 +328,20 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
       continue;
     }
     ParsedFilmProfile want;
-    check(bracket_profile_at(bundle, c.t, want), "held: the profile at t" + at);
+    ShadeGrey shade_said;
+    check(scene_profile_at(bundle, c.t, want, &shade_said), "held: the scene's profile at t" + at);
     check(r.target_idx == c.idx && same_profile(b.targets[c.idx].film_prof, want),
-          "held: the bracket nearest t holds the profile at t" + at);
+          "held: the bracket nearest t holds the scene's profile at t" + at);
+    check(bundle.has_crosstalk == (shade_said.nodes > 0), "held: the shade's grey on RGB LED alone" + at);
     check(r.params.e == c.e, "held: E held (" + std::to_string(r.params.e) + ")" + at);
     const float e_search = bundle.has_crosstalk ? c.e * r.e_norm : c.e;
     check(r.intent_params.e == e_search, "held: the search's E (" + std::to_string(r.intent_params.e) + ", e_norm " +
                                              std::to_string(r.e_norm) + ")" + at);
+    // The search rendered through the brackets' own profile at t (on RGB LED the shade's grey is put in after it).
+    ProfileBundle searched = bundle;
     float full = 0.0f, colour = 0.0f;
-    const bool scored = kept_scores(b, engine, frame, r, full, colour);
+    const bool scored = bracket_profile_at(bundle, c.t, searched.targets[c.idx].film_prof) &&
+                        kept_scores(searched, engine, frame, r, full, colour);
     check(scored && near(r.residual, colour) && !near(r.residual, full),
           "held: the kept step's score is the colour alone (" + std::to_string(r.residual) + "; colour " +
               std::to_string(colour) + ", with L* " + std::to_string(full) + ")" + at);
@@ -229,8 +357,12 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
       check(held->lo && held->hi && same_profile(*held->lo, bundle.targets[2].film_prof) &&
                 same_profile(*held->hi, bundle.targets[3].film_prof) && std::fabs(held->w - 0.4) < 1e-12,
             "held: the two brackets and the weight for the curve fit" + at);
+      check(!held->whole, "held: no bracket kept between two" + at);
     } else {
       check(!held->lo && !held->hi, "held: no mix at a whole t" + at);
+      check(bundle.has_crosstalk ? held->whole && same_profile(*held->whole, bundle.targets[c.idx].film_prof)
+                                 : !held->whole,
+            "held: at a whole t the bracket's own profile is kept where the slot holds the shade's grey" + at);
     }
     // The balance searched again at another E (3c).
     const float e2 = 0.8f * c.e;
@@ -241,7 +373,7 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     }
     check(again.params.e == e2 && again.target_idx == c.idx, "again: the new E held, on the same bracket (" +
                                                                std::to_string(again.params.e) + ")" + at);
-    check(same_profile(b.targets[c.idx].film_prof, want), "again: the slot holds the profile at t again" + at);
+    check(same_profile(b.targets[c.idx].film_prof, want), "again: the slot holds the scene's profile at t again" + at);
     const PrintExposure* held2 = again.print_exposure.get();
     check(held2 && held2->t == c.t && held2->e == e2 && held2->a == px.a, "again: print_exposure holds A, t and the "
                                                                            "new E" + at);
@@ -330,6 +462,7 @@ int main() {
     std::printf("FAIL the RGB-LED Portra 400 bundle did not load with its crosstalk matrix\n");
     return 1;
   }
+  shade(bundle, rgb_led);
   DinoV3Engine engine;
   try {
     engine.load(NEGICC_TEST_BACKBONE, "cpu", 0);
