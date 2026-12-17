@@ -975,12 +975,12 @@ static int load_search_networks(const Options& o, Setup& s) {
              s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b,
              s.is_bundle ? ", target " : "", s.is_bundle ? control_escaped(s.cached_sidecar.target_name).c_str() : "",
              s.cached_sidecar.has_curves ? ", fitted curves replayed" : "");
-    // A scene held at the print's exposure: its bracket's slot holds the profile at its t, as its search left it,
-    // before its curves and its CLUT fit are composed into it again.
+    // A scene held at the print's exposure: its bracket's slot holds the scene's profile at its t (on RGB LED with
+    // the shade's grey), as its search left it, before its curves and its CLUT fit are composed into it again.
     if (s.cached_sidecar.print_exposure) {
       const CachedSidecar& cs = s.cached_sidecar;
       if (cs.target_idx < 0 || cs.target_idx >= (int)bundle.targets.size() ||
-          !bracket_profile_at(bundle, cs.print_exposure->t, bundle.targets[cs.target_idx].film_prof)) {
+          !scene_profile_at(bundle, cs.print_exposure->t, bundle.targets[cs.target_idx].film_prof)) {
         log_error("The reused scene's profile between the brackets cannot be made\n");
         return 1;
       }
