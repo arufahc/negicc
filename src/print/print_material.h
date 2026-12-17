@@ -163,6 +163,10 @@ struct PrintMaterial {
   bool gains_held = false;
 };
 
+// What the print's search record says when it held g and b at 1 (PrintMaterial::gains_held).
+constexpr const char* kPrintGainsHeld =
+    "held at 1: the material's settings leave g and b without effect on colour, so only A was searched";
+
 // A print material from its spektrafilm print profile (a JSON with info and data), for the film of one bundle.
 // Computed here:
 //

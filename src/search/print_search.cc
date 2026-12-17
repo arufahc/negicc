@@ -822,4 +822,33 @@ bool search_scene_at_print_search(ProfileBundle& bundle, const PrintMaterialSear
   return true;
 }
 
+bool solve_print_knobs(const PrintProfile& print, double a0, float g0, float b0, float brightness_stops, float tint_a,
+                       float warmth_b, PrintKnobResult& out) {
+  out = PrintKnobResult{};
+  if (print.continuum.g.apd[1].empty() || !print.prof.data.has_profile) return false;   // no print
+  auto print_at = [&print](double a, double g, double b, ParsedFilmProfile& prof) {
+    prof = print.prof;
+    const double gains[3] = {1.0, g, b};
+    print.continuum.set_curves_at(a, prof, gains);
+  };
+  auto entries_at = [&print](double a, double g, double b, const int k[3], float e[3][2]) {
+    const double gains[3] = {1.0, g, b};
+    print.continuum.trc_entries_at(a, gains, k, e);
+  };
+  return solve_print_knobs(print_at, entries_at, a0, g0, b0, print.continuum.a_lo(), print.continuum.a_hi(),
+                           brightness_stops, tint_a, warmth_b, out, print.gains_held);
+}
+
+ContinuousPrint continuous_print(const PrintContinuum& pc, bool gains_held) {
+  ContinuousPrint in;
+  const PrintContinuum* p = &pc;
+  in.trc_at = [p](double a, const double gains[3], std::vector<float> trc[3]) { p->trc_at(a, gains, trc); };
+  in.a_lo = pc.a_lo();
+  in.a_hi = pc.a_hi();
+  in.a_mid = pc.a_mid;
+  in.gains_held = gains_held;
+  in.continuum = p;
+  return in;
+}
+
 }  // namespace negicc

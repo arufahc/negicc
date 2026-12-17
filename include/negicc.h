@@ -15,6 +15,7 @@
 // that the library (libnegicc_dinov3.a) and the companion application's own sources use, in this order (each needs
 // only those before it):
 //
+//   common.h                      what every part shares: the thread count, the Akima interpolant and the messages
 //   convert/color_chain.h         the per-pixel colour pipeline
 //   preprocess/frame_detector.h   the film frame detector
 //   preprocess/flat_field.h       the scan flat field
@@ -22,7 +23,6 @@
 //   convert/render_cpu.h          the search's passes on the CPU
 //   convert/render_gpu.h          the search's passes on a CUDA device
 //   preprocess/debayer.h          the debayers and the pixel-shift merge
-//   common.h                      what every part shares: the thread count, the Akima interpolant and the messages
 //   search/fit_curves.h           the white-light input curves and their joint fit
 //   search/fit_clut.h             the CLUT fit
 //   search/tone_stage.h           the tone stage and its plan
@@ -39,11 +39,14 @@
 //   convert/preview_renderer.h    the renderers the bundle search's passes run through
 //   search/search_common.h        the Auto search on the intent field, the search's options, the roll-off and the knobs
 //   search/scene_search.h         the conversion parameter search, and the entries of the curve fit and the CLUT fit
-//   search/print_search.h         the print's search
-//   print/density.h               the density output's encoding and record
 //   print/print_material.h        the print materials
-//   print/print_clf.h             a frame's print and its CLF
 //   print/print_icc.h             the print ICC
+//   print/density.h               the density output's encoding and record
+//   print/print_clf.h             a frame's print and its CLF
+//   search/print_search.h         the print's search
+//
+// search/ is not one layer: its curve fit, CLUT fit and tone stage sit below print/, whose print ICC and CLF use their
+// types, and its searches above it, since they search prints.
 //
 // Its names are in namespace negicc. Last, negicc_compat.h brings the names that were in the global namespace before
 // back into it, for code not yet changed (temporary).
@@ -80,6 +83,7 @@
 
 #include "libraw/libraw.h"
 
+#include "common.h"
 #include "convert/color_chain.h"
 #include "preprocess/frame_detector.h"
 #include "preprocess/flat_field.h"
@@ -87,7 +91,6 @@
 #include "convert/render_cpu.h"
 #include "convert/render_gpu.h"
 #include "preprocess/debayer.h"
-#include "common.h"
 #include "search/fit_curves.h"
 #include "search/fit_clut.h"
 #include "search/tone_stage.h"
@@ -102,11 +105,11 @@
 #include "convert/preview_renderer.h"
 #include "search/search_common.h"
 #include "search/scene_search.h"
-#include "search/print_search.h"
-#include "print/density.h"
 #include "print/print_material.h"
-#include "print/print_clf.h"
 #include "print/print_icc.h"
+#include "print/density.h"
+#include "print/print_clf.h"
+#include "search/print_search.h"
 
 #include "negicc_compat.h"
 
