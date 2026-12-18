@@ -113,7 +113,7 @@ repository (Sony ILCE-7RM4, 35 mm):
 | a bearded man in a chair | 6.7 % | 9 + 3 | face, forearms and hands, and wrongly the whole beard |
 | a mother holding a newborn | 8.4 % | 9 + 5 | her face, hands and forearm, the whole child |
 | a couple outdoors | 6.6 % | 9 + 13 | both faces, a neck, the hands; blonde hair and a wooden fence stay out |
-| two hands close up | 38.9 % | 9 + 3 | both hands; patches at a wrist and a fingertip are left out (the wrist's by the half-frame tiles, DESIGN.md 4.6) |
+| two hands close up | 40.7 % | 9 + 3 | both hands; small places at a wrist and a fingertip are left out (38.9 % and more of the wrist before the whole frame's large places counted, DESIGN.md 4.6) |
 | a baby crawling on grass | 8.4 % | 9 + 6 | face, ear, neck, arms and hands; hair, clothes and toys stay out |
 | three frames without people (grey cards and objects) | none | 9 + 0 | nothing; each file is written unchanged |
 
