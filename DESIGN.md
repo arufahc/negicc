@@ -996,12 +996,9 @@ print, on white light and on TriLED, and after the tone stage; it needs `-P srgb
 
 *A white-light camera scan converted with `--film_stock portra400 --light_source d65 --roi auto -P srgb`. Left the
 print, in the middle the overlay `mask_out` writes, right the print with `--skin lightness=0.8,portra=0.5`. The mask is
-38.9 % of the picture, from the whole frame, nine half-frame tiles and three quarter-frame tiles. It also shows a
-limit: patches of the wrist on the right are left out and keep the print's colour beside the adjusted skin. Their
-colour is not the cause (they lie within one and a half spreads of this picture's skin lines, greyer than the skin
-beside them: `a*` 4 against 10). The closer looks are: the whole frame gives those cells a share of 0.43 and its mask
-alone holds them, but the half-frame tiles, which lead, see a stretch of forearm with little of the hand and give
-0.14, and the whole frame's share counts only from 0.5. **Corrections by hand** below takes them in. No
+40.7 % of the picture, from the whole frame, nine half-frame tiles and three quarter-frame tiles. Three small places
+of the arm on the right are still left out: a corner at the frame's edge, the hair in shadow along its lower edge and
+a pale highlight; **Corrections by hand** below takes such places in. No
 channel is newly at white or black.
 Picture: DanielE on discuss.pixls.us ("Negative inversion challenge! Skin tones and greens"),
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); converted and adjusted here, and this figure is
@@ -1011,7 +1008,8 @@ under the same licence.*
 
 *The same picture with its mask corrected by hand. Left the overlay with green paint over the missed wrist, in the
 middle the overlay after `mask_in` read the paint (two rounds, **Corrections by hand** below), right the print with
-`--skin lightness=0.8,portra=0.5` through the corrected mask: the whole arm is lifted alike.*
+`--skin lightness=0.8,portra=0.5` through the corrected mask: the whole arm is lifted alike. This figure was made
+before the stage kept the whole frame's large places, when its own mask left more of the wrist out (38.9 %).*
 
 To correct a mask: write it with `mask_out=mask.jpg`, open `mask.jpg` in any editor, paint pure green where skin was
 missed and pure red where the mask is wrong, save it under another name, and run the same command again with
@@ -1048,6 +1046,14 @@ shape:
   and no more (a peak from 0.1 to below 0.6), at most sixteen. They add to the field and never take away: a tile
   that sees a part of a large arm and nothing around it does not know it for skin, and on one portrait a rule that let
   these tiles decide dropped a shaded part of an upper arm.
+- the *whole frame again, for large places*. A half-frame tile that holds a stretch of a limb and little else does
+  not know it for skin either: on a frame of two hands close up, the tile at the frame's corner gave a forearm a
+  share of 0.09 where the tile below it, with the hand in view, gave 0.42 and the whole frame 0.43, and the
+  tiles' weights favoured the one that was wrong. What the whole frame spills over the edge of a face is a rim about
+  one of its cells wide; a forearm is not. So where the whole frame gives a share of 0.3 or more and the looks gave
+  less, the whole frame's share counts if the place is still there after being worn down by one whole-frame cell
+  on every side. On 31 pictures this changed two: that frame, and one where it added 0.24 % of the picture at a
+  shoulder; the fourteen without people still get no mask.
 
 Tiles are taken only while one is at least 384 pixels of the mask's copy on its long side, so a picture under 768
 pixels gets none and one under 1536 only the first nine. Even a cell of a quarter-frame tile is far coarser than the
@@ -1140,6 +1146,7 @@ round. The file can have any size.
 ![The mask of the two hands corrected in two rounds of paint, and the adjusted print with the first and the last mask](samples/skin_hands_mask_in.jpg)
 
 *The right half of the frame at the top of this section, corrected in two rounds (the paint was drawn by a script).
+Made before the stage kept the whole frame's large places, which now takes most of what round one painted.
 1: the overlay `mask_out` wrote, with the patches of the wrist the stage left out. 2: the same file with two rough
 green fills, straight-edged on purpose and running over the frame's border. 3: the overlay written by the run that
 read it with `mask_in`. Of the 6.1 % of the picture painted, 4.9 % had the colour of the skin there and went into the
@@ -1182,8 +1189,8 @@ looked at on the finished previews: two dark-skinned people are masked (face; fa
 with part of a brown leather bag; a man on a wooden floor of his skin's colour is masked without the floor; fourteen
 pictures without people get no mask (`models/skin_head/README.md`). On ten public white-light camera scans, also not
 used to set the rules, seven with people are masked and three without get none; a man's beard is taken as skin with
-his face (red paint through `mask_in` removes it), and of two hands close up patches of a wrist are left out (the
-half-frame tiles do not know them, above).
+his face (red paint through `mask_in` removes it), and of two hands close up three small places of a forearm are
+left out (above).
 Groups have not been tried. A lift of the skin leaves
 hair and clothes where they were; how large a lift still looks natural has not been judged. Corrections by hand were
 tried on those frames with paint made by a script, not by people with an editor. Because the mask depends on position,

@@ -109,6 +109,13 @@ constexpr int kEdgeRounds = 2;
 constexpr int kTileSideMin = 384, kCloseTilesMax = 16;
 constexpr float kSureLow = 0.50f, kSureHigh = 0.80f, kCloseLow = 0.10f, kCloseHigh = 0.60f;
 constexpr float kTileFloor = 0.02f, kCloseCover = 0.25f;
+// Where the whole frame saw skin and the tiles did not, the whole frame counts after all if the place is large: a
+// tile that holds a stretch of a limb and little else does not know it for skin, while the whole frame's coarse cells
+// spill over the edge of a face only in a rim about a cell wide. A place counts as large where it survives an erosion
+// by one of the whole frame's cells (an opening, on a grid of kKeepGrid steps along the picture's long side); the
+// whole frame's share counts there from kKeepLow.
+constexpr float kKeepLow = 0.30f;
+constexpr int kKeepGrid = 256;
 
 // NaN goes to 0: a share or a weight that is not a number counts as none.
 inline float clamp01f(float v) { return !(v > 0.0f) ? 0.0f : v > 1.0f ? 1.0f : v; }
@@ -477,6 +484,7 @@ SkinField skin_field(int width, int height, const float* cells, int grid_w, int 
     SkinField out;
     out.where = skin_cells_field(cells, grid_w, grid_h, width, height);
     if (out.where.empty() || !look) return out;
+    const std::vector<float> whole_frame = out.where;
     const size_t n = (size_t)width * height;
     const int side = std::max(width, height);
     auto sure = [](float v) { return clamp01f((v - kSureLow) / (kSureHigh - kSureLow)); };
@@ -562,6 +570,50 @@ SkinField skin_field(int width, int height, const float* cells, int grid_w, int 
                 const float cover = std::min(1.0f, cnt[i] / kCloseCover), so_far = out.where[i];
                 out.where[i] = cover * std::max(sum[i] / cnt[i], so_far) + (1.0f - cover) * so_far;
             }
+        }
+    }
+    // The whole frame's share, kept where the tiles gave less over a large place (kKeepLow above).
+    if (out.half_tiles > 0 && grid_w > 0) {
+        const int step = std::max(1, side / kKeepGrid);
+        const int gw = (width + step - 1) / step, gh = (height + step - 1) / step;
+        std::vector<float> g((size_t)gw * gh, 0.0f), tmp((size_t)gw * gh, 0.0f);
+        bool any = false;
+        for (int gy = 0; gy < gh; ++gy)
+            for (int gx = 0; gx < gw; ++gx) {
+                int in = 0, all = 0;
+                for (int y = gy * step; y < std::min(height, (gy + 1) * step); ++y)
+                    for (int x = gx * step; x < std::min(width, (gx + 1) * step); ++x, ++all) {
+                        const size_t i = (size_t)y * width + x;
+                        in += whole_frame[i] >= kKeepLow && out.where[i] < whole_frame[i];
+                    }
+                g[(size_t)gy * gw + gx] = 2 * in >= all && all > 0 ? 1.0f : 0.0f;
+                any = any || g[(size_t)gy * gw + gx] > 0.0f;
+            }
+        if (any) {
+            const int r = std::max(1, (int)std::lround((double)width / grid_w / step));
+            // One pass along the rows and one along the columns: the smallest (erosion) or the largest (dilation)
+            // within r; beyond the grid counts as not kept for the erosion.
+            auto pass = [&](bool erode) {
+                for (int dir = 0; dir < 2; ++dir) {
+                    for (int gy = 0; gy < gh; ++gy)
+                        for (int gx = 0; gx < gw; ++gx) {
+                            float v = erode ? 1.0f : 0.0f;
+                            for (int d = -r; d <= r; ++d) {
+                                const int x = dir == 0 ? gx + d : gx, y = dir == 0 ? gy : gy + d;
+                                const float s = x < 0 || y < 0 || x >= gw || y >= gh ? 0.0f : g[(size_t)y * gw + x];
+                                v = erode ? std::min(v, s) : std::max(v, s);
+                            }
+                            tmp[(size_t)gy * gw + gx] = v;
+                        }
+                    g.swap(tmp);
+                }
+            };
+            pass(true);
+            pass(false);
+            const std::vector<float> keep = enlarge_cells(g.data(), gw, gh, width, height);
+            for (size_t i = 0; i < n; ++i)
+                if (whole_frame[i] >= kKeepLow && out.where[i] < whole_frame[i])
+                    out.where[i] = std::max(out.where[i], clamp01f(keep[i]) * whole_frame[i]);
         }
     }
     return out;
