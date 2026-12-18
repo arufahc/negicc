@@ -358,6 +358,14 @@ bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_
 toward the skin of Portra 400 lab scans (`portra=0.5` goes half way). It works on a scene picture and on a print, with
 `-P srgb`, `srgb-g10` or `prophoto`. A picture with no skin is written unchanged.
 
+![A white-light scan of two hands as a print, its skin mask, and the print with the skin adjusted](samples/skin_hands.jpg)
+
+*A white-light camera scan converted with `--film_stock portra400 --light_source d65`: the print, what `mask_out`
+shows was taken as skin, and the print with `--skin lightness=0.8,portra=0.5`. Nothing outside the green changes.
+Picture: DanielE on discuss.pixls.us ("Negative inversion challenge! Skin tones and greens"),
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); converted and adjusted here, and this figure is
+under the same licence.*
+
 `portra` does not push every skin the same way: it moves each picture's skin toward the colour the Portra scans would
 give it. Measured on white-light scans at full strength, a skin in warm window light, already saturated, got 18 % less
 saturation and 4° toward pink; one the print left dull got 8 % more and 3° toward yellow. Lightness is never moved by

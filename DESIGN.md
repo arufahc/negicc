@@ -970,6 +970,17 @@ skin of Portra 400 lab scans. It runs last, on the finished picture, so it is th
 print, on white light and on TriLED, and after the tone stage; it needs `-P srgb`, `srgb-g10` or `prophoto`. Without
 `--skin` nothing of it runs and the output is unchanged.
 
+![A white-light scan of two hands as a print, its skin mask, and the print with the skin adjusted](samples/skin_hands.jpg)
+
+*A white-light camera scan converted with `--film_stock portra400 --light_source d65 --roi auto -P srgb`. Left the
+print, in the middle the overlay `mask_out` writes, right the print with `--skin lightness=0.8,portra=0.5`. The mask is
+38.9 % of the picture, from the whole frame, nine half-frame tiles and three quarter-frame tiles. It also shows a
+limit: the reddest patches, at the wrist on the right, lie outside the skin colours fitted to this picture and are
+left out, so they keep the print's colour beside the adjusted skin. No channel is newly at white or black.
+Picture: DanielE on discuss.pixls.us ("Negative inversion challenge! Skin tones and greens"),
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); converted and adjusted here, and this figure is
+under the same licence.*
+
 The stage in order:
 
 1. a copy of the finished picture, at most 2048 pixels on its long side, is made for the mask;
