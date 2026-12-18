@@ -804,23 +804,38 @@ own search on it, said. With `-E` or a gain given, `--target` is held by the sce
 
 **Brightness there.** The scene's `g` and `b` are what the search finds with `E` held, and they depend on `E`: on the
 frames measured, a lighter exposure gives a lower `g` and `b`. The knobs' own solve moves `g` and `b` with `E`
-so that one grey stays neutral, which is not the balance the search finds at the new `E`. So on a scene held at the
-print's exposure whose balance is the search's own (no curve fit and no CLUT fit, which is RGB LED by default),
-`--brightness` gives the picture the search makes with the scene held at the new exposure:
+so that one grey stays neutral, which is not the balance the search finds at the new `E`. Where a curve fit or a CLUT
+fit runs after the search (white light by default, `--fit_clut on` on RGB LED), their result is the picture's balance,
+and it depends on `E` as well. So on a scene held at the print's exposure, on either light, `--brightness` gives the
+picture the pipeline makes with the scene held at the new exposure:
 
-1. `--brightness` alone is solved on the profile at `t` as on any picture, and gives `E`.
+1. `--brightness` alone is solved on the profile at `t`, at the search's own result, as on any picture, and gives `E`.
 2. The scene's search (steps 4 and 5) runs again with that `E` held, at the same `A` and `t`, and gives `g` and `b`.
-3. `--tint` and `--warmth` move that result.
+3. Where they run, the curve fit (4.3, which holds `E` here) and the CLUT fit (4.4) are made again on that result, as
+   after the search, and composed into the profile at `t` in place of the ones made for the picture without the knobs.
+4. `--tint` and `--warmth` move that result (on the curves of step 3, re-anchored as on any curves).
 
-The tone curve is still the one of the picture without the knobs (4.5). Such a run always searches, and reuses no
-record; `--tint` and `--warmth` alone reuse one as before. The sidecar's `knobs.searched` records the `E` of step 1 and
-the `g`, `b` and score of step 2 (`null` on any other picture), and the recorded command carries `--brightness`. Where
-a curve fit or a CLUT fit runs (white light by default, `--fit_clut on` on RGB LED), the balance is theirs, and
-`--brightness` moves `E`, `g` and `b` as on any picture.
+The tone curve is still the one of the picture without the knobs (4.5): it is planned on that picture, through its own
+fits, and its clip check is made there; the highlight roll-off is measured on the picture as it renders, after step
+3's CLUT fit. Such a run always searches, and reuses no record; `--tint` and `--warmth` alone reuse one as before. The
+sidecar's `knobs.searched` records the `E` of step 1 and the `g`, `b` and score of step 2 (`null` on any other
+picture), `knobs.egb` the final `E`, `g` and `b`, and the recorded command carries `--brightness`. The record's
+`input_curves` and `fit_clut` stay those of the picture without the knobs, the base a run of `--tint` or `--warmth`
+alone on it takes; the fits of step 3 are said in the log, not recorded.
 
 On one RGB-LED portrait with the face in the shade (`--brightness 0.6`, `E` 1 to 0.85): the knobs' solve alone takes
 `g` from 1.26 to 1.18 and `b` from 1.13 to 1.07; the search at that `E` gives 1.22 and 1.09. The face's lightness is the
 same either way (`L*` 37 on the forehead), and its `a*` is 11.2 with the searched balance against 9.9 with the solve's.
+
+On one white-light frame (`--brightness 0.6`): `E` 1 to 0.86 either way; the knobs' solve with the curves re-anchored
+gives `g` 0.977 and `b` 0.822, the search at that `E` 1.06 and 1.07 and the curve fit after it 0.991 and 0.828, with
+steeper curves (`G a` -0.029 against -0.023). The picture is 2.4 dE76 from the knobs' on average (99th percentile
+4.4), 0.8 `L*` darker, 1.1 `a*` more magenta and 1.3 `b*` bluer. At the inner crop's white the tone stage leaves
+0.14 % clipped against 0.09 % with the knobs' solve, and at black 0.005 % against 0.0003 %. At `--brightness -0.6`:
+2.1 dE76 (99th percentile 5.1), 0.6 `L*` lighter, 1.2 `a*` greener; at white 0.05 % against 0.07 %, at black 10.9 %
+against 10.8 % (the tone curve of the picture without the knobs lowers its blacks, and the darker picture sits under
+it). The run takes 8 to 11 s more than with the knobs' solve, about 30 s on two threads (the search again, 4 to 7 s,
+and the fits, 4.5 s).
 
 **Limits.** The search does not always reach the same answer from different starting points. Its thresholds (which
 brackets are wide enough, when the fallback and the pullback act, the tolerances of 3.3) are stated values, not derived.
@@ -914,10 +929,12 @@ keeps 4.
 colour; where none does (past the shoulder's ceiling), the channel moves by the change itself. So every output of the
 picture carries the CLUT fit, the print ICC and a density file's CLF included (5.4, 5.9), and the tone stage, the
 shoulder and the output curve act on the moved picture. `--brightness`, `--tint` and `--warmth` act on it as on any
-picture. The shoulder a node is read through is the one measured before the CLUT fit, at the settings the curve fit
-ends at (the sidecar's `fit_clut.composed_for.roll_off_x_hi`; a reused record composes for it again), and the tone
-stage's plan is made with it; the shoulder the picture is written with is measured again on the moved picture (4.1),
-so that it follows the highlights as the CLUT fit left them. The table is not composed again for that one.
+picture, except `--brightness` on a scene held at the print's exposure, which makes the CLUT fit again at its
+exposure (4.2, **Brightness there**). The shoulder a node is read through is the one measured before the CLUT fit, at
+the settings the curve fit ends at (the sidecar's `fit_clut.composed_for.roll_off_x_hi`; a reused record composes for
+it again), and the tone stage's plan is made with it; the shoulder the picture is written with is measured again on
+the moved picture (4.1), so that it follows the highlights as the CLUT fit left them. The table is not composed again
+for that one.
 
 **When it runs.** `--fit_clut auto` (the default) runs it on every white-light picture: every print, the SP-3000 looks
 and `--scene`. On TriLED it is off by default, as the curve fit is (4.3). `--fit_clut on` runs it under

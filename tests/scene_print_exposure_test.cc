@@ -40,6 +40,11 @@
 //    and t, bracket_given kept; the slot holds the scene's profile at t again; g, b and the score are those of
 //    search_scene_at_print at that E on the bundle as loaded, so the two brackets went back before the profile at t
 //    was mixed again. A result that was not held at the print's exposure gives none.
+// 3d. On white light, the fits made again at that E (--brightness on such a scene, pipeline.cc): the curve fit and the
+//    CLUT fit (run_curve_fit) on a result compose into its slot; with the slot put back as the search left it, the
+//    balance searched again at 0.8 of E and the fits made on that result, the curve fit holds the new E, and g, b, the
+//    curves and the slot (curves and CLUT fit composed) are those of the fits on a fresh search at that E; g and b
+//    differ from the fit's at the first E.
 // 3b. The ordinary search with a given -E (search_conversion_params, PIN_E) on both bundles: E held too, and its kept
 //    step's score is still the one with L*.
 // 4. The CLUT fit's colour prior (ClutFitCells::colour_prior): kClutFitPrior by default; at
@@ -429,6 +434,40 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     ParamSearchResult not_held, none;
     check(!search_scene_balance_at(b, engine, frame, 0.125, 100.0, opts, not_held, e2, none),
           "again: a result not held at the print's exposure gives none" + at);
+    if (bundle.has_crosstalk) continue;
+    // The fits made again at the new E (3d, white light): the curve fit and the CLUT fit on the result, composed into
+    // its slot; the slot put back as the search left it, the balance searched again at e2 and the fits made again
+    // there; as the fits on a fresh search at e2.
+    ProfileBundle b3 = bundle, b4 = bundle;
+    ParamSearchResult r3, again3, fresh4;
+    negicc::CurveFitResult f0, f1, f2;
+    negicc::ClutFitResult m0, m1, m2;
+    const negicc::CurveFitOptions fo;
+    bool ran = search_scene_at_print(b3, engine, frame, 0.125, 100.0, opts, px, nullptr, r3);
+    const ParsedFilmProfile slot0 = b3.targets[c.idx].film_prof;
+    ran = ran && run_curve_fit(b3, engine, frame, 0.125, 100.0, opts, r3, fo, ::ENCODE_SRGB, nullptr, f0, &m0);
+    check(ran && !same_profile(b3.targets[c.idx].film_prof, slot0), "refit: the fits compose into the slot" + at);
+    b3.targets[c.idx].film_prof = slot0;
+    ran = ran && search_scene_balance_at(b3, engine, frame, 0.125, 100.0, opts, r3, e2, again3) &&
+          run_curve_fit(b3, engine, frame, 0.125, 100.0, opts, again3, fo, ::ENCODE_SRGB, nullptr, f1, &m1) &&
+          search_scene_at_print(b4, engine, frame, 0.125, 100.0, opts, px2, nullptr, fresh4) &&
+          run_curve_fit(b4, engine, frame, 0.125, 100.0, opts, fresh4, fo, ::ENCODE_SRGB, nullptr, f2, &m2);
+    if (!ran) {
+      check(false, "refit: the searches and the fits run" + at);
+      continue;
+    }
+    check(f1.params.e == e2, "refit: the curve fit holds the new E (" + std::to_string(f1.params.e) + ")" + at);
+    const negicc::InputCurves &c1 = f1.fit.curves, &c2 = f2.fit.curves;
+    check(f1.params.g == f2.params.g && f1.params.b == f2.params.b && c1.a[0] == c2.a[0] && c1.a[1] == c2.a[1] &&
+              c1.k[0] == c2.k[0] && c1.k[1] == c2.k[1] && c1.ref[0] == c2.ref[0] && c1.ref[1] == c2.ref[1],
+          "refit: g, b and the curves as after a fresh search at the new E (g " + std::to_string(f1.params.g) +
+              " and " + std::to_string(f2.params.g) + ", G a " + std::to_string(c1.a[0]) + " and " +
+              std::to_string(c2.a[0]) + ")" + at);
+    check(m1.cells && m2.cells && same_profile(b3.targets[c.idx].film_prof, b4.targets[c.idx].film_prof),
+          "refit: the slot holds the fresh run's curves and CLUT fit" + at);
+    check(f0.params.g != f1.params.g || f0.params.b != f1.params.b, "refit: the balance moves with E (g " +
+                                                                        std::to_string(f0.params.g) + " to " +
+                                                                        std::to_string(f1.params.g) + ")" + at);
   }
 }
 
