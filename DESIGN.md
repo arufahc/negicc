@@ -970,13 +970,6 @@ skin of Portra 400 lab scans. It runs last, on the finished picture, so it is th
 print, on white light and on TriLED, and after the tone stage; it needs `-P srgb`, `srgb-g10` or `prophoto`. Without
 `--skin` nothing of it runs and the output is unchanged.
 
-![Three white-light scans as prints, the skin mask of each, and the prints with the skin adjusted](samples/skin_adjust.jpg)
-
-*Three white-light camera scans (Negative Lab Pro's sample scans, used for every picture of this section), converted
-with `--film_stock portra400 --light_source d65 --roi auto -P srgb`. Left the print, in the middle the overlay
-`mask_out` writes, right the print with `--skin lightness=0.8,portra=0.5`. The masks are 6.7 %, 8.4 % and 6.6 % of the
-picture; no channel is newly at white or black in any of the three.*
-
 The stage in order:
 
 1. a copy of the finished picture, at most 2048 pixels on its long side, is made for the mask;
@@ -1003,13 +996,6 @@ shape:
   and no more (a peak from 0.1 to below 0.6), at most sixteen. They add to the field and never take away: a tile
   that sees a part of a large arm and nothing around it does not know it for skin, and on one portrait a rule that let
   these tiles decide dropped a shaded part of an upper arm.
-
-![The mask of one frame from the whole frame alone and with the closer looks](samples/skin_looks.jpg)
-
-*A part of the third frame above. From the whole frame alone (middle) the mask runs down the hair beside the woman's
-neck and onto her dress, and stops short on her forehead: at 512 pixels a cell there holds face, hair and flowers
-together. With the nine half-frame tiles and thirteen quarter-frame tiles this frame took (right) it keeps to the two
-faces, the ear and the necks. The mask's share goes from 7.0 % to 6.6 % of the picture.*
 
 Tiles are taken only while one is at least 384 pixels of the mask's copy on its long side, so a picture under 768
 pixels gets none and one under 1536 only the first nine. Even a cell of a quarter-frame tile is far coarser than the
@@ -1071,10 +1057,6 @@ is written unchanged, with a warning.
   So the setting is a correction toward one rendering and not a fixed boost: skin the conversion left dull gains
   saturation, skin it left strong and yellow loses some, and most turn toward pink. Lightness stays as it was.
   Clipping was unchanged in all four. The table is measured; whether each result pleases has not been judged by eye.
-
-  ![Two light skins before and after --skin portra](samples/skin_portra.jpg)
-
-  *The first and the last row of the table: the print and the print with `--skin portra`, parts of the frames.*
 - `mask_out=<file>` also writes the mask to that file (a `.tif` or a `.jpg`) as a green overlay: the picture as it is
   before the move, 2048 pixels on its long side, each pixel taken half way to green by its mask weight.
 - `mask_in=<file>` reads such an overlay back with a person's corrections painted on it (below).

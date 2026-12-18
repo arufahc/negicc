@@ -358,20 +358,10 @@ bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_
 toward the skin of Portra 400 lab scans (`portra=0.5` goes half way). It works on a scene picture and on a print, with
 `-P srgb`, `srgb-g10` or `prophoto`. A picture with no skin is written unchanged.
 
-![Three white-light scans as prints, the skin mask of each, and the prints with the skin adjusted](samples/skin_adjust.jpg)
-
-*Three of Negative Lab Pro's sample scans (white light, a Fuji camera), converted with `--film_stock portra400
---light_source d65`: the print, what `mask_out` shows was taken as skin, and the print with `--skin
-lightness=0.8,portra=0.5`. Nothing outside the green changes.*
-
 `portra` does not push every skin the same way: it moves each picture's skin toward the colour the Portra scans would
-give it. Measured on those scans at full strength, a skin in warm window light, already saturated, got 18 % less
+give it. Measured on white-light scans at full strength, a skin in warm window light, already saturated, got 18 % less
 saturation and 4° toward pink; one the print left dull got 8 % more and 3° toward yellow. Lightness is never moved by
 `portra`; use `lightness` for that.
-
-![Two light skins before and after --skin portra](samples/skin_portra.jpg)
-
-*Left the light skin in window light (18 % less saturation), right another indoors (8 % more, 3° toward yellow).*
 
 The skin is looked for on the whole frame and then closer, in tiles, so that small figures are found too, and the
 mask follows the picture's edges where the ground beside a limb has the limb's colour. That is ten to twenty-six
