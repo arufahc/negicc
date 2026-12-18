@@ -357,13 +357,15 @@ struct CandidateState {
   bool has_knob_res = false;             // --brightness, --tint or --warmth solved
   float knob_base[3] = {1.0f, 1.0f, 1.0f};
   KnobSolveResult knob_res;
-  // --brightness on a scene held at the print's exposure whose balance is the search's own: the E brightness alone
-  // gives and the g and b searched again there (knob_searched: E, g, b), before --tint and --warmth; its residual.
+  // --brightness on a scene held at the print's exposure: the E brightness alone gives and the g and b searched again
+  // there (knob_searched: E, g, b), before the fits made again on them and --tint and --warmth; its residual.
   bool has_knob_searched = false;
   float knob_searched[3] = {1.0f, 1.0f, 1.0f};
   float knob_searched_residual = 0.0f;
   // The curves re-anchored at the knobs' E, g and b, which the bracket renders through after the knobs and the
-  // cli_equivalent replays (input_curves stays the record at the knobs' base, as the sidecar keeps it).
+  // cli_equivalent replays (input_curves stays the record at the knobs' base, as the sidecar keeps it). After
+  // --brightness made the curve fit again (refit_after_balance): its curves, re-anchored where --tint or --warmth move
+  // its result.
   bool has_knob_curves = false;
   negicc::InputCurves knob_curves;
   double knob_base_a = NAN;   // a print's A before the knobs (recorded as knobs.base.a)
@@ -475,6 +477,11 @@ struct Scan {
   bool has_scene_print_base = false;
   double scene_print_base[3] = {0.0, 0.0, 0.0};
   float scene_print_base_k = 1.0f;
+  // --brightness on a scene held at the print's exposure (brightness_searches_balance): the bracket's slot as the
+  // search left it (the profile at t), before the curve fit and the CLUT fit composed anything into it, from which the
+  // balance is searched again and the fits are made again at the knob's E.
+  bool has_scene_searched_prof = false;
+  ParsedFilmProfile scene_searched_prof;
   bool has_base_capture = false;
   // The capture's base for the frame detector (FilmBaseCapture::unflat_decode_rgb x exposure_scale), when read.
   bool has_detector_base = false;

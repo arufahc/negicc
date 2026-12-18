@@ -965,12 +965,12 @@ static bool keep_clut_fit(Setup& s, const negicc::ClutFitCells& cells, const std
 static constexpr const char* kSkinHeadFile = "models/skin_head/skin_head.bin";
 static constexpr const char* kSkinAdapterDir = "models/dinov3-small_portra400";
 
-// --brightness on a scene held at the print's exposure whose balance is the search's own (no curve fit and no CLUT
-// fit, so RGB LED by default): the knob sets the E the scene is held at and its g and b are searched again there
-// (solve_knobs_and_rolloff), so the picture is the one the search makes at that exposure. So such a run searches, and
-// reuses no previous run's result.
+// --brightness on a scene held at the print's exposure, on either light: the knob sets the E the scene is held at, its
+// g and b are searched again there, and the curve fit and the CLUT fit, where they run, are made again on that result
+// as after the search (solve_knobs_and_rolloff), so the picture is the one the pipeline makes at that exposure. So such
+// a run searches, and reuses no previous run's result.
 static bool brightness_searches_balance(const Options& o, const Setup& s) {
-  return o.knobs_given && o.brightness != 0.0f && s.scene_at_print && !s.fit_curves_active && !s.fit_clut_active;
+  return o.knobs_given && o.brightness != 0.0f && s.scene_at_print;
 }
 
 // The search's inputs: a previous run's result for the knobs, or the DINOv3 backbone, the intent adapter and the
@@ -1734,6 +1734,58 @@ static bool curve_fit_rolloff_stands(const Scan& scan) {
   return scan.cand.has_curve_params && scan.cand.curve_fit.rolloff_measured && !scan.cand.clut_fit.clut_fit;
 }
 
+static bool scene_clut_fit_done(const Options& o, const negicc::ClutFitResult& m);
+
+// --brightness on a scene held at the print's exposure whose picture has a curve fit or a CLUT fit
+// (solve_knobs_and_rolloff): those fits made again on again, the balance searched at the knob's E (its slot holds the
+// profile at t, nothing composed), as stages_after_search makes them after the search, without the tone stage's plan,
+// and composed into the slot. fitted: the fits' E (held), g and b. The curves go to Scan::cand's knob_curves and the
+// slot before them to curves_base_prof (where the knobs re-anchor them); the record keeps the run's fits without the
+// knobs (input_curves, curve_fit, clut_fit), which a run of --tint or --warmth alone on it reuses.
+static bool refit_after_balance(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
+                                double scan_shutter_s, double scan_iso, const ParamSearchOptions& search_opts,
+                                const ParamSearchResult& again, ConversionParams& fitted) {
+  ProfileBundle& bundle = s.bundle;
+  const double t0 = omp_get_wtime();
+  const int encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+  ParamSearchOptions opts = search_opts;
+  set_search_pins(o, s, opts);
+  negicc::ClutFitResult clut;
+  fitted = again.params;
+  scan.cand.knob_curves = negicc::InputCurves{};
+  if (s.fit_curves_active) {
+    scan.cand.curves_base_idx = again.target_idx;
+    scan.cand.curves_base_prof = bundle.targets[again.target_idx].film_prof;
+    set_fit_frame(o, s, scan, opts);
+    CurveFitResult fit;
+    if (!run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, again, negicc::CurveFitOptions(),
+                       encoding, nullptr, fit, s.fit_clut_active ? &clut : nullptr, keeps_outside_srgb(o, s))) {
+      log_error("Fitting the input curves again at the exposure --brightness gives failed\n");
+      return false;
+    }
+    if (s.fit_clut_active && !scene_clut_fit_done(o, clut)) return false;
+    fitted = fit.params;
+    scan.cand.knob_curves = fit.fit.curves;
+  } else {
+    // The CLUT fit alone, at the roll-off measured on the search's result (scene_clut_fit_unfitted).
+    const float x_hi = encoding == ENCODE_SRGB
+                           ? measure_rolloff_x_hi(bundle, again.target_idx, frame, scan_shutter_s, scan_iso,
+                                                  again.params.e, again.params.g, again.params.b,
+                                                  ParamSearchOptions{}.crop_ratio, nullptr, scan.film_base_rgb(),
+                                                  search_renderer(o, s))
+                           : 1.0f;
+    if (!run_scene_clut_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, again, encoding, x_hi, clut,
+                            keeps_outside_srgb(o, s))) {
+      log_error("The CLUT fit failed\n");
+      return false;
+    }
+    if (!scene_clut_fit_done(o, clut)) return false;
+  }
+  log_info("Fits made again at the brightness's E %.4f: g %.4f b %.4f (%.0f ms)\n", fitted.e, fitted.g, fitted.b,
+           (omp_get_wtime() - t0) * 1000.0);
+  return true;
+}
+
 // The bracket's final E, g, b: Auto's (or the curve fit's) or the given values, moved by --brightness, --tint and
 // --warmth when given (grey-point knobs, solved on the bracket's profile, combined when curves apply); then the
 // highlight roll-off measured at them, on the bracket as it renders (its curves and its CLUT fit composed).
@@ -1807,19 +1859,39 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     scan.cand.knob_base[0] = base_e;
     scan.cand.knob_base[1] = base_g;
     scan.cand.knob_base[2] = base_b;
-    // A scene held at the print's exposure whose balance is the search's own (brightness_searches_balance): its g
-    // and b are what the search finds with E held, and they depend on E. The grey-point solve moves g and b with E
-    // so that one grey stays neutral, which is not the balance the search finds at the new E (on one RGB-LED
-    // portrait at +0.6 stop: g 1.26 to 1.18 and b 1.13 to 1.07 by the solve, 1.22 and 1.09 by the search, and the
-    // skin 1.1 to 1.3 a* greener with the solve's). So: brightness alone gives E, the scene's balance is searched
-    // again with that E held, and tint and warmth move the result of that.
+    // A scene held at the print's exposure (brightness_searches_balance): its g and b are what the search finds with
+    // E held, and they depend on E. The grey-point solve moves g and b with E so that one grey stays neutral, which
+    // is not the balance the search finds at the new E (on one RGB-LED portrait at +0.6 stop: g 1.26 to 1.18 and b
+    // 1.13 to 1.07 by the solve, 1.22 and 1.09 by the search, and the skin 1.1 to 1.3 a* greener with the solve's).
+    // So: brightness alone gives E, the scene's balance is searched again with that E held, and tint and warmth move
+    // the result of that. Where the curve fit or the CLUT fit ran after the search (white light by default), their
+    // result is the picture's balance, and it depends on E too: they are made again on the balance searched at that
+    // E, as after the search (without the tone stage's plan, which stays the one of the picture without the knobs),
+    // and tint and warmth move their result, as on any curves.
     const bool balance_again = brightness_searches_balance(o, s) && scan.has_auto_res &&
-                               scan.cand.auto_res.print_exposure && !scan.cand.input_curves.active();
+                               scan.cand.auto_res.print_exposure && scan.has_scene_searched_prof;
+    // The fits made again at the knob's E (refit), and what the knobs then move: the curves the bracket renders
+    // through, the E, g and b they are anchored at and the brightness still to apply (none after a refit).
+    const bool refit = balance_again && (s.fit_curves_active || s.fit_clut_active);
+    const negicc::InputCurves* moved_curves = &scan.cand.input_curves;
+    float from[3] = {base_e, base_g, base_b};
+    float knob_brightness = o.brightness;
+    ParsedFilmProfile plain_slot;   // with refit: the slot as the picture without the knobs renders through it
     if (balance_again) {
       const double t0 = omp_get_wtime();
+      ParsedFilmProfile& slot = bundle.targets[target_idx].film_prof;
+      if (refit) {
+        plain_slot = slot;
+        // The tone stage's check is made on the picture without the knobs, through its own fits (Scan::has_plain).
+        if (scan.cand.has_plain && !scan.cand.has_plain_prof) {
+          scan.cand.plain_prof = plain_slot;
+          scan.cand.has_plain_prof = true;
+        }
+      }
+      slot = scan.scene_searched_prof;   // the profile at t as the search rendered through it, nothing composed
+      const ConversionParams& sp = scan.cand.auto_res.params;   // the search's own result
       KnobSolveResult at;
-      if (!solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness, 0.0f,
-                            0.0f, at)) {
+      if (!solve_grey_knobs(slot.data, sp.e, sp.g, sp.b, o.brightness, 0.0f, 0.0f, at)) {
         knob_failure(at, false);
         return false;
       }
@@ -1834,24 +1906,41 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
         log_error("The scene's balance could not be searched again at the exposure --brightness gives\n");
         return false;
       }
-      const ::ProfileData& prof = bundle.targets[target_idx].film_prof.data;   // the profile at t, as before
-      if (!solve_grey_knobs(prof, at.e, again.params.g, again.params.b, 0.0f, o.tint, o.warmth, scan.cand.knob_res)) {
-        knob_failure(scan.cand.knob_res, false);
-        return false;
-      }
-      scan.cand.knob_res.limited = scan.cand.knob_res.limited || at.limited;
-      // The record's grey: the one the base renders as neutral L* 50, through the final E, g and b.
-      const float from[3] = {base_e, base_g, base_b};
-      const float to[3] = {scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b};
-      knob_grey_lab(prof, prof, from, to, scan.cand.knob_res.grey_lab);
       scan.cand.has_knob_searched = true;
       scan.cand.knob_searched[0] = at.e;
       scan.cand.knob_searched[1] = again.params.g;
       scan.cand.knob_searched[2] = again.params.b;
       scan.cand.knob_searched_residual = again.residual;
       log_info("Brightness on the scene at the print's exposure: E %.4f -> %.4f held, and the balance searched again "
-               "there: g %.4f -> %.4f, b %.4f -> %.4f, residual %.4f (%.0f ms)\n", base_e, at.e, base_g,
-               again.params.g, base_b, again.params.b, again.residual, (omp_get_wtime() - t0) * 1000.0);
+               "there: g %.4f -> %.4f, b %.4f -> %.4f, residual %.4f (%.0f ms)\n", sp.e, at.e, sp.g,
+               again.params.g, sp.b, again.params.b, again.residual, (omp_get_wtime() - t0) * 1000.0);
+      ConversionParams fitted = again.params;   // the result the fits make (E held by both), or the search's
+      if (refit && !refit_after_balance(o, s, scan, frame, scan_shutter_s, scan_iso, so, again, fitted)) return false;
+      const ::ProfileData& prof = slot.data;   // the profile at t, with the fits made again composed into it
+      if (refit && o.tint == 0.0f && o.warmth == 0.0f) {
+        // Nothing moves the fits' result: the picture is theirs.
+        scan.cand.knob_res = KnobSolveResult{};
+        scan.cand.knob_res.e = fitted.e;
+        scan.cand.knob_res.g = fitted.g;
+        scan.cand.knob_res.b = fitted.b;
+      } else if (!solve_grey_knobs(prof, fitted.e, fitted.g, fitted.b, 0.0f, o.tint, o.warmth, scan.cand.knob_res)) {
+        knob_failure(scan.cand.knob_res, refit && scan.cand.knob_curves.active());
+        return false;
+      }
+      scan.cand.knob_res.limited = scan.cand.knob_res.limited || at.limited;
+      // The record's grey: the one the base renders as neutral L* 50, through the final E, g and b (with refit, the
+      // base through its own fits, the final through the fits made again; set again after tint and warmth below).
+      const float to[3] = {scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b};
+      knob_grey_lab(refit ? plain_slot.data : prof, prof, from, to, scan.cand.knob_res.grey_lab);
+      if (refit) {
+        // tint and warmth move the fits' result, on their curves (re-anchored below): the brightness is in it.
+        moved_curves = &scan.cand.knob_curves;
+        from[0] = fitted.e;
+        from[1] = fitted.g;
+        from[2] = fitted.b;
+        knob_brightness = 0.0f;
+        scan.cand.has_knob_curves = scan.cand.knob_curves.active();
+      }
     } else if (!solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness,
                                  o.tint, o.warmth, scan.cand.knob_res)) {
       // The bracket the curves apply to renders through its combined profile here.
@@ -1871,7 +1960,9 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     // gains hold still (each within kKnobTol of the previous pass, at most kMaxKnobPasses): the knobs solved on the
     // re-anchored profile for the same grey (the one the base's profile renders as neutral L* 50), and the curves
     // re-anchored at that result. Each pass cuts the miss about fourfold.
-    const bool curves_here = target_idx == scan.cand.curves_base_idx && scan.cand.input_curves.active();
+    // After a refit with no tint or warmth nothing moved the fits' result, which their curves are anchored at.
+    const bool curves_here = target_idx == scan.cand.curves_base_idx && moved_curves->active() &&
+                             !(refit && o.tint == 0.0f && o.warmth == 0.0f);
     if (curves_here) {
       constexpr int kMaxKnobPasses = 8;
       constexpr float kKnobTol = 1e-4f;
@@ -1881,11 +1972,11 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       ro.film_base_rgb_d = scan.film_base_rgb();
       ro.film_base_from_scan = ro.film_base_rgb_d != nullptr;
       set_fit_frame(o, s, scan, ro);
-      const float from[3] = {base_e, base_g, base_b};
+      const negicc::InputCurves curves0 = *moved_curves;   // knob_curves takes each pass's
       float scale[2] = {1.0f, 1.0f};
       auto reanchor_at = [&](const float to[3]) {
         if (!reanchor_input_curves(bundle, s.engine, target_idx, frame, scan_shutter_s, scan_iso, ro,
-                                   scan.cand.input_curves, from, to, negicc::CurveFitOptions().max_dev_stops,
+                                   curves0, from, to, negicc::CurveFitOptions().max_dev_stops,
                                    scan.cand.knob_curves, scale)) {
           return false;
         }
@@ -1900,7 +1991,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       int passes = 0;
       for (bool moved = true; moved && passes < kMaxKnobPasses; ++passes) {
         const float prev[3] = {k2.e, k2.g, k2.b};
-        if (!solve_grey_knobs(prof.data, base_e, base_g, base_b, o.brightness, o.tint, o.warmth, k2,
+        if (!solve_grey_knobs(prof.data, from[0], from[1], from[2], knob_brightness, o.tint, o.warmth, k2,
                               &grey_prof.data)) {
           knob_failure(k2, true);
           return false;
@@ -1922,8 +2013,12 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
                "%+.4f stop, before them)\n",
                e, g, b, scan.cand.knob_curves.ref[0], scan.cand.knob_curves.ref[1],
                scale[0] < 1.0f || scale[1] < 1.0f ? ", scaled to keep the shape" : "", k2.grey_lab[0],
-               k2.grey_lab[1], k2.grey_lab[2], knob_grey_miss_stops(o.brightness, k2.grey_lab[0]), passes, lab1[0],
-               lab1[1], lab1[2], knob_grey_miss_stops(o.brightness, lab1[0]));
+               k2.grey_lab[1], k2.grey_lab[2], knob_grey_miss_stops(knob_brightness, k2.grey_lab[0]), passes, lab1[0],
+               lab1[1], lab1[2], knob_grey_miss_stops(knob_brightness, lab1[0]));
+      if (refit) {   // the record's grey, as above: the base's through its own fits
+        const float base[3] = {base_e, base_g, base_b};
+        knob_grey_lab(plain_slot.data, prof.data, base, to2, scan.cand.knob_res.grey_lab);
+      }
     }
   }
   // A print keeps no highlight shoulder (solve: the paper rolls the highlights off), so no roll-off is measured.
@@ -2543,6 +2638,10 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
       std::_Exit(r);  // without static teardown: the inference engine's threads are still alive here
     }
     scan.has_auto_res = true;
+    if (brightness_searches_balance(o, s) && scan.cand.auto_res.print_exposure) {
+      scan.scene_searched_prof = s.bundle.targets[scan.cand.auto_res.target_idx].film_prof;
+      scan.has_scene_searched_prof = true;
+    }
     if (!stages_and_shadow(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
     // A density output's print: its own search, and its own curve fit on white light.
     if (s.density && !o.print.material.empty() &&
