@@ -53,6 +53,10 @@ struct Options {
   std::string film_stock, light_source, film_profile;  // --film_stock, --light_source, -p (empty when not given)
   std::string target;                          // --target, empty when not given
   bool target_given = false;
+  // --material: what the input is a scan of. c41 (the default) is a colour negative developed in C-41, the one material
+  // the conversion takes: its film base, its orange mask and its inversion through the film stock's profiles.
+  enum Material { kMaterialC41 };
+  Material material = kMaterialC41;
 
   // Conversion parameters
   std::vector<float> r_coeff, g_coeff, b_coeff;  // -r, -g, -b

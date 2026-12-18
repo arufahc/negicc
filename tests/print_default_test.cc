@@ -23,6 +23,7 @@
 //    A CLUT fit that finds no usable cell (fit_clut_skips_no_cell): auto writes the picture without it, on refuses.
 // 9. The sidecar's inputs.option_files: the values options read as files (--flag=value too), not the values of other
 //    options that a file in the folder is named like.
+// 10. --material takes c41 (the default), a colour negative, and nothing else; it is a result argument.
 #include "cli/options.h"
 #include "cli/pipeline.h"
 #include "negicc.h"
@@ -158,6 +159,15 @@ int main() {
         "--fit_clut off: neither light");
   check(fit_clut_skips_no_cell(Options::kFitClutAuto) && !fit_clut_skips_no_cell(Options::kFitClutOn),
         "--fit_clut with no usable cell: auto writes without the CLUT fit, on refuses");
+
+  // 10. --material: c41 by default and when named, anything else refused; a result argument.
+  check(parse({"-P", "srgb"}, o) == 0 && o.material == Options::kMaterialC41, "--material: c41 by default");
+  check(parse({"-P", "srgb", "--material", "c41"}, o) == 0 && o.material == Options::kMaterialC41, "--material c41");
+  check(parse({"-P", "srgb", "--material", "e6"}, o) == 1, "--material e6: refused");
+  check(parse({"-P", "srgb", "--material", ""}, o) == 1, "--material with an empty value: refused");
+  check(result_args({"neg_process", "--material=c41", "-P", "srgb", "x"}) ==
+            result_args({"neg_process", "-P", "srgb", "--material", "c41", "x"}),
+        "result_args: --material is read with its value, however written");
 
   // 6. --scene is a result argument.
   check(result_args({"neg_process", "--scene", "-P", "srgb", "x"}) !=

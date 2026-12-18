@@ -243,6 +243,7 @@ frames (which default to the identity crosstalk matrix) also work.
 | Option | Meaning |
 | :--- | :--- |
 | `--film_stock`, `--light_source tri\|d65` | A built-in profile set (`--list_profiles`). |
+| `--material c41` | What the input is a scan of: a colour negative developed in C-41, the default and the only material so far. |
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
 | `-P srgb\|prophoto\|srgb-g10\|<icc>` | The output picture's encoding; the picture is a print on Kodak Portra Endura unless `--print` or `--scene` is given. |
 | `-P statusm\|rp180\|apd` | The negative's density above the film base instead of a picture. |

@@ -394,6 +394,9 @@ static const std::vector<OptionSpec>& option_specs() {
           "Film stock of the built-in profile bundle and intent adapter: ektar100, portra160 or portra400. Without it "
           "(-p with an ICC profile or a bundle whose name names no stock with an adapter), the parameter search falls "
           "back to the portra400 intent adapter."),
+      string_option({"--material"}, "c41",
+          "What the input is a scan of: c41 (default), a colour negative developed in C-41, read above its film base "
+          "and converted through the profile bundle of --film_stock. It is the only material so far."),
       string_option({"--light_source"},
           "Scanning light of the built-in profile bundle: tri (narrowband red, green and blue LED; sensor RGB and its "
           "crosstalk correction) or d65 (white; LibRaw's white-light decode to linear Rec.2020). Required for a RAW; "
@@ -1120,6 +1123,17 @@ static bool validate_tone_stage(const argparse::ArgumentParser& parser, Options&
   return false;
 }
 
+// --material: what the input is a scan of.
+static bool validate_material(const argparse::ArgumentParser& parser, Options& o) {
+  const std::string v = parser.get<std::string>("--material");
+  if (v == "c41") {
+    o.material = Options::kMaterialC41;
+    return true;
+  }
+  log_error("--material takes c41 (a colour negative), not '%s'\n", control_escaped(v).c_str());
+  return false;
+}
+
 // --film_base: auto, or <file>[:x,y,w,h]. The region follows the last colon when four whole numbers do.
 static bool validate_film_base(const argparse::ArgumentParser& parser, Options& o) {
   const std::string fb = parser.get<std::string>("--film_base");
@@ -1323,6 +1337,7 @@ int parse_options(int ac, char* av[], Options& o) {
     return 1;
   }
   if (parser.is_used("--flat")) o.flat = parser.get<std::string>("--flat");
+  if (!validate_material(parser, o)) return 1;
   if (parser.is_used("--film_stock")) o.film_stock = parser.get<std::string>("--film_stock");
   if (parser.is_used("--light_source")) o.light_source = parser.get<std::string>("--light_source");
   if (parser.is_used("--film_profile")) o.film_profile = parser.get<std::string>("--film_profile");
