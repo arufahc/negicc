@@ -1059,24 +1059,22 @@ is written unchanged, with a warning.
   of chroma that take this picture's skin there, times the strength. It adds to `hue` and `saturation` and does not
   move lightness. On the Portra Endura print of one test portrait it came to +9° and +37 %.
   Because the target is predicted for each picture, the move differs with the skin and with what the conversion made
-  of it. At full strength on five white-light scans (chroma and hue angle in CIELAB, mean over the skin cells):
+  of it. At full strength on four white-light scans (chroma and hue angle in CIELAB, mean over the skin cells):
 
   | Picture | Skin as converted | Portra target | Move |
   |---|---|---|---|
-  | dark skin, overcast daylight | 16.4, 53.1° | 18.8, 43.7° | +15 % saturation, 9.4° toward pink |
-  | light skin, warm window light | 21.3, 59.0° | 17.5, 54.6° | -18 %, 4.5° toward pink |
+  | light skin, warm window light | 21.3, 59.0° | 17.5, 54.6° | -18 % saturation, 4.5° toward pink |
   | light skin, two people outdoors | 24.9, 64.5° | 22.9, 60.7° | -8 %, 3.8° toward pink |
   | light skin, mother and newborn indoors | 11.3, 58.9° | 11.8, 56.5° | +4 %, 2.3° toward pink |
   | light skin, a bearded man indoors | 14.2, 60.8° | 15.3, 63.4° | +8 %, 2.6° toward yellow |
 
   So the setting is a correction toward one rendering and not a fixed boost: skin the conversion left dull gains
-  saturation, skin it left strong and yellow loses some, and both mostly turn toward pink. The dark skin got the
-  largest move, and kept its lightness, as every skin does. Clipping was unchanged in all five. This is one dark-skinned
-  picture; the table is measured, and whether each result pleases has not been judged by eye.
+  saturation, skin it left strong and yellow loses some, and most turn toward pink. Lightness stays as it was.
+  Clipping was unchanged in all four. The table is measured; whether each result pleases has not been judged by eye.
 
   ![Two light skins before and after --skin portra](samples/skin_portra.jpg)
 
-  *The second and the last row of the table: the print and the print with `--skin portra`, parts of the frames.*
+  *The first and the last row of the table: the print and the print with `--skin portra`, parts of the frames.*
 - `mask_out=<file>` also writes the mask to that file (a `.tif` or a `.jpg`) as a green overlay: the picture as it is
   before the move, 2048 pixels on its long side, each pixel taken half way to green by its mask weight.
 - `mask_in=<file>` reads such an overlay back with a person's corrections painted on it (below).
