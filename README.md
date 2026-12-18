@@ -385,6 +385,11 @@ after that shows the corrected mask and can be painted on again. An overlay belo
 after changing the conversion, write a new one. A TIFF keeps corrections exactly; a JPEG works and softens their edges
 a little each round. See DESIGN.md 4.6 for how it works and what has not been measured.
 
+![The hands' overlay with green paint, the corrected mask, and the print adjusted through it](samples/skin_hands_corrected.jpg)
+
+*The hands above with the mask corrected: the overlay with green paint over the wrist the mask had missed, the mask
+after `mask_in` read it, and the print adjusted through it. Same picture and licence as above.*
+
 ```bash
 # Skin 0.8 stop lighter and half way to Portra's skin colour; also write the mask's overlay to check it.
 bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm \

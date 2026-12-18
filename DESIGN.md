@@ -1007,6 +1007,21 @@ Picture: DanielE on discuss.pixls.us ("Negative inversion challenge! Skin tones 
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); converted and adjusted here, and this figure is
 under the same licence.*
 
+![The hands' overlay with green paint, the corrected mask, and the print adjusted through it](samples/skin_hands_corrected.jpg)
+
+*The same picture with its mask corrected by hand. Left the overlay with green paint over the missed wrist, in the
+middle the overlay after `mask_in` read the paint (two rounds, **Corrections by hand** below), right the print with
+`--skin lightness=0.8,portra=0.5` through the corrected mask: the whole arm is lifted alike.*
+
+To correct a mask: write it with `mask_out=mask.jpg`, open `mask.jpg` in any editor, paint pure green where skin was
+missed and pure red where the mask is wrong, save it under another name, and run the same command again with
+`mask_in=<that file>`. Nothing else changes between the two runs:
+
+```bash
+neg_process ... --skin lightness=0.8,portra=0.5,mask_out=mask.jpg -o print.tif scan.NEF
+neg_process ... --skin lightness=0.8,portra=0.5,mask_in=painted.jpg,mask_out=mask2.jpg -o print.tif scan.NEF
+```
+
 The stage in order:
 
 1. a copy of the finished picture, at most 2048 pixels on its long side, is made for the mask;
