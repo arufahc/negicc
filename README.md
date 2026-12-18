@@ -369,7 +369,9 @@ give it. Measured on those scans at full strength, a dark skin that the print le
 saturation and 9° toward pink; a light skin in warm window light, already saturated, got 18 % less and 4° toward pink.
 Lightness is never moved by `portra`; use `lightness` for that.
 
-![A dark skin and a light skin before and after --skin portra](samples/skin_portra.jpg)
+![Two light skins before and after --skin portra](samples/skin_portra.jpg)
+
+*Left the light skin in window light (18 % less saturation), right another indoors (8 % more, 3° toward yellow).*
 
 The skin is looked for on the whole frame and then closer, in tiles, so that small figures are found too, and the
 mask follows the picture's edges where the ground beside a limb has the limb's colour. That is ten to twenty-six

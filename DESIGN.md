@@ -974,7 +974,7 @@ print, on white light and on TriLED, and after the tone stage; it needs `-P srgb
 
 *Three white-light camera scans (Negative Lab Pro's sample scans, used for every picture of this section), converted
 with `--film_stock portra400 --light_source d65 --roi auto -P srgb`. Left the print, in the middle the overlay
-`mask_out` writes, right the print with `--skin lightness=0.8,portra=0.5`. The masks are 6.7 %, 4.3 % and 6.6 % of the
+`mask_out` writes, right the print with `--skin lightness=0.8,portra=0.5`. The masks are 6.7 %, 8.4 % and 6.6 % of the
 picture; no channel is newly at white or black in any of the three.*
 
 The stage in order:
@@ -1074,9 +1074,9 @@ is written unchanged, with a warning.
   largest move, and kept its lightness, as every skin does. Clipping was unchanged in all five. This is one dark-skinned
   picture; the table is measured, and whether each result pleases has not been judged by eye.
 
-  ![A dark skin and a light skin before and after --skin portra](samples/skin_portra.jpg)
+  ![Two light skins before and after --skin portra](samples/skin_portra.jpg)
 
-  *The first two rows of the table: the print and the print with `--skin portra`, parts of the frames.*
+  *The second and the last row of the table: the print and the print with `--skin portra`, parts of the frames.*
 - `mask_out=<file>` also writes the mask to that file (a `.tif` or a `.jpg`) as a green overlay: the picture as it is
   before the move, 2048 pixels on its long side, each pixel taken half way to green by its mask weight.
 - `mask_in=<file>` reads such an overlay back with a person's corrections painted on it (below).
