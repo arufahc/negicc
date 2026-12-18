@@ -1096,22 +1096,27 @@ to 92 of 255 on one of two frames saved again at quality 75 to 90), so it is rea
 overlay, which left errors of 15 or less on those; the edges of corrections kept from a JPEG soften by that much each
 round. The file can have any size.
 
-![The mask of the two hands, green paint on its overlay, the corrected mask and the adjusted print with each](samples/skin_hands_mask_in.jpg)
+![The mask of the two hands corrected in two rounds of paint, and the adjusted print with the first and the last mask](samples/skin_hands_mask_in.jpg)
 
-*The right half of the frame at the top of this section. Above: the overlay `mask_out` wrote, with the patches of the
-wrist the stage left out; the same file with two rough green fills (drawn by a script, straight-edged on purpose, and
-running over the frame's border); and the overlay written by the run that read it with `mask_in`. Below: the print
-with `--skin lightness=0.8,portra=0.5` through the stage's own mask, where the left-out patches stay dark and grey
-beside the lifted skin, and through the corrected one. Of the 6.1 % of the picture painted, 4.9 % had the colour of the
-skin there and went into the mask, which grew from 38.9 % to 40.5 %; the border and the leaves under the paint stayed
-out. Two places stayed out as well: the hair in shadow along the arm's lower edge, and a pale highlight at the frame's
-edge. Clipping is the same with either mask (at white 0.0032 % of the picture, at black none). Same picture and
-licence as above.*
+*The right half of the frame at the top of this section, corrected in two rounds (the paint was drawn by a script).
+1: the overlay `mask_out` wrote, with the patches of the wrist the stage left out. 2: the same file with two rough
+green fills, straight-edged on purpose and running over the frame's border. 3: the overlay written by the run that
+read it with `mask_in`. Of the 6.1 % of the picture painted, 4.9 % had the colour of the skin there and went into the
+mask; the border and the leaves under the paint stayed out, and so did two places that are skin but not of its
+colour: the hair in shadow along the arm's lower edge and a pale highlight at the frame's edge. 4: those two painted
+on overlay 3 at half strength, each pixel taken half way to green as the overlay itself draws full weight. Paint of
+that kind is a weight and is kept as it is, not trimmed by colour, so it has to follow the outline. 5: the overlay
+after that run, the arm whole (4.2 % of the picture kept from the paint; the mask 41.2 % against 38.9 % at the start).
+Below: the print with `--skin lightness=0.8,portra=0.5` through the stage's own mask, where the left-out patches stay
+dark and grey beside the lifted skin, and through the corrected one. Clipping is the same with either (at white
+0.0032 % of the picture, at black none). Same picture and licence as above.*
 
 ```bash
 neg_process ... --skin lightness=0.8,portra=0.5,mask_out=mask.jpg -o print.tif scan.NEF
 # paint green on mask.jpg where skin was missed, save it as painted.jpg
-neg_process ... --skin lightness=0.8,portra=0.5,mask_in=painted.jpg,mask_out=mask2.jpg -o print.tif scan.NEF
+neg_process ... --skin lightness=0.8,portra=0.5,mask_in=painted.jpg,mask_out=mask2.tif -o print.tif scan.NEF
+# what is still missing: paint it on mask2.tif with a brush of 50 % opacity, along its outline, save as painted2.tif
+neg_process ... --skin lightness=0.8,portra=0.5,mask_in=painted2.tif,mask_out=mask3.jpg -o print.tif scan.NEF
 ```
 The Portra setting reads its target on the whole frame's cells that are at least half skin (the head's, or after a
 correction the mask's), so it moves nothing for a figure smaller than about a thirtieth of the picture's long side,
