@@ -976,7 +976,8 @@ print, on white light and on TriLED, and after the tone stage; it needs `-P srgb
 print, in the middle the overlay `mask_out` writes, right the print with `--skin lightness=0.8,portra=0.5`. The mask is
 38.9 % of the picture, from the whole frame, nine half-frame tiles and three quarter-frame tiles. It also shows a
 limit: the reddest patches, at the wrist on the right, lie outside the skin colours fitted to this picture and are
-left out, so they keep the print's colour beside the adjusted skin. No channel is newly at white or black.
+left out, so they keep the print's colour beside the adjusted skin; **Corrections by hand** below takes them in. No
+channel is newly at white or black.
 Picture: DanielE on discuss.pixls.us ("Negative inversion challenge! Skin tones and greens"),
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); converted and adjusted here, and this figure is
 under the same licence.*
@@ -1094,6 +1095,24 @@ gives the corrections back exactly. A JPEG does not keep the overlay's values (o
 to 92 of 255 on one of two frames saved again at quality 75 to 90), so it is read through a blur of 2 pixels of the
 overlay, which left errors of 15 or less on those; the edges of corrections kept from a JPEG soften by that much each
 round. The file can have any size.
+
+![The mask of the two hands, green paint on its overlay, the corrected mask and the adjusted print with each](samples/skin_hands_mask_in.jpg)
+
+*The right half of the frame at the top of this section. Above: the overlay `mask_out` wrote, with the patches of the
+wrist the stage left out; the same file with two rough green fills (drawn by a script, straight-edged on purpose, and
+running over the frame's border); and the overlay written by the run that read it with `mask_in`. Below: the print
+with `--skin lightness=0.8,portra=0.5` through the stage's own mask, where the left-out patches stay dark and grey
+beside the lifted skin, and through the corrected one. Of the 6.1 % of the picture painted, 4.9 % had the colour of the
+skin there and went into the mask, which grew from 38.9 % to 40.5 %; the border and the leaves under the paint stayed
+out. Two places stayed out as well: the hair in shadow along the arm's lower edge, and a pale highlight at the frame's
+edge. Clipping is the same with either mask (at white 0.0032 % of the picture, at black none). Same picture and
+licence as above.*
+
+```bash
+neg_process ... --skin lightness=0.8,portra=0.5,mask_out=mask.jpg -o print.tif scan.NEF
+# paint green on mask.jpg where skin was missed, save it as painted.jpg
+neg_process ... --skin lightness=0.8,portra=0.5,mask_in=painted.jpg,mask_out=mask2.jpg -o print.tif scan.NEF
+```
 The Portra setting reads its target on the whole frame's cells that are at least half skin (the head's, or after a
 correction the mask's), so it moves nothing for a figure smaller than about a thirtieth of the picture's long side,
 found by a closer look or painted in.
