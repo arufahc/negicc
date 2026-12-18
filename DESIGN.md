@@ -997,8 +997,11 @@ print, on white light and on TriLED, and after the tone stage; it needs `-P srgb
 *A white-light camera scan converted with `--film_stock portra400 --light_source d65 --roi auto -P srgb`. Left the
 print, in the middle the overlay `mask_out` writes, right the print with `--skin lightness=0.8,portra=0.5`. The mask is
 38.9 % of the picture, from the whole frame, nine half-frame tiles and three quarter-frame tiles. It also shows a
-limit: the reddest patches, at the wrist on the right, lie outside the skin colours fitted to this picture and are
-left out, so they keep the print's colour beside the adjusted skin; **Corrections by hand** below takes them in. No
+limit: patches of the wrist on the right are left out and keep the print's colour beside the adjusted skin. Their
+colour is not the cause (they lie within one and a half spreads of this picture's skin lines, greyer than the skin
+beside them: `a*` 4 against 10). The closer looks are: the whole frame gives those cells a share of 0.43 and its mask
+alone holds them, but the half-frame tiles, which lead, see a stretch of forearm with little of the hand and give
+0.14, and the whole frame's share counts only from 0.5. **Corrections by hand** below takes them in. No
 channel is newly at white or black.
 Picture: DanielE on discuss.pixls.us ("Negative inversion challenge! Skin tones and greens"),
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); converted and adjusted here, and this figure is
@@ -1164,7 +1167,8 @@ looked at on the finished previews: two dark-skinned people are masked (face; fa
 with part of a brown leather bag; a man on a wooden floor of his skin's colour is masked without the floor; fourteen
 pictures without people get no mask (`models/skin_head/README.md`). On ten public white-light camera scans, also not
 used to set the rules, seven with people are masked and three without get none; a man's beard is taken as skin with
-his face (red paint through `mask_in` removes it), and of two hands in red light the reddest patches are left out.
+his face (red paint through `mask_in` removes it), and of two hands close up patches of a wrist are left out (the
+half-frame tiles do not know them, above).
 Groups have not been tried. A lift of the skin leaves
 hair and clothes where they were; how large a lift still looks natural has not been judged. Corrections by hand were
 tried on those frames with paint made by a script, not by people with an editor. Because the mask depends on position,
