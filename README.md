@@ -379,12 +379,12 @@ mask follows the picture's edges where the ground beside a limb has the limb's c
 passes of the network: 3 to 5 s on four processor threads.
 
 `mask_out=<file>` (a `.tif` or a `.jpg`) also writes what was taken as skin, as a green overlay on the picture. To
-correct it, paint on that file in any editor, green where skin was missed and red where the mask is wrong, and give
-it back with `mask_in=<file>`. A rough green fill is enough: it is trimmed to the skin under it. Skin the fill does not take (deep shadow, a
-highlight) is painted with a green brush of 50 % opacity, which is kept as painted. The overlay written
-after that shows the corrected mask and can be painted on again. An overlay belongs to the picture as it was converted:
-after changing the conversion, write a new one. A TIFF keeps corrections exactly; a JPEG works and softens their edges
-a little each round. See DESIGN.md 4.6 for how it works and what has not been measured.
+correct it, paint on that file in any editor, green where skin was missed and red where the mask is wrong, and give it
+back with `mask_in=<file>`. A rough green fill is enough: it is trimmed to the skin under it. Skin the fill does not
+take (deep shadow, a highlight) is painted with a green brush of 50 % opacity, which is kept as painted. The overlay
+written after that shows the corrected mask and can be painted on again. An overlay belongs to the picture as it was
+converted: after changing the conversion, write a new one. A TIFF keeps corrections exactly; a JPEG works and softens
+their edges a little each round. See DESIGN.md 4.6 for how it works and what has not been measured.
 
 ![The hands' overlay with green paint, the corrected mask, and the print adjusted through it](samples/skin_hands_corrected.jpg)
 
