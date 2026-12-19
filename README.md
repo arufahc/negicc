@@ -403,16 +403,35 @@ bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_
 toward the skin of Portra 400 lab scans (`portra=0.5` goes half way). It works on a scene picture and on a print, with
 `-P srgb`, `srgb-g10` or `prophoto`. A picture with no skin is written unchanged.
 
+![A white-light scan of two hands as a print, its skin mask, and the print with the skin adjusted](samples/skin_hands.jpg)
+
+*A white-light camera scan converted with `--film_stock portra400 --light_source d65`: the print, what `mask_out`
+shows was taken as skin, and the print with `--skin lightness=0.8,portra=0.5`. Nothing outside the green changes.
+Picture: DanielE on discuss.pixls.us ("Negative inversion challenge! Skin tones and greens"),
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); converted and adjusted here, and this figure is
+under the same licence.*
+
+`portra` does not push every skin the same way: it moves each picture's skin toward the colour the Portra scans would
+give it. Measured on white-light scans at full strength, a skin in warm window light, already saturated, got 18 % less
+saturation and 4° toward pink; one the print left dull got 8 % more and 3° toward yellow. Lightness is never moved by
+`portra`; use `lightness` for that.
+
 The skin is looked for on the whole frame and then closer, in tiles, so that small figures are found too, and the
 mask follows the picture's edges where the ground beside a limb has the limb's colour. That is ten to twenty-six
 passes of the network: 3 to 5 s on four processor threads.
 
 `mask_out=<file>` (a `.tif` or a `.jpg`) also writes what was taken as skin, as a green overlay on the picture. To
-correct it, paint on that file in any editor, green where skin was missed and red where the mask is wrong, and give
-it back with `mask_in=<file>`. A rough green fill is enough: it is trimmed to the skin under it. The overlay written
-after that shows the corrected mask and can be painted on again. An overlay belongs to the picture as it was converted:
-after changing the conversion, write a new one. A TIFF keeps corrections exactly; a JPEG works and softens their edges
-a little each round. See DESIGN.md 4.6 for how it works and what has not been measured.
+correct it, paint on that file in any editor, green where skin was missed and red where the mask is wrong, and give it
+back with `mask_in=<file>`. A rough green fill is enough: it is trimmed to the skin under it. Skin the fill does not
+take (deep shadow, a highlight) is painted with a green brush of 50 % opacity, which is kept as painted. The overlay
+written after that shows the corrected mask and can be painted on again. An overlay belongs to the picture as it was
+converted: after changing the conversion, write a new one. A TIFF keeps corrections exactly; a JPEG works and softens
+their edges a little each round. See DESIGN.md 4.6 for how it works and what has not been measured.
+
+![The hands' overlay with green paint, the corrected mask, and the print adjusted through it](samples/skin_hands_corrected.jpg)
+
+*The hands above with the mask corrected: the overlay with paint over three small places the mask had left out, the
+mask after `mask_in` read it, and the print adjusted through it. Same picture and licence as above.*
 
 ```bash
 # Skin 0.8 stop lighter and half way to Portra's skin colour; also write the mask's overlay to check it.

@@ -367,6 +367,30 @@ void field_tests() {
     const SkinField again = skin_field(FW, FH, whole.share.data(), 32, 24, look);
     CHECK(again.where == f.where, "the field is the same when made again");
 
+    // A large place the whole frame takes for skin without being sure (0.45) and the tiles do not see: it stays. A
+    // strip one cell wide with the same share does not: that is what coarse cells spill over an edge.
+    {
+        std::vector<float> part(32 * 24, 0.0f);
+        for (int y = 2; y < 10; ++y)
+            for (int x = 20; x < 30; ++x) part[(size_t)y * 32 + x] = 0.45f;
+        for (int y = 14; y < 22; ++y) part[(size_t)y * 32 + 6] = 0.45f;
+        const SkinLook blind = [](int, int, int w, int h) {
+            SkinCells c;
+            c.grid_w = std::max(1, w / 32);
+            c.grid_h = std::max(1, h / 32);
+            c.share.assign((size_t)c.grid_w * c.grid_h, 0.0f);
+            return c;
+        };
+        const SkinField kept = skin_field(FW, FH, part.data(), 32, 24, blind);
+        const int cw = FW / 32, ch = FH / 24;
+        CHECK(at(kept.where, 25 * cw, 6 * ch) > 0.4f, "a large place of the whole frame's stays (%.3f)",
+              at(kept.where, 25 * cw, 6 * ch));
+        CHECK(at(kept.where, 6 * cw + cw / 2, 18 * ch) < 0.05f, "a strip one cell wide does not (%.3f)",
+              at(kept.where, 6 * cw + cw / 2, 18 * ch));
+        CHECK(at(kept.where, 12 * cw, 6 * ch) < 0.01f, "nothing where the whole frame saw nothing (%.3f)",
+              at(kept.where, 12 * cw, 6 * ch));
+    }
+
     // A picture too small for tiles to show the network more: none are looked at.
     looks = 0;
     const std::vector<float> small_cells(24 * 18, 0.5f);

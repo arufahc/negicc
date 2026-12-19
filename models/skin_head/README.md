@@ -99,6 +99,27 @@ The masked skin's median lightness in these pictures runs from L* 20 to L* 45. T
 to each picture's own skin and holds no fixed range of lightness, which is why dark skin is taken like light skin
 here; two pictures are not a measurement of it. The head's training photographs were not counted by skin lightness.
 
+On ten public white-light camera scans, none used to set the rules, converted by `neg_process` from the RAW as the
+default print with the Portra 400 white-light bundle (their film stocks are not stated and their cameras are not the
+bundle's) and `--skin lightness=0.8,portra=0.5`; looked at, with no segmenter to compare against. Five are from
+Negative Lab Pro's sample scans (Fujifilm camera, medium format), one from a discuss.pixls.us thread on skin tones
+(Nikon), one from the rawpy-notebooks repository (Sony SLT-A55V, 35 mm) and three, without people, from the c41checker
+repository (Sony ILCE-7RM4, 35 mm):
+
+| frame | mask, share of the picture | closer looks | what the mask holds |
+|---|---|---|---|
+| a woman eating by a window | 6.7 % | 9 + 5 | face, neck, arm and hand; the fruit and the wood stay out |
+| a dark-skinned man in a hood | 4.3 % | 9 + 4 | the whole face |
+| a bearded man in a chair | 6.7 % | 9 + 3 | face, forearms and hands, and wrongly the whole beard |
+| a mother holding a newborn | 8.4 % | 9 + 5 | her face, hands and forearm, the whole child |
+| a couple outdoors | 6.6 % | 9 + 13 | both faces, a neck, the hands; blonde hair and a wooden fence stay out |
+| two hands close up | 40.7 % | 9 + 3 | both hands; small places at a wrist and a fingertip are left out (38.9 % and more of the wrist before the whole frame's large places counted, DESIGN.md 4.6) |
+| a baby crawling on grass | 8.4 % | 9 + 6 | face, ear, neck, arms and hands; hair, clothes and toys stay out |
+| three frames without people (grey cards and objects) | none | 9 + 0 | nothing; each file is written unchanged |
+
+No frame has more of the picture at white or at black after the stage. A beard of the skin's own hue inside a face is
+taken as skin, so a lift lightens it; `mask_in` with red paint takes it out.
+
 **What a pass costs.** Nearly all of it is the backbone. On four processor threads one 512 by 512 window takes the
 backbone about 250 ms, the stock's adapter 5 ms and the skin head under 1 ms, so a frame's 10 to 26 looks are 10 to
 26 runs of the backbone. On one thread the backbone takes about 810 ms a window.

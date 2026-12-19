@@ -993,6 +993,46 @@ skin of Portra 400 lab scans. It runs last, on the finished picture, so it is th
 print, on white light and on TriLED, and after the tone stage; it needs `-P srgb`, `srgb-g10` or `prophoto`. Without
 `--skin` nothing of it runs and the output is unchanged.
 
+![A white-light scan of two hands as a print, its skin mask, and the print with the skin adjusted](samples/skin_hands.jpg)
+
+*A white-light camera scan converted with `--film_stock portra400 --light_source d65 --roi auto -P srgb`. Left the
+print, in the middle the overlay `mask_out` writes, right the print with `--skin lightness=0.8,portra=0.5`. The mask is
+40.7 % of the picture, from the whole frame, nine half-frame tiles and three quarter-frame tiles. Three small places
+of the arm on the right are still left out: a corner at the frame's edge, the hair in shadow along its lower edge and
+a pale highlight; **Corrections by hand** below takes such places in. No
+channel is newly at white or black.
+Picture: DanielE on discuss.pixls.us ("Negative inversion challenge! Skin tones and greens"),
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); converted and adjusted here, and this figure is
+under the same licence.*
+
+![The hands' overlay with green paint, the corrected mask, and the print adjusted through it](samples/skin_hands_corrected.jpg)
+
+*The same picture with its mask corrected by hand. Left the overlay with paint over the three places left out, in
+the middle the overlay after `mask_in` read the paint (**Corrections by hand** below), right the print with
+`--skin lightness=0.8,portra=0.5` through the corrected mask, 41.6 % of the picture: the whole arm is lifted alike.*
+
+To correct a mask: write it with `mask_out=mask.jpg`, open `mask.jpg` in any editor, paint pure green where skin was
+missed and pure red where the mask is wrong, save it under another name, and run the same command again with
+`mask_in=<that file>`. Skin the green fill does not take, because it has not skin's colour (deep shadow, a highlight),
+is painted with a green brush of 50 % opacity along its outline. Nothing else changes between the two runs:
+
+```bash
+neg_process ... --skin lightness=0.8,portra=0.5,mask_out=mask.jpg -o print.tif scan.NEF
+neg_process ... --skin lightness=0.8,portra=0.5,mask_in=painted.jpg,mask_out=mask2.jpg -o print.tif scan.NEF
+```
+
+The stage in order:
+
+1. a copy of the finished picture, at most 2048 pixels on its long side, is made for the mask;
+2. the network looks at it: once whole, then in nine half-frame tiles, then in up to sixteen quarter-frame tiles where
+   the answer so far is unsure. Each look gives, per 16-pixel cell of its 512-pixel input, the share that is skin;
+3. the looks are joined to one field, the *where*;
+4. this picture's skin colours are fitted from the pixels the field is sure of, the *what*;
+5. in the band the field leaves undecided, the picture's own edges decide;
+6. holes are closed, the edge is softened, and a painted overlay (`mask_in`), if given, corrects the result;
+7. the settings are applied at full size, each pixel by its mask weight, and held back where a channel would newly
+   reach white or black.
+
 **Finding the skin.** The finished picture goes once more through the backbone, and the skin head (3.5) gives the share
 of each cell that is skin. The network sees the frame at 512 pixels, and the head knows people at the size they have in
 ordinary photographs: a face a fortieth of the frame is smaller than one cell there, and is not found. A larger input
@@ -1007,6 +1047,14 @@ shape:
   and no more (a peak from 0.1 to below 0.6), at most sixteen. They add to the field and never take away: a tile
   that sees a part of a large arm and nothing around it does not know it for skin, and on one portrait a rule that let
   these tiles decide dropped a shaded part of an upper arm.
+- the *whole frame again, for large places*. A half-frame tile that holds a stretch of a limb and little else does
+  not know it for skin either: on a frame of two hands close up, the tile at the frame's corner gave a forearm a
+  share of 0.09 where the tile below it, with the hand in view, gave 0.42 and the whole frame 0.43, and the
+  tiles' weights favoured the one that was wrong. What the whole frame spills over the edge of a face is a rim about
+  one of its cells wide; a forearm is not. So where the whole frame gives a share of 0.3 or more and the looks gave
+  less, the whole frame's share counts if the place is still there after being worn down by one whole-frame cell
+  on every side. On 31 pictures this changed two: that frame, and one where it added 0.24 % of the picture at a
+  shoulder; the fourteen without people still get no mask.
 
 Tiles are taken only while one is at least 384 pixels of the mask's copy on its long side, so a picture under 768
 pixels gets none and one under 1536 only the first nine. Even a cell of a quarter-frame tile is far coarser than the
@@ -1055,6 +1103,19 @@ is written unchanged, with a warning.
   least half skin, the colour skin has in the lab scans it learned from; the setting is the turn of hue and the change
   of chroma that take this picture's skin there, times the strength. It adds to `hue` and `saturation` and does not
   move lightness. On the Portra Endura print of one test portrait it came to +9° and +37 %.
+  Because the target is predicted for each picture, the move differs with the skin and with what the conversion made
+  of it. At full strength on four white-light scans (chroma and hue angle in CIELAB, mean over the skin cells):
+
+  | Picture | Skin as converted | Portra target | Move |
+  |---|---|---|---|
+  | light skin, warm window light | 21.3, 59.0° | 17.5, 54.6° | -18 % saturation, 4.5° toward pink |
+  | light skin, two people outdoors | 24.9, 64.5° | 22.9, 60.7° | -8 %, 3.8° toward pink |
+  | light skin, mother and newborn indoors | 11.3, 58.9° | 11.8, 56.5° | +4 %, 2.3° toward pink |
+  | light skin, a bearded man indoors | 14.2, 60.8° | 15.3, 63.4° | +8 %, 2.6° toward yellow |
+
+  So the setting is a correction toward one rendering and not a fixed boost: skin the conversion left dull gains
+  saturation, skin it left strong and yellow loses some, and most turn toward pink. Lightness stays as it was.
+  Clipping was unchanged in all four. The table is measured; whether each result pleases has not been judged by eye.
 - `mask_out=<file>` also writes the mask to that file (a `.tif` or a `.jpg`) as a green overlay: the picture as it is
   before the move, 2048 pixels on its long side, each pixel taken half way to green by its mask weight. A file that
   is the picture, its sidecar or an input, however named (`./`, `..`, a link), is refused before the conversion.
@@ -1082,6 +1143,28 @@ gives the corrections back exactly. A JPEG does not keep the overlay's values (o
 to 92 of 255 on one of two frames saved again at quality 75 to 90), so it is read through a blur of 2 pixels of the
 overlay, which left errors of 15 or less on those; the edges of corrections kept from a JPEG soften by that much each
 round. The file can have any size.
+
+![The mask of the two hands, paint on its overlay, the corrected mask, and the adjusted print with each mask](samples/skin_hands_mask_in.jpg)
+
+*The right half of the frame at the top of this section (the paint was drawn by a script). 1: the overlay `mask_out`
+wrote, with three places of the arm left out: a corner at the frame's edge, the hair in shadow along the arm's lower
+edge and a pale highlight. They are skin without skin's colour, so a rough fill of pure green, which the stage trims
+to the skin's colour, does not bring them in (tried: of 6.1 % of the picture painted so, 5.0 % was kept, all of it
+mask already, and the three places stayed out). 2: the three painted at half strength, each pixel taken half way to
+green as the overlay itself draws full weight. Paint of that kind is a weight and is kept as it is, not trimmed by
+colour, so it has to follow the outline. 3: the overlay after the run that read it with `mask_in`, the arm whole
+(1.8 % of the picture kept from the paint; the mask 41.6 % against 40.7 %). Below: the print with
+`--skin lightness=0.8,portra=0.5` through the stage's own mask, where the hair's band and the corner stay darker
+beside the lifted skin, and through the corrected one. Clipping is the same with either (at white 0.0032 % of the
+picture, at black none). Same picture and licence as above.*
+
+```bash
+neg_process ... --skin lightness=0.8,portra=0.5,mask_out=mask.tif -o print.tif scan.NEF
+# skin that has skin's colour: paint it pure green, roughly; the fill is trimmed to the skin under it
+# skin that has not (deep shadow, a highlight): paint it with a green brush of 50 % opacity, along its outline
+# save as painted.tif
+neg_process ... --skin lightness=0.8,portra=0.5,mask_in=painted.tif,mask_out=mask2.jpg -o print.tif scan.NEF
+```
 The Portra setting reads its target on the whole frame's cells that are at least half skin (the head's, or after a
 correction the mask's), so it moves nothing for a figure smaller than about a thirtieth of the picture's long side,
 found by a closer look or painted in.
@@ -1103,7 +1186,11 @@ they are not a test of them. A figure smaller again, of which the half-frame til
 `mask_in` adds it. On nineteen white-light pictures from other people's films, none used to set the rules, the mask was
 looked at on the finished previews: two dark-skinned people are masked (face; face, neck, chest, arm and hand), one
 with part of a brown leather bag; a man on a wooden floor of his skin's colour is masked without the floor; fourteen
-pictures without people get no mask (`models/skin_head/README.md`). Groups have not been tried. A lift of the skin leaves
+pictures without people get no mask (`models/skin_head/README.md`). On ten public white-light camera scans, also not
+used to set the rules, seven with people are masked and three without get none; a man's beard is taken as skin with
+his face (red paint through `mask_in` removes it), and of two hands close up three small places of a forearm are
+left out (above).
+Groups have not been tried. A lift of the skin leaves
 hair and clothes where they were; how large a lift still looks natural has not been judged. Corrections by hand were
 tried on those frames with paint made by a script, not by people with an editor. Because the mask depends on position,
 the stage cannot be part of a colour table, an ICC profile or a CLF, and is refused for a density output.
