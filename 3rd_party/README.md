@@ -51,6 +51,11 @@
 - `tiff_head.h`: negicc's fork of LibRaw's TIFF header writer (`src/write/file_write.cpp`, not public API), changed
   here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`image_writer.cc`).
 - `tiff.h`: TIFF tag definitions used by `tiff_head.h`.
+- `patches/`: negicc's changes to a submodule's source, applied by the Makefile to a copy under `bin_out/` so that the
+  submodule stays as its project publishes it. `libraw_xtrans_tile_order.patch` changes LibRaw's
+  `src/demosaic/xtrans_demosaic.cpp` (CDDL 1.0 or LGPL 2.1, as LibRaw): its X-Trans interpolation runs its tiles in an
+  order that gives the same picture at every thread count. After moving LibRaw to another release, a patch that no
+  longer applies stops the build: remake it against the new source.
 - `elle_icc_profiles/`: Elle Stone's ICC profiles (CC BY-SA 3.0, `LICENSE` in the directory) as C arrays made with
   `xxd -i`: the two sRGB profiles the sRGB outputs embed and `LargeRGB_elle_V2_g18.h` (ProPhoto primaries, D50, gamma
   461/256), which `-P prophoto` embeds, from `profiles/LargeRGB-elle-V2-g18.icc` of
