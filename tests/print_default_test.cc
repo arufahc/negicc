@@ -14,7 +14,8 @@
 // 7. The sidecar's cli_equivalent: a scene picture's gives --scene, a print's its material (the default's too); a
 //    scene held at the print's exposure (either light) gives --scene alone, its searches run again; a scene with a
 //    CLUT fit on a pinned search gives the given -E, gains and --target for its search run again; a scene replayed
-//    from its values with --skin gives --dino skin:<file> and --dino_backend as given. The auto block's
+//    from its values with --skin gives --dino skin:<file> and --dino_backend as given; a conversion without a frame
+//    gives its turn and flips (--rot_cw, --hflip, --vflip), which a frame's --roi holds otherwise. The auto block's
 //    print_exposure records A, t and E, and read back (read_print_exposure) gives them; one that holds the print's g, b
 //    or curves (a scene that took its balance from the print) is not read, so the conversion searches again, nor is one
 //    without E or with t outside the brackets.
@@ -26,6 +27,8 @@
 // 10. --material takes c41 (the default), a scan of a colour negative, or virtual, a photograph of a scene, and nothing
 //     else; it is a result argument. virtual refuses a scan's options by name and an input that is not a camera RAW;
 //     --film_exposure is refused without it.
+// 11. -o names no file the run reads (validate_output_file): the input however spelled, the mask given back, the
+//     output profile, or a name whose sidecar or CLF would be a file read.
 #include "cli/options.h"
 #include "cli/pipeline.h"
 #include "negicc.h"
@@ -56,13 +59,14 @@ static void check(bool ok, const std::string& what) {
 }
 
 // parse_options on "neg_process <args> -o out.tif in.tif" (in.tif need not exist: the options are only parsed).
-static int parse(std::initializer_list<const char*> args, Options& o, const char* output = "out.tif") {
+static int parse(std::initializer_list<const char*> args, Options& o, const char* output = "out.tif",
+                 const char* input = "in.tif") {
   static std::vector<std::vector<std::string>> keep;   // argv outlives the call (Options keeps it)
   keep.emplace_back();
   std::vector<std::string>& a = keep.back();
   a.push_back("neg_process");
   for (const char* s : args) a.push_back(s);
-  a.insert(a.end(), {"-o", output, "in.tif"});
+  a.insert(a.end(), {"-o", output, input});
   static std::vector<std::vector<char*>> keep_argv;
   keep_argv.emplace_back();
   for (std::string& s : a) keep_argv.back().push_back(s.data());
@@ -305,6 +309,46 @@ int main() {
           "cli_equivalent of a scene with a CLUT fit and -E alone: -E alone");
   }
   {
+    // The turn and the flips of a conversion without a frame (--rot_cw, --hflip, --vflip and no --roi): the replay
+    // gives them by their own options, on a scene from its values, on a print and on a density file; with a frame
+    // they are in --roi and nowhere else.
+    Sidecar sc;
+    sc.is_bundle = true;
+    sc.scene = true;
+    sc.rot_cw = 90;
+    sc.hflip = true;
+    std::vector<std::string> cli = cli_of(sc);
+    check(has(cli, "--rot_cw", "90") && has(cli, "--hflip") && !has(cli, "--vflip") && !has(cli, "--roi"),
+          "cli_equivalent of a scene without a frame: its turn and flip");
+    Sidecar print;
+    print.is_bundle = true;
+    print.print_id = "kodak_portra_endura";
+    print.print_value = "kodak_portra_endura";
+    print.vflip = true;
+    cli = cli_of(print);
+    check(has(cli, "--vflip") && !has(cli, "--rot_cw") && !has(cli, "--hflip") && has(cli, "--print"),
+          "cli_equivalent of a print without a frame: its flip");
+    Sidecar density;
+    density.is_bundle = true;
+    density.density_json = "{}";
+    density.rot_cw = 270;
+    cli = cli_of(density);
+    check(has(cli, "--rot_cw", "270") && !has(cli, "--hflip") && !has(cli, "--vflip"),
+          "cli_equivalent of a density file without a frame: its turn");
+    static const int roi[4] = {10, 20, 300, 200};
+    sc.has_roi = true;
+    sc.roi = roi;
+    cli = cli_of(sc);
+    check(has(cli, "--roi", "10") && !has(cli, "--rot_cw") && !has(cli, "--hflip"),
+          "cli_equivalent with a frame: the turn and flips are --roi's");
+    Sidecar plain;
+    plain.is_bundle = true;
+    plain.scene = true;
+    cli = cli_of(plain);
+    check(!has(cli, "--rot_cw") && !has(cli, "--hflip") && !has(cli, "--vflip"),
+          "cli_equivalent without a frame, turn or flip: none given");
+  }
+  {
     // A scene replayed from its values with --skin and a skin head given by --dino: the skin entry alone, and the
     // backend its pass ran on.
     SkinRecord skin;
@@ -370,6 +414,32 @@ int main() {
     if (k.is_object() && k.contains("inputs") && k["inputs"].contains("option_files"))
       for (const auto& f : k["inputs"]["option_files"]) named.push_back(f["arg"].get<std::string>());
     check(std::find(named.begin(), named.end(), "out.icc") != named.end(), "option_files: -P <file> is recorded");
+    fs::current_path(was);
+    fs::remove_all(dir);
+  }
+
+  // 11. -o names no file the run reads: not the input under any spelling, nor a file an option reads, nor a name whose
+  //     sidecar (<output>.json) or CLF (<output>.clf) is one of them. Another name in the same folder is taken.
+  {
+    const fs::path dir = fs::temp_directory_path() / ("print_default_test_out_" + std::to_string(::getpid()));
+    const fs::path was = fs::current_path();
+    fs::create_directories(dir / "sub");
+    fs::current_path(dir);
+    for (const char* f : {"in.tif", "mask.tif", "scan.json", "scan.clf", "out.icc"}) std::ofstream(f) << "x";
+    check(parse({"-P", "srgb"}, o, "in.tif") != 0, "-o in.tif, the input: refused");
+    check(parse({"-P", "srgb"}, o, "./in.tif") != 0, "-o ./in.tif, the input by another spelling: refused");
+    check(parse({"-P", "srgb"}, o, "sub/../in.tif") != 0, "-o sub/../in.tif, the input through a folder: refused");
+    check(parse({"-P", "srgb"}, o, "in.tiff") == 0, "-o in.tiff, another name than the input's: taken");
+    const std::initializer_list<const char*> mask = {"-P", "srgb", "--skin", "portra,mask_in=mask.tif"};
+    check(parse(mask, o) == 0 && o.output == "out.tif" && parse(mask, o, "mask.tif") != 0,
+          "-o mask.tif, the mask given back: refused");
+    check(parse({"-P", "out.icc"}, o) == 0 && parse({"-P", "out.icc"}, o, "out.icc") != 0,
+          "-o out.icc, the output profile: refused");
+    check(parse({"-P", "srgb", "-p", "scan.json"}, o) == 0 && parse({"-P", "srgb", "-p", "scan.json"}, o, "scan") != 0,
+          "-o scan with -p scan.json: its sidecar would replace the profile, refused");
+    check(parse({"-P", "srgb", "-p", "scan.clf"}, o) == 0 && parse({"-P", "srgb", "-p", "scan.clf"}, o, "scan") != 0,
+          "-o scan with a file read named scan.clf: its CLF would replace it, refused");
+    check(parse({"-P", "srgb", "-p", "scan.json"}, o, "scan.tif") == 0, "-o scan.tif with -p scan.json: taken");
     fs::current_path(was);
     fs::remove_all(dir);
   }

@@ -946,6 +946,20 @@ static void put_matrix(ordered_json& j, const Sidecar& sc) {
                            {"b", (sc.pin_mask & PIN_B) != 0}}}};
 }
 
+// The frame of a replay: --roi with its turn and flips, or, where the whole image was converted, the turn and the
+// flips by their own options, which the replay needs as much as a frame's.
+static void put_cli_frame(std::vector<std::string>& cli, const Sidecar& sc) {
+  if (sc.has_roi) {
+    cli.push_back("--roi");
+    for (int v : {sc.roi[0], sc.roi[1], sc.roi[2], sc.roi[3], sc.rot_cw, sc.hflip ? 1 : 0, sc.vflip ? 1 : 0})
+      cli.push_back(std::to_string(v));
+    return;
+  }
+  if (sc.rot_cw != 0) cli.insert(cli.end(), {"--rot_cw", std::to_string(sc.rot_cw)});
+  if (sc.hflip) cli.push_back("--hflip");
+  if (sc.vflip) cli.push_back("--vflip");
+}
+
 // The command line that renders the same pixels again from the recorded values (cli_equivalent).
 static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // The values -E, --gain_g and --gain_b take: the station's with a bundle, else the absolute ones.
@@ -954,11 +968,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   if (!egb) egb = abs_egb;
   std::vector<std::string> cli = {"-E", num_str(egb[0], "%.9g"), "--gain_g", num_str(egb[1], "%.9g"), "--gain_b",
                                   num_str(egb[2], "%.9g")};
-  if (sc.has_roi) {
-    cli.push_back("--roi");
-    for (int v : {sc.roi[0], sc.roi[1], sc.roi[2], sc.roi[3], sc.rot_cw, sc.hflip ? 1 : 0, sc.vflip ? 1 : 0})
-      cli.push_back(std::to_string(v));
-  }
+  put_cli_frame(cli, sc);
   if (sc.is_bundle && sc.bundle_target_idx >= 0)
     cli.insert(cli.end(), {"--target", std::to_string(sc.bundle_target_idx)});
   if (sc.input_curves && (sc.cli_input_curves ? *sc.cli_input_curves : *sc.input_curves).active()) {
@@ -1003,11 +1013,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
                            sc.density_json.empty();
   if ((!sc.print_id.empty() || rerun_scene) && sc.density_json.empty()) {
     cli.clear();
-    if (sc.has_roi) {
-      cli.push_back("--roi");
-      for (int v : {sc.roi[0], sc.roi[1], sc.roi[2], sc.roi[3], sc.rot_cw, sc.hflip ? 1 : 0, sc.vflip ? 1 : 0})
-        cli.push_back(std::to_string(v));
-    }
+    put_cli_frame(cli, sc);
     // The scene at the print's exposure on a given bracket: the bracket is the one value it was given.
     if (rerun_scene && sc.scene_at_print && sc.scene_print_target >= 0)
       cli.insert(cli.end(), {"--target", std::to_string(sc.scene_print_target)});
@@ -1049,11 +1055,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // same file and its CLFs.
   if (!sc.density_json.empty()) {
     cli.clear();
-    if (sc.has_roi) {
-      cli.push_back("--roi");
-      for (int v : {sc.roi[0], sc.roi[1], sc.roi[2], sc.roi[3], sc.rot_cw, sc.hflip ? 1 : 0, sc.vflip ? 1 : 0})
-        cli.push_back(std::to_string(v));
-    }
+    put_cli_frame(cli, sc);
     if (sc.density_fit_off) cli.insert(cli.end(), {"--fit_curves", "off"});
     if (sc.fit_clut_arg) cli.insert(cli.end(), {"--fit_clut", sc.fit_clut_arg});
     // The search's model, iterations and backend, as on a print: the recorded balance and each print's search depend
