@@ -1723,9 +1723,28 @@ is 0.7653 against 0.7313. No tone stage and no highlight shoulder run, as on eve
   is close to spektrafilm's film; what is left is the measured grey scale in place of the model's curves and the
   inter-layer effect without its spread. Against spektrafilm's own print of that film (grain, halation and glare
   off): ΔE00 2.3 (1.6 to 3.1), so the difference lies in the print, which is the print of section 5 that every scan
-  gets: its white, its correction of the greys (5.4) and its print matrix (5.3) are not spektrafilm's. Showing
-  negicc's print with its white at spektrafilm's level did not bring the two closer (ΔE00 2.4 against 2.0).
-  spektrafilm with grain, halation and glare off against its defaults: ΔE00 0.5.
+  gets. spektrafilm with grain, halation and glare off against its defaults: ΔE00 0.5.
+- **The print's difference, in parts.** That ΔE00 2.3, one film through both prints, is 1.6 in lightness alone and
+  1.5 in colour alone. Each part below was measured by changing negicc's print in an experiment; the print itself is
+  unchanged.
+  - *The paper's white.* Both prints' paper white is L\* 92. negicc shows it as the display's white (5.7);
+    spektrafilm's output compression lowers it to L\* 87. With negicc's white left at L\* 92: ΔE00 2.1; above
+    L\* 75 negicc is then 1.0 L\* lighter, from 5.6.
+  - *The print matrix.* negicc fits it to the paper's response under the bare lamp (5.3). spektrafilm's lamp has its
+    enlarger's yellow and magenta filters in it, and negicc's own fit on those exposures gives another matrix: the red
+    layer reads 1.00 of the cyan dye and 0.09 of the magenta, against 0.85 and 0.18. With that matrix in negicc's
+    print: ΔE00 2.1, colour alone 1.3; reds from 1.5 to 0.8, the blues' hue from 6° off to 4°. Inside spektrafilm's
+    print, in place of its spectral exposure of the paper, negicc's matrix costs ΔE00 1.2, the filtered lamp's 0.75,
+    and a matrix fitted to these frames 0.4, which is what any 3×3 leaves.
+  - *Both changes:* ΔE00 1.7, lightness alone 0.95, colour alone 1.3.
+  - *The greys' tone.* One grey scale through both prints, the two changes in: negicc is 0.5 to 1.3 L\* lighter from
+    1 to 4 stops under mid grey, and shows mid grey at L\* 50.0 against 49.2. With negicc's lightness mapped onto
+    spektrafilm's by that grey scale: ΔE00 1.4.
+  - *What is left,* ΔE00 1.4, is colour (1.3 alone). It is largest below L\* 30 (1.6; a\* +0.9, b\* +1.1): negicc
+    holds its greys neutral (5.4) and spektrafilm's shadows carry a green-blue cast, a\* down to −1.7 on its grey
+    scale. The rest is a matrix in place of a spectral exposure.
+  - *Not a cause:* negicc's correction of the greys and its tilt. Without the correction the two are farther apart
+    (ΔE00 3.0), without the tilt 2.4.
 - **Against the prototype.** The same 12 frames by `neg_process` against the numpy prototype the design was measured
   with (spektrafilm's own table and layer exposures): ΔE00 0.40 on average, 0.61 at most by frame; the anchors agree
   within 0.02 stops.
