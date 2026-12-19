@@ -9,6 +9,7 @@
 //   measure on a bracket outside the bundle and on a scan exposure that is not finite
 // - read_film_base_capture on a base scaled past a double's range (#361 item 4)
 // - the decode of an ROI: the same pixels whatever ROI around them is asked for, and an X-Trans ROI under 512 pixels
+// - the decode of an X-Trans RAW: the same picture at one thread and at four, on every run
 // - the warning on a TIFF's baked-in Adobe Camera Raw look: no look read from an empty <crs:Look/> or from a tag whose
 //   name only begins with crs:Look (#608; rgb_input.cc is compiled in for it, describe_nonlinear_xmp being file-local)
 // Each test fails on negicc before these checks: a wrong return, or the sanitizer stops at undefined behaviour.
@@ -351,6 +352,63 @@ static void test_roi_decode_independent_of_roi() {
   rmdir(dir);
 }
 
+// An X-Trans RAW decodes to the same picture on every run and at every thread count: the sensor-RGB decode of an
+// RGB-LED scan (kCameraRgb), the Rec.2020 decode and the scene decode of --material virtual (load_scene_raw), each at
+// four threads several times against one thread; and the program's thread count is as it was after each. Before, only
+// the white-light decode ran LibRaw's X-Trans interpolation on one thread; the others ran it on every thread, where
+// its overlapping tiles read from the image what their neighbours had or had not yet written, and some hundreds of
+// pixels of a 26 MP frame differed between two runs.
+static void test_xtrans_decode_repeatable() {
+  char dir[] = "/tmp/decode_inputs_test_XXXXXX";
+  assert(mkdtemp(dir));
+  static const uint8_t xtrans[36] = {1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1,
+                                     1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1, 2, 0, 2, 1, 2, 0, 1};
+  // A fine texture everywhere, so that the interpolation's choice of direction, and its clamp, matter at every tile
+  // border; 2064 x 2064 is five rows of five tiles.
+  const auto value = [](int x, int y, int c) {
+    return 2500 + c * 500 + (int)(1800.0 * std::sin(0.37 * x + 0.9 * c) * std::cos(0.29 * y)) +
+           ((x * 131 + y * 197 + c * 73) % 1201) - 600;
+  };
+  const std::string path = std::string(dir) + "/xtrans.dng";
+  write_cfa_dng(path, 2064, 2064, 6, xtrans, value);
+  const int before = omp_get_max_threads();
+  struct Case { const char* name; int kind; };
+  for (const Case& k : {Case{"sensor RGB", 0}, Case{"Rec.2020", 1}, Case{"scene", 2}}) {
+    const auto decode = [&](std::vector<uint16_t>& out) {
+      std::unique_ptr<LibRaw> p(k.kind == 2 ? load_scene_raw(path, -1, nullptr, nullptr)
+                                            : load_raw(path, true, -1, false,
+                                                       k.kind ? RawDecode::kRec2020 : RawDecode::kCameraRgb));
+      if (!p) {
+        std::fprintf(stderr, "X-Trans, %s: does not decode\n", k.name);
+        std::abort();
+      }
+      const size_t n = (size_t)p->imgdata.sizes.iwidth * p->imgdata.sizes.iheight;
+      out.resize(n * 3);
+      for (size_t i = 0; i < n; ++i)
+        for (int c = 0; c < 3; ++c) out[i * 3 + c] = p->imgdata.image[i][c];
+    };
+    std::vector<uint16_t> one, many;
+    omp_set_num_threads(1);
+    decode(one);
+    assert(omp_get_max_threads() == 1);
+    omp_set_num_threads(4);
+    for (int run = 0; run < 4; ++run) {
+      decode(many);
+      assert(omp_get_max_threads() == 4);
+      size_t differ = 0;
+      for (size_t j = 0; j < one.size() && j < many.size(); ++j) differ += one[j] != many[j];
+      if (one.size() != many.size() || differ) {
+        std::fprintf(stderr, "X-Trans, %s: %zu of %zu values differ between one thread and four (run %d)\n", k.name,
+                     differ, one.size(), run);
+        std::abort();
+      }
+    }
+  }
+  omp_set_num_threads(before);
+  std::remove(path.c_str());
+  rmdir(dir);
+}
+
 // #608: the look named in an XMP packet is the one inside its <crs:Look> element. Before: an empty <crs:Look/> took the
 // next crs:Name of the packet (a mask's, here) as the look's, and <crs:LookTable> was taken for <crs:Look>.
 static void test_xmp_look() {
@@ -384,6 +442,7 @@ int main(int argc, char** argv) {
   if (t.empty() || t == "search") test_search_entry_arguments();
   if (t.empty() || t == "film_base_capture") test_film_base_capture_not_finite();
   if (t.empty() || t == "roi") test_roi_decode_independent_of_roi();
+  if (t.empty() || t == "xtrans_repeatable") test_xtrans_decode_repeatable();
   if (t.empty() || t == "xmp_look") test_xmp_look();
   std::printf("decode_inputs_test%s%s: all assertions passed.\n", t.empty() ? "" : " ", t.c_str());
   return 0;
