@@ -213,6 +213,23 @@ struct DensityBracket {
 constexpr int kSpectralSamples = 401;
 constexpr double kSpectralFirstNm = 380.0, kSpectralStepNm = 1.0;
 
+// The film's response to a scene's colours (film_model.layer_response; --material virtual reads it, virtual_negative.h):
+// the exposure a colour gives each of the film's three layers, by its chromaticity, and the film's inter-layer effect.
+// With (cx, cy) the colour's CIE xy chromaticity under the film's reference illuminant, u = (1 - cx)^2 and
+// v = cy / (1 - cx), each held to 0..1; table[(i size + j) 3 + layer] is at u = i / (size - 1), v = j / (size - 1), and
+// times the colour's X + Y + Z over the scene's mid grey's it is the layer's exposure (1 in every layer for a neutral
+// at mid grey).
+struct LayerResponse {
+  bool present = false;
+  int size = 0;
+  std::vector<float> table;                                         // size x size x 3
+  double xyz_d50_to_reference[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};     // XYZ relative to D50 to the reference illuminant's
+  // The inter-layer effect: the dye layer k forms holds back the log10 exposure of layer m by interlayer[k 3 + m]
+  // times its amount above the curve's least.
+  bool has_interlayer = false;
+  double interlayer[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+};
+
 // The film stock's spectra (the bundle's film_model), on the spectral grid: the spectral density of a unit amount
 // of each dye, the base, and the dye amounts along the film's neutral scale. A print material given as a file takes
 // its matrix from them (print_material.cc load_spektrafilm_print).
@@ -226,6 +243,7 @@ struct FilmModel {
   // film_data_measured_nm, its second value); the film passes no light beyond it. Infinite when the bundle records
   // none.
   double measured_to_nm = INFINITY;
+  LayerResponse layers;                       // not present in a bundle without film_model.layer_response
 };
 
 // The film's grey balance curve (density_matrices.grey_balance_curves, under either light): for each light channel c,

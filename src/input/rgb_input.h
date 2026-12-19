@@ -53,6 +53,12 @@ bool read_tiff(const std::string& path, RgbImage& out, std::string& err);
 // Reads a baseline or progressive JPEG as RGB (a grey JPEG is expanded to RGB), with its ICC profile (APP2).
 bool read_jpeg(const std::string& path, RgbImage& out, std::string& err);
 
+// The linear luminance (Rec.709 weights of the sRGB codes decoded, 0 to 1) of a JPEG held in memory, over its inner
+// area (5 % cut from each side, as the camera's anchor was measured: camera_anchor.h), decoded at the largest of
+// libjpeg's reductions (1/2, 1/4, 1/8) that leaves its long side at 1600 pixels or more. A scene RAW's embedded
+// JPEG, for the camera's anchor (load_scene_raw). False with why in err for data that is not a JPEG libjpeg decodes.
+bool jpeg_inner_luminance(const unsigned char* data, size_t size, std::vector<float>& luminance, std::string& err);
+
 // Converts an RGB image in place to linear Rec.2020 (D65 white), relative colorimetric, through its embedded ICC
 // profile; without one, 8-bit data is taken as sRGB and 16-bit data as already linear Rec.2020 (left as it is).
 // Returns how the image was taken ("icc", "srgb" or "linear") in `source`.

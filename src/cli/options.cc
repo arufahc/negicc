@@ -394,6 +394,21 @@ static const std::vector<OptionSpec>& option_specs() {
           "Film stock of the built-in profile bundle and intent adapter: ektar100, portra160 or portra400. Without it "
           "(-p with an ICC profile or a bundle whose name names no stock with an adapter), the parameter search falls "
           "back to the portra400 intent adapter."),
+      string_option({"--material"}, "c41",
+          "What the input is: c41 (default), a scan of a colour negative developed in C-41, read above its film base "
+          "and converted through the profile bundle of --film_stock; or virtual, a photograph of a scene (one camera "
+          "RAW), exposed on --film_stock's film as a virtual negative and printed on --print's material (the default "
+          "print without it). The scene's exposure is the camera's: the level its own JPEG inside the RAW shows as "
+          "mid grey goes on the film's mid grey (3.71 stops below the sensor's clip where the RAW holds no JPEG), and "
+          "the print is exposed so that this grey shows at L* 50. Nothing is searched. virtual takes --film_stock "
+          "(a stock whose bundle holds the film's response to a scene: portra400, portra160, ektar100), --print, "
+          "-P srgb (default), srgb-g10 or prophoto, --film_exposure, --quality, --no-metadata and -o; every option "
+          "of a scan (the light, the film base, the crop, the search's and the fits') is refused. Grain, halation "
+          "and glare are not modelled."),
+      float_option({"--film_exposure"}, 0.0f,
+          "With --material virtual: the stops the film is exposed over (above 0) or under (below 0) the camera's "
+          "exposure, -5 to 5. The print is exposed for it, so mid grey stays at L* 50; what changes is where the "
+          "scene falls on the film's curves. Defaults to 0."),
       string_option({"--light_source"},
           "Scanning light of the built-in profile bundle: tri (narrowband red, green and blue LED; sensor RGB and its "
           "crosstalk correction) or d65 (white; LibRaw's white-light decode to linear Rec.2020). Required for a RAW; "
@@ -1120,6 +1135,79 @@ static bool validate_tone_stage(const argparse::ArgumentParser& parser, Options&
   return false;
 }
 
+// --material: what the input is.
+static bool validate_material(const argparse::ArgumentParser& parser, Options& o) {
+  const std::string v = parser.get<std::string>("--material");
+  o.film_exposure = parser.get<float>("--film_exposure");
+  if (v == "c41") {
+    o.material = Options::kMaterialC41;
+    if (parser.is_used("--film_exposure")) {
+      log_error("--film_exposure exposes the film of --material virtual; a scan's film is already exposed\n");
+      return false;
+    }
+    return true;
+  }
+  if (v == "virtual") {
+    o.material = Options::kMaterialVirtual;
+    return true;
+  }
+  log_error("--material takes c41 (a scan of a colour negative) or virtual (a photograph of a scene), not '%s'\n",
+            control_escaped(v).c_str());
+  return false;
+}
+
+static bool validate_print(const argparse::ArgumentParser& parser, Options& o);
+
+// --material virtual: a photograph of a scene on a virtual negative, printed. It takes the options named in kTaken
+// and one camera RAW; every other option is a scan's, and is refused by name rather than left without effect.
+static bool validate_virtual(const argparse::ArgumentParser& parser, Options& o) {
+  static const char* const kTaken[] = {"--material", "--film_stock", "--print",       "--colorspace",
+                                       "--output",   "--quality",    "--no-metadata", "--film_exposure"};
+  for (const OptionSpec& spec : option_specs()) {
+    const char* name = spec.result_name();
+    bool taken = false;
+    for (const char* t : kTaken) taken = taken || std::strcmp(name, t) == 0;
+    if (!taken && parser.is_used(spec.names.first)) {
+      log_error("%s applies to a scan of a negative, not to --material virtual (it takes --film_stock, --print, -P, "
+                "--film_exposure, --quality, --no-metadata and -o)\n", name);
+      return false;
+    }
+  }
+  if (o.files.size() != 1 || o.input_mode != InputMode::kRaw) {
+    log_error("--material virtual takes one camera RAW (a photograph of a scene), not %s\n",
+              o.files.size() != 1                        ? "several files"
+              : o.input_mode == InputMode::kLinearDng ? "a linear DNG"
+                                                      : "a TIFF or a JPEG");
+    return false;
+  }
+  if (!parser.is_used("--film_stock")) {
+    log_error("--material virtual needs --film_stock: the film the scene is exposed on\n");
+    return false;
+  }
+  o.film_stock = parser.get<std::string>("--film_stock");
+  if (!std::isfinite(o.film_exposure) || std::fabs(o.film_exposure) > 5.0f) {
+    log_error("--film_exposure takes -5 to 5 stops\n");
+    return false;
+  }
+  o.colorspace = parser.is_used("--colorspace") ? parser.get<std::string>("--colorspace") : std::string("srgb");
+  if (o.colorspace != "srgb" && o.colorspace != "srgb-g10" && o.colorspace != "srgb-linear" &&
+      o.colorspace != "prophoto") {
+    log_error("--material virtual writes -P srgb, srgb-g10 or prophoto, not '%s'\n",
+              control_escaped(o.colorspace).c_str());
+    return false;
+  }
+  if (!validate_print(parser, o)) return false;
+  std::string why;
+  if (o.print.material.empty() && !split_print_value(kDefaultPrintMaterial, o.print, why)) {
+    log_error("The default print %s: %s\n", kDefaultPrintMaterial, why.c_str());
+    return false;
+  }
+  o.quality = parser.get<int>("--quality");
+  o.output = parser.get<std::string>("--output");
+  o.no_metadata = parser.get<bool>("--no-metadata");
+  return true;
+}
+
 // --film_base: auto, or <file>[:x,y,w,h]. The region follows the last colon when four whole numbers do.
 static bool validate_film_base(const argparse::ArgumentParser& parser, Options& o) {
   const std::string fb = parser.get<std::string>("--film_base");
@@ -1323,6 +1411,8 @@ int parse_options(int ac, char* av[], Options& o) {
     return 1;
   }
   if (parser.is_used("--flat")) o.flat = parser.get<std::string>("--flat");
+  if (!validate_material(parser, o)) return 1;
+  if (o.material == Options::kMaterialVirtual) return validate_virtual(parser, o) ? 0 : 1;
   if (parser.is_used("--film_stock")) o.film_stock = parser.get<std::string>("--film_stock");
   if (parser.is_used("--light_source")) o.light_source = parser.get<std::string>("--light_source");
   if (parser.is_used("--film_profile")) o.film_profile = parser.get<std::string>("--film_profile");

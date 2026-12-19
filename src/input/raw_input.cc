@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #include "common.h"
+#include "input/rgb_input.h"
 #include "profiles/profile_bundle.h"
 #include "preprocess/rgb_view.h"
 
@@ -1230,6 +1231,55 @@ LibRaw* load_raw(const std::string& fn, bool debayer, int qual, bool crop,
   }
   log_info("Processed image size: %dx%d\n", proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight);
   return proc;
+}
+
+LibRaw* load_scene_raw(const std::string& fn, int qual, std::vector<float>* jpeg_luminance, std::string* jpeg_why) {
+  std::unique_ptr<LibRaw> proc(new LibRaw());
+  int ret = open_and_unpack_raw_file(proc.get(), fn);
+  if (ret != LIBRAW_SUCCESS) {
+    log_error("Cannot open or unpack %s: %s\n", control_escaped(fn).c_str(), libraw_strerror(ret));
+    return nullptr;
+  }
+  if (jpeg_luminance) {
+    jpeg_luminance->clear();
+    std::string why;
+    if (proc->unpack_thumb() != LIBRAW_SUCCESS || !proc->imgdata.thumbnail.thumb) {
+      why = "the file holds no preview LibRaw reads";
+    } else if (proc->imgdata.thumbnail.tformat != LIBRAW_THUMBNAIL_JPEG) {
+      why = "the file's preview is not a JPEG";
+    } else {
+      std::string err;
+      if (!jpeg_inner_luminance((const unsigned char*)proc->imgdata.thumbnail.thumb,
+                                (size_t)proc->imgdata.thumbnail.tlength, *jpeg_luminance, err))
+        why = "the file's JPEG cannot be decoded: " + err;
+    }
+    if (jpeg_why) *jpeg_why = why;
+  }
+  libraw_output_params_t& p = proc->imgdata.params;
+  p.use_camera_wb = 1;
+  p.use_auto_wb = 0;
+  p.no_auto_bright = 1;
+  p.highlight = 0;
+  p.gamm[0] = p.gamm[1] = 1.0;
+  p.output_bps = 16;
+  p.output_color = 4;   // ProPhoto
+  p.user_qual = qual >= 0 ? qual : 3;
+  p.user_flip = -1;     // as the camera recorded it
+  if ((ret = proc->dcraw_process()) != LIBRAW_SUCCESS) {
+    log_error("Cannot decode %s: %s\n", control_escaped(fn).c_str(), libraw_strerror(ret));
+    return nullptr;
+  }
+  // LibRaw leaves the image as the sensor read it and records the turn (sizes.flip: 3 a half turn, 5 a quarter turn
+  // counter-clockwise, 6 a quarter turn clockwise) for its own writers; the picture is turned here.
+  const int flip = proc->imgdata.sizes.flip;
+  const int rot_cw = flip == 6 ? 90 : flip == 5 ? 270 : flip == 3 ? 180 : 0;
+  if (rot_cw != 0 && !extract_roi_and_transform(proc.get(), 0, 0, proc->imgdata.sizes.iwidth,
+                                                proc->imgdata.sizes.iheight, rot_cw, false, false)) {
+    log_error("Cannot turn the picture of %s\n", control_escaped(fn).c_str());
+    return nullptr;
+  }
+  log_info("Processed image size: %dx%d\n", proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight);
+  return proc.release();
 }
 
 // ====================================================================================================================

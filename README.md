@@ -46,6 +46,20 @@ bin_out/neg_process --film_stock portra400 --light_source tri --print kodak_2383
 bin_out/neg_process --film_stock portra400 --light_source tri --scene -P srgb --film_base base.ARW -o scene.tif scan.ARW
 ```
 
+The papers and print films take settings in the `--print` value, as `--print <material>,<key>=<value>,...`:
+
+- `pre_flash` (0 to 0.1, default 0) is a uniform exposure before the picture, which softens the highlights.
+- `filter_y`, `filter_m` and `filter_c` (0 to 170, default 0) are an enlarger's yellow, magenta and cyan filters in the
+  printer lamp, in Kodak CC units. At 0 the lamp is bare. The filters change which wavelengths each layer of the
+  paper reads through the film, so how the film's dyes mix in the print: with them, saturated colours print more
+  saturated. They do not shift the print's colour balance, which the print still finds itself. spektrafilm's own
+  values on Kodak Portra Endura are yellow 52.53 and magenta 51.57 for Portra 400, 53.21 and 59.97 for Portra 160,
+  and 60.74 and 74.44 for Ektar 100 (its `neutral_print_filters.json` holds the other pairs).
+
+```sh
+bin_out/neg_process --film_stock portra400 --light_source tri --print kodak_portra_endura,filter_y=52.53,filter_m=51.57 -P srgb --film_base base.ARW -o print.tif scan.ARW
+```
+
 A profile that cannot print (a single ICC profile given with `-p`, or a profile set without the film's grey balance
 curves) writes the scene, with a warning; `--scene` makes that the stated choice.
 
@@ -243,6 +257,8 @@ frames (which default to the identity crosstalk matrix) also work.
 | Option | Meaning |
 | :--- | :--- |
 | `--film_stock`, `--light_source tri\|d65` | A built-in profile set (`--list_profiles`). |
+| `--material c41\|virtual` | What the input is: `c41` (default), a scan of a colour negative developed in C-41; `virtual`, a photograph of a scene (one camera RAW), exposed on `--film_stock`'s film as a virtual negative and printed ([below](#a-photograph-on-a-virtual-negative---material-virtual)). |
+| `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops); the print is exposed for it. |
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
 | `-P srgb\|prophoto\|srgb-g10\|<icc>` | The output picture's encoding; the picture is a print on Kodak Portra Endura unless `--print` or `--scene` is given. |
 | `-P statusm\|rp180\|apd` | The negative's density above the film base instead of a picture. |
@@ -309,6 +325,28 @@ bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.A
     -P srgb -o out.tif scan.ARW
 ```
 
+### A photograph on a virtual negative (`--material virtual`)
+
+```bash
+# A camera RAW of a scene, exposed on Portra 400 and printed on Kodak Portra Endura (the default print).
+bin_out/neg_process --material virtual --film_stock portra400 -o print.tif photo.ARW
+
+# The film one stop over, printed on Kodak Vision 2383.
+bin_out/neg_process --material virtual --film_stock portra400 --film_exposure 1 \
+    --print kodak_2383 -o print_2383.tif photo.ARW
+
+# Printed with an enlarger's yellow and magenta filters in the lamp.
+bin_out/neg_process --material virtual --film_stock portra400 \
+    --print kodak_portra_endura,filter_y=52.53,filter_m=51.57 -o print_filters.tif photo.ARW
+```
+
+The scene's colours are laid on the film stock's three layers, turned into the densities a scan of that film would read,
+and printed through the same print as a scan. The film is exposed as the camera exposed the picture: the level the
+camera's own JPEG inside the RAW shows as mid grey goes on the film's mid grey, and the print shows it at L\* 50. Nothing
+is searched. It takes `portra400`, `portra160` or `ektar100`, one RAW a camera wrote (not a linear DNG, a TIFF or a
+JPEG), and `-P srgb` (default), `srgb-g10` or `prophoto`; a scan's options are refused. Grain, halation and glare are not
+modelled ([DESIGN.md](DESIGN.md#7-the-virtual-negative)).
+
 ### Print emulation (`--print`)
 
 ```bash
@@ -320,6 +358,10 @@ bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.A
     --print kodak_portra_endura -P srgb -o print.tif scan.ARW
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
     --print kodak_portra_endura,pre_flash=0.02 -P srgb -o print_flash.tif scan.ARW
+
+# The same paper with an enlarger's yellow and magenta filters in the lamp (spektrafilm's values for Portra 400).
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
+    --print kodak_portra_endura,filter_y=52.53,filter_m=51.57 -P srgb -o print_filters.tif scan.ARW
 
 # Motion-picture print film (Kodak Vision 2383), as a picture or as a 16-bit ADX density file + CLF.
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \

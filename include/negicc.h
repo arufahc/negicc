@@ -29,6 +29,8 @@
 //   convert/skin_stage.h          the skin stage: the mask of the picture's skin and the move through it
 //   preprocess/film_base.h        the film base detector
 //   profiles/embedded_data.h      the index of the embedded data
+//   input/camera_anchor.h         the raw level a camera renders as mid grey, read from its own JPEG
+//   input/virtual_negative.h      a scene's colours as a film stock records them (--material virtual)
 //   ---- the parts that need a third-party header (LittleCMS's lcms2.h, LibRaw's libraw/libraw.h) ----
 //   input/raw_input.h             the white-light balance, geometry, RAW decoding, and the film base read from a
 //                                 capture of unexposed film
@@ -97,6 +99,8 @@
 #include "convert/skin_stage.h"
 #include "preprocess/film_base.h"
 #include "profiles/embedded_data.h"
+#include "input/camera_anchor.h"
+#include "input/virtual_negative.h"
 
 #include "input/raw_input.h"
 #include "input/rgb_input.h"

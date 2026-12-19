@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "libraw/libraw.h"
 #include "preprocess/film_base.h"
@@ -302,6 +303,16 @@ LibRaw* load_raw(const std::string& fn, bool debayer, int qual, bool crop,
                  const RawRegionFinder& find_region = {},
                  const negicc::FlatField* flat = nullptr,
                  LibRaw* unpacked_proc = nullptr);
+
+// A scene RAW (--material virtual): a photograph of a scene, not a scan of film. Decoded by LibRaw to linear ProPhoto
+// RGB, 16 bits, with the camera's white balance as shot and its colour matrix, the highlights cut at the sensor's
+// white and no brightening, so that 65535 is the sensor's clip; demosaiced with qual (below 0: AHD); turned as the
+// camera recorded it was held. The image is in imgdata.image (iwidth x iheight, LibRaw's 4 samples a pixel).
+// jpeg_luminance (when given) gets the linear luminance of the camera's own JPEG inside the file
+// (jpeg_inner_luminance), empty with why in jpeg_why when the file holds none that can be read: the camera's anchor
+// reads it (camera_anchor.h). Null, with the reason on stderr, for a file that cannot be decoded.
+LibRaw* load_scene_raw(const std::string& fn, int qual, std::vector<float>* jpeg_luminance = nullptr,
+                       std::string* jpeg_why = nullptr);
 
 // The RAW's inset crop as left, top, width and height in the visible image (sizes.width x sizes.height, after the
 // margins), when the RAW gives one that is not the whole image. Its right and bottom edges are not clamped to the image.

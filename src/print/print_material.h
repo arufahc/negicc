@@ -17,6 +17,7 @@
 #define NEGICC_PRINT_MATERIAL_H
 
 #include <array>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -84,7 +85,7 @@ struct PrintKind {
 };
 // The kinds, in the order --print lists their materials (a new kind: its file in the Makefile's sources and one entry
 // here; its ids neither end in .json nor hold a slash). The spektrafilm print materials (built in, or a spektrafilm
-// print profile given by its path) take pre_flash.
+// print profile given by its path) take pre_flash and the enlarger's filters filter_y, filter_m and filter_c.
 const PrintKind& paper_print_kind();
 const PrintKind& sp3000_print_kind();   // sp3000_looks.cc: the looks that mimic the SP-3000 look
 const std::vector<const PrintKind*>& print_kinds();
@@ -139,6 +140,17 @@ struct PrintMaterial {
   std::vector<ToPrint> to_print[kDensityMeasures];
   // Why a measure has no matrix when the bundle's film_model gives none (not finite); empty otherwise.
   std::string no_print_matrix[kDensityMeasures];
+  // What a spektrafilm print material's matrices are computed from (load_spektrafilm_print), kept so that the
+  // enlarger's filters (the keys filter_y, filter_m and filter_c; paper_print_kind's build) compute them again under
+  // the filtered lamp. Null for a table material, whose matrices are table_print_matrices'.
+  struct MatrixSource {
+    std::vector<double> response[3];                  // each layer's sensitivity times the printer lamp, on the grid
+    FilmModel film;                                   // the bundle's, without its layer response
+    DensityMatrix density_matrix[kDensityMeasures];   // the bundle's
+  };
+  std::shared_ptr<const MatrixSource> matrix_source;
+  // The enlarger's filters to_print was computed with: yellow, magenta, cyan in Kodak CC units (0: the bare lamp).
+  double lamp_filters[3] = {0.0, 0.0, 0.0};
   // The matrix for a film model; null when the material has none for the measure and the film.
   const ToPrint* to_print_for(int measure, const std::string& film) const {
     for (const ToPrint& t : to_print[measure]) {
@@ -171,7 +183,8 @@ constexpr const char* kPrintGainsHeld =
 // Computed here:
 //
 //   the print's own density   read with its layers' sensitivity under the profile's printer lamp, TH-KG3 (a 3200 K
-//                             blackbody for a profile that names none)
+//                             blackbody for a profile that names none), bare: the enlarger's filters are settings
+//                             (filter_y, filter_m, filter_c), applied by the kind's build
 //   the observer              the CIE 1931 2 degree observer (the print code's CIE tables) under the profile's viewing
 //                             light (info.viewing_illuminant: D50, D55, D65 or K75P; D50 for a paper and D55 for a
 //                             print film by info.support when it names none), adapted to D65 with Bradford for sRGB
@@ -232,6 +245,17 @@ bool read_print_file(const std::string& path, std::string& text, std::string& st
 // The largest pre_flash (--print <material>,pre_flash=f): a tenth of the 18 % grey's exposure, beyond which the flash
 // alone prints near the toe of the steeper papers' curves.
 constexpr double kMaxPrintPreflash = 0.10;
+
+// The largest filter_y, filter_m or filter_c: the densest setting of a colour head's wheel (a Durst's runs to 170),
+// which spektrafilm's enlarger takes its values up to.
+constexpr double kMaxPrintFilter = 170.0;
+
+// The transmittance at nm of the enlarger's filters set to cc (yellow, magenta, cyan, in Kodak CC units: 100 is a
+// density of 1.0 in the band the filter holds back), as spektrafilm's enlarger computes it (model/color_filters.py:
+// custom_dichroic_filters and DichroicFilters.apply_cc): each filter an edge with the shape of the error function
+// (yellow passes above 516 nm, magenta below 500 nm and above 610 nm, cyan below 607 nm), dimmed to
+// 1 - (1 - filter)(1 - 10^(-cc / 100)), the three multiplied. 1 at every wavelength for cc 0, 0, 0.
+double enlarger_filter_transmittance(double nm, const double cc[3]);
 
 // A pre-flash on a print material (its key pre_flash, paper_print_kind): a uniform exposure f times each layer's
 // exposure that prints the 18 % grey (its aim, as loaded) added before the picture,

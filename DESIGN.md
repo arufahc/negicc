@@ -13,7 +13,8 @@ source files. A longer write-up of the method is in this
 4. [Scene conversion](#4-scene-conversion)
 5. [Print emulation](#5-print-emulation)
 6. [The SP-3000 looks](#6-the-sp-3000-looks)
-7. [Limits and dependencies](#7-limits-and-dependencies)
+7. [The virtual negative](#7-the-virtual-negative)
+8. [Limits and dependencies](#8-limits-and-dependencies)
 
 # 1. Overview
 
@@ -1341,7 +1342,8 @@ From the material, negicc computes what it needs:
 - **The printing density.** Each paper layer's spectral sensitivity, under the TH-KG3 printer lamp (a 3400 K lamp behind
   a heat filter, as spektrafilm defines it; an external profile that omits the lamp falls back to a 3200 K blackbody),
   gives a 3×3 matrix from the film's dye amounts to the density each layer reads. Combined with the film's matrices,
-  this is the **print matrix**: from the film's measured density to the paper's printing density.
+  this is the **print matrix**: from the film's measured density to the paper's printing density. The lamp is bare
+  unless the enlarger's filters are set (5.5).
 - **The aim.** The exposure of each layer that prints an 18 % grey, neutral against the paper's white. Mid grey on the
   negative is placed at printing density 0.70, and prints at the aim.
 - **The viewing light.** D50 for papers; for the built-in print films, the Kinoton 75P cinema projector (external
@@ -1352,7 +1354,8 @@ exposed at its aim; each 0.30 of density above that (one stop) halves its exposu
 dyes and the base give the print's spectrum, and the viewing light and the observer give XYZ.
 
 **Settings.** A material takes settings in the same value: `--print <material>,<key>=<value>,...`. The papers and print
-films take `pre_flash` (5.5); the SP-3000 looks also take `saturation` and `vividness` (section 6). Unknown keys and
+films take `pre_flash` and the enlarger's filters `filter_y`, `filter_m` and `filter_c` (5.5); the SP-3000 looks take
+`pre_flash`, `saturation` and `vividness` (section 6). Unknown keys and
 values out of range are refused before the run starts. There is one print per output, and a second `--print` is refused.
 
 ### The looks that mimic the SP-3000 look
@@ -1389,7 +1392,7 @@ that cannot be corrected prints without it, with a warning. The SP-3000 looks ke
 ### The table's accuracy
 
 The table is a sampled copy of the chain, so it differs from the chain by the sampling alone; this says nothing of how
-close the chain is to a real print (7).
+close the chain is to a real print (8).
 
 On the RGB-LED profile sets, every chart patch of every bracket printed through the table and directly by the chain
 differs by 0.06 to 0.14 ΔE00 on average per material (at most 0.5). On the white-light sets the difference is at most
@@ -1436,7 +1439,19 @@ that prints mid grey. It lifts the lightest tones off the paper's white and lowe
 (before media-relative scaling maps it back to display white). For example, with `f` = 0.05, a part of the print that
 would get 1 % of the mid-grey exposure gets 6 %. The print's search measures its exposure with the flash in.
 
-Code: `src/print/print_icc.cc` (`PrintContinuum`), `src/print/print_material.cc` (`apply_print_preflash`).
+**The enlarger's filters** (`filter_y`, `filter_m`, `filter_c`, each 0 to 170, default 0) put a colour head's yellow,
+magenta and cyan filters in the printer lamp, as spektrafilm's enlarger has them: each an edge shaped like the error
+function (yellow passes light above 516 nm, magenta below 500 nm and above 610 nm, cyan below 607 nm), set in Kodak CC
+units, where 100 is a density of 1.0 in the band the filter holds back. The print matrix (5.3) is then fitted under the
+filtered lamp. Nothing else changes: a layer's printing density is read relative to the film base's, so the filters do
+not shift the print's balance, which stays the search's `g` and `b`; they change which wavelengths each layer reads,
+and so how much of each film dye it sees. With spektrafilm's filters for Portra 400 on Portra Endura, yellow 52.53 and
+magenta 51.57, the paper's red layer reads 0.98 of the film's cyan dye and 0.095 of its magenta, against 0.85 and 0.18
+under the bare lamp: the filters hold back the green light through which that layer also saw the magenta dye. The
+default is the bare lamp, so a print without the keys is the print it was.
+
+Code: `src/print/print_icc.cc` (`PrintContinuum`), `src/print/print_material.cc` (`apply_print_preflash`,
+`enlarger_filter_transmittance`, `compute_print_matrices`).
 
 ## 5.6 The print's search
 
@@ -1474,8 +1489,8 @@ scene picture's own options, and any `--tone_stage` other than `auto`, are refus
 `--scene`: they set the scene picture, and do not switch the output to it. A scene picture's recorded command gives
 `--scene`; with its settings automatic, `--scene` alone, since its exposure comes from this print's search (4.2).
 `--brightness` moves the print's `A`, and `--tint` and `--warmth` its colour balance, solved on the print profile with
-its curves. A setting that changes the table (`saturation`, `vividness`, `pre_flash`) has the search run
-again on the changed print.
+its curves. A setting that changes the table (`saturation`, `vividness`, `pre_flash`, the enlarger's filters) has the
+search run again on the changed print.
 
 Code: `src/search/print_search.cc` (`search_print_continuous`), `src/search/fit_curves.cc` (`fit_print_curves`).
 
@@ -1704,7 +1719,166 @@ blacks come about equally from both.
 
 Code: `src/print/sp3000_looks.cc` (`build_look`); the file layout is in `profiles/sp3000_looks/README.md`.
 
-# 7. Limits and dependencies
+# 7. The virtual negative
+
+`--material virtual` takes a photograph of a scene, one camera RAW, in place of a scan of film. The scene is exposed on
+the film stock's film as a virtual negative: the values a scan of that film would read after the front (section 2), the
+film base at its usual level. From there the print (section 5) runs as it does for a scan, with the same knee, print
+profile and output encoding. Nothing is searched: the film's exposure comes from the camera, the print's from the film.
+
+```mermaid
+flowchart TB
+  raw[/"Camera RAW of a scene"/] --> dec["LibRaw: linear ProPhoto,<br/>camera white balance,<br/>cut at the sensor's clip"]
+  raw --> jpg["The camera's own JPEG<br/>inside the RAW"]
+  jpg --> anchor["Camera's anchor: the raw level<br/>the camera shows as mid grey"]
+  dec --> anchor
+  dec --> exp["Scene scaled so the anchor<br/>is the film's mid grey<br/>(--film_exposure moves it)"]
+  anchor --> exp
+  exp --> layers["Each layer's exposure,<br/>by the colour's chromaticity"]
+  bundle[/"Profile bundle: layer response,<br/>measured grey scale,<br/>light matrix"/] -.-> layers
+  layers --> dye["Dye of each layer:<br/>the measured grey scale's curves,<br/>with the inter-layer effect"]
+  bundle -.-> dye
+  dye --> film["Film RGB, as a scan reads it<br/>(base at n0)"]
+  film --> print["The print (section 5):<br/>gains 1, A puts the film's<br/>mid grey at L* 50"]
+  print --> out["Output picture"]
+```
+
+## 7.1 The scene and the camera's anchor
+
+LibRaw decodes the RAW to linear ProPhoto RGB with the white balance as shot and the camera's colour matrix, the
+highlights cut at the sensor's white, with no brightening: 1.0 is the sensor's clip. The picture is turned as the camera
+recorded it was held.
+
+A scan's exposure is held by its film base. A photograph has none, so what holds it is the **camera's anchor**: the raw
+level the camera itself rendered as mid grey (L\* 50), in stops below the clip. It is read from the JPEG the camera wrote
+into the RAW. The two pictures' luminance is compared as quantiles (0.5 % to 99.5 %, over the inner area, 5 % cut from
+each side), so they need no alignment: the cameras' typical tone curve is slid along the RAW's stops until it lays the
+RAW's quantiles on the JPEG's. The anchor goes on the film's mid grey.
+
+Measured on 32 scene RAWs of 30 camera models (the Play Raw category of discuss.pixls.us): the anchors' median is 3.71
+stops below the clip, 27 of 31 within half a stop of it. The farthest are 1.75 stops below (a dynamic-range mode that
+underexposes the RAW) and 1.23 above (an infrared frame). A fixed level for every camera therefore fails on some: rendered
+at the anchor, a frame's lightness quartiles lie 1.3 L\* from its JPEG's on average (3.9 at most); at the fixed 3.71
+stops, 4.0 (19.4 at most). Metering each frame for a mean level was worse than both. A RAW with no JPEG that can be read
+gets the fixed level, with a warning.
+
+`--film_exposure` exposes the film that many stops over or under the camera's exposure. The print is exposed for it
+(7.3), so mid grey stays where it is; what changes is where the scene falls on the film's curves.
+
+## 7.2 The film
+
+**The layers' exposures.** A colour exposes the film's three layers by its spectrum, which a camera's RGB does not hold.
+[spektrafilm](https://github.com/andreavolpato/spektrafilm) reconstructs a spectrum from the colour and integrates it
+under the stock's layer sensitivities; the result depends on the colour's chromaticity alone, times its level. The
+bundle holds it as a table (`film_model.layer_response`): 49 × 49 chromaticities under the film's reference illuminant
+(D55), each with the three layers' exposures for unit X + Y + Z, normalised so that a neutral at the scene's mid grey
+gives 1 in each layer. A pixel is adapted from D50 to D55 (CAT16), looked up bilinearly, and scaled by its level.
+The 49 × 49 table against spektrafilm's own 192 × 192: 0.0009 in log10 exposure at the 99th percentile of a frame's
+pixels, 0.0065 at most. A 3 × 3 matrix in the table's place: 0.0126 on average, 1.33 at most.
+
+**The dye.** Each layer's curve turns its exposure into an amount of dye. The film model has such curves, but its neutral
+is not the film the profiles were measured on: at mid grey it is 0.107 denser in green and 0.164 in blue than the
+bundle's measured grey, and would print with a cast. So the curves are the bundle's measured grey scale (the grey
+balance curves, 5.5) as dye amounts, laid along the model's neutral scale in the red light channel as the exposure
+axis: at exposure *h* the film's grey is the measured grey whose red density is the model's at *h*. A grey of the scene
+then has the densities the print calls grey, at every exposure, and prints neutral with the print's gains at 1.
+
+**The inter-layer effect.** The dye a layer forms holds back the development of every layer (the film's DIR couplers).
+spektrafilm models it as a 3 × 3 matrix from the dye formed to a loss of log exposure, spread across the picture; negicc
+applies the matrix without the spread. The curves before the effect are those that give the measured grey scale back on
+a grey, so a grey is unchanged and a colour's layers move apart. Without it the 12 frames' mean chroma was 8.1 against
+spektrafilm's 13.4; with it 12.8.
+
+**The film RGB.** The three dye amounts become the scanning light's densities above the base (the inverse of
+`light_to_film`, 5.2), and the value a scan would read is n0 · 10^−D, with n0 the level every scan's film base is
+brought to (2.3).
+
+On Portra 400 the scene's mid grey lies 0.603, 0.716 and 0.766 above the base (R, G, B), and the film holds up to 1.73,
+2.04 and 2.20. Film that got no light reads near the base rather than at it, because the base is not on the measured
+grey scale: Portra 400 −0.001, −0.019 and −0.010; Portra 160 −0.001, −0.009 and +0.024; Ektar 100 −0.001, −0.012 and
++0.115.
+
+## 7.3 The print
+
+The print is the print of section 5 on `--print`'s material (Kodak Portra Endura without it), its gains at 1. Its
+exposure *A* (5.5) is the one at which the film's mid grey shows at L\* 50, found by bisection through the print profile.
+The rule a scan's bracket uses, *A* = the grey's own density, would show it at L\* 54, because a print is shown relative
+to its paper's white (5.7) and an 18 % grey on Portra Endura is 22 % of that white. On Portra 400 and Portra Endura *A*
+is 0.7653 against 0.7313. No tone stage and no highlight shoulder run, as on every print.
+
+## 7.4 What was measured
+
+- **Grey scale.** From 8 stops under mid grey to 6 over, printed on Portra Endura: mid grey at L\* 49.9 to 50.0 on the
+  three stocks; |a\*| and |b\*| at most 1.35 (Portra 400), 2.02 (Portra 160) and 0.45 (Ektar 100), each at the print's
+  black, and under 0.9 from 4 stops under mid grey up. Black is L\* 5.4, 4.8 and 7.0; 6 stops over is L\* 99.9.
+- **Against spektrafilm.** 12 scene RAWs of 11 camera models, Portra 400 on Portra Endura, against spektrafilm 0.3.4 at
+  its defaults (grain, halation, glare and couplers on) exposed at the same anchor, as block means on a 48-wide grid:
+  ΔE00 2.0 on average (1.1 to 2.9 by frame). negicc is 1.6 L\* lighter on average: 4.8 lighter where spektrafilm's
+  print is above L\* 75 (ΔE00 3.5 there), because negicc shows the paper's white as the display's white (5.7) and
+  spektrafilm shows it at L\* 87; 0.5 to 1.7 lighter below that. With the lightness set equal the colours differ by
+  ΔE00 1.4: chroma 12.5 against 13.3, hue 3° apart on average. The L\* range from the 5th to the 95th percentile is
+  49 against 48. Pixels with a channel at 254 or more of 255: none in either; at 1 or less: 0.01 % against 0.06 %; at
+  250 or more: 0.69 % against none.
+- **By stage.** spektrafilm's film dye amounts were taken from inside its pipeline and printed by negicc, balanced at
+  mid grey. Against negicc's own film through the same print: ΔE00 0.9 (0.6 to 1.2 by frame), so the virtual negative
+  is close to spektrafilm's film; what is left is the measured grey scale in place of the model's curves and the
+  inter-layer effect without its spread. Against spektrafilm's own print of that film (grain, halation and glare
+  off): ΔE00 2.3 (1.6 to 3.1), so the difference lies in the print, which is the print of section 5 that every scan
+  gets. spektrafilm with grain, halation and glare off against its defaults: ΔE00 0.5.
+- **The print's difference, in parts.** That ΔE00 2.3, one film through both prints, is 1.6 in lightness alone and
+  1.5 in colour alone. Each part below was measured by changing negicc's print in an experiment; the print itself is
+  unchanged.
+  - *The paper's white.* Both prints' paper white is L\* 92. negicc shows it as the display's white (5.7);
+    spektrafilm's output compression lowers it to L\* 87. With negicc's white left at L\* 92: ΔE00 2.1; above
+    L\* 75 negicc is then 1.0 L\* lighter, from 5.6.
+  - *The print matrix.* negicc fits it to the paper's response under the bare lamp (5.3). spektrafilm's lamp has its
+    enlarger's yellow and magenta filters in it, and negicc's own fit on those exposures gives another matrix: the red
+    layer reads 1.00 of the cyan dye and 0.09 of the magenta, against 0.85 and 0.18. With that matrix in negicc's
+    print: ΔE00 2.1, colour alone 1.3; reds from 1.5 to 0.8, the blues' hue from 6° off to 4°. Inside spektrafilm's
+    print, in place of its spectral exposure of the paper, negicc's matrix costs ΔE00 1.2, the filtered lamp's 0.75,
+    and a matrix fitted to these frames 0.4, which is what any 3×3 leaves.
+  - *Both changes:* ΔE00 1.7, lightness alone 0.95, colour alone 1.3.
+  - *The greys' tone.* One grey scale through both prints, the two changes in: negicc is 0.5 to 1.3 L\* lighter from
+    1 to 4 stops under mid grey, and shows mid grey at L\* 50.0 against 49.2. With negicc's lightness mapped onto
+    spektrafilm's by that grey scale: ΔE00 1.4.
+  - *What is left,* ΔE00 1.4, is colour (1.3 alone). It is largest below L\* 30 (1.6; a\* +0.9, b\* +1.1): negicc
+    holds its greys neutral (5.4) and spektrafilm's shadows carry a green-blue cast, a\* down to −1.7 on its grey
+    scale. The rest is a matrix in place of a spectral exposure.
+  - *Not a cause:* negicc's correction of the greys and its tilt. Without the correction the two are farther apart
+    (ΔE00 3.0), without the tilt 2.4.
+- **With the enlarger's filters.** The matrix is a setting since (5.5). The same 12 frames by `neg_process` with
+  `--print kodak_portra_endura,filter_y=52.53,filter_m=51.57`, spektrafilm's filters for this pair, against
+  spektrafilm at its defaults: ΔE00 1.6 (1.0 to 2.8 by frame), from 2.0 under the bare lamp; colour alone 1.0 from
+  1.4; chroma 13.1 from 12.5, against spektrafilm's 13.3; lightness as before (1.5 L\* lighter). More saturated
+  colours leave sRGB: 0.21 % of the pixels have a channel at 0, from 0.05 % (1.94 % on the worst frame, a blue dusk,
+  from 0.20 %), nearly all in red; none has all three at 0 and none a channel at the 16-bit white, as before. The
+  two renders differ from each other by ΔE00 0.8 (0.5 to 1.5 by frame). Not measured: the filters on a scan.
+- **Against the prototype.** The same 12 frames by `neg_process` against the numpy prototype the design was measured
+  with (spektrafilm's own table and layer exposures): ΔE00 0.40 on average, 0.61 at most by frame; the anchors agree
+  within 0.02 stops.
+- **Clipping at black.** With `-P srgb`, 0.05 % of the pixels of the 12 frames have one channel at 0 (0.32 % on the
+  worst frame, none on 8): the red or the blue of a saturated colour that lies outside sRGB. No pixel has all three at
+  0. On one frame the three stocks give 0.03 % (Portra 400), 0.07 % (Portra 160) and 1.75 % (Ektar 100), all in blue.
+- **Clipping at white.** No pixel of the 12 frames has a channel at the 16-bit white. One high-key frame, 0.41 % of
+  its pixels at the sensor's clip, has 8.2 % at 250 of 255 or more; the other 11 have none.
+- **Time.** A 51 MP frame on 4 cores: 1.65 s exposing the film and 1.7 s printing (6.5 s and 6.7 s on one thread), in a
+  run of 6 s with the decode and the write.
+
+## 7.5 What it leaves out
+
+Grain, halation, the film's glare and the spread of the inter-layer effect across the picture are not modelled; a
+comparison with spektrafilm with its grain, halation and glare off differed from its defaults by ΔE00 0.5. The stocks
+are the three whose RGB-LED bundles hold a layer response: `portra400`, `portra160`, `ektar100`. The input is one RAW a
+camera wrote: a linear DNG, a TIFF or a JPEG is refused, as is every option of a scan (the light, the film base, the
+crop, the search's and the fits'), and `--brightness`, `--tint`, `--warmth` and `--skin`. The output is `-P srgb`,
+`srgb-g10` or `prophoto`. The record, `<output>.json`, has its own schema (`negicc.neg_process.virtual/1`).
+
+Code: `src/input/virtual_negative.h` (`make_virtual_film`, `VirtualFilm::expose`), `src/input/camera_anchor.h`
+(`fit_camera_anchor`), `src/input/raw_input.cc` (`load_scene_raw`), `src/input/rgb_input.cc` (`jpeg_inner_luminance`),
+`src/print/print_icc.cc` (`print_a_showing`), `src/cli/pipeline.cc` (`run_virtual`), `src/profiles/profile_bundle.cc`
+(`layer_response`); tests in `tests/virtual_negative_test.cc` and `tests/camera_anchor_test.cc`.
+
+# 8. Limits and dependencies
 
 ## Limits
 
@@ -1725,6 +1899,9 @@ Code: `src/print/sp3000_looks.cc` (`build_look`); the file layout is in `profile
 - **The skin stage finds skin with a first head** trained on digital photographs and checked on a few film frames (4.6);
   its mask is worth a look (`--skin ...,mask_out=<file>`) on pictures that matter, and can be corrected by hand
   (`mask_in`).
+- **The virtual negative is a model on a model** (7). Its colours are spektrafilm's layer sensitivities and spectral
+  reconstruction, its tones the measured grey scale; it has been compared with spektrafilm, not with film exposed in a
+  camera. The camera's anchor was measured on 32 frames, and nothing was measured on a many-core machine or a Jetson.
 - **Reproducibility.** A re-run reproduces a print to the byte on the same build, machine and backend. Another compiler,
   processor or inference backend can round differently.
 
@@ -1737,6 +1914,7 @@ Code: `src/print/sp3000_looks.cc` (`build_look`); the file layout is in `profile
 | Film base | a base capture, the rebate or the thinnest film | the sidecar | every roll |
 | Chart profiles | the chart on the film, seven brackets | `bundle.json`, `Target_*.icc` | the film is profiled again |
 | Density matrices | the light's spectrum and the film's dyes | `bundle.json` | the light or the stock changes |
+| Layer response (7.2) | spektrafilm's layer sensitivities for the stock | `bundle.json` | the stock changes |
 | Grey balance, mid greys, tilts | the chart's grey steps | `bundle.json` | the film is profiled again |
 | Print ICC | the above and the print material | computed when needed | either changes |
 | Bracket, `E`, `g`, `b`, `A` | the frame | the sidecar, the CLF | every frame |

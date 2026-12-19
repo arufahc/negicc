@@ -53,6 +53,14 @@ struct Options {
   std::string film_stock, light_source, film_profile;  // --film_stock, --light_source, -p (empty when not given)
   std::string target;                          // --target, empty when not given
   bool target_given = false;
+  // --material: what the input is. c41 (the default) is a scan of a colour negative developed in C-41: its film base,
+  // its orange mask and its inversion through the film stock's profiles. virtual is a photograph of a scene (one
+  // camera RAW), exposed on --film_stock's film as a virtual negative (input/virtual_negative.h) and printed on
+  // --print's material (run_virtual, cli/pipeline.h); film_exposure (--film_exposure) is the stops the film gets over
+  // what lays the camera's mid grey on the film's.
+  enum Material { kMaterialC41, kMaterialVirtual };
+  Material material = kMaterialC41;
+  float film_exposure = 0.0f;
 
   // Conversion parameters
   std::vector<float> r_coeff, g_coeff, b_coeff;  // -r, -g, -b

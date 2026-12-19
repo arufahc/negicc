@@ -284,6 +284,69 @@ void jpeg_emit_message(j_common_ptr cinfo, int msg_level) {
 
 }  // namespace
 
+bool jpeg_inner_luminance(const unsigned char* data, size_t size, std::vector<float>& luminance, std::string& err) {
+  luminance.clear();
+  if (!data || size < 4) {
+    err = "no JPEG data";
+    return false;
+  }
+  jpeg_decompress_struct cinfo;
+  JpegError jerr;
+  cinfo.err = jpeg_std_error(&jerr.mgr);
+  jerr.mgr.error_exit = jpeg_error_exit;
+  jerr.emit_message = jerr.mgr.emit_message;
+  jerr.mgr.emit_message = jpeg_emit_message;
+  if (setjmp(jerr.jump)) {
+    jpeg_destroy_decompress(&cinfo);
+    luminance.clear();
+    err = jerr.message;
+    return false;
+  }
+  jpeg_create_decompress(&cinfo);
+  jpeg_mem_src(&cinfo, data, (unsigned long)size);
+  jpeg_read_header(&cinfo, TRUE);
+  cinfo.out_color_space = JCS_RGB;
+  cinfo.scale_num = 1;
+  cinfo.scale_denom = 1;
+  const unsigned long_side = std::max(cinfo.image_width, cinfo.image_height);
+  while (cinfo.scale_denom < 8 && long_side / (cinfo.scale_denom * 2) >= 1600) cinfo.scale_denom *= 2;
+  jpeg_start_decompress(&cinfo);
+  const int w = (int)cinfo.output_width, h = (int)cinfo.output_height;
+  const int mx = (int)(w * 0.05), my = (int)(h * 0.05);
+  // The sRGB decode of the 256 codes.
+  float lin[256];
+  for (int v = 0; v < 256; ++v) {
+    const double c = v / 255.0;
+    lin[v] = (float)(c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4));
+  }
+  try {
+    std::vector<JSAMPLE> row((size_t)w * 3);
+    JSAMPROW rows[1] = {row.data()};
+    luminance.reserve((size_t)std::max(0, w - 2 * mx) * (size_t)std::max(0, h - 2 * my));
+    while (cinfo.output_scanline < cinfo.output_height) {
+      const int y = (int)cinfo.output_scanline;
+      jpeg_read_scanlines(&cinfo, rows, 1);
+      if (y < my || y >= h - my) continue;
+      for (int x = mx; x < w - mx; ++x) {
+        const JSAMPLE* px = &row[(size_t)x * 3];
+        luminance.push_back(0.2126f * lin[px[0]] + 0.7152f * lin[px[1]] + 0.0722f * lin[px[2]]);
+      }
+    }
+  } catch (const std::bad_alloc&) {
+    jpeg_destroy_decompress(&cinfo);
+    luminance.clear();
+    err = "not enough memory for the JPEG's " + std::to_string(w) + "x" + std::to_string(h) + " pixels";
+    return false;
+  }
+  jpeg_finish_decompress(&cinfo);
+  jpeg_destroy_decompress(&cinfo);
+  if (luminance.empty()) {
+    err = "the JPEG has no pixels";
+    return false;
+  }
+  return true;
+}
+
 bool read_jpeg(const std::string& path, RgbImage& out, std::string& err) {
   FILE* f = fopen(path.c_str(), "rb");
   if (!f) {
