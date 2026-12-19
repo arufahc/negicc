@@ -2419,15 +2419,16 @@ static negicc::RgbView read_base(const Options& o, Setup& s, Scan& scan, DecodeS
       half_flat ? half_flat->host() : negicc::FlatSampleArgs{}, half_flat);
   // The detector's boxes are in the mosaic's pixels: give its size, not the decode's (the half-size decode's
   // own size put the base patch off the image, so neg_process fell back to the statistics).
-  // A single RAW's or linear DNG's detection (--roi auto's, or base_det with a given frame) ran on its raw data (a
-  // RAW's mosaic, a linear DNG's RGB) at the sensor's size, on either light, and runs for a given --roi too, so the
-  // replay reads the same base. An RGB file and three captures detect only for --roi auto's crop, on the assembled
+  // A single RAW's or linear DNG's detection (--roi auto's, or base_det with a given frame or a given axis) ran on its
+  // raw data (a RAW's mosaic, a linear DNG's RGB) at the sensor's size, on either light, and runs for a given --roi
+  // too, so the replay reads the same base. An RGB file and three captures detect only for --roi auto's crop, on the assembled
   // image: their base comes from the statistics, with no detection recorded for it.
   const bool raw_det = o.files.size() == 1 &&
                        (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng);
   // The half-size image is black-subtracted (LibRaw's raw2image_ex, or the reader's for an RGB file or three
   // captures), and its clip is imgdata.color.maximum; a flat field, where given, divided the mosaic before it.
-  detect_base(o, s, scan, half_view, (raw_det && o.roi_auto) ? &scan.frame_det : has_base_det ? &base_det : nullptr,
+  const FrameDetection* det = !raw_det ? nullptr : has_base_det ? &base_det : o.roi_auto ? &scan.frame_det : nullptr;
+  detect_base(o, s, scan, half_view, det,
               raw_det ? det_sensor_w : 0, raw_det ? det_sensor_h : 0, (float)raw.imgdata.color.maximum);
   return half_view;
 }
@@ -2755,6 +2756,16 @@ static bool find_frame_auto(Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]
   det_params.crop_align = mosaic.step;
   detect_frame_given_base(scan, mosaic, det_params, scan.frame_det);
   scan.base_det_format = det_params.format;   // read_base takes this detection for the base
+  // A given axis (--roi auto h|v) places the frame only. The film base reads the detection a given --roi's does, on
+  // the format found and without the axis, as the CFA path's does (detect_cfa_film_base): the replay gives the frame
+  // and the format, not the axis, and has to read the same base.
+  if (det_params.axis_hint) {
+    FrameDetectionParams base_params;
+    base_params.format = det_params.format;
+    detect_film_frame(mosaic, base_params, d.base_det);
+    d.has_base_det = true;
+    scan.base_det_format = base_params.format;
+  }
   scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
   det_sensor_w = mosaic.width;
   det_sensor_h = mosaic.height;
@@ -3262,7 +3273,8 @@ static int decode_raw(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
   // white-light decode runs the detector on every scan's mosaic as unpacked, with the default parameters, and reads the
   // base from its rebate patch; neg_process does the same, with
   // --film_format when given (every format otherwise, as the station), so both read the same base. With --roi auto
-  // the detection that found the frame serves (base_det: above).
+  // the detection that found the frame serves, or, with its axis given (--roi auto h|v), one more without the axis
+  // (find_frame_auto).
   // A linear DNG too: --roi auto detects on it (film_image_from_raw reads its RGB), so its replay with the recorded
   // --roi must as well.
   if (!o.roi_auto && s.is_bundle && o.files.size() == 1 &&
