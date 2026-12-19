@@ -121,8 +121,10 @@ Rules for any OpenMP parallel region added to this repository:
   of `3rd_party/patches/libraw_xtrans_tile_order.patch`), each a task that waits for the neighbours it reads from, on a
   40 MP X-Trans RAW (7752 x 5178, 176 tiles): 17.9 s on 1 thread, 8.9 s on 2, 6.3 s on 3 and 5.1 s on 4, so it takes
   the program's thread count with no cap; identical pixels at 1, 2, 3 and 4 threads on four RAWs (24, 26 and 40 MP).
-  Measured on 4 cores only: not yet on a many-core machine or a Jetson Orin Nano, and not under ThreadSanitizer. The
-  longest chain of tiles that wait for one another is 36 of the 176, which bounds the gain at about 5 times.
+  No race in a ThreadSanitizer build (clang with Archer, LibRaw built with it) at 3, 4 and 8 threads on a 24 MP RAW and
+  at 4 on the 40 MP one, where LibRaw's own loop gives 16 reports in the interpolation; nothing from AddressSanitizer.
+  Measured on 4 cores only: not yet on a many-core machine or a Jetson Orin Nano. The longest chain of tiles that wait
+  for one another is 36 of the 176, which bounds the gain at about 5 times.
 - **Measured so far:** the nodes of a print CLF's neutral-greys LUT3D (`print_curve_nodes`, `print_clf.cc`), with
   their text: 0.47 s on 1 thread, 0.16 s on 4, 0.11 s on 8, 0.082 s on 16, 0.077 s on 32, 0.066 s on 96 and 0.070 s on
   192, of which writing the text, on one thread, is about 0.06 s (a Jetson Orin Nano, the nodes alone: 1.11 s on 1,
