@@ -60,6 +60,22 @@ The papers and print films take settings in the `--print` value, as `--print <ma
 bin_out/neg_process --film_stock portra400 --light_source tri --print kodak_portra_endura,filter_y=52.53,filter_m=51.57 -P srgb --film_base base.ARW -o print.tif scan.ARW
 ```
 
+![Two photographs printed from a virtual Portra 400 negative with a bare lamp and with the enlarger's filters](samples/print_filters.jpg)
+
+*Each pair: the bare lamp, then `filter_y=52.53,filter_m=51.57`. Two photographs on a virtual Portra 400 negative
+([above](#a-photograph-on-a-virtual-negative)), printed on Kodak Portra Endura.*
+
+The filters' effect is small: over twelve photographs the filtered print differs from the bare one by a mean ΔE2000
+of 0.8. In the first frame here the pixels with a channel at 0 rise from 0.2 % to 1.9 % with the filters: the red
+channel, in the saturated blue of the water and the sky above it. In the second they stay under 0.1 %. Neither has a
+pixel at white.
+
+The RAW files are from the discuss.pixls.us Play Raw threads
+["Beaver Moon, Whidbey Island, 2024"](https://discuss.pixls.us/t/63202) by the forum user RecktalBrown and
+["Blue, I mean, black hour"](https://discuss.pixls.us/t/62353) by lphilpot, both licensed
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The strip is negicc's conversion of those files,
+shared under the same licence (CC BY-SA 4.0).
+
 A profile that cannot print (a single ICC profile given with `-p`, or a profile set without the film's grey balance
 curves) writes the scene, with a warning; `--scene` makes that the stated choice.
 
@@ -134,6 +150,37 @@ The negative scan is by the forum user jjbraun, from the discuss.pixls.us Play R
 ["Negadoctor color negative"](https://discuss.pixls.us/t/43472), licensed
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The strip is negicc's conversion of that file, shared
 under the same licence (CC BY-SA 4.0).
+
+## A photograph on a virtual negative
+
+![A photograph as its camera rendered it, and printed by negicc from three virtual negatives and on two print materials](samples/virtual_negative.jpg)
+
+*Left to right: the camera's own JPEG; Portra 400, Portra 160 and Ektar 100, each printed on Kodak Portra Endura;
+Portra 400 printed on Kodak Vision 2383.*
+
+With `--material virtual` a photograph of a scene (one camera RAW) is exposed on a film stock as a virtual negative and
+printed as a scan of that film would be. The first panel is the picture the camera itself made, taken from inside the
+RAW: it shows the scene and is not negicc's work. The other four are negicc's prints of the same RAW, each the plain
+run for its film and print with no other setting. In the Vision 2383 print 4.2 % of the pixels have a channel at 0 and
+in the Ektar 100 print 1.7 %: the blue channel, in the saturated yellow-green of the grass and the trees. In the other
+two under 0.1 % do. None has a pixel at white.
+
+![Four photographs as their cameras rendered them, and each printed by negicc from a virtual Portra 400 negative](samples/virtual_scenes.jpg)
+
+*Top: the cameras' own JPEGs. Bottom: the same RAWs on Portra 400, printed on Kodak Portra Endura.*
+
+Four more scenes through the default run, `--material virtual --film_stock portra400`. Each has under 0.1 % of its
+pixels with a channel at 0 and none at white. The commands are
+[below](#a-photograph-on-a-virtual-negative---material-virtual).
+
+The RAW files are from discuss.pixls.us Play Raw threads, each licensed
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/):
+["Drama in Yosemite Valley"](https://discuss.pixls.us/t/63564) by the forum user LaurentFromSF,
+["New York landmarks"](https://discuss.pixls.us/t/63470) by Dave_W,
+["A Lone Flower in the Morning Dew"](https://discuss.pixls.us/t/61795) and
+["Architectural Dissonance"](https://discuss.pixls.us/t/63305) by bazdesh, and
+["Blue, I mean, black hour"](https://discuss.pixls.us/t/62353) by lphilpot. The figures hold the cameras' own JPEGs
+from those files and negicc's conversions of them, shared under the same licence (CC BY-SA 4.0).
 
 ## Download
 

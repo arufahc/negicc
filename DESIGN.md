@@ -1728,6 +1728,12 @@ Code: `src/print/sp3000_looks.cc` (`build_look`); the file layout is in `profile
 
 # 7. The virtual negative
 
+![A photograph as its camera rendered it, and printed by negicc from three virtual negatives and on two print materials](samples/virtual_negative.jpg)
+
+*Left to right: the camera's own JPEG; Portra 400, Portra 160 and Ektar 100, each printed on Kodak Portra Endura;
+Portra 400 printed on Kodak Vision 2383. The photograph's source and licence are in the
+[README](README.md#a-photograph-on-a-virtual-negative).*
+
 `--material virtual` takes a photograph of a scene, one camera RAW, in place of a scan of film. The scene is exposed on
 the film stock's film as a virtual negative: the values a scan of that film would read after the front (section 2), the
 film base at its usual level. From there the print (section 5) runs as it does for a scan, with the same knee, print
