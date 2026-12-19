@@ -585,4 +585,10 @@ bool try_load_cached_sidecar(const Options& o, Setup& s);
 int recorded_curve_off_shape(const negicc::InputCurves& c, const ProfileData& pd);
 bool search_runs_on_gpu(const Options& o);
 
+// --material virtual, the whole run: a photograph of a scene (one camera RAW) exposed on --film_stock's film as a
+// virtual negative (input/virtual_negative.h) at the camera's exposure (its anchor, input/camera_anchor.h) and printed
+// on --print's material at the A that shows the film's mid grey at L* 50, with gains 1; written with <output>.json
+// (schema negicc.neg_process.virtual/1). 0 on success, 1 after an error.
+int run_virtual(const Options& o);
+
 #endif  // NEGICC_PIPELINE_H

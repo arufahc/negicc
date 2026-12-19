@@ -902,4 +902,24 @@ void PrintContinuum::set_curves_at(double a, ParsedFilmProfile& prof, const doub
 double PrintContinuum::a_lo() const { return *std::min_element(g.apd[1].begin(), g.apd[1].end()); }
 double PrintContinuum::a_hi() const { return *std::max_element(g.apd[1].begin(), g.apd[1].end()); }
 
+double print_a_showing(PrintProfile& p, const double d[3], double y, double* shown, bool* at_end) {
+  const PrintContinuum& pc = p.continuum;
+  const Rgb film = apply_knee({(float)(pc.n0 * std::pow(10.0, -d[0])), (float)(pc.n0 * std::pow(10.0, -d[1])),
+                               (float)(pc.n0 * std::pow(10.0, -d[2]))}, kKnee);
+  auto shows = [&](double a) {
+    p.continuum.set_curves_at(a, p.prof, nullptr);
+    return (double)apply_profile(p.prof.data, film).g;
+  };
+  double lo = pc.a_lo(), hi = pc.a_hi();
+  if (at_end) *at_end = !(shows(lo) >= y && shows(hi) <= y);
+  for (int it = 0; it < 60; ++it) {
+    const double a = 0.5 * (lo + hi);
+    if (shows(a) > y) lo = a; else hi = a;
+  }
+  const double a = 0.5 * (lo + hi);
+  const double s = shows(a);
+  if (shown) *shown = s;
+  return a;
+}
+
 }  // namespace negicc

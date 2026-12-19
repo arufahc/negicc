@@ -243,7 +243,8 @@ frames (which default to the identity crosstalk matrix) also work.
 | Option | Meaning |
 | :--- | :--- |
 | `--film_stock`, `--light_source tri\|d65` | A built-in profile set (`--list_profiles`). |
-| `--material c41` | What the input is a scan of: a colour negative developed in C-41, the default and the only material so far. |
+| `--material c41\|virtual` | What the input is: `c41` (default), a scan of a colour negative developed in C-41; `virtual`, a photograph of a scene (one camera RAW), exposed on `--film_stock`'s film as a virtual negative and printed ([below](#a-photograph-on-a-virtual-negative---material-virtual)). |
+| `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops); the print is exposed for it. |
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
 | `-P srgb\|prophoto\|srgb-g10\|<icc>` | The output picture's encoding; the picture is a print on Kodak Portra Endura unless `--print` or `--scene` is given. |
 | `-P statusm\|rp180\|apd` | The negative's density above the film base instead of a picture. |
@@ -309,6 +310,24 @@ bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.A
     -b 0.0349 -0.3236 1.1457 \
     -P srgb -o out.tif scan.ARW
 ```
+
+### A photograph on a virtual negative (`--material virtual`)
+
+```bash
+# A camera RAW of a scene, exposed on Portra 400 and printed on Kodak Portra Endura (the default print).
+bin_out/neg_process --material virtual --film_stock portra400 -o print.tif photo.ARW
+
+# The film one stop over, printed on Kodak Vision 2383.
+bin_out/neg_process --material virtual --film_stock portra400 --film_exposure 1 \
+    --print kodak_2383 -o print_2383.tif photo.ARW
+```
+
+The scene's colours are laid on the film stock's three layers, turned into the densities a scan of that film would read,
+and printed through the same print as a scan. The film is exposed as the camera exposed the picture: the level the
+camera's own JPEG inside the RAW shows as mid grey goes on the film's mid grey, and the print shows it at L\* 50. Nothing
+is searched. It takes `portra400`, `portra160` or `ektar100`, one RAW a camera wrote (not a linear DNG, a TIFF or a
+JPEG), and `-P srgb` (default), `srgb-g10` or `prophoto`; a scan's options are refused. Grain, halation and glare are not
+modelled ([DESIGN.md](DESIGN.md#7-the-virtual-negative)).
 
 ### Print emulation (`--print`)
 

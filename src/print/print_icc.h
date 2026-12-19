@@ -236,6 +236,13 @@ bool set_print_table(PrintProfile& p, const std::vector<float>& table);
 // white. False with why in err, out then as it was.
 bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintProfile& out, std::string& err);
 
+// The A at which film with the light densities d above the base (a grey of the film; gains 1) shows at luminance y
+// (the print profile's Y, 1 the paper's white), by bisection over the print's range of A: the print gets darker as A
+// rises. p.prof's curves are left at that A. shown (when given) gets the luminance it shows there, and at_end whether
+// y lies outside what the range of A shows (A is then at the nearer end). A print of a virtual negative is exposed
+// by it (--material virtual: the film's mid grey at L* 50), where a scan's print is exposed by its search.
+double print_a_showing(PrintProfile& p, const double d[3], double y, double* shown = nullptr, bool* at_end = nullptr);
+
 // The paper's white is the display's white: a print profile made media-relative, as the ICC defines it (ICC.1:2022
 // 6.3.2.2: each of X, Y and Z scaled by the PCS white's over the medium's), as an eye adapted to the paper sees it.
 // The node of largest Y in the print's table (PCS XYZ D50 as a lut16 holds it, its code scaled by kPcsScale) is the

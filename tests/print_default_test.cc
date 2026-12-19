@@ -23,7 +23,9 @@
 //    A CLUT fit that finds no usable cell (fit_clut_skips_no_cell): auto writes the picture without it, on refuses.
 // 9. The sidecar's inputs.option_files: the values options read as files (--flag=value too), not the values of other
 //    options that a file in the folder is named like.
-// 10. --material takes c41 (the default), a colour negative, and nothing else; it is a result argument.
+// 10. --material takes c41 (the default), a scan of a colour negative, or virtual, a photograph of a scene, and nothing
+//     else; it is a result argument. virtual refuses a scan's options by name and an input that is not a camera RAW;
+//     --film_exposure is refused without it.
 #include "cli/options.h"
 #include "cli/pipeline.h"
 #include "negicc.h"
@@ -165,6 +167,15 @@ int main() {
   check(parse({"-P", "srgb", "--material", "c41"}, o) == 0 && o.material == Options::kMaterialC41, "--material c41");
   check(parse({"-P", "srgb", "--material", "e6"}, o) == 1, "--material e6: refused");
   check(parse({"-P", "srgb", "--material", ""}, o) == 1, "--material with an empty value: refused");
+  for (const char* scans : {"--light_source", "--target", "--film_base", "--tone_stage", "--fit_curves", "--skin"})
+    check(parse({"--material", "virtual", "--film_stock", "portra400", scans, "x"}, o) == 1,
+          std::string("--material virtual with ") + scans + ": refused, a scan's option");
+  check(parse({"--material", "virtual", "--film_stock", "portra400", "--roi", "auto"}, o) == 1,
+        "--material virtual with --roi auto: refused");
+  check(parse({"--material", "virtual", "--film_stock", "portra400"}, o) == 1 &&
+            o.material == Options::kMaterialVirtual,
+        "--material virtual with a TIFF named as its input: refused, it takes a camera RAW");
+  check(parse({"-P", "srgb", "--film_exposure", "1"}, o) == 1, "--film_exposure without --material virtual: refused");
   check(result_args({"neg_process", "--material=c41", "-P", "srgb", "x"}) ==
             result_args({"neg_process", "-P", "srgb", "--material", "c41", "x"}),
         "result_args: --material is read with its value, however written");

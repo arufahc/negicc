@@ -1002,6 +1002,60 @@ static void read_film_model(const nlohmann::json& j, const std::string& raw_path
                      "is not three lists of " + std::to_string(film.log_exposure.size()) +
                          " finite numbers, one per log_exposure sample");
   film.present = true;
+  // The layer response (--material virtual). One that is not whole is left out alone, with a warning: the film's
+  // spectra, which the print reads, stay.
+  if (fm.contains("layer_response")) {
+    const nlohmann::json& lr = fm["layer_response"];
+    auto matrix = [&](const nlohmann::json& a, double out[9]) {
+      if (!a.is_array() || a.size() != 3) return false;
+      for (int r = 0; r < 3; ++r) {
+        std::vector<double> row;
+        if (!numbers(a[r], row) || row.size() != 3) return false;
+        for (int c = 0; c < 3; ++c) out[r * 3 + c] = row[c];
+      }
+      return true;
+    };
+    LayerResponse layers;
+    const char* why = nullptr;
+    if (!lr.is_object()) {
+      why = "is not an object";
+    } else if (!lr.contains("size") || !lr["size"].is_number_integer() || lr["size"].get<int>() < 2 ||
+               lr["size"].get<int>() > 1024) {
+      why = "has no size from 2 to 1024";
+    } else if (!lr.contains("xyz_d50_to_reference") || !matrix(lr["xyz_d50_to_reference"], layers.xyz_d50_to_reference)) {
+      why = "has no xyz_d50_to_reference of 3 x 3 finite numbers";
+    } else {
+      layers.size = lr["size"].get<int>();
+      const size_t n = (size_t)layers.size;
+      bool whole = lr.contains("table") && lr["table"].is_array() && lr["table"].size() == n;
+      layers.table.reserve(n * n * 3);
+      for (size_t i = 0; whole && i < n; ++i) {
+        const nlohmann::json& row = lr["table"][i];
+        whole = row.is_array() && row.size() == n;
+        for (size_t k = 0; whole && k < n; ++k) {
+          std::vector<double> px;
+          whole = numbers(row[k], px) && px.size() == 3 && px[0] >= 0.0 && px[1] >= 0.0 && px[2] >= 0.0;
+          if (whole) layers.table.insert(layers.table.end(), px.begin(), px.end());
+        }
+      }
+      if (!whole) why = "has no table of size x size x 3 finite numbers, none below 0";
+      if (whole && lr.contains("interlayer")) {
+        if (lr["interlayer"].is_object() && lr["interlayer"].contains("matrix") &&
+            matrix(lr["interlayer"]["matrix"], layers.interlayer)) {
+          layers.has_interlayer = true;
+        } else {
+          why = "has an interlayer without a matrix of 3 x 3 finite numbers";
+        }
+      }
+    }
+    if (why) {
+      log_warn("Profile bundle %s: film_model.layer_response %s: left out (--material virtual needs it)\n",
+               control_escaped(raw_path).c_str(), why);
+    } else {
+      layers.present = true;
+      film.layers = std::move(layers);
+    }
+  }
   if (j.contains("density_matrices") && j["density_matrices"].is_object() && j["density_matrices"].contains("fit") &&
       j["density_matrices"]["fit"].is_object()) {
     const nlohmann::json& fit = j["density_matrices"]["fit"];

@@ -58,6 +58,10 @@
 //   to the first capture's exposure when all three record theirs. There is no crosstalk between the lights to
 //   correct, so the correction is the identity (-r, -g and -b give another). --flat applies to RAWs only.
 //
+// - A photograph of a scene, one camera RAW, with --material virtual: exposed on the film stock's film as a virtual
+//   negative and printed (run_virtual, cli/pipeline.h), with none of what follows, which is a scan's:
+//     neg_process --material virtual --film_stock portra400 -o print.tif photo.ARW
+//
 // With a bundle, the film base is read from the scan itself, as the companion application's Auto reads it (the film
 // base detector part of negicc.h): the unexposed film beside the frame (the rebate or a gap between frames) when
 // the frame detector finds it, else the thinnest film on the scan; the bundle's when neither gives one. The sidecar's
@@ -92,6 +96,7 @@ int main(int ac, char* av[]) {
   // A failed step on the GPU, a pass of the search or a full-size step, throws negicc::GpuError; nothing else is
   // meant to throw. It ends the conversion before the picture is written.
   try {
+    if (o.material == Options::kMaterialVirtual) return run_virtual(o);
     Setup s;
     if (prepare(o, s)) return 1;
     Scan scan;
