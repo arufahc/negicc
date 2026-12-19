@@ -1712,12 +1712,22 @@ is 0.7653 against 0.7313. No tone stage and no highlight shoulder run, as on eve
   black, and under 0.9 from 4 stops under mid grey up. Black is L\* 5.4, 4.8 and 7.0; 6 stops over is L\* 99.9.
 - **Against spektrafilm.** 12 scene RAWs of 11 camera models, Portra 400 on Portra Endura, against spektrafilm 0.3.4 at
   its defaults (grain, halation, glare and couplers on) exposed at the same anchor, as block means on a 48-wide grid:
-  ΔE76 2.6 on average (1.6 to 4.1 by frame), |ΔL\*| 1.7 (negicc 1.6 lighter on average), a\*b\* apart by 1.6, chroma
-  12.5 against 13.4, the L\* range from the 5th to the 95th percentile 49 against 48. Pixels with a channel at 254 or
-  more of 255: none in either; at 1 or less: 0.01 % against 0.06 %; at 250 or more: 0.69 % against none, because negicc
-  shows the paper's white as the display's white.
+  ΔE00 2.0 on average (1.1 to 2.9 by frame). negicc is 1.6 L\* lighter on average: 4.8 lighter where spektrafilm's
+  print is above L\* 75 (ΔE00 3.5 there), because negicc shows the paper's white as the display's white (5.7) and
+  spektrafilm shows it at L\* 87; 0.5 to 1.7 lighter below that. With the lightness set equal the colours differ by
+  ΔE00 1.4: chroma 12.5 against 13.3, hue 3° apart on average. The L\* range from the 5th to the 95th percentile is
+  49 against 48. Pixels with a channel at 254 or more of 255: none in either; at 1 or less: 0.01 % against 0.06 %; at
+  250 or more: 0.69 % against none.
+- **By stage.** spektrafilm's film dye amounts were taken from inside its pipeline and printed by negicc, balanced at
+  mid grey. Against negicc's own film through the same print: ΔE00 0.9 (0.6 to 1.2 by frame), so the virtual negative
+  is close to spektrafilm's film; what is left is the measured grey scale in place of the model's curves and the
+  inter-layer effect without its spread. Against spektrafilm's own print of that film (grain, halation and glare
+  off): ΔE00 2.3 (1.6 to 3.1), so the difference lies in the print, which is the print of section 5 that every scan
+  gets: its white, its correction of the greys (5.4) and its print matrix (5.3) are not spektrafilm's. Showing
+  negicc's print with its white at spektrafilm's level did not bring the two closer (ΔE00 2.4 against 2.0).
+  spektrafilm with grain, halation and glare off against its defaults: ΔE00 0.5.
 - **Against the prototype.** The same 12 frames by `neg_process` against the numpy prototype the design was measured
-  with (spektrafilm's own table and layer exposures): ΔE76 0.47 on average, 0.72 at most by frame; the anchors agree
+  with (spektrafilm's own table and layer exposures): ΔE00 0.40 on average, 0.61 at most by frame; the anchors agree
   within 0.02 stops.
 - **Clipping at black.** With `-P srgb`, 0.05 % of the pixels of the 12 frames have one channel at 0 (0.32 % on the
   worst frame, none on 8): the red or the blue of a saturated colour that lies outside sRGB. No pixel has all three at
@@ -1730,7 +1740,7 @@ is 0.7653 against 0.7313. No tone stage and no highlight shoulder run, as on eve
 ## 7.5 What it leaves out
 
 Grain, halation, the film's glare and the spread of the inter-layer effect across the picture are not modelled; a
-comparison with spektrafilm with its grain, halation and glare off differed from its defaults by ΔE76 0.6. The stocks
+comparison with spektrafilm with its grain, halation and glare off differed from its defaults by ΔE00 0.5. The stocks
 are the three whose RGB-LED bundles hold a layer response: `portra400`, `portra160`, `ektar100`. The input is one RAW a
 camera wrote: a linear DNG, a TIFF or a JPEG is refused, as is every option of a scan (the light, the film base, the
 crop, the search's and the fits'), and `--brightness`, `--tint`, `--warmth` and `--skin`. The output is `-P srgb`,
