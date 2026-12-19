@@ -467,6 +467,100 @@ bool film_to_print_density(const FilmModel& film, const std::vector<double> resp
 
 namespace {
 
+// The print matrix of one measure for the film: Q inv(F), with any light_density_factors of the measure undone on the
+// light's channels (Q inv(F) + Q L diag(1 / alpha - 1) inv(L) inv(F) = Q L inv(M)) so that P M = Q L for every measure
+// and the bracket's uncalibrated APD slopes apply once. False when the measure has no matrix to invert.
+bool print_matrix_of(const double q[9], const DensityMatrix& dm, double p[9]) {
+  double inv_f[9];
+  if (!dm.present || !invert3(dm.film_to_measure, inv_f)) return false;
+  multiply3(q, inv_f, p);
+  const double* alpha = dm.light_density_factors;
+  if (alpha[0] == 1.0 && alpha[1] == 1.0 && alpha[2] == 1.0) return true;
+  double inv_l[9];
+  if (!invert3(dm.light_to_film, inv_l)) return false;
+  double ql[9], inv_lf[9], scaled[9], corr[9];
+  multiply3(q, dm.light_to_film, ql);
+  multiply3(inv_l, inv_f, inv_lf);
+  for (int r = 0; r < 3; ++r) {
+    const double d = 1.0 / alpha[r] - 1.0;
+    for (int c = 0; c < 3; ++c) scaled[r * 3 + c] = d * inv_lf[r * 3 + c];
+  }
+  multiply3(ql, scaled, corr);
+  for (int k = 0; k < 9; ++k) p[k] += corr[k];
+  return true;
+}
+
+// The material's print matrices (to_print, no_print_matrix) from its matrix_source, the printer lamp through the
+// enlarger's filters cc (yellow, magenta, cyan; enlarger_filter_transmittance), which lamp_filters then records. With
+// cc 0, 0, 0 the response is the source's as it is. The filters change which wavelengths each layer reads, so the
+// matrix; they do not change the print's balance, because a layer's density is read relative to the film base's
+// (film_to_print_density) and the balance is the print's g and b. A film_model that gives no finite matrix leaves the
+// material without one, and why, which a print reports.
+void compute_print_matrices(PrintMaterial& m, const double cc[3]) {
+  for (int k = 0; k < kDensityMeasures; ++k) {
+    m.to_print[k].clear();
+    m.no_print_matrix[k].clear();
+  }
+  for (int c = 0; c < 3; ++c) m.lamp_filters[c] = cc[c];
+  if (!m.matrix_source) return;
+  const PrintMaterial::MatrixSource& source = *m.matrix_source;
+  if (!source.film.present) return;
+  std::vector<double> response[3] = {source.response[0], source.response[1], source.response[2]};
+  if (cc[0] != 0.0 || cc[1] != 0.0 || cc[2] != 0.0) {
+    for (size_t i = 0; i < response[0].size(); ++i) {
+      const double t = enlarger_filter_transmittance(kCieFirstNm + (double)i, cc);
+      for (int c = 0; c < 3; ++c) response[c][i] *= t;
+    }
+  }
+  double q[9];
+  std::string why;
+  if (!film_to_print_density(source.film, response, q, why)) {
+    for (std::string& no : m.no_print_matrix) {
+      no = "the profile bundle's film_model gives no print matrix on " + control_escaped(m.name) + ": " + why;
+    }
+    return;
+  }
+  for (int k = 0; k < kDensityMeasures; ++k) {
+    PrintMaterial::ToPrint t;
+    if (!print_matrix_of(q, source.density_matrix[k], t.m.data())) continue;
+    if (!std::all_of(t.m.begin(), t.m.end(), [](double v) { return std::isfinite(v); })) {
+      m.no_print_matrix[k] = "the print matrix on " + control_escaped(m.name) + " for " +
+                             density_measure_key((DensityMeasure)k) +
+                             " from the profile bundle's film_model and density matrix is not finite";
+      continue;
+    }
+    t.film = source.film.name;
+    m.to_print[k].push_back(t);
+  }
+}
+
+// The paper kind's build: the print matrices again when the filters given are not those they were computed with.
+void build_paper_print(PrintMaterial& m) {
+  double cc[3] = {0.0, 0.0, 0.0};
+  const char* const names[3] = {"filter_y", "filter_m", "filter_c"};
+  const std::vector<PrintKey>& keys = m.kind->keys;
+  for (size_t k = 0; k < keys.size() && k < m.settings.size(); ++k) {
+    for (int c = 0; c < 3; ++c)
+      if (!std::strcmp(keys[k].name, names[c])) cc[c] = m.settings[k];
+  }
+  if (cc[0] == m.lamp_filters[0] && cc[1] == m.lamp_filters[1] && cc[2] == m.lamp_filters[2]) return;
+  compute_print_matrices(m, cc);
+}
+
+}  // namespace
+
+double enlarger_filter_transmittance(double nm, const double cc[3]) {
+  const double pass[3] = {
+      0.5 + 0.5 * std::erf((nm - 516.0) / 12.0),                                                       // yellow
+      nm <= 550.0 ? 0.5 - 0.5 * std::erf((nm - 500.0) / 8.0) : 0.5 + 0.5 * std::erf((nm - 610.0) / 8.0),   // magenta
+      0.5 - 0.5 * std::erf((nm - 607.0) / 8.0)};                                                       // cyan
+  double t = 1.0;
+  for (int c = 0; c < 3; ++c) t *= 1.0 - (1.0 - pass[c]) * (1.0 - std::pow(10.0, -cc[c] / 100.0));
+  return t;
+}
+
+namespace {
+
 // Whether a parsed JSON is a spektrafilm profile of a print material neg_process can print with: info.stage "printing",
 // info.support paper or film (it picks the viewing light when info.viewing_illuminant names none), log_exposure
 // ascending with one row of density_curves per value, each layer's curve rising with exposure, and each layer's
@@ -685,49 +779,15 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
     }
     m.aim[c] = e[c];
   }
-  // The print matrix of each measure, for this bundle's film: Q inv(F), with any light_density_factors of the measure
-  // undone on the light's channels (Q inv(F) + Q L diag(1 / alpha - 1) inv(L) inv(F) = Q L inv(M)) so that P M = Q L
-  // for every measure and the bracket's uncalibrated APD slopes apply once.
-  auto print_matrix = [](const double q[9], const DensityMatrix& dm, double p[9]) {
-    double inv_f[9];
-    if (!dm.present || !invert3(dm.film_to_measure, inv_f)) return false;
-    multiply3(q, inv_f, p);
-    const double* alpha = dm.light_density_factors;
-    if (alpha[0] == 1.0 && alpha[1] == 1.0 && alpha[2] == 1.0) return true;
-    double inv_l[9];
-    if (!invert3(dm.light_to_film, inv_l)) return false;
-    double ql[9], inv_lf[9], scaled[9], corr[9];
-    multiply3(q, dm.light_to_film, ql);
-    multiply3(inv_l, inv_f, inv_lf);
-    for (int r = 0; r < 3; ++r) {
-      const double d = 1.0 / alpha[r] - 1.0;
-      for (int c = 0; c < 3; ++c) scaled[r * 3 + c] = d * inv_lf[r * 3 + c];
-    }
-    multiply3(ql, scaled, corr);
-    for (int k = 0; k < 9; ++k) p[k] += corr[k];
-    return true;
-  };
-  // A film_model that gives no finite matrix leaves the material without one, and why, which a print reports.
-  double q[9];
-  std::string why;
-  if (bundle.film_model.present && !film_to_print_density(bundle.film_model, response, q, why)) {
-    for (std::string& no : m.no_print_matrix) {
-      no = "the profile bundle's film_model gives no print matrix on " + control_escaped(m.name) + ": " + why;
-    }
-  } else if (bundle.film_model.present) {
-    for (int k = 0; k < kDensityMeasures; ++k) {
-      PrintMaterial::ToPrint t;
-      if (!print_matrix(q, bundle.density_matrix[k], t.m.data())) continue;
-      if (!std::all_of(t.m.begin(), t.m.end(), [](double v) { return std::isfinite(v); })) {
-        m.no_print_matrix[k] = "the print matrix on " + control_escaped(m.name) + " for " +
-                               density_measure_key((DensityMeasure)k) +
-                               " from the profile bundle's film_model and density matrix is not finite";
-        continue;
-      }
-      t.film = bundle.film_model.name;
-      m.to_print[k].push_back(t);
-    }
-  }
+  // The print matrices, under the bare lamp: the enlarger's filters are settings, which the kind's build applies.
+  auto source = std::make_shared<PrintMaterial::MatrixSource>();
+  for (int c = 0; c < 3; ++c) source->response[c] = std::move(response[c]);
+  source->film = bundle.film_model;
+  source->film.layers = LayerResponse();
+  for (int k = 0; k < kDensityMeasures; ++k) source->density_matrix[k] = bundle.density_matrix[k];
+  m.matrix_source = std::move(source);
+  const double bare[3] = {0.0, 0.0, 0.0};
+  compute_print_matrices(m, bare);
   m.kind = &paper_print_kind();
   out = std::move(m);
   return true;
@@ -995,10 +1055,19 @@ const PrintKind& paper_print_kind() {
         "a uniform exposure on the print material before the picture, as a fraction of the exposure that prints its "
         "18 % grey: it softens the highlights and lowers the paper's white a little, and the print's search measures "
         "its A with the flash in",
-        apply_print_preflash}},
+        apply_print_preflash},
+       {"filter_y", false, 0.0, kMaxPrintFilter, 0.0,
+        "the enlarger's yellow filter in the printer lamp, in Kodak CC units (100 holds back nine tenths of the blue "
+        "light). The filters change which wavelengths each layer of the print material reads through the film, so "
+        "the print matrix; they do not shift the print's balance, which g and b set. 0, 0, 0 is the bare lamp",
+        nullptr},
+       {"filter_m", false, 0.0, kMaxPrintFilter, 0.0, "the enlarger's magenta filter, which holds back green light",
+        nullptr},
+       {"filter_c", false, 0.0, kMaxPrintFilter, 0.0, "the enlarger's cyan filter, which holds back red light",
+        nullptr}},
       builtin_print_materials,
       spektrafilm_file,
-      nullptr,
+      build_paper_print,
       "spektrafilm",
       kPrintIccCopyright,
       spektrafilm_clf_tables};

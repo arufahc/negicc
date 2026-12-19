@@ -1255,7 +1255,8 @@ From the material, negicc computes what it needs:
 - **The printing density.** Each paper layer's spectral sensitivity, under the TH-KG3 printer lamp (a 3400 K lamp behind
   a heat filter, as spektrafilm defines it; an external profile that omits the lamp falls back to a 3200 K blackbody),
   gives a 3×3 matrix from the film's dye amounts to the density each layer reads. Combined with the film's matrices,
-  this is the **print matrix**: from the film's measured density to the paper's printing density.
+  this is the **print matrix**: from the film's measured density to the paper's printing density. The lamp is bare
+  unless the enlarger's filters are set (5.5).
 - **The aim.** The exposure of each layer that prints an 18 % grey, neutral against the paper's white. Mid grey on the
   negative is placed at printing density 0.70, and prints at the aim.
 - **The viewing light.** D50 for papers; for the built-in print films, the Kinoton 75P cinema projector (external
@@ -1266,7 +1267,8 @@ exposed at its aim; each 0.30 of density above that (one stop) halves its exposu
 dyes and the base give the print's spectrum, and the viewing light and the observer give XYZ.
 
 **Settings.** A material takes settings in the same value: `--print <material>,<key>=<value>,...`. The papers and print
-films take `pre_flash` (5.5); the SP-3000 looks also take `saturation` and `vividness` (section 6). Unknown keys and
+films take `pre_flash` and the enlarger's filters `filter_y`, `filter_m` and `filter_c` (5.5); the SP-3000 looks take
+`pre_flash`, `saturation` and `vividness` (section 6). Unknown keys and
 values out of range are refused before the run starts. There is one print per output, and a second `--print` is refused.
 
 ### The looks that mimic the SP-3000 look
@@ -1350,7 +1352,19 @@ that prints mid grey. It lifts the lightest tones off the paper's white and lowe
 (before media-relative scaling maps it back to display white). For example, with `f` = 0.05, a part of the print that
 would get 1 % of the mid-grey exposure gets 6 %. The print's search measures its exposure with the flash in.
 
-Code: `src/print/print_icc.cc` (`PrintContinuum`), `src/print/print_material.cc` (`apply_print_preflash`).
+**The enlarger's filters** (`filter_y`, `filter_m`, `filter_c`, each 0 to 170, default 0) put a colour head's yellow,
+magenta and cyan filters in the printer lamp, as spektrafilm's enlarger has them: each an edge shaped like the error
+function (yellow passes light above 516 nm, magenta below 500 nm and above 610 nm, cyan below 607 nm), set in Kodak CC
+units, where 100 is a density of 1.0 in the band the filter holds back. The print matrix (5.3) is then fitted under the
+filtered lamp. Nothing else changes: a layer's printing density is read relative to the film base's, so the filters do
+not shift the print's balance, which stays the search's `g` and `b`; they change which wavelengths each layer reads,
+and so how much of each film dye it sees. With spektrafilm's filters for Portra 400 on Portra Endura, yellow 52.53 and
+magenta 51.57, the paper's red layer reads 0.98 of the film's cyan dye and 0.095 of its magenta, against 0.85 and 0.18
+under the bare lamp: the filters hold back the green light through which that layer also saw the magenta dye. The
+default is the bare lamp, so a print without the keys is the print it was.
+
+Code: `src/print/print_icc.cc` (`PrintContinuum`), `src/print/print_material.cc` (`apply_print_preflash`,
+`enlarger_filter_transmittance`, `compute_print_matrices`).
 
 ## 5.6 The print's search
 
@@ -1388,8 +1402,8 @@ scene picture's own options, and any `--tone_stage` other than `auto`, are refus
 `--scene`: they set the scene picture, and do not switch the output to it. A scene picture's recorded command gives
 `--scene`; with its settings automatic, `--scene` alone, since its exposure comes from this print's search (4.2).
 `--brightness` moves the print's `A`, and `--tint` and `--warmth` its colour balance, solved on the print profile with
-its curves. A setting that changes the table (`saturation`, `vividness`, `pre_flash`) has the search run
-again on the changed print.
+its curves. A setting that changes the table (`saturation`, `vividness`, `pre_flash`, the enlarger's filters) has the
+search run again on the changed print.
 
 Code: `src/search/print_search.cc` (`search_print_continuous`), `src/search/fit_curves.cc` (`fit_print_curves`).
 
@@ -1745,6 +1759,13 @@ is 0.7653 against 0.7313. No tone stage and no highlight shoulder run, as on eve
     scale. The rest is a matrix in place of a spectral exposure.
   - *Not a cause:* negicc's correction of the greys and its tilt. Without the correction the two are farther apart
     (ΔE00 3.0), without the tilt 2.4.
+- **With the enlarger's filters.** The matrix is a setting since (5.5). The same 12 frames by `neg_process` with
+  `--print kodak_portra_endura,filter_y=52.53,filter_m=51.57`, spektrafilm's filters for this pair, against
+  spektrafilm at its defaults: ΔE00 1.6 (1.0 to 2.8 by frame), from 2.0 under the bare lamp; colour alone 1.0 from
+  1.4; chroma 13.1 from 12.5, against spektrafilm's 13.3; lightness as before (1.5 L\* lighter). More saturated
+  colours leave sRGB: 0.21 % of the pixels have a channel at 0, from 0.05 % (1.94 % on the worst frame, a blue dusk,
+  from 0.20 %), nearly all in red; none has all three at 0 and none a channel at the 16-bit white, as before. The
+  two renders differ from each other by ΔE00 0.8 (0.5 to 1.5 by frame). Not measured: the filters on a scan.
 - **Against the prototype.** The same 12 frames by `neg_process` against the numpy prototype the design was measured
   with (spektrafilm's own table and layer exposures): ΔE00 0.40 on average, 0.61 at most by frame; the anchors agree
   within 0.02 stops.
