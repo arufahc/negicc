@@ -415,7 +415,18 @@ static const std::vector<OptionSpec>& option_specs() {
           "otherwise it follows the input: d65 for a linear DNG or a JPEG, tri for three captures. A TIFF takes "
           "either: with d65 (the default) it is converted to linear Rec.2020 through its ICC profile (else 8 bits are "
           "sRGB and 16 bits linear Rec.2020); with tri it is the scanning camera's linear RGB under the TriLED light "
-          "(black subtracted, no white balance or colour matrix), converted with the bundle's crosstalk correction."),
+          "(black subtracted, no white balance or colour matrix), converted with the bundle's crosstalk correction. "
+          "tri takes the scan's own RGB light when it is not the light the profile set was made on, as settings "
+          "after it: --light_source tri,<key>=<value>,... with light=<name> (a light built in), red=, green= and "
+          "blue= (an LED's peak wavelength in nm) and red_width=, green_width= and blue_width= (its width at half "
+          "maximum in nm). What is not given is the named light's, else the profile set's own LED's: tri,red=660 "
+          "moves the red LED alone, tri,light=scanlight,red=660 a scanlight's. The film's dyes absorb differently at "
+          "other wavelengths, so another light reads other densities of the same film: the scan's are converted to "
+          "those the profile's light reads, by the bundle's film model, before anything else reads the scan "
+          "(DESIGN.md 2.6). It needs a TriLED profile bundle with a film model (with -p such a bundle, "
+          "--light_source tri,... is taken without --film_stock). The crosstalk correction is the camera's under "
+          "that light: three captures, one per LED, need none, and a single capture takes -r, -g and -b measured "
+          "under it. The lights built in: ").help_tail(negicc::tri_light_names),
       string_option({"-p", "--film_profile"},
           "Profile in place of the built-in bundle: a profile bundle JSON with its ICC profiles inside (base64), or "
           "a split bundle's directory (a bundle.json with its ICC profiles beside it, as in profiles/), or a single "
@@ -1459,7 +1470,14 @@ int parse_options(int ac, char* av[], Options& o) {
   if (!validate_material(parser, o)) return 1;
   if (o.material == Options::kMaterialVirtual) return validate_virtual(parser, o) && validate_output_file(o) ? 0 : 1;
   if (parser.is_used("--film_stock")) o.film_stock = parser.get<std::string>("--film_stock");
-  if (parser.is_used("--light_source")) o.light_source = parser.get<std::string>("--light_source");
+  if (parser.is_used("--light_source")) {
+    std::string why;
+    if (!negicc::parse_light_source(parser.get<std::string>("--light_source"), o.light_source, o.tri_light,
+                                    o.tri_light_given, why)) {
+      log_error("--light_source %s\n", control_escaped(why).c_str());
+      return 1;
+    }
+  }
   if (parser.is_used("--film_profile")) o.film_profile = parser.get<std::string>("--film_profile");
   o.target_given = parser.is_used("--target");
   if (o.target_given) o.target = parser.get<std::string>("--target");

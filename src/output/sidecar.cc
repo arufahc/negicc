@@ -657,6 +657,32 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
              m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
   }
 
+  // --light_source tri,<key>=<value>,...: the scan's light and the matrix that took its densities to the profile's
+  // light's (light_adapt.h); null when the scan is taken as made under the profile's light.
+  if (!s.light_adapt.on) {
+    u["scan_light"] = nullptr;
+  } else {
+    const negicc::LightAdaptation& a = s.light_adapt;
+    const std::string value = "tri," + negicc::tri_light_settings(a.light);
+    ordered_json mj = ordered_json::array();
+    for (int i = 0; i < 9; ++i) mj.push_back(a.c[i]);
+    u["scan_light"] = {{"light_source", value},
+                       {"name", a.light.name.empty() ? ordered_json(nullptr) : ordered_json(a.light.name)},
+                       {"peak_nm", {a.peak_nm[0], a.peak_nm[1], a.peak_nm[2]}},
+                       {"fwhm_nm", {a.fwhm_nm[0], a.fwhm_nm[1], a.fwhm_nm[2]}},
+                       {"profile_peak_nm", {a.profile_peak_nm[0], a.profile_peak_nm[1], a.profile_peak_nm[2]}},
+                       {"profile_fwhm_nm", {a.profile_fwhm_nm[0], a.profile_fwhm_nm[1], a.profile_fwhm_nm[2]}},
+                       {"density_matrix", mj},
+                       {"what", "density above the film base: the profile's light = density_matrix x the scan's "
+                                "light, row-major; the scan's pixels are converted with it before the film base is "
+                                "read"},
+                       {"note", a.note.empty() ? ordered_json(nullptr) : ordered_json(a.note)}};
+    log_info("  Scanning light: %s (LEDs at %.4g, %.4g, %.4g nm; the profile's at %.4g, %.4g, %.4g nm)%s\n",
+             value.c_str(), a.peak_nm[0], a.peak_nm[1], a.peak_nm[2], a.profile_peak_nm[0], a.profile_peak_nm[1],
+             a.profile_peak_nm[2],
+             a.identity ? ": the profile's light" : ", its densities converted to the profile's light's");
+  }
+
   if (!s.is_bundle) {
     u["film_base"] = nullptr;
     log_info("  Film base: none (no profile bundle)\n");

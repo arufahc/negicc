@@ -273,6 +273,13 @@ constexpr double kBradford[9] = {0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.036
 // amounts on a material under its viewing light, XYZ (amounts_to_xyz).
 double interp(const std::vector<double>& xs, const std::vector<double>& ys, double x);
 bool invert3(const double m[9], double out[9]);
+
+// Q: the 3x3 from a film's dye amounts to the density above the film base that response (rows R, G, B on the spectral
+// grid) reads, least squares on the film model's fixed sample colours (print_material.cc): a print's layers for its
+// print matrix, a scanning light's LEDs for its densities (light_adapt.h). False with why in why, which names a row
+// of the response as reader and its number.
+bool film_to_print_density(const FilmModel& film, const std::vector<double> response[3], double q[9],
+                           std::string& why, const char* reader = "the print's layer");
 void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]);
 
 }  // namespace negicc

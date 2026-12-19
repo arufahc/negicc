@@ -184,6 +184,10 @@ struct Setup {
   std::optional<DensityRecord::PrintSearch> density_print_search;   // a density run's --print: its print search
   bool print_searched = false;
   bool has_crosstalk = false;
+  // --light_source tri,<key>=<value>,...: the scan's light against the bundle's (light_adapt.h). on only with a TriLED
+  // bundle; the scan's pixels are converted where they are decoded (adapt_scan_light in pipeline.cc), unless it is the
+  // identity.
+  negicc::LightAdaptation light_adapt;
   bool camera_rgb_input = false;         // a TIFF of linear camera RGB (a TIFF with a camera_raw_rgb bundle)
   RawDecode raw_decode = RawDecode::kRec2020;
   std::vector<float> r_coeff, g_coeff, b_coeff;  // the crosstalk correction's rows
@@ -420,6 +424,9 @@ struct Scan {
   Region cfa_region;                     // on the CFA path: the frame to render (sensor pixels)
   std::shared_ptr<const negicc::FlatTables> flat_full_tables;  // keeps mosaic.flat's tables alive
   std::vector<uint16_t> rgb3;            // on the CFA path: the rendered frame, 3 samples a pixel
+  // On the CFA path with a light of the scan's own: the half-size image the analysis reads, under the profile's light
+  // (the views of the search point into it, not into the mosaic).
+  std::vector<uint16_t> adapted_half;
   int orig_w = 0, orig_h = 0;            // the sensor size the sidecar records
   std::string input_source = "raw";      // what was read: "raw", "tiff:icc", "jpeg:srgb", "three:raw,raw,raw", ...
   // The camera make and model of the first input as LibRaw reads them (empty: an RGB TIFF or JPEG, or a RAW that

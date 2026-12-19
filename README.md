@@ -306,6 +306,7 @@ frames (which default to the identity crosstalk matrix) also work.
 | `--film_stock`, `--light_source tri\|d65` | A built-in profile set (`--list_profiles`). |
 | `--material c41\|virtual` | What the input is: `c41` (default), a scan of a colour negative developed in C-41; `virtual`, a photograph of a scene (one camera RAW), exposed on `--film_stock`'s film as a virtual negative and printed ([below](#a-photograph-on-a-virtual-negative---material-virtual)). |
 | `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops); the print is exposed for it. |
+| `--light_source tri,<key>=<value>,...` | The RGB light the scan was made under when it is not the profile set's own: `light=scanlight`, or its LEDs' peak wavelengths `red=`, `green=`, `blue=` in nm ([below](#another-rgb-light---light_source-tri)). |
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
 | `-P srgb\|prophoto\|srgb-g10\|<icc>` | The output picture's encoding; the picture is a print on Kodak Portra Endura unless `--print` or `--scene` is given. |
 | `-P statusm\|rp180\|apd` | The negative's density above the film base instead of a picture. |
@@ -357,6 +358,39 @@ bin_out/neg_process --film_stock portra400 --light_source tri --roi auto --film_
 bin_out/neg_process --film_stock ektar100 --light_source tri --film_base base.ARW --flat flat.npz \
     -P srgb -o out.tif ps1.ARW ps2.ARW ps3.ARW ps4.ARW
 ```
+
+### Another RGB light (`--light_source tri,...`)
+
+The built-in TriLED profile sets were made under a light whose LEDs peak at 634, 518 and 462 nm. A light with other
+LEDs reads other densities of the same film (a 665 nm red reads the cyan dye about half as much again), which no
+exposure or colour balance corrects: the picture's highlights and shadows take opposite casts. Settings after
+`--light_source tri` give the scan's light, and the scan is converted to what the profile set's light would have
+recorded before anything else reads it, so the print, the scene picture and a density output all follow
+([DESIGN.md](DESIGN.md#26-another-rgb-light---light_source-tri)):
+
+```bash
+# Three captures, one per LED, under a scanlight (665, 525 and 450 nm).
+bin_out/neg_process --film_stock portra400 --light_source tri,light=scanlight --roi auto --film_format 35mm \
+    -P srgb -o out.tif red.RAF green.RAF blue.RAF
+
+# The same by the LEDs' peak wavelengths in nm.
+bin_out/neg_process --film_stock portra400 --light_source tri,red=660,green=530,blue=455 --roi auto \
+    --film_format 35mm -P srgb -o out.tif red.RAF green.RAF blue.RAF
+
+# Only the red LED differs from the profile set's.
+bin_out/neg_process --film_stock portra400 --light_source tri,red=660 -P srgb -o out.tif scan.tif
+```
+
+| Key | Sets |
+|---|---|
+| `light` | A light built in: `scanlight` (665, 525, 450 nm). |
+| `red`, `green`, `blue` | An LED's peak wavelength in nm (400 to 720). |
+| `red_width`, `green_width`, `blue_width` | An LED's width at half maximum in nm (2 to 120). |
+
+What is not given is the named light's, and without one the profile set's own LED's. The crosstalk correction is the
+camera's under that light and is not converted: three captures need none, and a single capture takes `-r`, `-g` and
+`-b` measured on that camera under that light. The sidecar's `used.scan_light` records the light and the matrix
+applied.
 
 ### Setting the crosstalk correction matrix (`-r`, `-g`, `-b`)
 
