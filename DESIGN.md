@@ -197,6 +197,13 @@ barely steers them, and falls back to plain interpolation near white. A set of f
 merged instead (refusing `-q 0` or higher), and other cameras' RAWs go through LibRaw (defaulting to AHD, `-q 3`).
 With `-q 0` or higher, LibRaw demosaics at that quality on either light (`0` is bilinear, `3` is AHD, `4` is DCB, `12` is AAHD).
 
+An X-Trans RAW is demosaiced by LibRaw on one thread, on either light and for a scene's RAW (section 7). LibRaw's
+X-Trans interpolation works in overlapping tiles, and each tile reads from the picture what the tiles before it have
+written there. On several threads the order of the tiles changes from run to run, and with it some pixels along the
+tiles' borders: some hundreds of a 26 MP frame between two runs. On one thread the tiles come in order and the picture
+is the same on every run. It costs time: a 26 MP X-Trans RAW on 4 cores takes about 16 s to decode, against 6 s on
+four threads. A Bayer RAW keeps every thread.
+
 **The demosaic against a pixel-shift capture.** Single-shot RGB-LED scans on a Sony RGGB sensor, each compared with a
 4-shot pixel-shift capture of the same frame:
 
@@ -1862,7 +1869,8 @@ is 0.7653 against 0.7313. No tone stage and no highlight shoulder run, as on eve
 - **Clipping at white.** No pixel of the 12 frames has a channel at the 16-bit white. One high-key frame, 0.41 % of
   its pixels at the sensor's clip, has 8.2 % at 250 of 255 or more; the other 11 have none.
 - **Time.** A 51 MP frame on 4 cores: 1.65 s exposing the film and 1.7 s printing (6.5 s and 6.7 s on one thread), in a
-  run of 6 s with the decode and the write.
+  run of 6 s with the decode and the write. A 26 MP X-Trans frame takes 18 s, 16 s of it the decode, which runs on one
+  thread (2.1).
 
 ## 7.5 What it leaves out
 
