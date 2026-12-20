@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -489,6 +490,252 @@ FlatFieldPtr load_flat_field_file(const std::string& path) {
         }
     }
     return std::make_shared<const FlatField>(std::move(gain), gh, gw, block, half_w, half_h, fid);
+}
+
+namespace {
+
+// v with prec digits after the point.
+std::string fixed(double v, int prec) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.*f", prec, v);
+    return buf;
+}
+
+// numpy.quantile's default (linear) of v at q, v partly reordered.
+double quantile(std::vector<float>& v, double q) {
+    const double pos = (v.size() - 1) * q;
+    const size_t lo = (size_t)pos;
+    std::nth_element(v.begin(), v.begin() + lo, v.end());
+    const double a = v[lo];
+    if (lo + 1 >= v.size()) return a;
+    const double b = *std::min_element(v.begin() + lo + 1, v.end());
+    const double t = pos - lo;
+    return t < 0.5 ? a + (b - a) * t : b - (b - a) * (1.0 - t);
+}
+
+// The median of v (the mean of the middle two of an even count), as numpy.median; v reordered.
+double median(std::vector<double> v) {
+    const size_t n = v.size(), m = n / 2;
+    std::nth_element(v.begin(), v.begin() + m, v.end());
+    if (n % 2) return v[m];
+    return 0.5 * (v[m] + *std::max_element(v.begin(), v.begin() + m));
+}
+
+// [first, last] of the longest run of open entries (the first such run of equal length); {0, n - 1} for none.
+std::pair<int, int> longest_open_run(const std::vector<bool>& open) {
+    std::pair<int, int> best{0, (int)open.size() - 1};
+    int best_len = -1, start = -1;
+    for (int j = 0; j <= (int)open.size(); ++j) {
+        const bool o = j < (int)open.size() && open[j];
+        if (o && start < 0) start = j;
+        if (!o && start >= 0) {
+            if (j - start > best_len) {
+                best_len = j - start;
+                best = {start, j - 1};
+            }
+            start = -1;
+        }
+    }
+    return best;
+}
+
+// The gate along one axis of the grid: profile[k] is the median green of line k. Returns [x0, x1) in half-size px.
+std::pair<int, int> gate_along(const std::vector<double>& profile, int block) {
+    const int n = (int)profile.size();
+    const double ref = median(std::vector<double>(profile.begin() + n / 3, profile.begin() + 2 * n / 3));
+    std::vector<bool> open(n);
+    for (int k = 0; k < n; ++k) open[k] = profile[k] > 0.5 * ref;
+    const auto run = longest_open_run(open);
+    return {run.first * block, (run.second + 1) * block};
+}
+
+// [first, last] block index measured along an axis of n blocks: those wholly inside the gate [g0, g1) less the margin
+// at an edge where the gate meets a mask (not at the edge of the image). first > last for none.
+std::pair<int, int> interior_along(int n, int block, int g0, int g1, int margin) {
+    const int m0 = g0 > 0 ? margin : 0, m1 = g1 < n * block ? margin : 0;
+    int first = n, last = -1;
+    for (int k = 0; k < n; ++k) {
+        if (k * block >= g0 + m0 && (k + 1) * block <= g1 - m1) {
+            first = std::min(first, k);
+            last = k;
+        }
+    }
+    return {first, last};
+}
+
+// scipy.ndimage.gaussian_filter1d(mode="nearest", truncate=4.0) along one axis of an [h, w] plane.
+void gaussian_nearest(std::vector<double>& plane, int h, int w, double sigma, bool along_rows) {
+    const int radius = (int)(4.0 * sigma + 0.5);
+    std::vector<double> k(2 * radius + 1);
+    double sum = 0.0;
+    for (int i = -radius; i <= radius; ++i) sum += k[i + radius] = std::exp(-0.5 * i * i / (sigma * sigma));
+    for (double& v : k) v /= sum;
+    const int n = along_rows ? h : w, lines = along_rows ? w : h;
+    std::vector<double> line(n);
+    for (int l = 0; l < lines; ++l) {
+        auto at = [&](int i) -> double& { return along_rows ? plane[(size_t)i * w + l] : plane[(size_t)l * w + i]; };
+        for (int i = 0; i < n; ++i) line[i] = at(i);
+        for (int i = 0; i < n; ++i) {
+            double acc = 0.0;
+            for (int j = -radius; j <= radius; ++j) acc += k[j + radius] * line[std::min(std::max(i + j, 0), n - 1)];
+            at(i) = acc;
+        }
+    }
+}
+
+}  // namespace
+
+FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, int height, const uint8_t pattern[36],
+                                float clip_level, std::string id, FlatMeasurement* found) {
+    const int B = kFlatBlock;
+    const int half_w = width / 2, half_h = height / 2, gw = half_w / B, gh = half_h / B;
+    if (gw < 4 || gh < 4)
+        throw std::invalid_argument("flat field: the image is " + std::to_string(width) + "x" +
+                                    std::to_string(height) + ", too small for a grid of " + std::to_string(2 * B) +
+                                    "-pixel blocks");
+    if (!cfa || !pattern) throw std::invalid_argument("flat field: no mosaic or no CFA pattern to measure");
+    if (pitch < (size_t)width) throw std::invalid_argument("flat field: the mosaic's pitch is shorter than its width");
+    for (int k = 0; k < 36; ++k)
+        if (pattern[k] > 2) throw std::invalid_argument("flat field: CFA colour index must be 0, 1 or 2");
+
+    // Per block and channel: the trimmed mean of its half-size samples and the fraction of them clipped (a sample is
+    // clipped when a photosite of its colour in its cell is).
+    const size_t cells = (size_t)gh * gw;
+    std::vector<double> mean(cells * 3), clip(cells * 3);
+    std::vector<float> s[3];
+    for (int c = 0; c < 3; ++c) s[c].reserve((size_t)B * B);
+    for (int by = 0; by < gh; ++by) {
+        for (int bx = 0; bx < gw; ++bx) {
+            int clipped[3] = {0, 0, 0};
+            for (int c = 0; c < 3; ++c) s[c].clear();
+            for (int qy = by * B; qy < (by + 1) * B; ++qy) {
+                for (int qx = bx * B; qx < (bx + 1) * B; ++qx) {
+                    unsigned sum[3] = {0, 0, 0}, n[3] = {0, 0, 0};
+                    bool hit[3] = {false, false, false};
+                    for (int dy = 0; dy < 2; ++dy) {
+                        const int y = 2 * qy + dy;
+                        const uint16_t* row = cfa + (size_t)y * pitch;
+                        const uint8_t* pat = pattern + (y % 6) * 6;
+                        for (int dx = 0; dx < 2; ++dx) {
+                            const int x = 2 * qx + dx, c = pat[x % 6];
+                            sum[c] += row[x];
+                            ++n[c];
+                            hit[c] = hit[c] || row[x] >= clip_level;
+                        }
+                    }
+                    for (int c = 0; c < 3; ++c) {
+                        if (!n[c]) continue;
+                        s[c].push_back((float)sum[c] / (float)n[c]);
+                        clipped[c] += hit[c];
+                    }
+                }
+            }
+            const size_t cell = (size_t)by * gw + bx;
+            for (int c = 0; c < 3; ++c) {
+                std::vector<float>& v = s[c];
+                if (v.empty())
+                    throw std::invalid_argument("flat field: a block holds no sample of a colour (the CFA pattern "
+                                                "is not a 3-colour pattern)");
+                clip[cell * 3 + c] = (double)clipped[c] / v.size();
+                const double q10 = quantile(v, 0.1), q90 = quantile(v, 0.9);
+                double acc = 0.0;
+                size_t cnt = 0;
+                for (float x : v) {
+                    if (x >= q10 && x <= q90) {
+                        acc += x;
+                        ++cnt;
+                    }
+                }
+                mean[cell * 3 + c] = cnt ? acc / cnt : 0.0;
+            }
+        }
+    }
+
+    // The open gate: block columns over every row, then block rows over the open columns.
+    std::vector<double> col(gw), row(gh), line;
+    for (int bx = 0; bx < gw; ++bx) {
+        line.clear();
+        for (int by = 0; by < gh; ++by) line.push_back(mean[((size_t)by * gw + bx) * 3 + 1]);
+        col[bx] = median(line);
+    }
+    const auto gx = gate_along(col, B);
+    for (int by = 0; by < gh; ++by) {
+        line.clear();
+        for (int bx = gx.first / B; bx < gx.second / B; ++bx) line.push_back(mean[((size_t)by * gw + bx) * 3 + 1]);
+        row[by] = median(line);
+    }
+    const auto gy = gate_along(row, B);
+    const auto ix = interior_along(gw, B, gx.first, gx.second, kFlatEdgeMargin);
+    const auto iy = interior_along(gh, B, gy.first, gy.second, kFlatEdgeMargin);
+    if (ix.second - ix.first + 1 < 4 || iy.second - iy.first + 1 < 4)
+        throw std::invalid_argument("flat field: no open gate found in the image (is the carrier mask covering the "
+                                    "sensor, or the light off?)");
+
+    double worst_clip = 0.0;
+    for (int by = iy.first; by <= iy.second; ++by)
+        for (int bx = ix.first; bx <= ix.second; ++bx)
+            for (int c = 0; c < 3; ++c) worst_clip = std::max(worst_clip, clip[((size_t)by * gw + bx) * 3 + c]);
+    if (worst_clip > kFlatClipRefuse)
+        throw std::invalid_argument("flat field: the image clips (" + fixed(100.0 * worst_clip, 1) +
+                                    "% of a block's samples in a channel): expose it darker");
+
+    // The measured blocks' values held over the mask and its shadow, then smoothed, per channel.
+    std::vector<double> plane((size_t)gh * gw);
+    std::vector<float> gain(cells * 3);
+    double ref[3];
+    for (int c = 0; c < 3; ++c) {
+        for (int by = 0; by < gh; ++by) {
+            const int sy = std::min(std::max(by, iy.first), iy.second);
+            for (int bx = 0; bx < gw; ++bx) {
+                const int sx = std::min(std::max(bx, ix.first), ix.second);
+                plane[(size_t)by * gw + bx] = mean[((size_t)sy * gw + sx) * 3 + c];
+            }
+        }
+        if (kFlatSmoothBlocks > 0) {
+            gaussian_nearest(plane, gh, gw, kFlatSmoothBlocks, true);
+            gaussian_nearest(plane, gh, gw, kFlatSmoothBlocks, false);
+        }
+        const int cy = gh / 2, cx = gw / 2, ry = std::max(1, gh / 20), rx = std::max(1, gw / 20);
+        line.clear();
+        for (int by = std::max(0, cy - ry); by <= std::min(gh - 1, cy + ry); ++by)
+            for (int bx = std::max(0, cx - rx); bx <= std::min(gw - 1, cx + rx); ++bx)
+                line.push_back(plane[(size_t)by * gw + bx]);
+        ref[c] = median(line);
+        if (!(std::isfinite(ref[c]) && ref[c] >= kFlatMinLevel * clip_level))
+            throw std::invalid_argument(
+                "flat field: the image's centre is " + fixed(ref[c], 1) + " in the " +
+                std::string(c == 0 ? "red" : c == 1 ? "green" : "blue") + " channel, below 1/" +
+                std::to_string((int)std::lround(1.0 / kFlatMinLevel)) + " of the clip (" + fixed(clip_level, 0) +
+                "): is the gate lit? Expose the brightest channel at about 2/3 of white");
+        for (size_t k = 0; k < cells; ++k) {
+            const double g = plane[k] / ref[c];
+            if (!(g >= kFlatGainMin && g <= kFlatGainMax))
+                throw std::invalid_argument("flat field: the image is lit " + fixed(g, 4) +
+                                            " times its centre at a block (beyond the 1/64 to 64 a flat field may "
+                                            "correct)");
+            gain[k * 3 + c] = (float)g;
+        }
+    }
+
+    if (found) {
+        *found = FlatMeasurement{};
+        found->gate_x0 = gx.first;
+        found->gate_x1 = gx.second;
+        found->gate_y0 = gy.first;
+        found->gate_y1 = gy.second;
+        found->interior_x0 = ix.first * B;
+        found->interior_x1 = (ix.second + 1) * B;
+        found->interior_y0 = iy.first * B;
+        found->interior_y1 = (iy.second + 1) * B;
+        found->clipped_fraction = worst_clip;
+        for (int c = 0; c < 3; ++c) found->centre_level[c] = ref[c];
+        found->clip_level = clip_level;
+        std::vector<float> g;
+        for (int by = iy.first; by <= iy.second; ++by)
+            for (int bx = ix.first; bx <= ix.second; ++bx) g.push_back(gain[((size_t)by * gw + bx) * 3 + 1]);
+        found->vignetting_ev = std::log2(quantile(g, 0.995) / quantile(g, 0.005));
+    }
+    return std::make_shared<const FlatField>(std::move(gain), gh, gw, B, half_w, half_h, std::move(id));
 }
 
 }  // namespace negicc

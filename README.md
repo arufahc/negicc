@@ -123,7 +123,7 @@ bin_out/neg_process --list_profiles
 bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm -P srgb -o out.tif scan.RAW
 
 # Narrow-band RGB LED, with a capture of the roll's unexposed film and a flat field.
-bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW --flat flat.npz -P srgb -o out.tif scan.ARW
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW --flat flat.ARW -P srgb -o out.tif scan.ARW
 
 # Sony 4-shot pixel shift: give the four RAWs.
 bin_out/neg_process --film_stock ektar100 --light_source tri -P srgb -o out.tif ps1.ARW ps2.ARW ps3.ARW ps4.ARW
@@ -156,7 +156,7 @@ frames (`-r 1 0 0 -g 0 1 0 -b 0 0 1`) also work.
 | `--roi auto [h\|v]` or `--roi x y w h [rot [hflip [vflip]]]` | The frame: found, or given in sensor pixels. |
 | `--film_format 35mm\|645\|6x6\|6x7\|6x9\|auto` | The format `--roi auto` looks for (default 35mm). |
 | `--film_base auto\|scan\|<file>[:x,y,w,h]` | The film base: from the scan, or from a capture of unexposed film. |
-| `--flat` | A flat field (`.npz`) measured on the empty gate. |
+| `--flat <file>` | A flat field: a RAW of the empty gate, or a `.npz` ([Flat field](#flat-field)). |
 | `--target N`, `-E`, `--gain_g`, `--gain_b` | Fix the bracket, exposure or gains; the rest stays automatic. |
 | `--brightness`, `--tint`, `--warmth` | Adjust the result after the search. |
 | `--fit_curves auto\|off\|on` | The white-light curve fit. |
@@ -166,6 +166,31 @@ frames (`-r 1 0 0 -g 0 1 0 -b 0 0 1`) also work.
 | `-r`, `-g`, `-b` | Rows of the crosstalk matrix (default: the profile set's). |
 | `--dino <head>:<file>,...` | Your own models for the `intent`, `neutral` or `tone` head. |
 | `--dino_backend auto\|cpu\|gpu` | Where the vision model and the search's passes run. |
+
+### Flat field
+
+`--flat` corrects the light's and the lens's unevenness (vignetting and colour casts across the frame), measured on the
+empty gate. It applies to RAW scans (a single RAW or a pixel shift), in sensor coordinates, so it holds whatever the
+crop and orientation. Give it either of:
+
+- **A RAW of the empty gate**: the light and the copy lens as they scan, with no film in the carrier, taken by the same
+  camera at the same sensor size, exposed so the brightest channel sits near two thirds of white (slower than 1/60 s
+  averages out LED flicker). It is measured as the companion application measures its flat-field capture: 64x64-pixel
+  blocks, each channel's mean between its 10th and 90th percentiles (dust and scratches are left out), the open gate
+  found and the carrier mask and its shadow (96 half-size pixels) held at the nearest measured block, smoothed by one
+  block and normalised to 1 at the centre. A gate open to the edge of the sensor is measured to the edge. The image is
+  refused if it clips, if a channel's centre is below 1/64 of the clip, or if no open gate is found. What was measured
+  is logged and kept in the sidecar (`used.flat_field.measured`).
+- **A `.npz` flat field** (NumPy's format), as the companion application saves it: `gain.npy`, float32
+  `[grid_h, grid_w, 3]`, the gain of each block's R, G and B (1 at the sensor centre; the decode is divided by it,
+  bilinear between block centres), and `info.npy`, a string of JSON with `block` (the block size in half-size pixels),
+  `shape` (`[half_h, half_w]`, the half-size decode it was measured on: half the sensor's height and width) and
+  optionally `id`. For example:
+
+  ```python
+  np.savez_compressed("flat.npz", gain=gain.astype(np.float32),
+                      info=json.dumps({"block": 32, "shape": [half_h, half_w], "id": "flat_20261219"}))
+  ```
 
 ## How it works
 

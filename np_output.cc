@@ -1155,11 +1155,25 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
     u["flat_field"] = nullptr;
     log_info("  Flat field: none\n");
   } else {
-    // The id is the flat field's record's, else its folder's name.
+    // The id is the flat field's record's, else its folder's name; for an image of the empty gate, the image's file
+    // name.
     const std::string flat = utf8_replaced(o.flat), id = utf8_replaced(s.flat_field ? s.flat_field->id() : "");
     u["flat_field"] = {{"path", flat}, {"id", id}};
     log_info("  Flat field: %s (id %s)\n", control_escaped(flat).c_str(),
              id.empty() ? "none recorded" : control_escaped(id).c_str());
+    if (const auto& m = s.flat_measured) {
+      // Measured from an image of the empty gate (a .npz's record has neither key): what was measured in it, in
+      // half-size sensor pixels ([x0, x1, y0, y1]).
+      u["flat_field"]["source"] = "image";
+      u["flat_field"]["measured"] = {
+          {"block", s.flat_field->block()},
+          {"gate", {m->gate_x0, m->gate_x1, m->gate_y0, m->gate_y1}},
+          {"interior", {m->interior_x0, m->interior_x1, m->interior_y0, m->interior_y1}},
+          {"centre_level", {m->centre_level[0], m->centre_level[1], m->centre_level[2]}},
+          {"clip_level", m->clip_level},
+          {"clipped_fraction", m->clipped_fraction},
+          {"vignetting_ev", m->vignetting_ev}};
+    }
   }
 
   // The crop in sensor pixels: --roi (given, or --roi auto's), else a single RAW's or three captures' inset crop

@@ -993,6 +993,39 @@ size_t count_clipped(const uint16_t* rgb, size_t pixels, uint16_t clip_level);
 // Loads a flat-field .npz file saved by scan_flat_field.py (containing gain.npy float32 [gh, gw, 3] and info.npy JSON).
 FlatFieldPtr load_flat_field_file(const std::string& path);
 
+// Measuring a flat field from an image of the empty gate, as the companion application's scan_flat_field.build_flat
+// does from its bare-light frames, extended to a gate that is masked at the top or bottom, or not at all.
+constexpr int kFlatBlock = 32;               // block size in half-size pixels (64 sensor pixels)
+constexpr int kFlatEdgeMargin = 96;          // half-size px next to a carrier mask whose blocks see the mask's shadow
+constexpr double kFlatSmoothBlocks = 1.0;    // Gaussian smoothing of the block grid (sigma, in blocks)
+constexpr double kFlatClipRefuse = 0.01;     // a measured block with more of a channel's samples clipped refuses the image
+constexpr double kFlatMinLevel = 1.0 / 64;   // a channel's centre below this fraction of the clip refuses the image
+
+// What measure_flat_field found in the image. Half-size sensor pixels; [x0, x1) x [y0, y1).
+struct FlatMeasurement {
+    int gate_x0 = 0, gate_x1 = 0, gate_y0 = 0, gate_y1 = 0;          // the open gate (outside it, the carrier mask)
+    int interior_x0 = 0, interior_x1 = 0, interior_y0 = 0, interior_y1 = 0;  // the blocks measured; the rest hold
+                                                                             // the nearest measured block
+    double clipped_fraction = 0.0;   // the largest fraction of a channel's samples clipped in a measured block
+    double centre_level[3] = {0.0, 0.0, 0.0};   // the centre reference (black subtracted, DN)
+    double clip_level = 0.0;                    // samples at or above it were clipped (black subtracted, DN)
+    double vignetting_ev = 0.0;      // the measured blocks' range of green gain (P0.5 to P99.5), in stops
+};
+
+// The flat field of a black-subtracted full-size CFA mosaic of the empty gate, taken by the camera that takes the
+// scans (sensor coordinates, as the scans are decoded). pattern and pitch as apply_cfa's. Every 2x2 photosite cell is
+// a half-size sample of each colour it holds (the mean of that colour's photosites in it: a Bayer cell's two greens
+// are averaged); each kFlatBlock-square block of samples gives a channel the mean of its samples between their 10th
+// and 90th percentiles (dust and scratches rejected). The gate is the longest run of block columns, then of block
+// rows within it, whose median green is above half that of the middle third; blocks within kFlatEdgeMargin of a mask
+// edge, and the mask, hold the nearest measured block. The grid is smoothed by kFlatSmoothBlocks and normalised to 1
+// at the median of the central 10% of blocks. Samples at or above clip_level are clipped. Throws
+// std::invalid_argument for an image too small for a 4x4 grid, with no open gate, that clips in more than
+// kFlatClipRefuse of a measured block's samples, whose centre is below kFlatMinLevel of clip_level in a channel (a
+// frame with no light, or too little to measure), or whose gains do not fit FlatField's range.
+FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, int height, const uint8_t pattern[36],
+                                float clip_level, std::string id, FlatMeasurement* found = nullptr);
+
 }  // namespace negicc
 
 // ====================================================================================================================

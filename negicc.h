@@ -2786,6 +2786,14 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
                                         double scan_iso, FilmBaseCapture& out, double balanced_decode_rgb[3],
                                         double balanced_rgb[3], std::string& err);
 
+// The flat field --flat gives: a flat field .npz (load_flat_field_file; a ZIP archive), or else an image of the empty
+// gate, a RAW that LibRaw reads with a 3-colour Bayer or X-Trans mosaic, taken by the camera of the scans at their
+// sensor size and read as their mosaic is (black subtracted, sensor coordinates), from which the flat field is measured
+// (measure_flat_field, with the clip at kSensorClip of the white level). measured, when the image was a RAW, is set to
+// what was found in it. Null with err on a file that cannot be read or does not give a flat field.
+negicc::FlatFieldPtr read_flat_field(const std::string& path, std::optional<negicc::FlatMeasurement>& measured,
+                                     std::string& err);
+
 // ====================================================================================================================
 // Options: declarations
 // ====================================================================================================================
@@ -3236,6 +3244,8 @@ struct Setup {
   // when it is applied.
   std::string crosstalk_off;
   negicc::FlatFieldPtr flat_field;
+  // What was found in --flat's image of the empty gate when the flat field was measured from one (read_flat_field).
+  std::optional<negicc::FlatMeasurement> flat_measured;
   DinoV3Engine engine;
   std::string dino_path;                 // the backbone that runs ([built-in] ...)
   std::string neutral_head;              // the neutral-patch head that runs ([built-in] ...), empty when none
