@@ -786,24 +786,15 @@ struct LibRawRgb : LibRaw {
 
 }  // namespace
 
-// LibRaw's dcraw_process, giving the same picture on every run and at every thread count. LibRaw's X-Trans
-// interpolation (xtrans_interpolate, LibRaw 0.22) works in tiles that overlap by 16 pixels: each tile reads its pixels
-// from the image and writes its result back into it, so a tile reads, in the overlap, what the tiles before it have
-// written. On one thread the tiles come in order. With several, LibRaw runs the rows of tiles at once, which tile
-// comes first changes from run to run, and so do the pixels along the tiles' borders (some hundreds of a 26 MP frame
-// between two runs, tens of thousands against one thread). So an X-Trans RAW is processed on one thread, and the
-// program's thread count is put back after. This is no parallel region of negicc's with a count of its own: it is
-// LibRaw's, run in order. A Bayer RAW keeps every thread: its interpolations write nothing another tile reads.
-// Measured on a 26 MP X-Trans RAW on 4 cores: a --material virtual run takes 18 s against 8 s with LibRaw on four
-// threads (23 s on one thread throughout).
-static int dcraw_process_repeatable(LibRaw* proc) {
-  if (proc->imgdata.idata.filters != 9) return proc->dcraw_process();
-  const int threads = omp_get_max_threads();
-  omp_set_num_threads(1);
-  const int ret = proc->dcraw_process();
-  omp_set_num_threads(threads);
-  return ret;
-}
+// LibRaw's dcraw_process gives the same picture on every run and at every thread count, an X-Trans RAW included:
+// LibRaw's X-Trans interpolation (xtrans_interpolate, LibRaw 0.22) is built from a patched copy
+// (3rd_party/patches/libraw_xtrans_tile_order.patch, applied by the Makefile). LibRaw's own works in tiles that overlap
+// by 16 pixels, each reading its pixels from the image and writing its result back into it, and runs the rows of tiles
+// at once: which of two neighbours comes first changes from run to run, and so do the pixels along the tiles' borders
+// (some hundreds of a 26 MP frame between two runs, tens of thousands against one thread). The patch makes each tile
+// a task that waits for the neighbours it reads from, so the picture is the one a single thread gives, on the
+// program's thread count (measured: the Makefile, at the patch's rule). A Bayer RAW's interpolations write nothing
+// another tile reads.
 
 // Demosaics the mosaic prepare_white_light_mosaic prepared to linear Rec.2020 in imgdata.image (half: half-size
 // decode—LibRaw's half-size readout on Bayer, raw2image_ex + shrink_xtrans + convert_to_rgb on X-Trans, or a 2x2
@@ -817,7 +808,7 @@ static bool decode_white_light(LibRaw* proc, bool half, int qual) {
   if (half && xtrans) {
     // LibRaw's half-size readout does not serve an X-Trans RAW (filters == 9): read the full mosaic with raw2image_ex,
     // shrink each 2x2 quad in shrink_xtrans (as read_half_size does) and convert directly to linear Rec.2020 without
-    // running single-threaded xtrans_interpolate on the analysis and balance passes.
+    // running xtrans_interpolate on the analysis and balance passes.
     const int ret = proc->raw2image_ex(1);
     if (ret != LIBRAW_SUCCESS || !shrink_xtrans(proc)) {
       log_error("Cannot process the white-light decode: %s\n",
@@ -827,7 +818,7 @@ static bool decode_white_light(LibRaw* proc, bool half, int qual) {
     LibRawRgb::to_rgb(proc);
     return true;
   }
-  const int ret = dcraw_process_repeatable(proc);
+  const int ret = proc->dcraw_process();
   if (ret != LIBRAW_SUCCESS) {
     log_error("Cannot process the white-light decode: %s\n", libraw_strerror(ret));
     return false;
@@ -1214,7 +1205,7 @@ static bool decode_to_rgb(LibRaw* proc, const std::string& fn, bool debayer, int
       if (!decode_white_light(proc, false, effective_qual)) {
         return false;
       }
-    } else if ((ret = dcraw_process_repeatable(proc)) != LIBRAW_SUCCESS) {
+    } else if ((ret = proc->dcraw_process()) != LIBRAW_SUCCESS) {
       log_error("Cannot decode %s: %s\n", control_escaped(fn).c_str(), libraw_strerror(ret));
       return false;
     }
@@ -1281,7 +1272,7 @@ LibRaw* load_scene_raw(const std::string& fn, int qual, std::vector<float>* jpeg
   p.output_color = 4;   // ProPhoto
   p.user_qual = qual >= 0 ? qual : 3;
   p.user_flip = -1;     // as the camera recorded it
-  if ((ret = dcraw_process_repeatable(proc.get())) != LIBRAW_SUCCESS) {
+  if ((ret = proc->dcraw_process()) != LIBRAW_SUCCESS) {
     log_error("Cannot decode %s: %s\n", control_escaped(fn).c_str(), libraw_strerror(ret));
     return nullptr;
   }
