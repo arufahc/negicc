@@ -276,7 +276,9 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
     const bool tone = pc.encoding == ENCODE_SRGB && pc.tone.lut && pc.tone.n > 0;
     if (pc.encoding == ENCODE_SRGB) (void)negicc::srgb_codes();
     // Rows are independent and write 16-bit codes in place. Uses the program's thread count with no cap (static
-    // schedule over rows; scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+    // schedule over rows; byte-identical at 1, 2, 4 and 8 threads).
+    // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads
+    // on a Jetson Orin Nano (including white-light full-size conversion under USE_CUDA=1).
     #pragma omp parallel for schedule(static)
     for (int j = 0; j < height; ++j) {
       alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
@@ -303,7 +305,7 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
     const bool tone = pc.encoding == ENCODE_SRGB && pc.tone.lut && pc.tone.n > 0;
     const negicc::WideOutput& w = out.wide;
     // Rows are independent and write 16-bit codes in place. Uses the program's thread count with no cap (static
-    // schedule over rows; scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+    // schedule over rows; TODO(#633): measure on many-core host, Jetson Orin Nano, and USE_CUDA=1 build).
     #pragma omp parallel for schedule(static)
     for (int j = 0; j < height; ++j) {
       alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
@@ -331,7 +333,7 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
     }
   } else if (out.encoding == ENCODE_CUSTOM) {
     // Through Little-CMS from XYZ, a row at a time, into the image's own layout (3 samples, or LibRaw's 4).
-    // Uses the program's thread count with no cap (scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+    // Uses the program's thread count with no cap (TODO(#633): measure on many-core host and Jetson Orin Nano).
     #pragma omp parallel
     {
       cmsHTRANSFORM thread_xform = cmsCreateTransform(out.xyz, TYPE_XYZ_FLT, out.custom,

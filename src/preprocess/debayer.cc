@@ -448,7 +448,9 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
     const bool has_flat = (a.flat.gain != nullptr);
 
     // Output rows are independent (each thread maintains its own 3-row sliding window over sensor rows). Uses the
-    // program's thread count with no cap (scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+    // program's thread count with no cap (byte-identical across 1, 2, 3, 5 and 8 threads, clean under TSan+Archer).
+    // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads plus
+    // 4-shot peak RSS on a Jetson Orin Nano, and verify USE_CUDA=1 builds.
     #pragma omp parallel
     {
         GrainRowBuf b0(ncol), b1(ncol), b2(ncol);

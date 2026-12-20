@@ -57,7 +57,9 @@ void cpu_render(const RenderArgs& a) {
     if (!a.stats) {
         if (a.width <= 0 || a.height <= 0) return;
         // Rows are independent and each chunk writes its own output slice. Uses the program's thread count with no
-        // cap (static schedule over rows; scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+        // cap (static schedule over rows; byte-identical at 1, 2, 3, 4 and 8 threads, clean under TSan+Archer).
+        // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads
+        // on a Jetson Orin Nano, and verify USE_CUDA=1 builds and station parity gates.
         #pragma omp parallel for schedule(static) if (n > 8192)
         for (int y = 0; y < a.height; ++y) {
             alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
@@ -114,8 +116,10 @@ void cpu_render(const RenderArgs& a) {
     uint64_t total_mid_n = 0, total_hi_n = 0, total_sh_n = 0;
     std::mutex merge_mtx;
 
-    // Rows are independent, per-row Lab sums stay in pixel order and are reduced in row order below.
-    // Uses the program's thread count with no cap (scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+    // Rows are independent, per-row Lab sums stay in pixel order and are reduced in row order below. Uses the
+    // program's thread count with no cap (byte-identical at 1, 2, 3, 4 and 8 threads, clean under TSan+Archer).
+    // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads
+    // on a Jetson Orin Nano.
     #pragma omp parallel if (n > 8192)
     {
         uint32_t loc_hist_rgb[3][256] = {};
@@ -318,7 +322,9 @@ void cpu_highlight_clip(const HighlightClipArgs& a) {
     const LabBins& lb = lab_bins();
 
     // Every accumulation is an exact integer count, reduced across threads at the end. Uses the program's thread
-    // count with no cap (scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+    // count with no cap (byte-identical at 1, 2, 3, 4 and 8 threads, clean under TSan+Archer).
+    // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads
+    // on a Jetson Orin Nano.
     #pragma omp parallel
     {
         std::vector<CandAccum> local(a.n);
