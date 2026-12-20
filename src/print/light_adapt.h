@@ -46,14 +46,14 @@ namespace negicc {
 // film base, the search, the profiles, a print and a density output follow as they are.
 
 // An RGB light by its LEDs, as --light_source tri,<key>=<value>,... gives it: a built-in light's name (light=), each
-// LED's peak wavelength (red=, green=, blue=) and its full width at half maximum (red_width=, green_width=,
-// blue_width=). What is not given is the named light's, and without one the profile's own LED's, so a light is the
+// LED's peak wavelength (r_nm=, g_nm=, b_nm=) and its full width at half maximum (r_width=, g_width=,
+// b_width=). What is not given is the named light's, and without one the profile's own LED's, so a light is the
 // profile's until something moves it. Its spectra are the profile's own LEDs' moved to those peaks (and scaled to
 // those widths).
 struct TriLight {
   std::string name;                           // light=: a built-in light's name; empty without
-  double peak_nm[3] = {NAN, NAN, NAN};        // red=, green=, blue=; NaN when not given
-  double fwhm_nm[3] = {NAN, NAN, NAN};        // red_width=, green_width=, blue_width=; NaN when not given
+  double peak_nm[3] = {NAN, NAN, NAN};        // r_nm=, g_nm=, b_nm=; NaN when not given
+  double fwhm_nm[3] = {NAN, NAN, NAN};        // r_width=, g_width=, b_width=; NaN when not given
 };
 
 // The built-in lights, for the option's help: "name (R, G, B nm)", comma-separated.
@@ -65,7 +65,7 @@ std::string tri_light_names();
 bool parse_light_source(const std::string& value, std::string& name, TriLight& light, bool& has_light,
                         std::string& why);
 
-// The settings that give light again, as they follow "tri,": light=scanlight,red=660 (numbers with nine significant
+// The settings that give light again, as they follow "tri,": light=scanlight,r_nm=660 (numbers with nine significant
 // digits); empty for a light with none.
 std::string tri_light_settings(const TriLight& light);
 

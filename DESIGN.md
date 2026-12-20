@@ -377,9 +377,9 @@ the profiles, a print and a density output, sees a scan made under the profile's
 they mean there. A film base given as a capture (`--film_base`) is converted the same way.
 
 The scan's light is given as settings after the light's name, `--light_source tri,<key>=<value>,...`: `light=` a
-light built in (`scanlight` is 665, 525 and 450 nm), `red=`, `green=` and `blue=` an LED's peak wavelength in nm, and
-`red_width=`, `green_width=` and `blue_width=` its width at half maximum. What is not given is the named light's, and
-without one the profile's own LED's, so `tri,red=660` moves the red LED alone. The light's spectra are the profile's
+light built in (`scanlight` is 665, 525 and 450 nm), `r_nm=`, `g_nm=` and `b_nm=` an LED's peak wavelength in nm, and
+`r_width=`, `g_width=` and `b_width=` its width at half maximum. What is not given is the named light's, and
+without one the profile's own LED's, so `tri,r_nm=660` moves the red LED alone. The light's spectra are the profile's
 own measured LED spectra moved to those peaks (and scaled to those widths), so a light with the profile's peaks is the
 profile's light and the conversion is then left out. For Portra 400 and `tri,light=scanlight` the matrix is
 

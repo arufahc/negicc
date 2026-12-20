@@ -100,13 +100,13 @@ bool parse_light_source(const std::string& value, std::string& name, TriLight& l
   const size_t first = value.find(',');
   name = value.substr(0, first);
   if (first == std::string::npos) return true;
-  const std::string keys = "light, red, green, blue, red_width, green_width, blue_width";
+  const std::string keys = "light, r_nm, g_nm, b_nm, r_width, g_width, b_width";
   if (name != "tri") {
     return why = "\"" + name + "\" takes no settings: " + keys + " give the LEDs of a TriLED scan's light (tri,<key>="
                  "<value>,...)", false;
   }
-  static const char* const kPeakKeys[3] = {"red", "green", "blue"};
-  static const char* const kWidthKeys[3] = {"red_width", "green_width", "blue_width"};
+  static const char* const kPeakKeys[3] = {"r_nm", "g_nm", "b_nm"};
+  static const char* const kWidthKeys[3] = {"r_width", "g_width", "b_width"};
   size_t at = first + 1;
   while (at <= value.size()) {
     const size_t comma = std::min(value.find(',', at), value.size());
@@ -158,12 +158,13 @@ std::string tri_light_settings(const TriLight& light) {
   std::string out;
   const auto add = [&out](const std::string& item) { out += (out.empty() ? "" : ",") + item; };
   if (!light.name.empty()) add("light=" + light.name);
-  static const char* const kPeakKeys[3] = {"red", "green", "blue"};
+  static const char* const kPeakKeys[3] = {"r_nm", "g_nm", "b_nm"};
+  static const char* const kWidthKeys[3] = {"r_width", "g_width", "b_width"};
   for (int c = 0; c < 3; ++c) {
     if (!std::isnan(light.peak_nm[c])) add(std::string(kPeakKeys[c]) + "=" + number(light.peak_nm[c]));
   }
   for (int c = 0; c < 3; ++c) {
-    if (!std::isnan(light.fwhm_nm[c])) add(std::string(kPeakKeys[c]) + "_width=" + number(light.fwhm_nm[c]));
+    if (!std::isnan(light.fwhm_nm[c])) add(std::string(kWidthKeys[c]) + "=" + number(light.fwhm_nm[c]));
   }
   return out;
 }

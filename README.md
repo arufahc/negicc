@@ -306,7 +306,7 @@ frames (which default to the identity crosstalk matrix) also work.
 | `--film_stock`, `--light_source tri\|d65` | A built-in profile set (`--list_profiles`). |
 | `--material c41\|virtual` | What the input is: `c41` (default), a scan of a colour negative developed in C-41; `virtual`, a photograph of a scene (one camera RAW), exposed on `--film_stock`'s film as a virtual negative and printed ([below](#a-photograph-on-a-virtual-negative---material-virtual)). |
 | `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops); the print is exposed for it. |
-| `--light_source tri,<key>=<value>,...` | The RGB light the scan was made under when it is not the profile set's own: `light=scanlight`, or its LEDs' peak wavelengths `red=`, `green=`, `blue=` in nm ([below](#another-rgb-light---light_source-tri)). |
+| `--light_source tri,<key>=<value>,...` | The RGB light the scan was made under when it is not the profile set's own: `light=scanlight`, or its LEDs' peak wavelengths `r_nm=`, `g_nm=`, `b_nm=` in nm ([below](#another-rgb-light---light_source-tri)). |
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
 | `-P srgb\|prophoto\|srgb-g10\|<icc>` | The output picture's encoding; the picture is a print on Kodak Portra Endura unless `--print` or `--scene` is given. |
 | `-P statusm\|rp180\|apd` | The negative's density above the film base instead of a picture. |
@@ -374,18 +374,18 @@ bin_out/neg_process --film_stock portra400 --light_source tri,light=scanlight --
     -P srgb -o out.tif red.RAF green.RAF blue.RAF
 
 # The same by the LEDs' peak wavelengths in nm.
-bin_out/neg_process --film_stock portra400 --light_source tri,red=660,green=530,blue=455 --roi auto \
+bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660,g_nm=530,b_nm=455 --roi auto \
     --film_format 35mm -P srgb -o out.tif red.RAF green.RAF blue.RAF
 
 # Only the red LED differs from the profile set's.
-bin_out/neg_process --film_stock portra400 --light_source tri,red=660 -P srgb -o out.tif scan.tif
+bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660 -P srgb -o out.tif scan.tif
 ```
 
 | Key | Sets |
 |---|---|
 | `light` | A light built in: `scanlight` (665, 525, 450 nm). |
-| `red`, `green`, `blue` | An LED's peak wavelength in nm (400 to 720). |
-| `red_width`, `green_width`, `blue_width` | An LED's width at half maximum in nm (2 to 120). |
+| `r_nm`, `g_nm`, `b_nm` | An LED's peak wavelength in nm (400 to 720). |
+| `r_width`, `g_width`, `b_width` | An LED's width at half maximum in nm (2 to 120). |
 
 What is not given is the named light's, and without one the profile set's own LED's. The crosstalk correction is the
 camera's under that light and is not converted: three captures need none, and a single capture takes `-r`, `-g` and

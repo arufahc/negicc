@@ -89,30 +89,31 @@ int main() {
     check(takes("d65", name, l, has_light) && name == "d65" && !has_light, "d65");
     check(takes("anything", name, l, has_light) && name == "anything" && !has_light,
           "a name is the caller's to check");
-    check(!takes("d65,red=660", name, l, has_light), "d65 takes no settings");
-    check(!takes("Tri,red=660", name, l, has_light), "only tri takes settings");
+    check(!takes("d65,r_nm=660", name, l, has_light), "d65 takes no settings");
+    check(!takes("Tri,r_nm=660", name, l, has_light), "only tri takes settings");
     check(parses("light=scanlight", l) && l.name == "scanlight" && std::isnan(l.peak_nm[0]) && std::isnan(l.fwhm_nm[0]),
           "a named light");
     check(tri_light_settings(l) == "light=scanlight", "a named light writes back");
     check(parses("light=Scanlight", l) && l.name == "scanlight", "a name in capitals");
-    check(parses("red=660,green=530,blue=455", l) && l.name.empty() && l.peak_nm[0] == 660 && l.peak_nm[1] == 530 &&
+    check(parses("r_nm=660,g_nm=530,b_nm=455", l) && l.name.empty() && l.peak_nm[0] == 660 && l.peak_nm[1] == 530 &&
               l.peak_nm[2] == 455 && std::isnan(l.fwhm_nm[1]), "three peaks");
-    check(tri_light_settings(l) == "red=660,green=530,blue=455", "three peaks write back: " + tri_light_settings(l));
-    check(parses("red=660", l) && l.peak_nm[0] == 660 && std::isnan(l.peak_nm[1]) && std::isnan(l.peak_nm[2]),
+    check(tri_light_settings(l) == "r_nm=660,g_nm=530,b_nm=455", "three peaks write back: " + tri_light_settings(l));
+    check(parses("r_nm=660", l) && l.peak_nm[0] == 660 && std::isnan(l.peak_nm[1]) && std::isnan(l.peak_nm[2]),
           "one peak");
-    check(parses("blue_width=22.5,light=scanlight,red=660.5,red_width=18", l) && l.name == "scanlight" &&
+    check(parses("b_width=22.5,light=scanlight,r_nm=660.5,r_width=18", l) && l.name == "scanlight" &&
               l.peak_nm[0] == 660.5 && l.fwhm_nm[0] == 18 && l.fwhm_nm[2] == 22.5 && std::isnan(l.fwhm_nm[1]),
           "a named light, a peak and widths in any order");
-    check(tri_light_settings(l) == "light=scanlight,red=660.5,red_width=18,blue_width=22.5",
+    check(tri_light_settings(l) == "light=scanlight,r_nm=660.5,r_width=18,b_width=22.5",
           "they write back in the keys' order: " + tri_light_settings(l));
     TriLight again;
     check(parses(tri_light_settings(l), again) && again.name == l.name && again.peak_nm[0] == l.peak_nm[0] &&
               again.fwhm_nm[2] == l.fwhm_nm[2] && std::isnan(again.peak_nm[1]), "and give the same light");
-    for (const char* bad : {"", "scanlight", "660", "red", "red=", "=660", "red=660,", ",red=660", "red=660,,green=530",
-                            "red=660,red=661", "light=scanlight,light=scanlight", "light=", "light=scan",
-                            "red=nan", "red=inf", "red=0x294", "red= 660", " red=660", "red=6.6e2", "red=-660",
-                            "red=900", "blue=300", "red_width=1", "green_width=500", "Red=660", "r=660",
-                            "red=660;green=530", "red=660 green=530", "red==660", "fwhm=20"}) {
+    for (const char* bad : {"", "scanlight", "660", "red", "r_nm=", "=660", "r_nm=660,", ",r_nm=660",
+                            "r_nm=660,,g_nm=530",
+                            "r_nm=660,r_nm=661", "light=scanlight,light=scanlight", "light=", "light=scan",
+                            "r_nm=nan", "r_nm=inf", "r_nm=0x294", "r_nm= 660", " r_nm=660", "r_nm=6.6e2", "r_nm=-660",
+                            "r_nm=900", "b_nm=300", "r_width=1", "g_width=500", "R_nm=660", "red=660", "r=660",
+                            "r_nm=660;g_nm=530", "r_nm=660 g_nm=530", "r_nm==660", "fwhm=20"}) {
       check(!parses(bad, l), std::string("'tri,") + bad + "' is refused");
     }
     check(tri_light_names().find("scanlight (665, 525, 450 nm)") != std::string::npos, "the names list the scanlight");
@@ -150,16 +151,16 @@ int main() {
     check(make_light_adaptation(bundle, TriLight{}, a, why) && a.on && a.identity && a.peak_nm[0] == peak[0],
           "a light with nothing given is the profile's" + at);
     TriLight red_only;
-    check(parses("red=660", red_only) && make_light_adaptation(bundle, red_only, a, why) && !a.identity &&
+    check(parses("r_nm=660", red_only) && make_light_adaptation(bundle, red_only, a, why) && !a.identity &&
               a.peak_nm[0] == 660 && a.peak_nm[1] == peak[1] && a.peak_nm[2] == peak[2] &&
               std::fabs(a.c[4] - 1.0) < 0.02 && std::fabs(a.c[8] - 1.0) < 0.02 && a.c[0] < 0.8,
           "red alone leaves green and blue the profile's" + at);
     TriLight named;
-    check(parses("light=scanlight,red=660", named) && make_light_adaptation(bundle, named, a, why) &&
+    check(parses("light=scanlight,r_nm=660", named) && make_light_adaptation(bundle, named, a, why) &&
               a.peak_nm[0] == 660 && a.peak_nm[1] == 525 && a.peak_nm[2] == 450,
           "a named light with one peak of its own" + at);
     TriLight crossed;
-    check(parses("red=500", crossed) && !make_light_adaptation(bundle, crossed, a, why) &&
+    check(parses("r_nm=500", crossed) && !make_light_adaptation(bundle, crossed, a, why) &&
               why.find("shorter than the one before") != std::string::npos && !a.on,
           "peaks out of order are refused: " + why + at);
 
@@ -207,13 +208,13 @@ int main() {
     check(worst_plain > 0.3, "the scan's own densities miss by more than 0.3: " + std::to_string(worst_plain) + at);
     // Wider LEDs are another light.
     TriLight wide;
-    check(parses("light=scanlight,red_width=40,green_width=60,blue_width=40", wide), "a wide light");
+    check(parses("light=scanlight,r_width=40,g_width=60,b_width=40", wide), "a wide light");
     LightAdaptation b;
     check(make_light_adaptation(bundle, wide, b, why) && b.fwhm_nm[0] == 40 && b.c[0] != a.c[0],
           "its widths count" + at);
     // A red LED past the film model's data says so.
     TriLight far;
-    check(parses("red=715,green=525,blue=450", far), "a far red light");
+    check(parses("r_nm=715,g_nm=525,b_nm=450", far), "a far red light");
     LightAdaptation f;
     const bool made = make_light_adaptation(bundle, far, f, why);
     check(!made || f.note.find("beyond the film model's measured data") != std::string::npos,
