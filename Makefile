@@ -34,6 +34,7 @@ endif
 
 .PHONY: all lib libraw deps onnxruntime neg_process dinov3_model dinov3_engine clean clean_lib test \
         clean_all release_notices
+.DELETE_ON_ERROR:
 all: neg_process
 
 # ----------------------------------------------------------------------
@@ -78,8 +79,8 @@ bin_out/libraw/%.o: %.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
 LIBRAW_XTRANS_PATCH = 3rd_party/patches/libraw_xtrans_tile_order.patch
 bin_out/libraw_patched/xtrans_demosaic.cpp: $(LIBRAW_DIR)/src/demosaic/xtrans_demosaic.cpp $(LIBRAW_XTRANS_PATCH)
 	@mkdir -p bin_out/libraw_patched
-	rm -f $@
-	patch -s -o $@ $< $(LIBRAW_XTRANS_PATCH)
+	rm -f $@ $@.tmp $@.rej
+	patch -s -r $@.rej -o $@.tmp $< $(LIBRAW_XTRANS_PATCH) && mv -f $@.tmp $@
 
 bin_out/libraw/xtrans_demosaic.o: bin_out/libraw_patched/xtrans_demosaic.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
 	@mkdir -p bin_out/libraw
@@ -87,11 +88,14 @@ bin_out/libraw/xtrans_demosaic.o: bin_out/libraw_patched/xtrans_demosaic.cpp bin
 
 # Sony's compressed ARW2 decoder (decoders_dcraw.cpp) is likewise compiled from a patched copy: batches of 256 rows are
 # read sequentially and decoded in parallel on the program's threads, giving the same mosaic at every thread count.
+# Measured on a 50 MP compressed Sony ARW (8672 x 5784) on 4 cores: 0.486 s unpatched, 0.491 s on 1 thread, 0.292 s on
+# 2, 0.169 s on 4 and 0.222 s on 8, identical mosaic at each and clean under TSan+Archer.
+# TODO(#633): measure on a many-core host (1, 8, 32, 96, 192 threads) and a Jetson Orin Nano (1, 4, 6 threads).
 LIBRAW_SONY_ARW2_PATCH = 3rd_party/patches/libraw_sony_arw2_rows.patch
 bin_out/libraw_patched/decoders_dcraw.cpp: $(LIBRAW_DIR)/src/decoders/decoders_dcraw.cpp $(LIBRAW_SONY_ARW2_PATCH)
 	@mkdir -p bin_out/libraw_patched
-	rm -f $@
-	patch -s -o $@ $< $(LIBRAW_SONY_ARW2_PATCH)
+	rm -f $@ $@.tmp $@.rej
+	patch -s -r $@.rej -o $@.tmp $< $(LIBRAW_SONY_ARW2_PATCH) && mv -f $@.tmp $@
 
 bin_out/libraw/decoders_dcraw.o: bin_out/libraw_patched/decoders_dcraw.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
 	@mkdir -p bin_out/libraw

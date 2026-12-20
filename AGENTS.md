@@ -133,8 +133,9 @@ Rules for any OpenMP parallel region added to this repository:
 - **Measured so far (TODO(#633)):** the row-kernel passes (`cpu_render` and `cpu_highlight_clip` in `render_cpu.cc`,
   `CpuBackend::convert` in `pipeline.cc`), the row-based grain-aware debayer (`grain_aware_rows_cpu` in `debayer.cc`),
   and LibRaw's parallel Sony ARW2 decoder (`sony_arw2_load_raw` via `3rd_party/patches/libraw_sony_arw2_rows.patch`):
-  verified on a 4-core x86-64 host (default 61 MP TriLED print 28.43 s to 13.22 s at 2 threads, 50 MP compressed Sony
-  ARW unpack 0.486 s on 1 thread, 0.292 s on 2, 0.169 s on 4, 0.222 s on 8; byte-identical across 1, 2, 4 and 8
-  threads; no race in ThreadSanitizer with Archer). Still to measure and verify in #633: scaling on a many-core machine
-  (1, 8, 32, 96 and 192 threads), a Jetson Orin Nano (1, 4 and 6 threads, 4-shot peak RSS, native aarch64
-  `row_kernel_test exhaustive`), `USE_CUDA=1` builds, and `negicc-station` parity/golden gates.
+  verified on a 4-core x86-64 host (default 61 MP TriLED print 28.43 s to 13.22 s at 2 threads; 60 MP RGGB debayer
+  0.792 s on 1 thread, 0.396 s on 2, 0.203 s on 4, 0.223 s on 8; 50 MP compressed Sony ARW unpack 0.486 s unpatched,
+  0.491 s on 1 thread, 0.292 s on 2, 0.169 s on 4, 0.222 s on 8; byte-identical across 1, 2, 4 and 8 threads; no race
+  in ThreadSanitizer with Archer). Still to measure and verify in #633: scaling on a many-core machine (1, 8, 32, 96
+  and 192 threads), a Jetson Orin Nano (1, 4 and 6 threads, 4-shot peak RSS, native aarch64 `row_kernel_test
+  exhaustive`), `USE_CUDA=1` builds, and `negicc-station` parity/golden gates.

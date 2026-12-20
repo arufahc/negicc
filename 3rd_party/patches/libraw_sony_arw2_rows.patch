@@ -1,7 +1,7 @@
 diff --git a/src/decoders/decoders_dcraw.cpp b/src/decoders/decoders_dcraw.cpp
 --- a/src/decoders/decoders_dcraw.cpp
 +++ b/src/decoders/decoders_dcraw.cpp
-@@ -1385,18 +1385,42 @@
+@@ -1385,18 +1385,46 @@
  
  void LibRaw::sony_arw2_load_raw()
  {
@@ -13,9 +13,13 @@ diff --git a/src/decoders/decoders_dcraw.cpp b/src/decoders/decoders_dcraw.cpp
 +     written to its own row of the mosaic. So the rows of a batch are read from the file one after another, as LibRaw
 +     reads them, and then decoded by the program's threads: the mosaic is the one LibRaw's own loop gives, at every
 +     thread count. A short read leaves the rest of the row holding the row before it, as LibRaw's single row buffer
-+     does; the byte after a row stays 0. A batch is 256 rows (2.5 MB for a 61 MP RAW): the file is never held whole. */
++     does; the two bytes after a row stay 0 (when imax == imin on the last block, bit reaches 128 and sget2(dp + 16)
++     reads both dp[16] and dp[17]). A batch is 256 rows (2.5 MB for a 61 MP RAW): the file is never held whole.
++     Measured on a 4-core x86-64 host (50 MP compressed Sony ARW, 8672 x 5784): 0.486 s unpatched, 0.491 s on 1
++     thread, 0.292 s on 2, 0.169 s on 4 and 0.222 s on 8; identical mosaic at each, clean under TSan+Archer.
++     TODO(#633): measure on a many-core host (1, 8, 32, 96, 192 threads) and a Jetson Orin Nano (1, 4, 6 threads). */
 +  const int batch = 256;
-+  const size_t stride = (size_t)raw_width + 1;
++  const size_t stride = (size_t)raw_width + 2;
 +  uchar *data;
  
 -  data = (uchar *)calloc(raw_width + 1,1);
@@ -51,7 +55,7 @@ diff --git a/src/decoders/decoders_dcraw.cpp b/src/decoders/decoders_dcraw.cpp
        {
          max = 0x7ff & (val = sget4(dp));
          min = 0x7ff & val >> 11;
-@@ -1486,6 +1510,8 @@
+@@ -1486,6 +1514,8 @@
              RAW(row, col) = curve[pix[i] << 1];
          col -= col & 1 ? 1 : 31;
        }

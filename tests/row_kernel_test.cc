@@ -336,20 +336,65 @@ void test_primitives_and_tables_sample() {
     // 3. Guarded tables on a dense sample across their full ranges plus edge values.
     const SrgbCodes& srgb = srgb_codes();
     const LabBins& lab = lab_bins();
-    const float edge_srgb[] = {-1.0f, -0.0f, 0.0f, 1e-10f, std::nextafter(0.0031308f, 0.0f), 0.0031308f,
-                               std::nextafter(0.0031308f, 1.0f), std::nextafter(1.0f, 0.0f), 1.0f,
-                               std::nextafter(1.0f, 2.0f), 10.0f, std::numeric_limits<float>::infinity(), std::nanf("")};
+    const float edge_srgb[] = {-std::numeric_limits<float>::infinity(), -10.0f, -1.0f, -1e-20f, -0.0f, 0.0f, 1e-10f,
+                               std::nextafter(0.0031308f, 0.0f), 0.0031308f, std::nextafter(0.0031308f, 1.0f),
+                               0.1f, 0.5f, std::nextafter(1.0f, 0.0f), 1.0f, std::nextafter(1.0f, 2.0f), 10.0f,
+                               std::numeric_limits<float>::infinity(), std::nanf(""), -std::nanf("")};
+    const int n_edge_srgb = (int)(sizeof(edge_srgb) / sizeof(edge_srgb[0]));
     for (float x : edge_srgb) {
         const uint8_t want8 = quantize_u8(clamp01(srgb_encode(x)));
         const uint16_t want16 = quantize_u16(clamp01(srgb_encode(x)));
         assert(srgb.code_u8(x) == want8);
         assert(srgb.code_u16(x) == want16);
     }
-    const uint32_t srgb_lo = detail::float_to_bits(0.0031308f) + 1;
-    const uint32_t srgb_hi = detail::float_to_bits(1.0f);
+
+    // Direct tests of row_encode_channel_codes<uint8_t/uint16_t> on < 0, > 1, NaN, +/-Inf for both encodings,
+    // and row_encode_codes with out_ch == 4 verifying channel 3 preservation.
+    for (int enc : {ENCODE_SRGB, ENCODE_SRGB_LINEAR}) {
+        uint8_t ch8[kRowChunk];
+        uint16_t ch16[kRowChunk];
+        row_encode_channel_codes<uint8_t>(edge_srgb, n_edge_srgb, enc, ch8);
+        row_encode_channel_codes<uint16_t>(edge_srgb, n_edge_srgb, enc, ch16);
+        for (int i = 0; i < n_edge_srgb; ++i) {
+            const Rgb we = encode_output({edge_srgb[i], 0.0f, 0.0f}, enc);
+            assert(ch8[i] == quantize_u8(we.r));
+            assert(ch16[i] == quantize_u16(we.r));
+        }
+
+        float gr[kRowChunk], gg[kRowChunk], gb[kRowChunk];
+        for (int i = 0; i < n_edge_srgb; ++i) {
+            gr[i] = edge_srgb[i];
+            gg[i] = edge_srgb[(i + 5) % n_edge_srgb];
+            gb[i] = edge_srgb[(i + 11) % n_edge_srgb];
+        }
+        uint8_t out8_4[kRowChunk * 4];
+        uint16_t out16_4[kRowChunk * 4];
+        std::memset(out8_4, 0x55, sizeof(out8_4));
+        std::memset(out16_4, 0x55, sizeof(out16_4));
+        for (int i = 0; i < n_edge_srgb; ++i) {
+            out8_4[i * 4 + 3] = (uint8_t)(0xA0 + i);
+            out16_4[i * 4 + 3] = (uint16_t)(0xBEE0 + i);
+        }
+        row_encode_codes<uint8_t>(gr, gg, gb, n_edge_srgb, enc, out8_4, 4);
+        row_encode_codes<uint16_t>(gr, gg, gb, n_edge_srgb, enc, out16_4, 4);
+        for (int i = 0; i < n_edge_srgb; ++i) {
+            const Rgb we = encode_output({gr[i], gg[i], gb[i]}, enc);
+            assert(out8_4[i * 4 + 0] == quantize_u8(we.r));
+            assert(out8_4[i * 4 + 1] == quantize_u8(we.g));
+            assert(out8_4[i * 4 + 2] == quantize_u8(we.b));
+            assert(out8_4[i * 4 + 3] == (uint8_t)(0xA0 + i));
+            assert(out16_4[i * 4 + 0] == quantize_u16(we.r));
+            assert(out16_4[i * 4 + 1] == quantize_u16(we.g));
+            assert(out16_4[i * 4 + 2] == quantize_u16(we.b));
+            assert(out16_4[i * 4 + 3] == (uint16_t)(0xBEE0 + i));
+        }
+    }
+
+    const uint32_t srgb_lo = float_to_bits(0.0031308f) + 1;
+    const uint32_t srgb_hi = float_to_bits(1.0f);
     uint64_t u8_hits = 0, u16_hits = 0, srgb_n = 0;
     for (uint32_t u = srgb_lo; u < srgb_hi; u += 137) {
-        const float x = detail::bits_to_float(u);
+        const float x = bits_to_float(u);
         assert(srgb.code_u8(x) == quantize_u8(clamp01(srgb_encode(x))));
         assert(srgb.code_u16(x) == quantize_u16(clamp01(srgb_encode(x))));
         if (srgb.lookup_u8(x) >= 0) ++u8_hits;
@@ -366,17 +411,99 @@ void test_primitives_and_tables_sample() {
         const float L = (y > (float)kLabEpsilon) ? (116.0f * cbrtf(y) - 16.0f) : ((float)kLabKappa * y);
         assert(lab.bin(y) == lab_bin(L));
     }
-    const uint32_t lab_lo = detail::float_to_bits((float)kLabEpsilon) + 1;
-    const uint32_t lab_hi = detail::float_to_bits(2.0f);
+    // Non-finite LabBins::bin inputs (avoid calling lab_bin on NaN/Inf where float-to-int cast is UB).
+    assert(lab.bin(-std::numeric_limits<float>::infinity()) == 0);
+    assert(lab.bin(std::numeric_limits<float>::infinity()) == kLabBins - 1);
+    assert(lab.bin(std::nanf("")) == 0);
+    assert(lab.bin(-std::nanf("")) == 0);
+
+    const uint32_t lab_lo = float_to_bits((float)kLabEpsilon) + 1;
+    const uint32_t lab_hi = float_to_bits(2.0f);
     uint64_t lab_hits = 0, lab_n = 0;
     for (uint32_t u = lab_lo; u < lab_hi; u += 131) {
-        const float y = detail::bits_to_float(u);
+        const float y = bits_to_float(u);
         const int want = lab_bin(116.0f * cbrtf(y) - 16.0f);
         assert(lab.bin(y) == want);
         if (lab.lookup(y) >= 0) ++lab_hits;
         ++lab_n;
     }
     assert(lab_hits * 1000 > lab_n * 990);     // >99%
+
+    // 4. row_clut on tetrahedron tie boundaries (dr == dg, dg == db, dr == db, all equal) and dim == 1.
+    {
+        SyntheticProfile sp;
+        sp.build(rng, true, 0, 0, 5, 5, 5);
+        const float coords[][3] = {
+            // All 6 strict orderings
+            {0.35f, 0.30f, 0.27f}, {0.35f, 0.27f, 0.30f}, {0.30f, 0.27f, 0.35f},
+            {0.30f, 0.35f, 0.27f}, {0.27f, 0.35f, 0.30f}, {0.27f, 0.30f, 0.35f},
+            // Pairwise and triple ties inside cell (1,1,1) -> dr,dg,db in [0,1)
+            {0.375f, 0.375f, 0.300f},  // dr == dg > db
+            {0.375f, 0.375f, 0.450f},  // dr == dg < db
+            {0.300f, 0.375f, 0.375f},  // dg == db > dr
+            {0.450f, 0.375f, 0.375f},  // dg == db < dr
+            {0.375f, 0.300f, 0.375f},  // dr == db > dg
+            {0.375f, 0.450f, 0.375f},  // dr == db < dg
+            {0.375f, 0.375f, 0.375f},  // dr == dg == db
+            // Grid vertices and boundaries
+            {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, {0.0f, 0.5f, 1.0f}, {1.0f, 0.0f, 0.5f},
+            {0.5f, 1.0f, 0.0f}, {0.25f, 0.25f, 0.75f}, {0.75f, 0.25f, 0.25f},
+        };
+        const int nc = (int)(sizeof(coords) / sizeof(coords[0]));
+        float cr[kRowChunk], cg[kRowChunk], cb[kRowChunk];
+        for (int i = 0; i < nc; ++i) {
+            cr[i] = coords[i][0];
+            cg[i] = coords[i][1];
+            cb[i] = coords[i][2];
+        }
+        row_clut(cr, cg, cb, nc, sp.clut.data(), 5, 5, 5);
+        for (int i = 0; i < nc; ++i) {
+            const Rgb w = interpolate_clut(coords[i][0], coords[i][1], coords[i][2], sp.clut.data(), 5, 5, 5);
+            assert(float_bits_eq(cr[i], w.r) && float_bits_eq(cg[i], w.g) && float_bits_eq(cb[i], w.b));
+        }
+
+        const int dim1_shapes[][3] = {{1, 1, 1}, {1, 3, 5}, {5, 1, 3}, {3, 5, 1}};
+        for (const auto& d : dim1_shapes) {
+            SyntheticProfile sp1;
+            sp1.build(rng, true, 0, 0, d[0], d[1], d[2]);
+            for (int i = 0; i < nc; ++i) {
+                cr[i] = coords[i][0];
+                cg[i] = coords[i][1];
+                cb[i] = coords[i][2];
+            }
+            row_clut(cr, cg, cb, nc, sp1.clut.data(), d[0], d[1], d[2]);
+            for (int i = 0; i < nc; ++i) {
+                const Rgb w = interpolate_clut(coords[i][0], coords[i][1], coords[i][2],
+                                               sp1.clut.data(), d[0], d[1], d[2]);
+                assert(float_bits_eq(cr[i], w.r) && float_bits_eq(cg[i], w.g) && float_bits_eq(cb[i], w.b));
+            }
+        }
+    }
+
+    // 5. row_load(const RgbView&, ...) on interleaved RGB views (!view.flat.gain && !view.g2_ptr).
+    {
+        const int vw = 37, vh = 19;
+        std::vector<uint16_t> rgb3((size_t)vw * vh * 3);
+        std::vector<uint16_t> rgb4((size_t)vw * vh * 4);
+        for (size_t i = 0; i < rgb3.size(); ++i) rgb3[i] = rng.next_u16();
+        for (size_t i = 0; i < rgb4.size(); ++i) rgb4[i] = rng.next_u16();
+        const RgbView v3 = RgbView::from_interleaved_rgb(rgb3.data(), vw, vh, 3);
+        const RgbView v4 = RgbView::from_interleaved_rgb(rgb4.data(), vw, vh, 4);
+        const RgbView v4_rot = v4.crop_and_orient(2, 1, vw - 4, vh - 3, 90, true, false);
+        const RgbView* views[] = {&v3, &v4, &v4_rot};
+        for (const RgbView* vp : views) {
+            assert(!vp->flat.gain && !vp->g2_ptr);
+            for (int y = 0; y < vp->height; ++y) {
+                uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+                row_load(*vp, 0, y, vp->width, ur, ug, ub);
+                for (int x = 0; x < vp->width; ++x) {
+                    uint16_t px[3];
+                    vp->sample(x, y, px);
+                    assert(ur[x] == px[0] && ug[x] == px[1] && ub[x] == px[2]);
+                }
+            }
+        }
+    }
 }
 
 // Tests every row function against color_chain.h on 2701 pipelines and 4,055,000+ pixels.
@@ -649,13 +776,13 @@ void test_exhaustive() {
     const LabBins& lab = lab_bins();
 
     // 1. SrgbCodes over every float in (0.0031308f, 1.0f).
-    const uint32_t srgb_lo = detail::float_to_bits(0.0031308f) + 1;
-    const uint32_t srgb_hi = detail::float_to_bits(1.0f);
+    const uint32_t srgb_lo = float_to_bits(0.0031308f) + 1;
+    const uint32_t srgb_hi = float_to_bits(1.0f);
     uint64_t srgb_bad = 0, u8_hits = 0, u16_hits = 0;
     double srgb_max_err = 0.0;
     #pragma omp parallel for schedule(static) reduction(+:srgb_bad,u8_hits,u16_hits) reduction(max:srgb_max_err)
     for (uint32_t u = srgb_lo; u < srgb_hi; ++u) {
-        const float x = detail::bits_to_float(u);
+        const float x = bits_to_float(u);
         const float ref_f = clamp01(srgb_encode(x));
         const uint8_t w8 = quantize_u8(ref_f);
         const uint16_t w16 = quantize_u16(ref_f);
@@ -674,13 +801,13 @@ void test_exhaustive() {
     assert(srgb_bad == 0);
 
     // 2. LabBins over every float in ((float)kLabEpsilon, 2.0f).
-    const uint32_t lab_lo = detail::float_to_bits((float)kLabEpsilon) + 1;
-    const uint32_t lab_hi = detail::float_to_bits(2.0f);
+    const uint32_t lab_lo = float_to_bits((float)kLabEpsilon) + 1;
+    const uint32_t lab_hi = float_to_bits(2.0f);
     uint64_t lab_bad = 0, lab_hits = 0;
     double lab_max_err = 0.0;
     #pragma omp parallel for schedule(static) reduction(+:lab_bad,lab_hits) reduction(max:lab_max_err)
     for (uint32_t u = lab_lo; u < lab_hi; ++u) {
-        const float y = detail::bits_to_float(u);
+        const float y = bits_to_float(u);
         const float L = 116.0f * cbrtf(y) - 16.0f;
         const int want = lab_bin(L);
         const int lk = lab.lookup(y);
@@ -696,12 +823,12 @@ void test_exhaustive() {
     assert(lab_bad == 0);
 
     // 3. row_round over every float in [0.0f, 65536.0f).
-    const uint32_t rnd_lo = detail::float_to_bits(0.0f);
-    const uint32_t rnd_hi = detail::float_to_bits(65536.0f);
+    const uint32_t rnd_lo = float_to_bits(0.0f);
+    const uint32_t rnd_hi = float_to_bits(65536.0f);
     uint64_t rnd_bad = 0;
     #pragma omp parallel for schedule(static) reduction(+:rnd_bad)
     for (uint32_t u = rnd_lo; u < rnd_hi; ++u) {
-        const float x = detail::bits_to_float(u);
+        const float x = bits_to_float(u);
         if (round_nonneg(x) != (int)roundf(x)) ++rnd_bad;
     }
     const uint64_t rnd_tot = (uint64_t)(rnd_hi - rnd_lo);

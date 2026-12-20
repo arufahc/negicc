@@ -23,7 +23,7 @@
 #ifndef NEGICC_ROW_KERNEL_H
 #define NEGICC_ROW_KERNEL_H
 
-#include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -37,8 +37,6 @@ namespace negicc {
 
 constexpr int kRowChunk = 256;
 
-namespace detail {
-
 inline uint32_t float_to_bits(float v) {
     uint32_t u = 0;
     std::memcpy(&u, &v, sizeof(u));
@@ -51,15 +49,12 @@ inline float bits_to_float(uint32_t u) {
     return v;
 }
 
-}  // namespace detail
-
-// Reads the sign of fmaxf(0.0f, -0.0f) once from the C library in the call's own form, so row_max0 and row_clamp01
-// match fmaxf(0.0f, v) on every platform even for -0.0f (which IEEE 754-2008 leaves open).
+// Reads the sign of fmaxf(0.0f, -0.0f) once in the literal call form color_chain.h uses, so row_max0 and row_clamp01
+// match fmaxf(0.0f, v) on every platform and compiler even for -0.0f (which IEEE 754-2008 leaves open).
 inline bool libm_fmax_tie_negative() {
     static const bool neg = []() {
-        volatile float a = 0.0f;
         volatile float b = -0.0f;
-        return std::signbit(fmaxf(a, b));
+        return std::signbit(fmaxf(0.0f, b));
     }();
     return neg;
 }
@@ -151,8 +146,8 @@ struct GuardedTable {
     template <typename Fn>
     void init_parabolas(float x_min, float x_max, double g, Fn fn) {
         guard = g;
-        const uint32_t u_lo = detail::float_to_bits(x_min);
-        const uint32_t u_hi = detail::float_to_bits(x_max);
+        const uint32_t u_lo = float_to_bits(x_min);
+        const uint32_t u_hi = float_to_bits(x_max);
         u_base = u_lo & ~(kParabolaSpan - 1u);
         u_end = (u_hi + kParabolaSpan) & ~(kParabolaSpan - 1u);
         const size_t n_para = (u_end - u_base) >> kParabolaShift;
@@ -162,9 +157,9 @@ struct GuardedTable {
         for (size_t i = 0; i < n_para; ++i) {
             const uint32_t ua = u_base + (uint32_t)(i << kParabolaShift);
             const uint32_t ub = ua + kParabolaSpan;
-            const double a = (double)detail::bits_to_float(ua);
-            const double b = (double)detail::bits_to_float(ub);
-            const double xm = (double)detail::bits_to_float(ua | kParabolaHalf);
+            const double a = (double)bits_to_float(ua);
+            const double b = (double)bits_to_float(ub);
+            const double xm = (double)bits_to_float(ua | kParabolaHalf);
             const double s = 0.5 * (b - a) * kCheb;
             const double f0 = fn(xm - s);
             const double f1 = fn(xm);
@@ -182,16 +177,16 @@ struct GuardedTable {
     void init_blocks(float x_min, float x_max, MapInt map_int) {
         const size_t n_blocks = (u_end - u_base) >> kBlockShift;
         blocks.assign(n_blocks, -1);
-        const uint32_t u_lo = detail::float_to_bits(x_min);
-        const uint32_t u_hi = detail::float_to_bits(x_max);
+        const uint32_t u_lo = float_to_bits(x_min);
+        const uint32_t u_hi = float_to_bits(x_max);
         for (size_t i = 0; i < n_blocks; ++i) {
             const uint32_t ua = u_base + (uint32_t)(i << kBlockShift);
             const uint32_t ub = ua + (kBlockSpan - 1u);
             if (ub <= u_lo || ua >= u_hi) continue;
             const uint32_t ca = ua < u_lo ? u_lo : ua;
             const uint32_t cb = ub > u_hi ? u_hi : ub;
-            const double ya = eval_double(detail::bits_to_float(ca), ca);
-            const double yb = eval_double(detail::bits_to_float(cb), cb);
+            const double ya = eval_double(bits_to_float(ca), ca);
+            const double yb = eval_double(bits_to_float(cb), cb);
             const int klo = map_int(ya - guard);
             const int khi = map_int(yb + guard);
             if (klo == khi && klo >= 0 && klo <= 32767) {
@@ -202,7 +197,7 @@ struct GuardedTable {
 
     inline double eval_double(float x, uint32_t u) const {
         const Parabola& p = parabolas[(u - u_base) >> kParabolaShift];
-        const double xm = (double)detail::bits_to_float((u & ~(kParabolaSpan - 1u)) | kParabolaHalf);
+        const double xm = (double)bits_to_float((u & ~(kParabolaSpan - 1u)) | kParabolaHalf);
         const double d = (double)x - xm;
         return (p.c2 * d + p.c1) * d + p.c0;
     }
@@ -240,11 +235,12 @@ struct SrgbCodes {
         for (size_t i = 0; i < table.blocks.size(); ++i) {
             blocks_u8[i] = table.blocks[i] > 0 ? (uint8_t)table.blocks[i] : (uint8_t)0;
         }
+        std::vector<int16_t>().swap(table.blocks);
         const size_t np = table.parabolas.size();
         paras_u16.resize(np);
         for (size_t i = 0; i < np; ++i) {
             const uint32_t ua = table.u_base + (uint32_t)(i << GuardedTable::kParabolaShift);
-            const double xm = (double)detail::bits_to_float(ua | GuardedTable::kParabolaHalf);
+            const double xm = (double)bits_to_float(ua | GuardedTable::kParabolaHalf);
             const auto& p = table.parabolas[i];
             paras_u16[i] = {xm, p.c0 * 65535.0 + 0.5, p.c1 * 65535.0, p.c2 * 65535.0};
         }
@@ -252,7 +248,7 @@ struct SrgbCodes {
 
     // Returns 8-bit sRGB code for l in (0.0031308f, 1.0f), or -1 if within guard of a rounding boundary.
     inline int lookup_u8(float l) const {
-        const uint32_t u = detail::float_to_bits(l);
+        const uint32_t u = float_to_bits(l);
         const uint8_t cached = blocks_u8[(u - table.u_base) >> GuardedTable::kBlockShift];
         if (cached != 0) return cached;
         const double s = table.eval_double(l, u) * 255.0;
@@ -262,7 +258,7 @@ struct SrgbCodes {
 
     // Returns 16-bit sRGB code for l in (0.0031308f, 1.0f), or -1 if within guard of a rounding boundary.
     inline int lookup_u16(float l) const {
-        const uint32_t u = detail::float_to_bits(l);
+        const uint32_t u = float_to_bits(l);
         const ScaledParabola& p = paras_u16[(u - table.u_base) >> GuardedTable::kParabolaShift];
         const double d = (double)l - p.x0;
         const double s = (p.c2 * d + p.c1) * d + p.c0;
@@ -281,7 +277,7 @@ struct SrgbCodes {
     }
 
     inline uint8_t code_u8(float l) const {
-        const uint32_t u = detail::float_to_bits(l);
+        const uint32_t u = float_to_bits(l);
         constexpr uint32_t kLoP1 = 0x3b4d2e1du;   // nextafter(0.0031308f, +inf)
         constexpr uint32_t kSpan = 0x3f800000u - kLoP1;
         if (u - kLoP1 < kSpan) {
@@ -300,7 +296,7 @@ struct SrgbCodes {
     }
 
     inline uint16_t code_u16(float l) const {
-        const uint32_t u = detail::float_to_bits(l);
+        const uint32_t u = float_to_bits(l);
         constexpr uint32_t kLoP1 = 0x3b4d2e1du;   // nextafter(0.0031308f, +inf)
         constexpr uint32_t kSpan = 0x3f800000u - kLoP1;
         if (u - kLoP1 < kSpan) {
@@ -327,8 +323,8 @@ struct LabBins {
     GuardedTable table;
 
     LabBins() {
-        u_lo_p1 = detail::float_to_bits((float)kLabEpsilon) + 1u;
-        u_span = detail::float_to_bits(2.0f) - u_lo_p1;
+        u_lo_p1 = float_to_bits((float)kLabEpsilon) + 1u;
+        u_span = float_to_bits(2.0f) - u_lo_p1;
         auto bin_d = [](double y) { return (116.0 * std::cbrt(y) - 16.0) * (kLabBins / 100.0); };
         table.init_parabolas((float)kLabEpsilon, 2.0f, kGuard, bin_d);
         table.init_blocks((float)kLabEpsilon, 2.0f, [](double v) {
@@ -338,7 +334,7 @@ struct LabBins {
     }
 
     inline int lookup(float Y) const {
-        const uint32_t u = detail::float_to_bits(Y);
+        const uint32_t u = float_to_bits(Y);
         const int16_t cached = table.blocks[(u - table.u_base) >> GuardedTable::kBlockShift];
         if (cached >= 0) return cached;
         const double y = table.eval_double(Y, u);
@@ -350,7 +346,7 @@ struct LabBins {
     }
 
     inline int bin(float Y) const {
-        const uint32_t u = detail::float_to_bits(Y);
+        const uint32_t u = float_to_bits(Y);
         if (u - u_lo_p1 < u_span) {
             const int16_t cached = table.blocks[(u - table.u_base) >> GuardedTable::kBlockShift];
             if (cached >= 0) return cached;
@@ -459,6 +455,7 @@ inline void row_knee(float* __restrict v, int n, float knee) {
 // 1D tone curve (apply_trc(v, curve, size) * gain) over a channel array: three loops (segment/fraction, loads,
 // interpolation).
 inline void row_trc(float* __restrict v, int n, const float* __restrict curve, int size, float gain = 1.0f) {
+    assert(n >= 0 && n <= kRowChunk);
     if (size <= 0 || !curve) {
         if (gain != 1.0f) {
             for (int i = 0; i < n; ++i) v[i] = v[i] * gain;
@@ -505,6 +502,7 @@ inline void row_trc(float* __restrict v, int n, const float* __restrict curve, i
 // Loop 2 performs the twelve table loads and weighted sums in the exact per-pixel order.
 inline void row_clut(float* __restrict r, float* __restrict g, float* __restrict b, int n,
                      const float* __restrict clut, int dim_r, int dim_g, int dim_b) {
+    assert(n >= 0 && n <= kRowChunk);
     if (!clut || dim_r <= 0 || dim_g <= 0 || dim_b <= 0) return;
     alignas(32) int off0[kRowChunk];
     alignas(32) int off1[kRowChunk];
@@ -711,6 +709,7 @@ inline void row_to_display(const PipelineConfig& cfg, float* __restrict r, float
 template <typename T>
 inline void row_encode_channel_codes(const float* __restrict v, int n, int encoding, T* __restrict out) {
     static_assert(sizeof(T) == 1 || sizeof(T) == 2, "row_encode_channel_codes expects uint8_t or uint16_t");
+    assert(n >= 0 && n <= kRowChunk);
     constexpr float kScale = sizeof(T) == 1 ? 255.0f : 65535.0f;
     if (encoding != ENCODE_SRGB) {
         alignas(32) float tmp[kRowChunk];
@@ -736,7 +735,7 @@ inline void row_encode_channel_codes(const float* __restrict v, int n, int encod
     if constexpr (sizeof(T) == 1) {
         const uint8_t* __restrict blocks = tbl.blocks_u8.data();
         for (int i = 0; i < n; ++i) {
-            const uint32_t u = detail::float_to_bits(v[i]);
+            const uint32_t u = float_to_bits(v[i]);
             const bool in_rng = (u - kLoP1) < kSpan;
             const uint32_t blk = in_rng ? ((u - u_base) >> GuardedTable::kBlockShift) : 0u;
             const uint8_t c = in_rng ? blocks[blk] : (uint8_t)0;
@@ -752,7 +751,7 @@ inline void row_encode_channel_codes(const float* __restrict v, int n, int encod
         const SrgbCodes::ScaledParabola* __restrict paras = tbl.paras_u16.data();
         for (int i = 0; i < n; ++i) {
             const float x = v[i];
-            const uint32_t u = detail::float_to_bits(x);
+            const uint32_t u = float_to_bits(x);
             const bool in_rng = (u - kLoP1) < kSpan;
             const uint32_t idx = in_rng ? ((u - u_base) >> GuardedTable::kParabolaShift) : 0u;
             const SrgbCodes::ScaledParabola& p = paras[idx];
@@ -776,6 +775,7 @@ inline void row_encode_channel_codes(const float* __restrict v, int n, int encod
 template <typename T>
 inline void row_encode_codes(const float* __restrict r, const float* __restrict g, const float* __restrict b, int n,
                              int encoding, T* __restrict out, int out_ch = 3) {
+    assert(n >= 0 && n <= kRowChunk);
     alignas(32) T cr[kRowChunk];
     alignas(32) T cg[kRowChunk];
     alignas(32) T cb[kRowChunk];

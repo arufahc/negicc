@@ -448,9 +448,10 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
     const bool has_flat = (a.flat.gain != nullptr);
 
     // Output rows are independent (each thread maintains its own 3-row sliding window over sensor rows). Uses the
-    // program's thread count with no cap (byte-identical across 1, 2, 3, 5 and 8 threads, clean under TSan+Archer).
-    // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads plus
-    // 4-shot peak RSS on a Jetson Orin Nano, and verify USE_CUDA=1 builds.
+    // program's thread count with no cap. Measured on a 4-core x86-64 host (60 MP RGGB sensor, 9504 x 6336): 0.792 s
+    // on 1 thread, 0.396 s on 2, 0.203 s on 4 and 0.223 s on 8; byte-identical across 1, 2, 3, 5 and 8 threads, clean
+    // under TSan+Archer. TODO(#633): measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4
+    // and 6 threads on a Jetson Orin Nano, and verify USE_CUDA=1 builds.
     #pragma omp parallel
     {
         GrainRowBuf b0(ncol), b1(ncol), b2(ncol);
@@ -489,7 +490,8 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
                 y_dst0 = vflip ? 0 : (a.rw - 1);
                 dst_step = vflip ? (ptrdiff_t)a.dst_w * 3 : -(ptrdiff_t)a.dst_w * 3;
             }
-            uint16_t* dst = a.rgb_out + ((ptrdiff_t)y_dst0 * a.dst_w + x_dst0) * 3;
+            uint16_t* __restrict rgb_out = a.rgb_out;
+            ptrdiff_t dst_off = ((ptrdiff_t)y_dst0 * a.dst_w + x_dst0) * 3;
 
             const float* __restrict p_rat = prev->ratio.data();
             const float* __restrict c_rat = cur->ratio.data();
@@ -500,7 +502,7 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
             const int rx = a.rx;
 
             if (r_even) {
-                for (int x_rel = 0; x_rel < a.rw; ++x_rel, dst += dst_step) {
+                for (int x_rel = 0; x_rel < a.rw; ++x_rel, dst_off += dst_step) {
                     const int j = x_rel + 1;
                     const int c = rx + x_rel;
                     const bool c_even = ((c & 1) == 0);
@@ -518,12 +520,12 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
                     }
                     uint16_t px[3] = {round_u16_cpu(R), round_u16_cpu(G), round_u16_cpu(B)};
                     if (has_flat) flat_divide(a.flat, a.flat_x0 + x_rel, a.flat_y0 + y_rel, px);
-                    dst[0] = px[0];
-                    dst[1] = px[1];
-                    dst[2] = px[2];
+                    rgb_out[dst_off + 0] = px[0];
+                    rgb_out[dst_off + 1] = px[1];
+                    rgb_out[dst_off + 2] = px[2];
                 }
             } else {
-                for (int x_rel = 0; x_rel < a.rw; ++x_rel, dst += dst_step) {
+                for (int x_rel = 0; x_rel < a.rw; ++x_rel, dst_off += dst_step) {
                     const int j = x_rel + 1;
                     const int c = rx + x_rel;
                     const bool c_even = ((c & 1) == 0);
@@ -541,9 +543,9 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
                     }
                     uint16_t px[3] = {round_u16_cpu(R), round_u16_cpu(G), round_u16_cpu(B)};
                     if (has_flat) flat_divide(a.flat, a.flat_x0 + x_rel, a.flat_y0 + y_rel, px);
-                    dst[0] = px[0];
-                    dst[1] = px[1];
-                    dst[2] = px[2];
+                    rgb_out[dst_off + 0] = px[0];
+                    rgb_out[dst_off + 1] = px[1];
+                    rgb_out[dst_off + 2] = px[2];
                 }
             }
         }
