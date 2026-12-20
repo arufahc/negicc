@@ -1038,12 +1038,12 @@ int prepare(const Options& o, Setup& s) {
     }
     if (const auto& m = s.flat_measured) {
       log_info("Flat field measured from %s: gate x %d-%d, y %d-%d (half-size px), measured x %d-%d, y %d-%d; centre "
-               "R=%.0f G=%.0f B=%.0f (%.0f%% of the clip at the brightest); vignetting %.2f EV\n",
+               "R=%.0f G=%.0f B=%.0f (%.0f%% of the clip at the brightest); vignetting %.2f EV; roughness %.2f%%\n",
                control_escaped(o.flat).c_str(), m->gate_x0, m->gate_x1, m->gate_y0, m->gate_y1, m->interior_x0,
                m->interior_x1, m->interior_y0, m->interior_y1, m->centre_level[0], m->centre_level[1],
                m->centre_level[2],
                100.0 * std::max({m->centre_level[0], m->centre_level[1], m->centre_level[2]}) / m->clip_level,
-               m->vignetting_ev);
+               m->vignetting_ev, 100.0 * m->roughness);
       if (m->clipped_fraction > 0)
         log_warn("The flat field image clips in %.2f%% of a block's samples: expose it darker\n",
                  100.0 * m->clipped_fraction);

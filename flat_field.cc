@@ -682,6 +682,7 @@ FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, in
     // The measured blocks' values held over the mask and its shadow, then smoothed, per channel.
     std::vector<double> plane((size_t)gh * gw);
     std::vector<float> gain(cells * 3);
+    std::vector<float> rough;   // |block / smoothed - 1| of the measured blocks
     double ref[3];
     for (int c = 0; c < 3; ++c) {
         for (int by = 0; by < gh; ++by) {
@@ -694,6 +695,12 @@ FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, in
         if (kFlatSmoothBlocks > 0) {
             gaussian_nearest(plane, gh, gw, kFlatSmoothBlocks, true);
             gaussian_nearest(plane, gh, gw, kFlatSmoothBlocks, false);
+        }
+        for (int by = iy.first; by <= iy.second; ++by) {
+            for (int bx = ix.first; bx <= ix.second; ++bx) {
+                const double sm = plane[(size_t)by * gw + bx];
+                rough.push_back(sm > 0 ? (float)std::fabs(mean[((size_t)by * gw + bx) * 3 + c] / sm - 1.0) : 1.0f);
+            }
         }
         const int cy = gh / 2, cx = gw / 2, ry = std::max(1, gh / 20), rx = std::max(1, gw / 20);
         line.clear();
@@ -717,8 +724,14 @@ FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, in
         }
     }
 
+    const double roughness = quantile(rough, 0.99);
+    if (roughness > kFlatRoughRefuse)
+        throw std::invalid_argument("flat field: the image is not of the empty gate: its blocks depart from a smooth "
+                                    "field by " + fixed(100.0 * roughness, 1) + "% (99th percentile; an image of the "
+                                    "lit gate departs by well under " + fixed(100.0 * kFlatRoughRefuse, 0) + "%)");
     if (found) {
         *found = FlatMeasurement{};
+        found->roughness = roughness;
         found->gate_x0 = gx.first;
         found->gate_x1 = gx.second;
         found->gate_y0 = gy.first;

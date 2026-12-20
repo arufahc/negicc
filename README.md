@@ -179,8 +179,9 @@ crop and orientation. Give it either of:
   blocks, each channel's mean between its 10th and 90th percentiles (dust and scratches are left out), the open gate
   found and the carrier mask and its shadow (96 half-size pixels) held at the nearest measured block, smoothed by one
   block and normalised to 1 at the centre. A gate open to the edge of the sensor is measured to the edge. The image is
-  refused if it clips, if a channel's centre is below 1/64 of the clip, or if no open gate is found. What was measured
-  is logged and kept in the sidecar (`used.flat_field.measured`).
+  refused if it clips, if a channel's centre is below 1/64 of the clip, if no open gate is found, or if it is a picture
+  rather than the empty gate (its blocks depart from the smoothed field by over 3%: flats measure 0.3 to 0.4%, film
+  scans 30 to 55%). What was measured is logged and kept in the sidecar (`used.flat_field.measured`).
 - **A `.npz` flat field** (NumPy's format), as the companion application saves it: `gain.npy`, float32
   `[grid_h, grid_w, 3]`, the gain of each block's R, G and B (1 at the sensor centre; the decode is divided by it,
   bilinear between block centres), and `info.npy`, a string of JSON with `block` (the block size in half-size pixels),

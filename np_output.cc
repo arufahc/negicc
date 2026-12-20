@@ -1172,7 +1172,8 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
           {"centre_level", {m->centre_level[0], m->centre_level[1], m->centre_level[2]}},
           {"clip_level", m->clip_level},
           {"clipped_fraction", m->clipped_fraction},
-          {"vignetting_ev", m->vignetting_ev}};
+          {"vignetting_ev", m->vignetting_ev},
+          {"roughness", m->roughness}};
     }
   }
 

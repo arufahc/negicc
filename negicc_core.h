@@ -1000,6 +1000,8 @@ constexpr int kFlatEdgeMargin = 96;          // half-size px next to a carrier m
 constexpr double kFlatSmoothBlocks = 1.0;    // Gaussian smoothing of the block grid (sigma, in blocks)
 constexpr double kFlatClipRefuse = 0.01;     // a measured block with more of a channel's samples clipped refuses the image
 constexpr double kFlatMinLevel = 1.0 / 64;   // a channel's centre below this fraction of the clip refuses the image
+constexpr double kFlatRoughRefuse = 0.03;    // a P99 departure of the blocks from the smoothed grid above this refuses
+                                             // the image (measured: flats 0.3-0.4%, film scans 30-55%)
 
 // What measure_flat_field found in the image. Half-size sensor pixels; [x0, x1) x [y0, y1).
 struct FlatMeasurement {
@@ -1010,6 +1012,7 @@ struct FlatMeasurement {
     double centre_level[3] = {0.0, 0.0, 0.0};   // the centre reference (black subtracted, DN)
     double clip_level = 0.0;                    // samples at or above it were clipped (black subtracted, DN)
     double vignetting_ev = 0.0;      // the measured blocks' range of green gain (P0.5 to P99.5), in stops
+    double roughness = 0.0;          // P99 over the measured blocks and channels of |block / smoothed grid - 1|
 };
 
 // The flat field of a black-subtracted full-size CFA mosaic of the empty gate, taken by the camera that takes the
@@ -1022,7 +1025,8 @@ struct FlatMeasurement {
 // at the median of the central 10% of blocks. Samples at or above clip_level are clipped. Throws
 // std::invalid_argument for an image too small for a 4x4 grid, with no open gate, that clips in more than
 // kFlatClipRefuse of a measured block's samples, whose centre is below kFlatMinLevel of clip_level in a channel (a
-// frame with no light, or too little to measure), or whose gains do not fit FlatField's range.
+// frame with no light, or too little to measure), whose measured blocks depart from the smoothed grid by more than
+// kFlatRoughRefuse at the 99th percentile (a picture, not the empty gate), or whose gains do not fit FlatField's range.
 FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, int height, const uint8_t pattern[36],
                                 float clip_level, std::string id, FlatMeasurement* found = nullptr);
 
