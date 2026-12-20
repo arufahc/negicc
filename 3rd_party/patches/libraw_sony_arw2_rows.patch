@@ -1,0 +1,62 @@
+diff --git a/src/decoders/decoders_dcraw.cpp b/src/decoders/decoders_dcraw.cpp
+--- a/src/decoders/decoders_dcraw.cpp
++++ b/src/decoders/decoders_dcraw.cpp
+@@ -1385,18 +1385,42 @@
+ 
+ void LibRaw::sony_arw2_load_raw()
+ {
+-  uchar *data, *dp;
+-  ushort pix[16];
+-  int row, col, val, max, min, imax, imin, sh, bit, i;
++  /* negicc: the rows of a batch are decoded at once. A row of the file is raw_width bytes that decode on their own
++     (16 bytes to every 16 pixels of one colour, each block with its own maximum, minimum and shift), and a row is
++     written to its own row of the mosaic. So the rows of a batch are read from the file one after another, as LibRaw
++     reads them, and then decoded by the program's threads: the mosaic is the one LibRaw's own loop gives, at every
++     thread count. A short read leaves the rest of the row holding the row before it, as LibRaw's single row buffer
++     does; the byte after a row stays 0. A batch is 256 rows (2.5 MB for a 61 MP RAW): the file is never held whole. */
++  const int batch = 256;
++  const size_t stride = (size_t)raw_width + 1;
++  uchar *data;
+ 
+-  data = (uchar *)calloc(raw_width + 1,1);
++  data = (uchar *)calloc(stride * (batch + 1), 1);
+   try
+   {
+-    for (row = 0; row < height; row++)
++    for (int row0 = 0; row0 < height; row0 += batch)
+     {
+       checkCancel();
+-      fread(data, 1, raw_width, ifp);
+-      for (dp = data, col = 0; col < raw_width - 30; dp += 16)
++      const int nrows = MIN(batch, height - row0);
++      for (int k = 0; k < nrows; k++)
++      {
++        uchar *cur = data + stride * (k + 1);
++        int got = fread(cur, 1, raw_width, ifp);
++        if (got < 0)
++          got = 0;
++        if (got < raw_width)
++          memcpy(cur + got, cur - stride + got, raw_width - got);
++      }
++#if defined(LIBRAW_USE_OPENMP)
++#pragma omp parallel for schedule(static)
++#endif
++      for (int k = 0; k < nrows; k++)
++      {
++      const int row = row0 + k;
++      uchar *dp;
++      ushort pix[16];
++      int col, val, max, min, imax, imin, sh, bit, i;
++      for (dp = data + stride * (k + 1), col = 0; col < raw_width - 30; dp += 16)
+       {
+         max = 0x7ff & (val = sget4(dp));
+         min = 0x7ff & val >> 11;
+@@ -1486,6 +1510,8 @@
+             RAW(row, col) = curve[pix[i] << 1];
+         col -= col & 1 ? 1 : 31;
+       }
++      }
++      memcpy(data, data + stride * nrows, stride);
+     }
+   }
+   catch (...)

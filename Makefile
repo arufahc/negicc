@@ -85,6 +85,18 @@ bin_out/libraw/xtrans_demosaic.o: bin_out/libraw_patched/xtrans_demosaic.cpp bin
 	@mkdir -p bin_out/libraw
 	$(CXX) $(LIBRAW_CXXFLAGS) -I$(LIBRAW_DIR)/src/demosaic -c $< -o $@
 
+# Sony's compressed ARW2 decoder (decoders_dcraw.cpp) is likewise compiled from a patched copy: batches of 256 rows are
+# read sequentially and decoded in parallel on the program's threads, giving the same mosaic at every thread count.
+LIBRAW_SONY_ARW2_PATCH = 3rd_party/patches/libraw_sony_arw2_rows.patch
+bin_out/libraw_patched/decoders_dcraw.cpp: $(LIBRAW_DIR)/src/decoders/decoders_dcraw.cpp $(LIBRAW_SONY_ARW2_PATCH)
+	@mkdir -p bin_out/libraw_patched
+	rm -f $@
+	patch -s -o $@ $< $(LIBRAW_SONY_ARW2_PATCH)
+
+bin_out/libraw/decoders_dcraw.o: bin_out/libraw_patched/decoders_dcraw.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
+	@mkdir -p bin_out/libraw
+	$(CXX) $(LIBRAW_CXXFLAGS) -I$(LIBRAW_DIR)/src/decoders -c $< -o $@
+
 bin_out/.libraw_jpeg_$(LIBRAW_JPEG):
 	mkdir -p bin_out
 	rm -f bin_out/.libraw_jpeg_*
