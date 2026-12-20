@@ -40,6 +40,7 @@
 
 #include "libraw/libraw.h"
 #include "negicc.h"
+#include "convert/row_kernel.h"
 #include "cli/options.h"
 #include "output/image_writer.h"
 #include "output/sidecar.h"
@@ -269,48 +270,106 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
   convert_ran = "cpu";
   const int width = img.width, height = img.height, ch = img.channels;
   uint16_t* pixels = img.pixels;
-  // The sRGB encodings and ENCODE_NONE (the corrected RGB, already in [0, 1]) write 16-bit codes in place.
-  auto convert_in_place = [&](auto stage) {
+  if (width <= 0 || height <= 0) return;
+
+  if (out.encoding == ENCODE_SRGB || out.encoding == ENCODE_SRGB_LINEAR) {
+    const bool tone = pc.encoding == ENCODE_SRGB && pc.tone.lut && pc.tone.n > 0;
+    if (pc.encoding == ENCODE_SRGB) (void)negicc::srgb_codes();
+    // Rows are independent and write 16-bit codes in place. Uses the program's thread count with no cap (static
+    // schedule over rows; scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+    #pragma omp parallel for schedule(static)
+    for (int j = 0; j < height; ++j) {
+      alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
+      alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
+      uint16_t* row = &pixels[(size_t)j * width * ch];
+      for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
+        const int len = std::min(negicc::kRowChunk, width - x0);
+        uint16_t* dst = row + (size_t)x0 * ch;
+        negicc::row_load(dst, ch, len, ur, ug, ub);
+        negicc::row_convert_linear(pc, merged_matrix, ur, ug, ub, r, g, b, len);
+        negicc::row_to_display(pc, r, g, b, len);
+        if (tone) {
+          for (int i = 0; i < len; ++i) {
+            const Rgb tv = negicc::apply_tone(pc.tone, Rgb{r[i], g[i], b[i]});
+            r[i] = tv.r;
+            g[i] = tv.g;
+            b[i] = tv.b;
+          }
+        }
+        negicc::row_encode_codes<uint16_t>(r, g, b, len, pc.encoding, dst, ch);
+      }
+    }
+  } else if (out.encoding == ENCODE_PROPHOTO) {
+    const bool tone = pc.encoding == ENCODE_SRGB && pc.tone.lut && pc.tone.n > 0;
+    const negicc::WideOutput& w = out.wide;
+    // Rows are independent and write 16-bit codes in place. Uses the program's thread count with no cap (static
+    // schedule over rows; scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+    #pragma omp parallel for schedule(static)
+    for (int j = 0; j < height; ++j) {
+      alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
+      alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
+      uint16_t* row = &pixels[(size_t)j * width * ch];
+      for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
+        const int len = std::min(negicc::kRowChunk, width - x0);
+        uint16_t* dst = row + (size_t)x0 * ch;
+        negicc::row_load(dst, ch, len, ur, ug, ub);
+        negicc::row_convert_pcs(pc, merged_matrix, ur, ug, ub, r, g, b, len);
+        negicc::row_pcs_to_linear_unclamped(r, g, b, len);
+        for (int i = 0; i < len; ++i) {
+          Rgb v = negicc::apply_shoulder(pc, Rgb{r[i], g[i], b[i]});
+          v = {v.r > 1.0f ? 1.0f : v.r, v.g > 1.0f ? 1.0f : v.g, v.b > 1.0f ? 1.0f : v.b};
+          if (tone) v = negicc::apply_tone(pc.tone, Rgb{fmaxf(v.r, 0.0f), fmaxf(v.g, 0.0f), fmaxf(v.b, 0.0f)}, v);
+          const Rgb p = {negicc::clamp01(w.m[0] * v.r + w.m[1] * v.g + w.m[2] * v.b),
+                         negicc::clamp01(w.m[3] * v.r + w.m[4] * v.g + w.m[5] * v.b),
+                         negicc::clamp01(w.m[6] * v.r + w.m[7] * v.g + w.m[8] * v.b)};
+          uint16_t* px = dst + (size_t)i * ch;
+          px[0] = negicc::quantize_u16(powf(p.r, w.inv_gamma));
+          px[1] = negicc::quantize_u16(powf(p.g, w.inv_gamma));
+          px[2] = negicc::quantize_u16(powf(p.b, w.inv_gamma));
+        }
+      }
+    }
+  } else if (out.encoding == ENCODE_CUSTOM) {
+    // Through Little-CMS from XYZ, a row at a time, into the image's own layout (3 samples, or LibRaw's 4).
+    // Uses the program's thread count with no cap (scaling beyond 4 cores and on Jetson Orin Nano still to be measured).
+    #pragma omp parallel
+    {
+      cmsHTRANSFORM thread_xform = cmsCreateTransform(out.xyz, TYPE_XYZ_FLT, out.custom,
+                                                      ch == 3 ? TYPE_RGB_16 : TYPE_RGBA_16, INTENT_PERCEPTUAL, 0);
+      std::vector<float> xyz_row((size_t)width * 3);
+      alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
+      alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
+
+      #pragma omp for schedule(static)
+      for (int j = 0; j < height; ++j) {
+        uint16_t* row = &pixels[(size_t)j * width * ch];
+        for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
+          const int len = std::min(negicc::kRowChunk, width - x0);
+          negicc::row_load(row + (size_t)x0 * ch, ch, len, ur, ug, ub);
+          negicc::row_convert_pcs(pc, merged_matrix, ur, ug, ub, r, g, b, len);
+          float* dst = xyz_row.data() + (size_t)x0 * 3;
+          for (int i = 0; i < len; ++i) {
+            dst[i * 3 + 0] = r[i];
+            dst[i * 3 + 1] = g[i];
+            dst[i * 3 + 2] = b[i];
+          }
+        }
+        cmsDoTransform(thread_xform, xyz_row.data(), row, width);
+      }
+      cmsDeleteTransform(thread_xform);
+    }
+  } else {
+    // ENCODE_NONE: corrected RGB (already in [0, 1]), written in place.
     #pragma omp parallel for schedule(static)
     for (int j = 0; j < height; ++j) {
       for (int i = 0; i < width; ++i) {
         uint16_t* px = &pixels[((size_t)j * width + i) * ch];
-        const Rgb v = stage(px);
+        const Rgb v = negicc::convert_pixel_corrected(pc, merged_matrix, px);
         px[0] = negicc::quantize_u16(v.r);
         px[1] = negicc::quantize_u16(v.g);
         px[2] = negicc::quantize_u16(v.b);
       }
     }
-  };
-  if (out.encoding == ENCODE_SRGB || out.encoding == ENCODE_SRGB_LINEAR) {
-    convert_in_place([&](const uint16_t* px) { return negicc::convert_pixel(pc, merged_matrix, px); });
-  } else if (out.encoding == ENCODE_PROPHOTO) {
-    convert_in_place([&](const uint16_t* px) {
-      return negicc::convert_pixel_prophoto(pc, out.wide, merged_matrix, px);
-    });
-  } else if (out.encoding == ENCODE_CUSTOM) {
-    // Through Little-CMS from XYZ, a row at a time, into the image's own layout (3 samples, or LibRaw's 4).
-    #pragma omp parallel
-    {
-      cmsHTRANSFORM thread_xform = cmsCreateTransform(out.xyz, TYPE_XYZ_FLT, out.custom,
-                                                      ch == 3 ? TYPE_RGB_16 : TYPE_RGBA_16, INTENT_PERCEPTUAL, 0);
-      std::vector<float> xyz_row(width * 3);
-
-      #pragma omp for schedule(static)
-      for (int j = 0; j < height; ++j) {
-        for (int i = 0; i < width; ++i) {
-          const uint16_t* px = &pixels[((size_t)j * width + i) * ch];
-          const Rgb v = negicc::convert_pixel_pcs(pc, merged_matrix, px);
-          xyz_row[i * 3 + 0] = v.r;
-          xyz_row[i * 3 + 1] = v.g;
-          xyz_row[i * 3 + 2] = v.b;
-        }
-        cmsDoTransform(thread_xform, xyz_row.data(), &pixels[(size_t)j * width * ch], width);
-      }
-      cmsDeleteTransform(thread_xform);
-    }
-  } else {
-    convert_in_place([&](const uint16_t* px) { return negicc::convert_pixel_corrected(pc, merged_matrix, px); });
   }
 }
 
