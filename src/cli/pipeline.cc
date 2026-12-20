@@ -2408,6 +2408,20 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
     log_info("Film base for the print's search the scene takes its exposure from: %s, raised %.4fx to be no darker "
              "than the picture's thinnest film (the scene keeps its own)\n",
              scan.film_base.found ? scan.film_base.source.c_str() : "bundle", k);
+    // Film is no thinner than its base, so a base raised by a stop or more was raised to something that is not film:
+    // bare light beside the film inside the crop, or a base read far too dark. The print's A is then a density above
+    // that light, and the scene, held at that A on its own base, is darker than the print by log10(k) of film
+    // density: by k 7 a picture with nothing in it. The print says its base was raised; the scene says this.
+    constexpr float kNotFilmRaise = 2.0f;
+    if (k >= kNotFilmRaise) {
+      log_warn("the %s holds light %.1fx brighter than the film base (%s): bare light beside the film, or a base read "
+               "too dark. The scene takes its exposure from a print's search on a base raised to that light and keeps "
+               "its own base, so it comes out darker than that print, by %.2f of film density; keep bare light out of "
+               "the crop (--roi), or give the exposure (-E)\n",
+               scan.has_roi ? "crop" : "frame", (double)k,
+               scan.film_base.found ? scan.film_base.source.c_str() : "the profile bundle's own",
+               std::log10((double)k));
+    }
   }
 }
 
