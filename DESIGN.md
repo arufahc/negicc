@@ -49,9 +49,9 @@ the numbers this chain uses. The searches work on small previews (the tone stage
 check sample one pixel in sixteen of the full-resolution frame) and never touch the output's pixels.
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 15, "rankSpacing": 35, "padding": 6}}}%%
 flowchart TB
   subgraph front ["Shared front"]
+    direction LR
     scan[/"Scan"/] --> deb["Grain-aware debayer or<br/>4-shot pixel-shift merge<br/>formula<br/>RGB LED only"]
     deb --> fl1["Flat field<br/>gain grid<br/>RGB LED: after demosaic"]
     fl1 --> xt["Crosstalk correction<br/>3×3 matrix<br/>RGB LED only"]
@@ -63,6 +63,7 @@ flowchart TB
     cam --> base
   end
   subgraph scene ["Scene picture"]
+    direction TB
     m1["Exposure, balance<br/>3×3 matrix"] --> k1["Soft knee<br/>formula"]
     k1 --> c1["Input curves<br/>per-channel table, 4096"]
     c1 --> t1["Colour table<br/>3D LUT, 45³"]
@@ -71,34 +72,36 @@ flowchart TB
     sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ProPhoto"]
     tone --> o1["Output curve<br/>formula"]
     o1 --> f1[("Picture")]
+    auto(["Auto search"]) -.->|"E, g, b"| m1
+    auto -.->|"bracket"| c1
+    auto -.->|"bracket"| t1
+    fit(["Curve fit<br/>white light only"]) -.->|"E, g, b"| m1
+    fit -.->|"curves"| c1
+    cm1(["CLUT fit<br/>white light by default"]) -.->|"a*, b*"| t1
+    ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
   end
   subgraph print ["Print"]
+    direction TB
     m2["Input matrix (E = 1)<br/>3×3 matrix"] --> k2["Soft knee<br/>formula"]
     k2 --> c2["Print curves<br/>per-channel table, 4096"]
     c2 --> t2["Print table<br/>3D LUT, 45³"]
     t2 --> s2["To linear sRGB<br/>3×3 matrix"]
     s2 --> o2["Output curve<br/>formula"]
     o2 --> f2[("Print")]
+    ps(["Print's search"]) -.->|"A, g, b"| c2
+    cm2(["CLUT fit<br/>white light by default"]) -.->|"a*, b*"| t2
   end
   subgraph density ["Density file"]
+    direction TB
     ld["Light density<br/>formula"] --> dm["Measure<br/>3×3 matrix"]
     dm --> code["Code values<br/>formula"]
     code --> f3[("File")]
     code -.-> clf[("CLF")]
+    ps2(["Print's search"]) -.-> clf
   end
-  base --> m1
-  base --> m2
-  base --> ld
-  auto(["Auto<br/>search"]) -.->|"E, g, b"| m1
-  auto -.->|"bracket"| c1
-  auto -.->|"bracket"| t1
-  fit(["Curve fit<br/>white light only"]) -.->|"E, g, b"| m1
-  fit -.->|"curves"| c1
-  cm(["CLUT fit<br/>white light by default"]) -.->|"a*, b*"| t1
-  cm -.->|"a*, b*"| t2
-  ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
-  ps(["Print's<br/>search"]) -.->|"A, g, b"| c2
-  ps -.-> clf
+  front --> scene
+  front --> print
+  front --> density
   classDef mat stroke-width:2px
   classDef tab stroke-width:2px,stroke-dasharray:7 4
   classDef lut stroke-width:5px
@@ -455,14 +458,13 @@ flowchart TB
     table --> icc[("Seven ICC<br/>profiles")]
   end
   subgraph kept ["Also kept in the profile set"]
+    direction TB
     grey["Grey balance curve,<br/>mid greys, tilts"]
     dyes[/"Film's dye spectra,<br/>light's channels"/] --> dm["Density matrices"]
     bare[/"Bare light, one LED<br/>at a time<br/>RGB LED only"/] --> xt["Crosstalk correction<br/>RGB LED only"]
-    grey ~~~ dyes
-    dm ~~~ bare
   end
-  patches --> grey
-  patches -.->|"grey steps,<br/>Status M (RGB LED)"| dm
+  patches --> kept
+  patches -.->|"grey steps,<br/>Status M (RGB LED)"| kept
 ```
 
 *How a profile set is made. Slanted boxes are data from outside: the chart maker's reference, the film's published
@@ -710,7 +712,7 @@ flowchart TB
   meter --> target["Predict, average:<br/>the lightness target"]
   target --> screen["Optimise E, g, b<br/>for each bracket"]
   screen --> best["Best two brackets"]
-  best --> render
+  best --> loop
   subgraph loop ["Loop, for each of the two"]
     render["Measure the shoulder,<br/>render a preview"] --> predict["Network predicts<br/>the colours"]
     predict --> score["Score the preview"]
@@ -1334,20 +1336,19 @@ and a 45 × 45 × 45 colour table. The conversion then runs a print exactly as i
 flowchart TB
   e(["E"]) -.-> scan
   scan["Input matrix<br/>3×3 matrix"] --> knee["Soft knee<br/>formula"]
-  knee --> c1
-  subgraph curves ["Input curves: one per-channel table, 4096"]
+  knee --> curves
+  subgraph curves ["Input curves: table, 4096"]
     direction LR
     c1["Film density"] --> c2["Grey balance"] --> c3["Paper's curve"]
   end
-  gb(["g, b"]) -.-> c1
-  a(["A"]) -.-> c2
-  c3 --> t1
-  subgraph table ["Colour table: one 3D LUT, 45³"]
+  gb(["g, b"]) -.->|"Film density"| curves
+  a(["A"]) -.->|"Grey balance"| curves
+  curves --> table
+  subgraph table ["Colour table: 3D LUT, 45³"]
     direction LR
-    t1["Undo paper's curve,<br/>keep greys grey"] --> t2["Printing density"] --> t3["Dyes, spectrum,<br/>viewing light"]
-    t3 --> pw["Paper's white"]
+    t1["Undo paper's curve,<br/>keep greys grey"] --> t2["Printing density"] --> t3["Dyes, spectrum,<br/>viewing light"] --> pw["Paper's white"]
   end
-  pw --> srgb["To linear sRGB<br/>3×3 matrix"]
+  table --> srgb["To linear sRGB<br/>3×3 matrix"]
   srgb --> out["Output curve<br/>formula"]
   classDef mat stroke-width:2px
   classDef tab stroke-width:2px,stroke-dasharray:7 4
@@ -1717,18 +1718,20 @@ output stage's result.
 
 ```mermaid
 flowchart TB
-  subgraph run ["At conversion: what a pixel passes through"]
-    in["Input matrix, knee<br/>3×3 matrix, formula"] --> pc["Print curves<br/>per-channel table, 4096"]
-    pc --> pt["Print table<br/>3D LUT, 45³"]
-    pt --> out["Output<br/>3×3 matrix, formula"]
-  end
-  subgraph fill ["Inside the look's table: how each node is filled"]
+  subgraph fill ["Inside the look's table"]
+    direction LR
     tn["Tone per channel<br/>per-channel table, 45"] --> sat["Saturation<br/>3×3 matrix"]
     sat --> col["Colour table or vividness blend<br/>3D LUT, 45³"]
     col --> os["Output stage to sRGB codes<br/>3D LUT, 45³"]
     os --> xyz["To XYZ D50<br/>formula, 3×3 matrix"]
   end
-  xyz -.-> pt
+  subgraph run ["At conversion"]
+    direction LR
+    in["Input matrix, knee<br/>3×3 matrix, formula"] --> pc["Print curves<br/>per-channel table, 4096"]
+    pc --> pt["Print table<br/>3D LUT, 45³"]
+    pt --> out["Output<br/>3×3 matrix, formula"]
+  end
+  fill -.->|"fills print table"| run
   classDef mat stroke-width:2px
   classDef tab stroke-width:2px,stroke-dasharray:7 4
   classDef lut stroke-width:5px
@@ -1739,8 +1742,8 @@ flowchart TB
   class xyz fx
 ```
 
-*Top: a look at conversion, the same as a paper. Bottom: the stages that fill the look's own table, which the print
-table is computed through. None of the bottom stages runs on a pixel.*
+*Top: the stages that fill the look's own table, which the print table is computed through. None of the top stages runs on
+a pixel. Bottom: a look at conversion, the same as a paper.*
 
 **What is applied, and when.** The look's file holds its tone curves and a 45³ table from their coordinates to XYZ: the
 look at zero settings, used as it is. With a setting, each node becomes its stored colour plus the change the settings
