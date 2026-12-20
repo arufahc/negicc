@@ -345,6 +345,8 @@ static inline uint16_t round_u16_cpu(float v) {
     return (uint16_t)(t + (c - (float)t >= 0.5f ? 1 : 0));
 }
 
+namespace {
+
 struct GrainRowBuf {
     std::vector<float> raw;
     std::vector<float> G;
@@ -353,6 +355,8 @@ struct GrainRowBuf {
 
     explicit GrainRowBuf(int ncol) : raw((size_t)ncol), G((size_t)ncol), ratio((size_t)ncol) {}
 };
+
+}  // namespace
 
 // Computes raw sample, soft green G, and colour ratio (sample + k) / (G + k) for sensor row r across columns
 // [c0, c0 + ncol). Photosites whose 5 x 5 cross lies strictly inside the mosaic (2 <= r <= h - 3, 2 <= c <= w - 3)
