@@ -42,6 +42,7 @@
 //   search/search_common.h        the Auto search on the intent field, the search's options, the roll-off and the knobs
 //   search/scene_search.h         the conversion parameter search, and the entries of the curve fit and the CLUT fit
 //   print/print_material.h        the print materials
+//   print/light_adapt.h           a TriLED scan under another RGB light than the profile's
 //   print/print_icc.h             the print ICC
 //   print/density.h               the density output's encoding and record
 //   print/print_clf.h             a frame's print and its CLF
@@ -110,6 +111,7 @@
 #include "search/search_common.h"
 #include "search/scene_search.h"
 #include "print/print_material.h"
+#include "print/light_adapt.h"
 #include "print/print_icc.h"
 #include "print/density.h"
 #include "print/print_clf.h"

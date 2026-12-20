@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "preprocess/frame_detector.h"
+#include "print/light_adapt.h"
 #include "print/print_material.h"
 #include "profiles/profile_bundle.h"
 #include "input/rgb_input.h"
@@ -51,6 +52,10 @@ struct Options {
 
   // Profile
   std::string film_stock, light_source, film_profile;  // --film_stock, --light_source, -p (empty when not given)
+  // --light_source tri,<key>=<value>,...: the RGB light of the scan, when it is not the profile's (light_source is
+  // the name alone).
+  bool tri_light_given = false;
+  negicc::TriLight tri_light;
   std::string target;                          // --target, empty when not given
   bool target_given = false;
   // --material: what the input is. c41 (the default) is a scan of a colour negative developed in C-41: its film base,

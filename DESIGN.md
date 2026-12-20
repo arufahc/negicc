@@ -354,6 +354,66 @@ works directly in the frame's own units and scales the scene's green points by `
 
 Code: `src/convert/color_chain.h` (`candidate_matrix`, `knee_compress`), `src/search/scene_search.cc`.
 
+## 2.6 Another RGB light (`--light_source tri,...`)
+
+A TriLED profile set is made under one RGB light, and its profiles read the film as that light does. The film's dyes do
+not absorb evenly across a colour band, so a light with other LEDs reads other densities of the same film. The cyan dye
+is the strongest case: it absorbs about half as much again at 665 nm as at the 634 nm of the built-in sets' red LED, so
+a deep-red light gives the red channel about 1.5 times the contrast the profiles expect. No exposure or colour balance
+corrects that, since both only shift a channel's density and this scales it.
+
+A narrowband light reads a density above the film base that is close to linear in the film's three dye amounts `a`:
+`D = Q a`, with `Q` a 3×3 fitted on the profile set's film model, the dyes' spectra through each LED's spectrum (the
+fit of section 5.3, with the LEDs in place of the print's layers). With `Q_p` for the profile's light and `Q_s` for the
+scan's,
+
+```
+D_p = C D_s,   C = Q_p inv(Q_s)
+```
+
+and in transmittance relative to bare film `T_p[c] = T_s[R]^C[c][R] T_s[G]^C[c][G] T_s[B]^C[c][B]`. The settings
+after `--light_source tri` give the scan's light, and the scan's pixels are converted with `C` as soon as they are
+decoded: after the flat field and through the crosstalk correction, before the film base is read. Each pixel is taken relative to the sensor's clip
+rather than to the film base, which gives the same picture (a base in the scan maps as every pixel does, so
+transmittances relative to it follow `D_p = C D_s`) and needs no base. Everything after it, the film base, the search,
+the profiles, a print and a density output, sees a scan made under the profile's light, and `E`, `g` and `b` mean what
+they mean there. A film base given as a capture (`--film_base`) is converted the same way.
+
+The scan's light is given as settings after the light's name, `--light_source tri,<key>=<value>,...`: `light=` a
+light built in (`scanlight` is 665, 525 and 450 nm), `r_nm=`, `g_nm=` and `b_nm=` an LED's peak wavelength in nm, and
+`r_width=`, `g_width=` and `b_width=` its width at half maximum. What is not given is the named light's, and
+without one the profile's own LED's, so `tri,r_nm=660` moves the red LED alone. The light's spectra are the profile's
+own measured LED spectra moved to those peaks (and scaled to those widths), so a light with the profile's peaks is the
+profile's light and the conversion is then left out. For Portra 400 and `tri,light=scanlight` the matrix is
+
+```
+        R_s     G_s     B_s
+R_p   0.680   0.062   0.003
+G_p   0.007   0.930   0.041
+B_p   0.003   0.055   0.917
+```
+
+On the film model's own colours it gives the profile light's densities within 0.03 for the three built-in sets, where
+the scan's densities taken as they are miss by 0.5 to 0.6 in red (`tests/light_adapt_test.cc`). A scan under the profile's light, rewritten as the
+other light would record it and converted with the light's settings, gives the picture of the original scan with the same
+print search result, on every decode path.
+
+What it rests on, and so what limits it:
+
+* The film model's dye spectra, which come from the stock's datasheet (section 5.2), not from a measurement of the
+  roll. The matrix is as right as the cyan dye's slope between the two red wavelengths is.
+* The LEDs' peaks as given. One nanometre at 665 nm moves the red entry by about 0.01. A grey scale on the film tells
+  the red peak when it is not known: under the right settings its red density rises against its green as a grey scale
+  does under the profile's light (by 0.81 on the Portra 400 set's own chart captures, 0.80 by its film model), and a
+  red peak 10 nm off changes that ratio by about a tenth. Green and blue move it too little to be read that way.
+* The LEDs' shape, taken as the profile's. LEDs of the same peaks and widths with a Gaussian spectrum read densities
+  that differ from the converted ones by up to 0.07 on the film model's own colours.
+* The crosstalk correction is not converted: it is the camera's response to the light's LEDs, which the film model says
+  nothing about. Three captures, one per LED, have none; a single capture needs `-r`, `-g` and `-b` measured on that
+  camera under that light (section 2.4).
+
+Code: `src/print/light_adapt.h`, `src/print/light_adapt.cc`, `src/cli/pipeline.cc` (`adapt_scan_light`).
+
 # 3. The profiles
 
 A profile maps the film's RGB to real colour. It is made from a photograph of a colour chart on the film stock, so it

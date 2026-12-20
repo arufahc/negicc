@@ -415,7 +415,18 @@ static const std::vector<OptionSpec>& option_specs() {
           "otherwise it follows the input: d65 for a linear DNG or a JPEG, tri for three captures. A TIFF takes "
           "either: with d65 (the default) it is converted to linear Rec.2020 through its ICC profile (else 8 bits are "
           "sRGB and 16 bits linear Rec.2020); with tri it is the scanning camera's linear RGB under the TriLED light "
-          "(black subtracted, no white balance or colour matrix), converted with the bundle's crosstalk correction."),
+          "(black subtracted, no white balance or colour matrix), converted with the bundle's crosstalk correction. "
+          "tri takes the scan's own RGB light when it is not the light the profile set was made on, as settings "
+          "after it: --light_source tri,<key>=<value>,... with light=<name> (a light built in), r_nm=, g_nm= and "
+          "b_nm= (an LED's peak wavelength in nm) and r_width=, g_width= and b_width= (its width at half "
+          "maximum in nm). What is not given is the named light's, else the profile set's own LED's: tri,r_nm=660 "
+          "moves the red LED alone, tri,light=scanlight,r_nm=660 a scanlight's. The film's dyes absorb differently at "
+          "other wavelengths, so another light reads other densities of the same film: the scan's are converted to "
+          "those the profile's light reads, by the bundle's film model, before anything else reads the scan "
+          "(DESIGN.md 2.6). It needs a TriLED profile bundle with a film model (with -p such a bundle, "
+          "--light_source tri,... is taken without --film_stock). The crosstalk correction is the camera's under "
+          "that light: three captures, one per LED, need none, and a single capture takes -r, -g and -b measured "
+          "under it. The lights built in: ").help_tail(negicc::tri_light_names),
       string_option({"-p", "--film_profile"},
           "Profile in place of the built-in bundle: a profile bundle JSON with its ICC profiles inside (base64), or "
           "a split bundle's directory (a bundle.json with its ICC profiles beside it, as in profiles/), or a single "
@@ -484,7 +495,9 @@ static const std::vector<OptionSpec>& option_specs() {
       flag_option({"--vflip"},
           "Vertical flip."),
       string_option({"-o", "--output"},
-          "Output file location.").required_value().not_in_result(),
+          "Output file location. <output>.json is written beside it (and <output>.clf with a density print); none "
+          "of the three may be a file this run reads (an input, the film base capture, the flat field, a profile, "
+          "a print file, a model, the mask given back): such an -o is refused.").required_value().not_in_result(),
       string_option({"--dino"},
           "Models in place of the built-in ones, as a comma-separated list of <head>:<path> entries, head one of "
           "intent (the intent adapter: adapter.onnx or a directory holding it), neutral (a neutral_head.bin), tone "
@@ -1390,6 +1403,49 @@ static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
   return true;
 }
 
+// The same file however named: through ./, another folder's .., or a link. paths_match knows an existing file;
+// weakly_canonical compares a path not yet written, through the links of the folders it is in.
+static bool same_file(const std::string& a, const std::string& b) {
+  if (paths_match(a, b)) return true;
+  std::error_code ea, eb;
+  const std::filesystem::path ca = std::filesystem::weakly_canonical(std::filesystem::absolute(a, ea), ea);
+  const std::filesystem::path cb = std::filesystem::weakly_canonical(std::filesystem::absolute(b, eb), eb);
+  return !ea && !eb && ca == cb;
+}
+
+// The output is no file this run reads. The picture, its sidecar (<output>.json) and a density print's CLF
+// (<output>.clf) are written over whatever has their names, so -o naming the scan replaced the scan with its own
+// conversion, with exit 0. Refused: an input, the film base capture, the flat field, the profile, the output profile,
+// the print file, a model and the mask given back, under any of the three names.
+static bool validate_output_file(const Options& o) {
+  std::vector<std::pair<std::string, std::string>> read;
+  for (const std::string& f : o.files) read.emplace_back(f, "an input");
+  auto add = [&](const std::string& path, const char* what) {
+    if (!path.empty() && is_regular_file(path)) read.emplace_back(path, what);
+  };
+  add(o.film_base_file, "the film base capture (--film_base)");
+  add(o.flat, "the flat field (--flat)");
+  add(o.film_profile, "the profile (-p)");
+  add(o.colorspace, "the output profile (-P)");
+  if (is_print_file(o.print.material)) add(o.print.material, "the print file (--print)");
+  add(o.dino_adapter, "a model (--dino)");
+  add(o.neutral_head_file, "a model (--dino)");
+  add(o.tone_head_file, "a model (--dino)");
+  add(o.skin_head_file, "a model (--dino)");
+  add(o.skin_mask_in, "the mask given back (--skin mask_in)");
+  static const char* const kWritten[][2] = {{"", "-o"}, {".json", "-o's sidecar"}, {".clf", "-o's CLF"}};
+  for (const auto& w : kWritten) {
+    const std::string written = o.output + w[0];
+    for (const auto& r : read) {
+      if (!same_file(written, r.first)) continue;
+      log_error("%s ('%s') is %s: the output would be written over it; give another -o\n", w[1],
+                control_escaped(written).c_str(), r.second.c_str());
+      return false;
+    }
+  }
+  return true;
+}
+
 int parse_options(int ac, char* av[], Options& o) {
   if (const int r = run_listing_options(ac, av)) return r;
   argparse::ArgumentParser parser("neg_process", neg_process_version());
@@ -1412,9 +1468,16 @@ int parse_options(int ac, char* av[], Options& o) {
   }
   if (parser.is_used("--flat")) o.flat = parser.get<std::string>("--flat");
   if (!validate_material(parser, o)) return 1;
-  if (o.material == Options::kMaterialVirtual) return validate_virtual(parser, o) ? 0 : 1;
+  if (o.material == Options::kMaterialVirtual) return validate_virtual(parser, o) && validate_output_file(o) ? 0 : 1;
   if (parser.is_used("--film_stock")) o.film_stock = parser.get<std::string>("--film_stock");
-  if (parser.is_used("--light_source")) o.light_source = parser.get<std::string>("--light_source");
+  if (parser.is_used("--light_source")) {
+    std::string why;
+    if (!negicc::parse_light_source(parser.get<std::string>("--light_source"), o.light_source, o.tri_light,
+                                    o.tri_light_given, why)) {
+      log_error("--light_source %s\n", control_escaped(why).c_str());
+      return 1;
+    }
+  }
   if (parser.is_used("--film_profile")) o.film_profile = parser.get<std::string>("--film_profile");
   o.target_given = parser.is_used("--target");
   if (o.target_given) o.target = parser.get<std::string>("--target");
@@ -1425,15 +1488,6 @@ int parse_options(int ac, char* av[], Options& o) {
   o.no_crop = parser.get<bool>("--no_crop");
   o.output = parser.get<std::string>("--output");
   if (!o.skin_mask_out.empty()) {
-    // The same file however named: through ./, another folder's .., or a link. paths_match knows an existing file;
-    // weakly_canonical compares a path not yet written, through the links of the folders it is in.
-    auto same_file = [](const std::string& a, const std::string& b) {
-      if (paths_match(a, b)) return true;
-      std::error_code ea, eb;
-      const std::filesystem::path ca = std::filesystem::weakly_canonical(std::filesystem::absolute(a, ea), ea);
-      const std::filesystem::path cb = std::filesystem::weakly_canonical(std::filesystem::absolute(b, eb), eb);
-      return !ea && !eb && ca == cb;
-    };
     if (same_file(o.skin_mask_out, o.output) || same_file(o.skin_mask_out, o.output + ".json")) {
       log_error("--skin: mask_out names the picture's own file or its sidecar ('%s')\n",
                 control_escaped(o.skin_mask_out).c_str());
@@ -1456,7 +1510,7 @@ int parse_options(int ac, char* av[], Options& o) {
       !validate_scene(parser, o)) {
     return 1;
   }
-  return 0;
+  return validate_output_file(o) ? 0 : 1;
 }
 
 // The arguments of a run that decide its result, normalised so that spelling and order do not matter: argv without

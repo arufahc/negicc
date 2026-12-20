@@ -393,7 +393,9 @@ static int prepare_profile(const Options& o, Setup& s) {
             o.implied_light);
     return 1;
   }
-  if (!o.light_source.empty() && o.film_stock.empty()) {
+  // The light names the built-in bundle with --film_stock; its settings alone (tri,<key>=<value>) also describe the
+  // scan for a bundle given with -p.
+  if (!o.light_source.empty() && o.film_stock.empty() && !(o.tri_light_given && !o.film_profile.empty())) {
     log_error("--light_source requires --film_stock\n");
     return 1;
   }
@@ -489,7 +491,48 @@ static int prepare_light(const Options& o, Setup& s) {
     log_error("--film_base with a capture needs a profile bundle: the capture is read as the bundle's scan is\n");
     return 1;
   }
+  // --light_source tri,<key>=<value>,...: the matrix from the scan's light's densities to the profile's, from the
+  // bundle's film model and its light's LEDs.
+  if (o.tri_light_given) {
+    if (!s.is_bundle || s.white_light) {
+      log_error("--light_source tri,%s gives the RGB light of a TriLED scan: it needs a TriLED (camera_raw_rgb) "
+                "profile bundle (--film_stock with --light_source tri, or -p such a bundle)%s\n",
+                negicc::tri_light_settings(o.tri_light).c_str(), s.white_light ? ", not a white-light one" : "");
+      return 1;
+    }
+    std::string why;
+    if (!negicc::make_light_adaptation(bundle, o.tri_light, s.light_adapt, why)) {
+      log_error("--light_source tri,%s: %s\n", negicc::tri_light_settings(o.tri_light).c_str(),
+                control_escaped(why).c_str());
+      return 1;
+    }
+    const negicc::LightAdaptation& a = s.light_adapt;
+    log_info("Scanning light (--light_source tri,%s): LEDs at %.4g, %.4g and %.4g nm, %.3g, %.3g and %.3g nm wide; "
+             "the profile's at %.4g, %.4g and %.4g nm\n", negicc::tri_light_settings(a.light).c_str(), a.peak_nm[0],
+             a.peak_nm[1], a.peak_nm[2], a.fwhm_nm[0], a.fwhm_nm[1], a.fwhm_nm[2], a.profile_peak_nm[0],
+             a.profile_peak_nm[1], a.profile_peak_nm[2]);
+    if (a.identity) {
+      log_info("  It is the profile's light: the scan is read as it is\n");
+    } else {
+      log_info("  Density above the film base, the profile's light from the scan's: R [%.4f %.4f %.4f] G [%.4f %.4f "
+               "%.4f] B [%.4f %.4f %.4f]\n", a.c[0], a.c[1], a.c[2], a.c[3], a.c[4], a.c[5], a.c[6], a.c[7], a.c[8]);
+    }
+    if (!a.note.empty()) log_warn("--light_source tri,%s: %s\n", negicc::tri_light_settings(a.light).c_str(),
+                                  a.note.c_str());
+  }
   return 0;
+}
+
+// The scan's own light (tri,...): count pixels of the scan (channels samples each, clipping at white) as the profile's
+// light would have recorded them (adapt_light_pixels), through the crosstalk correction as it applies. Every decode
+// calls it on the image the analysis reads and on the image the conversion renders, before anything else reads them, so
+// the film base, the search and the conversion see a scan made under the profile's light.
+static bool adapts_light(const Setup& s) { return s.light_adapt.on && !s.light_adapt.identity; }
+
+static void adapt_scan_light(const Setup& s, uint16_t* pixels, size_t count, int channels, double white) {
+  if (!adapts_light(s) || !pixels || count == 0) return;
+  negicc::adapt_light_pixels(s.light_adapt.c, s.bundle.has_crosstalk ? s.bundle.crosstalk_matrix_d : nullptr, pixels,
+                             count, channels, white);
 }
 
 // A density output (-P statusm, rp180 or apd): the bundle's density matrix for the measure.
@@ -1618,6 +1661,22 @@ static void detect_base(const Options& o, const Setup& s, Scan& scan, const negi
   if (!s.is_bundle) return;
   if (scan.has_given_base) {  // --film_base's capture, or a previous run's: logged where it was read
     scan.film_base = scan.given_base;
+    // The scan's own light (tri,...): a capture read by this run is under the scan's light, at the scan's exposure; the
+    // base the conversion takes is that under the profile's light, as the scan's pixels are (a previous run's is
+    // already).
+    if (scan.has_base_capture && adapts_light(s) && white > 0.0f) {
+      negicc::FilmBaseDetection& fb = scan.film_base;
+      double adapted[3];
+      negicc::adapt_light_rgb(s.light_adapt.c, white, fb.rgb, adapted);
+      double back[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+      if (s.bundle.has_crosstalk) negicc::invert3(s.bundle.crosstalk_matrix_d, back);
+      for (int c = 0; c < 3; ++c) {
+        fb.rgb[c] = adapted[c];
+        fb.decode_rgb[c] = back[c * 3] * adapted[0] + back[c * 3 + 1] * adapted[1] + back[c * 3 + 2] * adapted[2];
+      }
+      log_info("Film base (capture) under the profile's light (--light_source tri,...): R=%.1f G=%.1f B=%.1f\n",
+               fb.rgb[0], fb.rgb[1], fb.rgb[2]);
+    }
     return;
   }
   const double* xt = (s.bundle.has_crosstalk && !s.white_light) ? s.bundle.crosstalk_matrix_d : nullptr;
@@ -1723,6 +1782,11 @@ struct DecodeShared {
   bool shadow_possible = false;
   // --roi auto's frame detection parameters (decode sets them).
   FrameDetectionParams det_params;
+  // The scan's own light (tri,...): the half-size image of analyse is under the profile's light, its flat field divided
+  // already, and the clipping level it was converted against, which the decoded image is converted against too (the two
+  // are in the same units: the film base read from the one applies to the other).
+  bool half_adapted = false;
+  double half_white = 0.0;
 };
 
 }  // namespace
@@ -2344,6 +2408,20 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
     log_info("Film base for the print's search the scene takes its exposure from: %s, raised %.4fx to be no darker "
              "than the picture's thinnest film (the scene keeps its own)\n",
              scan.film_base.found ? scan.film_base.source.c_str() : "bundle", k);
+    // Film is no thinner than its base, so a base raised by a stop or more was raised to something that is not film:
+    // bare light beside the film inside the crop, or a base read far too dark. The print's A is then a density above
+    // that light, and the scene, held at that A on its own base, is darker than the print by log10(k) of film
+    // density: by k 7 a picture with nothing in it. The print says its base was raised; the scene says this.
+    constexpr float kNotFilmRaise = 2.0f;
+    if (k >= kNotFilmRaise) {
+      log_warn("the %s holds light %.1fx brighter than the film base (%s): bare light beside the film, or a base read "
+               "too dark. The scene takes its exposure from a print's search on a base raised to that light and keeps "
+               "its own base, so it comes out darker than that print, by %.2f of film density; keep bare light out of "
+               "the crop (--roi), or give the exposure (-E)\n",
+               scan.has_roi ? "crop" : "frame", (double)k,
+               scan.film_base.found ? scan.film_base.source.c_str() : "the profile bundle's own",
+               std::log10((double)k));
+    }
   }
 }
 
@@ -2412,22 +2490,24 @@ static negicc::RgbView read_base(const Options& o, Setup& s, Scan& scan, DecodeS
   // A RAW decoded through LibRaw with a flat field: the half-size image is the mosaic as recorded (the flat divides
   // it after this analysis, flat_after_half_size), read through the flat as on the CFA path.
   std::shared_ptr<const negicc::FlatTables> half_flat;
-  if (s.flat_field && !s.white_light && o.input_mode == InputMode::kRaw && flat_after_half_size(raw))
+  if (s.flat_field && !s.white_light && o.input_mode == InputMode::kRaw && flat_after_half_size(raw) &&
+      !d.half_adapted)   // the scan's own light divided it already (adapt_half_size)
     half_flat = s.flat_field->tables(half_w, half_h, true);
   negicc::RgbView half_view = negicc::RgbView::from_interleaved_rgb(
       &raw.imgdata.image[0][0], half_w, half_h, 4, (ptrdiff_t)half_w * 4,
       half_flat ? half_flat->host() : negicc::FlatSampleArgs{}, half_flat);
   // The detector's boxes are in the mosaic's pixels: give its size, not the decode's (the half-size decode's
   // own size put the base patch off the image, so neg_process fell back to the statistics).
-  // A single RAW's or linear DNG's detection (--roi auto's, or base_det with a given frame) ran on its raw data (a
-  // RAW's mosaic, a linear DNG's RGB) at the sensor's size, on either light, and runs for a given --roi too, so the
-  // replay reads the same base. An RGB file and three captures detect only for --roi auto's crop, on the assembled
+  // A single RAW's or linear DNG's detection (--roi auto's, or base_det with a given frame or a given axis) ran on its
+  // raw data (a RAW's mosaic, a linear DNG's RGB) at the sensor's size, on either light, and runs for a given --roi
+  // too, so the replay reads the same base. An RGB file and three captures detect only for --roi auto's crop, on the assembled
   // image: their base comes from the statistics, with no detection recorded for it.
   const bool raw_det = o.files.size() == 1 &&
                        (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng);
   // The half-size image is black-subtracted (LibRaw's raw2image_ex, or the reader's for an RGB file or three
   // captures), and its clip is imgdata.color.maximum; a flat field, where given, divided the mosaic before it.
-  detect_base(o, s, scan, half_view, (raw_det && o.roi_auto) ? &scan.frame_det : has_base_det ? &base_det : nullptr,
+  const FrameDetection* det = !raw_det ? nullptr : has_base_det ? &base_det : o.roi_auto ? &scan.frame_det : nullptr;
+  detect_base(o, s, scan, half_view, det,
               raw_det ? det_sensor_w : 0, raw_det ? det_sensor_h : 0, (float)raw.imgdata.color.maximum);
   return half_view;
 }
@@ -2657,9 +2737,36 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
   return true;
 }
 
+// The scan's own light (tri,...) on the LibRaw, TIFF and three-capture paths: the half-size image the analysis reads
+// (the loader's own, read by nothing after the analysis) as the profile's light would have recorded it. A flat field
+// that read_base would divide through its view (flat_after_half_size) is divided into the image first: the flat is the
+// scan light's.
+static void adapt_half_size(const Options& o, const Setup& s, DecodeShared& d, const LibRaw& raw) {
+  if (!adapts_light(s) || !raw.imgdata.image) return;
+  const int w = raw.imgdata.sizes.iwidth, h = raw.imgdata.sizes.iheight;
+  uint16_t* image = const_cast<uint16_t*>(&raw.imgdata.image[0][0]);
+  if (s.flat_field && o.input_mode == InputMode::kRaw && flat_after_half_size(raw)) {
+    const std::shared_ptr<const negicc::FlatTables> flat = s.flat_field->tables(w, h, true);
+    const negicc::RgbView view =
+        negicc::RgbView::from_interleaved_rgb(image, w, h, 4, (ptrdiff_t)w * 4, flat->host(), flat);
+    #pragma omp parallel for schedule(static)
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        uint16_t px[3];
+        view.sample(x, y, px);
+        std::copy(px, px + 3, image + ((size_t)y * w + x) * 4);
+      }
+    }
+  }
+  d.half_white = (double)raw.imgdata.color.maximum;
+  adapt_scan_light(s, image, (size_t)w * h, 4, d.half_white);
+  d.half_adapted = true;
+}
+
 // The analysis of the half-size image on the LibRaw, TIFF, JPEG and three-capture paths: for every bundle conversion,
 // since every one reads the film base from it (the CFA path does that inline).
 static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, const LibRaw& raw) {
+  adapt_half_size(o, s, d, raw);
   FrameDetection& base_det = d.base_det;
   bool& has_base_det = d.has_base_det;
   int& det_sensor_w = d.det_sensor_w;
@@ -2755,6 +2862,16 @@ static bool find_frame_auto(Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]
   det_params.crop_align = mosaic.step;
   detect_frame_given_base(scan, mosaic, det_params, scan.frame_det);
   scan.base_det_format = det_params.format;   // read_base takes this detection for the base
+  // A given axis (--roi auto h|v) places the frame only. The film base reads the detection a given --roi's does, on
+  // the format found and without the axis, as the CFA path's does (detect_cfa_film_base): the replay gives the frame
+  // and the format, not the axis, and has to read the same base.
+  if (det_params.axis_hint) {
+    FrameDetectionParams base_params;
+    base_params.format = det_params.format;
+    detect_film_frame(mosaic, base_params, d.base_det);
+    d.has_base_det = true;
+    scan.base_det_format = base_params.format;
+  }
   scan.t_frame_det_ms = (omp_get_wtime() - t_det_0) * 1000.0;
   det_sensor_w = mosaic.width;
   det_sensor_h = mosaic.height;
@@ -3142,6 +3259,20 @@ static int decode_cfa(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
   }
   full_half_view = negicc::RgbView::from_cfa_half(
       cfa_origin, cfa_pitch, src_w, src_h, filters, nullptr, flat_half, flat_half_tables);
+  // The scan's own light (tri,...): the analysis reads a half-size image of its own, sampled through the view (its flat
+  // field divided) and converted to the profile's light; the mosaic stays the scan's for the frame detector and the
+  // render.
+  if (adapts_light(s)) {
+    const int vw = full_half_view.width, vh = full_half_view.height;
+    scan.adapted_half.resize((size_t)vw * vh * 3);
+    uint16_t* dst = scan.adapted_half.data();
+    #pragma omp parallel for schedule(static)
+    for (int y = 0; y < vh; ++y) {
+      for (int x = 0; x < vw; ++x) full_half_view.sample(x, y, dst + ((size_t)y * vw + x) * 3);
+    }
+    adapt_scan_light(s, dst, (size_t)vw * vh, 3, (double)cfa_white_level);
+    full_half_view = negicc::RgbView::from_interleaved_rgb(dst, vw, vh, 3);
+  }
   if (s.is_bundle) {
     detect_cfa_film_base(o, s, scan, full_half_view, cfa_origin, src_w, src_h, cfa_pitch, filters, cfa_white_level,
                          floor_det, has_floor_det);
@@ -3262,7 +3393,8 @@ static int decode_raw(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
   // white-light decode runs the detector on every scan's mosaic as unpacked, with the default parameters, and reads the
   // base from its rebate patch; neg_process does the same, with
   // --film_format when given (every format otherwise, as the station), so both read the same base. With --roi auto
-  // the detection that found the frame serves (base_det: above).
+  // the detection that found the frame serves, or, with its axis given (--roi auto h|v), one more without the axis
+  // (find_frame_auto).
   // A linear DNG too: --roi auto detects on it (film_image_from_raw reads its RGB), so its replay with the recorded
   // --roi must as well.
   if (!o.roi_auto && s.is_bundle && o.files.size() == 1 &&
@@ -3337,6 +3469,19 @@ int decode(const Options& o, Setup& s, Scan& scan) {
                         ? decode_rgb_file(o, s, scan, d, proc)
                         : decode_raw(o, s, scan, d, unpacked_probe, proc);
     if (ret) return 1;
+    // The scan's own light (tri,...): the decoded image as the profile's light would have recorded it, as the analysis
+    // read its half size (adapt_half_size).
+    if (adapts_light(s)) {
+      if (!proc->imgdata.image || !(d.half_white > 0.0)) {
+        log_error("--light_source tri with a light of its own: the decoded image has no clipping level to convert it "
+                  "against\n");
+        proc->free_image();
+        delete proc;
+        return 1;
+      }
+      adapt_scan_light(s, &proc->imgdata.image[0][0],
+                       (size_t)proc->imgdata.sizes.iwidth * proc->imgdata.sizes.iheight, 4, d.half_white);
+    }
     if (orient_decoded(o, s, scan, proc)) return 1;
   }
 
@@ -3393,7 +3538,6 @@ int begin_conversion(const Options& o, const Setup& s, Conversion& c) {
 
 int render(const Options& o, const Setup& s, Scan& scan, Backend& backend) {
   (void)o;
-  (void)s;
   if (!scan.cfa) return 0;  // LibRaw's decode, a TIFF, a JPEG or three captures: the image is in scan.proc already
   const double t_step5_debayer_0 = omp_get_wtime();
   LibRaw* proc = scan.proc.get();
@@ -3425,6 +3569,11 @@ int render(const Options& o, const Setup& s, Scan& scan, Backend& backend) {
   };
   backend.render(scan.mosaic, r, dst_w, dst_h, scan.rgb3, free_frame);   // sizes scan.rgb3
   scan.full_size_decode = backend.render_ran;
+  // The scan's own light (tri,...): the rendered frame as the profile's light would have recorded it, as the analysis
+  // read its half size.
+  if (scan.rgb3.size() == (size_t)dst_w * dst_h * 3) {
+    adapt_scan_light(s, scan.rgb3.data(), (size_t)dst_w * dst_h, 3, (double)scan.mosaic.white_level);
+  }
   for (int k = 0; k < 4; ++k) free_frame(k);
   scan.mosaic = MosaicInput();
 

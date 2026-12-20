@@ -657,6 +657,32 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
              m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
   }
 
+  // --light_source tri,<key>=<value>,...: the scan's light and the matrix that took its densities to the profile's
+  // light's (light_adapt.h); null when the scan is taken as made under the profile's light.
+  if (!s.light_adapt.on) {
+    u["scan_light"] = nullptr;
+  } else {
+    const negicc::LightAdaptation& a = s.light_adapt;
+    const std::string value = "tri," + negicc::tri_light_settings(a.light);
+    ordered_json mj = ordered_json::array();
+    for (int i = 0; i < 9; ++i) mj.push_back(a.c[i]);
+    u["scan_light"] = {{"light_source", value},
+                       {"name", a.light.name.empty() ? ordered_json(nullptr) : ordered_json(a.light.name)},
+                       {"peak_nm", {a.peak_nm[0], a.peak_nm[1], a.peak_nm[2]}},
+                       {"fwhm_nm", {a.fwhm_nm[0], a.fwhm_nm[1], a.fwhm_nm[2]}},
+                       {"profile_peak_nm", {a.profile_peak_nm[0], a.profile_peak_nm[1], a.profile_peak_nm[2]}},
+                       {"profile_fwhm_nm", {a.profile_fwhm_nm[0], a.profile_fwhm_nm[1], a.profile_fwhm_nm[2]}},
+                       {"density_matrix", mj},
+                       {"what", "density above the film base: the profile's light = density_matrix x the scan's "
+                                "light, row-major; the scan's pixels are converted with it before the film base is "
+                                "read"},
+                       {"note", a.note.empty() ? ordered_json(nullptr) : ordered_json(a.note)}};
+    log_info("  Scanning light: %s (LEDs at %.4g, %.4g, %.4g nm; the profile's at %.4g, %.4g, %.4g nm)%s\n",
+             value.c_str(), a.peak_nm[0], a.peak_nm[1], a.peak_nm[2], a.profile_peak_nm[0], a.profile_peak_nm[1],
+             a.profile_peak_nm[2],
+             a.identity ? ": the profile's light" : ", its densities converted to the profile's light's");
+  }
+
   if (!s.is_bundle) {
     u["film_base"] = nullptr;
     log_info("  Film base: none (no profile bundle)\n");
@@ -946,6 +972,20 @@ static void put_matrix(ordered_json& j, const Sidecar& sc) {
                            {"b", (sc.pin_mask & PIN_B) != 0}}}};
 }
 
+// The frame of a replay: --roi with its turn and flips, or, where the whole image was converted, the turn and the
+// flips by their own options, which the replay needs as much as a frame's.
+static void put_cli_frame(std::vector<std::string>& cli, const Sidecar& sc) {
+  if (sc.has_roi) {
+    cli.push_back("--roi");
+    for (int v : {sc.roi[0], sc.roi[1], sc.roi[2], sc.roi[3], sc.rot_cw, sc.hflip ? 1 : 0, sc.vflip ? 1 : 0})
+      cli.push_back(std::to_string(v));
+    return;
+  }
+  if (sc.rot_cw != 0) cli.insert(cli.end(), {"--rot_cw", std::to_string(sc.rot_cw)});
+  if (sc.hflip) cli.push_back("--hflip");
+  if (sc.vflip) cli.push_back("--vflip");
+}
+
 // The command line that renders the same pixels again from the recorded values (cli_equivalent).
 static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // The values -E, --gain_g and --gain_b take: the station's with a bundle, else the absolute ones.
@@ -954,11 +994,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   if (!egb) egb = abs_egb;
   std::vector<std::string> cli = {"-E", num_str(egb[0], "%.9g"), "--gain_g", num_str(egb[1], "%.9g"), "--gain_b",
                                   num_str(egb[2], "%.9g")};
-  if (sc.has_roi) {
-    cli.push_back("--roi");
-    for (int v : {sc.roi[0], sc.roi[1], sc.roi[2], sc.roi[3], sc.rot_cw, sc.hflip ? 1 : 0, sc.vflip ? 1 : 0})
-      cli.push_back(std::to_string(v));
-  }
+  put_cli_frame(cli, sc);
   if (sc.is_bundle && sc.bundle_target_idx >= 0)
     cli.insert(cli.end(), {"--target", std::to_string(sc.bundle_target_idx)});
   if (sc.input_curves && (sc.cli_input_curves ? *sc.cli_input_curves : *sc.input_curves).active()) {
@@ -1003,11 +1039,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
                            sc.density_json.empty();
   if ((!sc.print_id.empty() || rerun_scene) && sc.density_json.empty()) {
     cli.clear();
-    if (sc.has_roi) {
-      cli.push_back("--roi");
-      for (int v : {sc.roi[0], sc.roi[1], sc.roi[2], sc.roi[3], sc.rot_cw, sc.hflip ? 1 : 0, sc.vflip ? 1 : 0})
-        cli.push_back(std::to_string(v));
-    }
+    put_cli_frame(cli, sc);
     // The scene at the print's exposure on a given bracket: the bracket is the one value it was given.
     if (rerun_scene && sc.scene_at_print && sc.scene_print_target >= 0)
       cli.insert(cli.end(), {"--target", std::to_string(sc.scene_print_target)});
@@ -1049,11 +1081,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // same file and its CLFs.
   if (!sc.density_json.empty()) {
     cli.clear();
-    if (sc.has_roi) {
-      cli.push_back("--roi");
-      for (int v : {sc.roi[0], sc.roi[1], sc.roi[2], sc.roi[3], sc.rot_cw, sc.hflip ? 1 : 0, sc.vflip ? 1 : 0})
-        cli.push_back(std::to_string(v));
-    }
+    put_cli_frame(cli, sc);
     if (sc.density_fit_off) cli.insert(cli.end(), {"--fit_curves", "off"});
     if (sc.fit_clut_arg) cli.insert(cli.end(), {"--fit_clut", sc.fit_clut_arg});
     // The search's model, iterations and backend, as on a print: the recorded balance and each print's search depend

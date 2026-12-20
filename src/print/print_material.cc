@@ -384,13 +384,16 @@ void exposure_to_xyz(const PrintMaterial& m, const double log_e[3], double xyz[3
   amounts_to_xyz(m, amount, xyz);
 }
 
+}  // namespace
+
 // Q: the 3x3 from a film's dye amounts to the density above the film base that response (rows R, G, B, 401 samples)
 // reads, least squares with no offset on the film model's fixed sample colours. The film is opaque beyond its
 // measured data (film.measured_to_nm), as spektrafilm takes it: the response there reads no light. Every density read
 // is the logarithm of a transmittance 10^-D weighted by the response, which must be a finite number above 0: a density
-// for which a double holds 10^-D as 0 or infinity (a dye density of -13822, say) has none. False with why in why.
+// for which a double holds 10^-D as 0 or infinity (a dye density of -13822, say) has none. False with why in why,
+// which names a row of the response as reader and its number ("the print's layer 0").
 bool film_to_print_density(const FilmModel& film, const std::vector<double> response[3], double q[9],
-                           std::string& why) {
+                           std::string& why, const char* reader) {
   // A film model whose spectra are not on the spectral grid, or with no dye amount for each log exposure (one built by
   // a caller, or in a bundle moved from), is not read beyond its data.
   bool whole = film.base.size() == (size_t)kCieSamples;
@@ -409,10 +412,10 @@ bool film_to_print_density(const FilmModel& film, const std::vector<double> resp
     double t = 0.0;
     for (int w = 0; w < kCieSamples; ++w) sum[c] += response[c][w];
     for (int w = 0; w < end; ++w) t += std::pow(10.0, -film.base[w]) * response[c][w];
-    if (!(sum[c] > 0.0)) return why = "the print's layer " + std::to_string(c) + " has no response", false;
+    if (!(sum[c] > 0.0)) return why = std::string(reader) + " " + std::to_string(c) + " has no response", false;
     base_density[c] = -std::log10(t / sum[c]);
     if (!std::isfinite(base_density[c])) {
-      return why = "the density of film_model.base_density that the print's layer " + std::to_string(c) +
+      return why = std::string("the density of film_model.base_density that ") + reader + " " + std::to_string(c) +
                    " reads is not a finite number", false;
     }
   }
@@ -435,7 +438,7 @@ bool film_to_print_density(const FilmModel& film, const std::vector<double> resp
         if (!std::isfinite(d[c])) {
           char at[32];
           snprintf(at, sizeof at, "%.9g", film.log_exposure[i]);
-          return why = std::string("the density that the print's layer ") + std::to_string(c) + " reads of " +
+          return why = std::string("the density that ") + reader + " " + std::to_string(c) + " reads of " +
                        "film_model's neutral at log exposure " + at + " (its dye_density, neutral_dye_amounts and " +
                        "base_density) is not a finite number", false;
         }
@@ -462,8 +465,6 @@ bool film_to_print_density(const FilmModel& film, const std::vector<double> resp
   }
   return true;
 }
-
-}  // namespace
 
 namespace {
 
