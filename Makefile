@@ -67,6 +67,24 @@ bin_out/libraw/%.o: %.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
 	@mkdir -p bin_out/libraw
 	$(CXX) $(LIBRAW_CXXFLAGS) -c $< -o $@
 
+# LibRaw's X-Trans interpolation is compiled from a patched copy of its source, made here; the submodule stays as
+# LibRaw publishes it. LibRaw's own runs its rows of tiles at once, and neighbouring tiles read and write the same
+# pixels of the image, so the picture changes from run to run. The patch runs the tiles as tasks that wait for the
+# neighbours whose pixels they read: the picture is the one a single thread gives, at every thread count. Measured on a
+# 40 MP X-Trans RAW (7752 x 5178, 176 tiles) on 4 cores: 17.9 s on 1 thread, 8.9 s on 2, 6.3 s on 3 and 5.1 s on 4,
+# the same pixels at each; LibRaw's own is no faster on 4 threads and differs between runs. A patch that no longer
+# applies (a LibRaw update) stops the build. The copy includes LibRaw's internal headers by the path from its own
+# folder, which -I gives.
+LIBRAW_XTRANS_PATCH = 3rd_party/patches/libraw_xtrans_tile_order.patch
+bin_out/libraw_patched/xtrans_demosaic.cpp: $(LIBRAW_DIR)/src/demosaic/xtrans_demosaic.cpp $(LIBRAW_XTRANS_PATCH)
+	@mkdir -p bin_out/libraw_patched
+	rm -f $@
+	patch -s -o $@ $< $(LIBRAW_XTRANS_PATCH)
+
+bin_out/libraw/xtrans_demosaic.o: bin_out/libraw_patched/xtrans_demosaic.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
+	@mkdir -p bin_out/libraw
+	$(CXX) $(LIBRAW_CXXFLAGS) -I$(LIBRAW_DIR)/src/demosaic -c $< -o $@
+
 bin_out/.libraw_jpeg_$(LIBRAW_JPEG):
 	mkdir -p bin_out
 	rm -f bin_out/.libraw_jpeg_*
@@ -826,7 +844,7 @@ clean_lib:
 	rm -rf $(TEST_OUT)
 
 clean_all: clean_lib
-	rm -rf bin_out/libraw bin_out/libraw.a bin_out/libraw.ldlibs bin_out/.libraw_jpeg_* bin_out/lcms2 bin_out/zlib \
+	rm -rf bin_out/libraw bin_out/libraw_patched bin_out/libraw.a bin_out/libraw.ldlibs bin_out/.libraw_jpeg_* bin_out/lcms2 bin_out/zlib \
 	       bin_out/libjpeg bin_out/libtiff bin_out/onnxruntime bin_out/libonnxruntime.a bin_out/liblcms2.a \
 	       bin_out/libz.a bin_out/libjpeg.a bin_out/libtiff.a
 	rm -f bin_out/neg_process

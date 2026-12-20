@@ -1,0 +1,77 @@
+diff --git a/src/demosaic/xtrans_demosaic.cpp b/src/demosaic/xtrans_demosaic.cpp
+index ca98dc3..be59d23 100644
+--- a/src/demosaic/xtrans_demosaic.cpp
++++ b/src/demosaic/xtrans_demosaic.cpp
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include "../../internal/dcraw_defs.h"
++#include <vector>
+ 
+ #define fcol(row, col) xtrans[(row + 6) % 6][(col + 6) % 6]
+ /*
+@@ -174,10 +175,41 @@ void LibRaw::xtrans_interpolate(int passes)
+   size_t buffer_size = LIBRAW_AHD_TILE * LIBRAW_AHD_TILE * (ndir * 11 + 6);
+   char** buffers = malloc_omp_buffers(buffer_count, buffer_size);
+ 
++    /* negicc: the tiles in an order that gives the same picture at every thread count.
++       A tile reads the image over its 512 x 512 pixels and writes its result back into it, less an 8 pixel rim, and
++       the tiles step by 496: so a tile reads, in the 8 pixels along its top and left, what the tiles above and to
++       the left wrote (the green they interpolated, where the image held the green's lower limit), and the tiles to
++       the right and below write where it has read. LibRaw runs the rows of tiles at once, and which of two
++       neighbours comes first then changes from run to run, and the pixels with it. Here each tile is a task that
++       waits for the tile to its left and for the tile above and to the right (above, in the last column). Every two
++       tiles that share pixels are then in the order one thread takes them, row by row and left to right, directly
++       or through the tiles between them, and tiles that share none run together. */
++    const int tile_step = LIBRAW_AHD_TILE - 16;
++    int tile_rows = 0, tile_cols = 0;
++    for (int top = 3; top < height - 19; top += tile_step)
++        tile_rows++;
++    for (int left = 3; left < width - 19; left += tile_step)
++        tile_cols++;
++    /* One byte a tile to name it in the depend clauses, then two a tile for a tile with no neighbour to wait for. */
++    std::vector<char> tile_done((size_t)tile_rows * tile_cols * 3);
++    char* done = tile_done.data();
++
++#if defined(LIBRAW_USE_OPENMP)
++# pragma omp parallel
++# pragma omp single
++#endif
++    for (int tile_row = 0; tile_row < tile_rows; tile_row++)
++    for (int tile_col = 0; tile_col < tile_cols; tile_col++)
++    {
++        const int tile = tile_row * tile_cols + tile_col;
++        char* self = done + tile;
++        char* left_tile = tile_col > 0 ? self - 1 : done + tile_rows * tile_cols + tile;
++        char* above_right = tile_row > 0 ? done + (tile_row - 1) * tile_cols + MIN(tile_col + 1, tile_cols - 1)
++                                         : done + 2 * tile_rows * tile_cols + tile;
+ #if defined(LIBRAW_USE_OPENMP)
+-# pragma omp parallel for schedule(dynamic) default(none) firstprivate(buffers, allhex, passes, sgrow, sgcol, ndir) shared(dir) 
++# pragma omp task firstprivate(tile_row, tile_col) \
++    depend(in: left_tile[0], above_right[0]) depend(out: self[0])
+ #endif
+-    for (int top = 3; top < height - 19; top += LIBRAW_AHD_TILE - 16)
+     {
+ #if defined(LIBRAW_USE_OPENMP)
+         char* buffer = buffers[omp_get_thread_num()];
+@@ -198,7 +230,7 @@ void LibRaw::xtrans_interpolate(int passes)
+         homo = (char(*)[LIBRAW_AHD_TILE][LIBRAW_AHD_TILE])(
+             buffer + LIBRAW_AHD_TILE * LIBRAW_AHD_TILE * (ndir * 10 + 6));
+ 
+-        for (int left = 3; left < width - 19; left += LIBRAW_AHD_TILE - 16)
++        const int top = 3 + tile_row * tile_step, left = 3 + tile_col * tile_step;
+         {
+             int mrow = MIN(top + LIBRAW_AHD_TILE, height - 3);
+             int mcol = MIN(left + LIBRAW_AHD_TILE, width - 3);
+@@ -424,10 +456,7 @@ void LibRaw::xtrans_interpolate(int passes)
+                 }
+         }
+     }
+-  
+-#ifdef LIBRAW_USE_OPENMP
+-#pragma omp barrier
+-#endif
++    }
+ 
+     free_omp_buffers(buffers, buffer_count);
+ 

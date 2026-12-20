@@ -25,6 +25,9 @@
 3rd_party/libtiff	3rd_party/libtiff/LICENSE.md	LICENSE.libtiff.md
 3rd_party/onnxruntime	3rd_party/onnxruntime/LICENSE	LICENSE.onnxruntime
 3rd_party/onnxruntime	3rd_party/onnxruntime/ThirdPartyNotices.txt	ThirdPartyNotices.onnxruntime.txt
+3rd_party/patches	3rd_party/libraw/COPYRIGHT	COPYRIGHT.libraw
+3rd_party/patches	3rd_party/libraw/LICENSE.LGPL	LICENSE.libraw.LGPL
+3rd_party/patches	3rd_party/libraw/LICENSE.CDDL	LICENSE.libraw.CDDL
 3rd_party/picosha2	3rd_party/picosha2/LICENSE	LICENSE.picosha2
 3rd_party/spektrafilm	3rd_party/spektrafilm/SPEKTRAFILM_LICENSE.txt	LICENSE.spektrafilm
 3rd_party/spektrafilm	COPYING	COPYING
