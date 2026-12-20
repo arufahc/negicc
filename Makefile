@@ -355,8 +355,8 @@ DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC $(OPENMP_CFLAGS) -ffp-contract=off -fsign
 GPU_PASSES_HDRS = src/convert/color_chain.h src/common.h src/preprocess/debayer.h src/preprocess/flat_field.h \
                   src/preprocess/frame_detector.h src/preprocess/gpu_common.h src/convert/render_cpu.h \
                   src/convert/render_gpu.h src/preprocess/rgb_view.h
-CORE_HDRS = $(GPU_PASSES_HDRS) src/search/fit_curves.h src/search/fit_clut.h src/search/tone_stage.h \
-            src/preprocess/film_base.h src/profiles/embedded_data.h src/input/camera_anchor.h
+CORE_HDRS = $(GPU_PASSES_HDRS) src/convert/row_kernel.h src/search/fit_curves.h src/search/fit_clut.h \
+            src/search/tone_stage.h src/preprocess/film_base.h src/profiles/embedded_data.h src/input/camera_anchor.h
 NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
               src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
               src/search/search_common.h src/search/scene_search.h src/search/print_search.h src/print/density.h \
