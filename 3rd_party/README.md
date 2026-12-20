@@ -12,7 +12,7 @@
   `zlib/LICENSE`), built into `bin_out/libz.a` like Little-CMS; LibRaw is compiled against it.
 - `libtiff/`: [libtiff](https://gitlab.com/libtiff/libtiff), a git submodule pinned to release 4.7.2 (libtiff
   licence, see `libtiff/LICENSE.md`), built into `bin_out/libtiff.a` with Deflate (the pinned zlib), LZW, PackBits,
-  JPEG (libjpeg-turbo) and the other built-in codecs; neg_process reads TIFF input with it (`np_input.cc`).
+  JPEG (libjpeg-turbo) and the other built-in codecs; neg_process reads TIFF input with it (`src/input/rgb_input.cc`).
 - `libjpeg-turbo/`: [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo), a git submodule pinned to
   release 3.2.1 (IJG and BSD licences, see `libjpeg-turbo/LICENSE.md`), built into `bin_out/libjpeg.a` without SIMD;
   neg_process reads JPEG input with it, and libtiff JPEG-compressed TIFFs.
@@ -47,10 +47,15 @@
   - It is tested on x86_64 only (README.md, Build).
   - Telemetry is off (`onnxruntime_USE_TELEMETRY=OFF`), so the library has no telemetry code.
   - `make ORT_DIR=<folder>` links a prebuilt ONNX Runtime's shared library instead, from a folder with `include/` and
-    `lib/<arch>/libonnxruntime.so`.
+    `lib/libonnxruntime.so` (a release archive of ONNX Runtime, unpacked) or `lib/<arch>/libonnxruntime.so`.
 - `tiff_head.h`: negicc's fork of LibRaw's TIFF header writer (`src/write/file_write.cpp`, not public API), changed
-  here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`np_output.cc`).
+  here and not synced with LibRaw: it writes the header of `write_tiff`'s output (`image_writer.cc`).
 - `tiff.h`: TIFF tag definitions used by `tiff_head.h`.
+- `patches/`: negicc's changes to a submodule's source, applied by the Makefile to a copy under `bin_out/` so that the
+  submodule stays as its project publishes it. `libraw_xtrans_tile_order.patch` changes LibRaw's
+  `src/demosaic/xtrans_demosaic.cpp` (CDDL 1.0 or LGPL 2.1, as LibRaw): its X-Trans interpolation runs its tiles in an
+  order that gives the same picture at every thread count. After moving LibRaw to another release, a patch that no
+  longer applies stops the build: remake it against the new source.
 - `elle_icc_profiles/`: Elle Stone's ICC profiles (CC BY-SA 3.0, `LICENSE` in the directory) as C arrays made with
   `xxd -i`: the two sRGB profiles the sRGB outputs embed and `LargeRGB_elle_V2_g18.h` (ProPhoto primaries, D50, gamma
   461/256), which `-P prophoto` embeds, from `profiles/LargeRGB-elle-V2-g18.icc` of
@@ -59,10 +64,13 @@
   [colour-science](https://github.com/colour-science/colour) 0.4.7's `DATA_LIGHT_SOURCES_COMMON["Kinoton 75P"]` (380 to
   780 nm at 2 nm, as that file writes it; BSD-3-Clause, Copyright 2013 Colour Developers, whose notice, conditions and
   disclaimer the header carries, and `colour/LICENSE` colour-science's licence file). It is the viewing light
-  spektrafilm's two print films name (`print_emulation.cc`, interpolated linearly onto the 1 nm grid). The header says
+  spektrafilm's two print films name (`print_material.cc`, interpolated linearly onto the 1 nm grid). The header says
   how it was exported.
 - `NOTICES`: the licence notices the release archive carries, one row per notice file: the third-party item shipped in
-  `neg_process` (an entry here, a library ONNX Runtime's build fetched, a model directory with a licence, or a profile
-  bundle whose `film_model` block names a licence), the file with its notice, and its name in the archive. `make
-  release_notices NOTICES_DIR=<dir>` copies them, and fails when a shipped third-party item has no row or its notice is
-  missing.
+  `neg_process` (an entry here, a library ONNX Runtime's build fetched, a model directory with a licence or a notice
+  such as `models/skin_head/NOTICE.md`, the data the skin head was trained from, or a profile bundle whose
+  `film_model` block names a licence), the file with its notice, and its name in the archive. `make release_notices
+  NOTICES_DIR=<dir>` copies them, and fails when a shipped third-party item has no row or its notice is missing. A
+  build with a prebuilt ONNX Runtime (`ORT_DIR`, as on macOS) ships that library's notices instead of the
+  submodule's and its build's libraries', and on macOS those of Homebrew's libomp: the rows `@ORT_DIR@` and
+  `@LIBOMP_PREFIX@`.

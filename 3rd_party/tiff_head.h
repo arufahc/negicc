@@ -61,7 +61,7 @@ void tiff_set(struct tiff_hdr *th, ushort *ntag, ushort tag,
 // Use their values instead of width and height from |proc|.
 // This is useful when outputting an image that is different size
 // than that of the processed raw.
-// The image is three 16-bit samples a pixel, RGB, in one strip, as write_tiff (np_output.cc) writes it whatever the
+// The image is three 16-bit samples a pixel, RGB, in one strip, as write_tiff (image_writer.cc) writes it whatever the
 // RAW's colours; the caller checks that the header, the profile and the strip fit a classic TIFF's 32-bit offsets.
 // A field the RAW does not record usably (no capture time; an exposure time, f-number or focal length that is negative,
 // not finite or too large for its numerator; an ISO speed a SHORT cannot hold) is left out rather than written wrong.

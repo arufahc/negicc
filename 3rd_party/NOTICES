@@ -4,6 +4,11 @@
 # ONNX Runtime's build fetches the libraries it links into bin_out/onnxruntime/_deps. Each one's source folder there
 # (<name>-src) is an item, with the notice files its source carries. mp11 (Boost) has none; ONNX Runtime's
 # ThirdPartyNotices.txt holds the Boost Software License for it.
+# A build with a prebuilt ONNX Runtime (make ORT_DIR=<folder>, the macOS build) ships its library in place of
+# 3rd_party/onnxruntime and the libraries its build fetched: the item @ORT_DIR@ is that folder, whose
+# ThirdPartyNotices.txt covers the libraries in the library. On macOS OpenMP is Homebrew's libomp (LLVM's), the item
+# @LIBOMP_PREFIX@. make release_notices puts in the folders the build used and leaves out the rows of items it does not
+# ship.
 3rd_party/argparse	3rd_party/argparse/LICENSE	LICENSE.argparse
 3rd_party/colour	3rd_party/colour/LICENSE	LICENSE.colour
 3rd_party/config	3rd_party/libjpeg-turbo/LICENSE.md	LICENSE.libjpeg-turbo.md
@@ -20,6 +25,9 @@
 3rd_party/libtiff	3rd_party/libtiff/LICENSE.md	LICENSE.libtiff.md
 3rd_party/onnxruntime	3rd_party/onnxruntime/LICENSE	LICENSE.onnxruntime
 3rd_party/onnxruntime	3rd_party/onnxruntime/ThirdPartyNotices.txt	ThirdPartyNotices.onnxruntime.txt
+3rd_party/patches	3rd_party/libraw/COPYRIGHT	COPYRIGHT.libraw
+3rd_party/patches	3rd_party/libraw/LICENSE.LGPL	LICENSE.libraw.LGPL
+3rd_party/patches	3rd_party/libraw/LICENSE.CDDL	LICENSE.libraw.CDDL
 3rd_party/picosha2	3rd_party/picosha2/LICENSE	LICENSE.picosha2
 3rd_party/spektrafilm	3rd_party/spektrafilm/SPEKTRAFILM_LICENSE.txt	LICENSE.spektrafilm
 3rd_party/spektrafilm	COPYING	COPYING
@@ -47,9 +55,13 @@ bin_out/onnxruntime/_deps/pytorch_cpuinfo-src	bin_out/onnxruntime/_deps/pytorch_
 bin_out/onnxruntime/_deps/re2-src	bin_out/onnxruntime/_deps/re2-src/LICENSE	LICENSE.onnxruntime.re2
 bin_out/onnxruntime/_deps/safeint-src	bin_out/onnxruntime/_deps/safeint-src/LICENSE	LICENSE.onnxruntime.safeint
 models/dinov3-small	models/dinov3-small/LICENSE.md	LICENSE.dinov3.md
+models/skin_head	models/skin_head/NOTICE.md	NOTICE.skin-head.md
 profiles/Ektar100-A7R4-D65/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
 profiles/Ektar100-A7R4-TriLED/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
 profiles/Portra160-A7R4-D65/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
 profiles/Portra160-A7R4-TriLED/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
 profiles/Portra400-A7R4-D65/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
 profiles/Portra400-A7R4-TriLED/bundle.json	3rd_party/spektrafilm/FILM_MODEL_NOTICE.txt	NOTICE.film-model.txt
+@ORT_DIR@	@ORT_DIR@/LICENSE	LICENSE.onnxruntime
+@ORT_DIR@	@ORT_DIR@/ThirdPartyNotices.txt	ThirdPartyNotices.onnxruntime.txt
+@LIBOMP_PREFIX@	@LIBOMP_PREFIX@/LICENSE.TXT	LICENSE.libomp

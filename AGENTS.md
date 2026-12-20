@@ -60,19 +60,20 @@ files, scripts, or source comments. Use relative paths instead.
 
 ## Code Style Rules
 
-- Do not introduce arbitrary namespaces (e.g. `namespace dinov3`) in application and engine sources (`neg_process.cc`,
-  `pipeline.cc`, `print_emulation.cc`, `np_output.cc`, `tone_stage.cc`, `renderers.cc`, etc.), which reside in the
-  global namespace.
-  The shared pipeline files consumed by
-  the companion application (the colour pipeline, flat field, image view, input curves and film base detector parts of
-  `negicc_core.h`, the white-light balance part of `negicc.h`, and `rgb_view.cc`, `gpu_passes.cu`, `flat_field.cc`
-  and the film base detector in `film_detector.cc`) use `namespace negicc`, and so do the joint curve fit's model and
-  solver in `multi_target_optimizer.cc`, the TIFF and JPEG readers in
-  the inputs part of
-  `negicc.h` and in `np_input.cc` (`RgbImage`, `read_tiff`, `read_jpeg`, `to_linear_rec2020`) and `dilate` in the
-  frame detector part of `negicc_core.h`; the rest of the inputs part and `np_input.cc`, and of the frame detector
-  part and the frame detector in `film_detector.cc`, is in the global namespace, and so are `FilmBaseCapture` and the
-  capture's tile thresholds (`kBaseTileGrid` and those after it) in the film base detector part of `negicc_core.h`.
+- The library (everything under `src/input`, `src/preprocess`, `src/profiles`, `src/search`, `src/convert` and
+  `src/print`, and `src/common.h`) is in `namespace negicc`; neg_process's own sources in `src/output` and `src/cli`
+  are in the global namespace. Two library names stay global: `OutputEncoding` (with its `ENCODE_*` values) and
+  `ProfileData` in `profile_bundle.h`, each of which extends the `negicc` type of the same name in `color_chain.h`. Do
+  not introduce other namespaces (e.g. `namespace dinov3`). A struct, class, constant or helper function that one
+  source file defines and uses alone, and no header declares, goes in that file's anonymous namespace
+  (`namespace { ... }`) or is `static`. `include/negicc_compat.h` (included at the end of `include/negicc.h`) is
+  temporary: a `using negicc::Name;` for each library name that was global before the library moved into `negicc`, so
+  that code not yet changed (`src/output`, `src/cli` and the companion application) compiles unchanged; remove it once
+  that code names `negicc::` itself.
+- The sources are under `src/`, one folder per pipeline stage (`input`, `preprocess`, `profiles`, `search`,
+  `convert`, `print`, `output`, `cli`), and include one another by the path from `src/` (`#include
+  "preprocess/rgb_view.h"`). `include/negicc.h` is the library's umbrella header for downstream builds; `output/` and
+  `cli/` are neg_process's own and no library source includes them.
 
 ---
 
@@ -93,7 +94,7 @@ Rules for any OpenMP parallel region added to this repository:
 - **Say it at the region.** A short comment gives what was measured, where, and what thread count the region uses.
 - **One thread count for the whole program; when none is given, the smaller of 16 and the physical cores the process
   may run on.** A program calls `negicc::apply_default_thread_count()` once before its first parallel region
-  (`neg_process` does). `OMP_NUM_THREADS` is honoured as it is. The 16 (`kDefaultThreadCap`, `negicc_core.h`) is the
+  (`neg_process` does). `OMP_NUM_THREADS` is honoured as it is. The 16 (`kDefaultThreadCap`, `common.h`) is the
   owner's number: a default must not take every core for a small gain. Measured on a 192-thread machine (96 cores),
   a conversion takes 12.1 s at 8 threads, 10.3 s at 16, 9.1 s at 32 and 7.7 s at 96, and uses 57, 62, 73 and 155 CPU
   seconds; OpenMP's own default, every hardware thread, is slower than 96. A Jetson Orin Nano has 6 cores, so its
@@ -103,20 +104,28 @@ Rules for any OpenMP parallel region added to this repository:
   the program's count, so nothing in the program runs with a number of its own. Do not give a runtime a fixed count.
 - **Batch runs set `OMP_NUM_THREADS` for every process,** so that processes times threads stays within the machine's
   cores.
-- **Measured so far:** the quarter turn of a region that is not square (`extract_roi_and_transform`, `np_input.cc`),
+- **Measured so far:** the quarter turn of a region that is not square (`extract_roi_and_transform`, `raw_input.cc`),
   on a 9000 x 6000 region of a 60 MP RAW: 1.27 s on 1 thread, 0.41 s on 4, 0.22 s on 8, 0.13 s on 16 and 0.11 s on
   24, so it takes the program's thread count with no cap; identical output at 1, 4 and 16 threads, and no race in a
   ThreadSanitizer build at those counts.
-- **Measured so far:** the print table's rows (`print_table`, `print_emulation.cc`), the 45^3 table with the greys held
+- **Measured so far:** the print table's rows (`print_table`, `print_icc.cc`), the 45^3 table with the greys held
   neutral: 0.62 s on 1 thread, 0.16 s on 4, 0.088 s on 8, 0.045 s on 16, 0.025 s on 32, 0.012 s on 96 and 0.021 s on
   192 (a Jetson Orin Nano: 1.67 s on 1, 0.43 s on 4, 0.29 s on 6), so it takes the program's thread count with no cap;
   identical tables at 1, 4, 16 and 32 threads, and no race in a ThreadSanitizer build (clang with Archer, which gives
   ThreadSanitizer OpenMP's synchronisation) at 4 and 16.
-- **Measured so far:** an SP-3000 look's table at its settings (`build_look`, `sp3000_emulation.cc`), 45^3 nodes:
+- **Measured so far:** an SP-3000 look's table at its settings (`build_look`, `sp3000_looks.cc`), 45^3 nodes:
   25.9 ms on 1 thread, 13.1 ms on 2, 6.6 ms on 4, 3.4 ms on 8, 1.8 ms on 16, 1.5 ms on 32 and 0.8 ms on 64, so it takes
   the program's thread count with no cap; identical tables at 1 to 64 threads, and no race in it in the same
   ThreadSanitizer build at 4 and 16.
-- **Measured so far:** the nodes of a print CLF's neutral-greys LUT3D (`print_curve_nodes`, `print_emulation.cc`), with
+- **Measured so far:** the tiles of LibRaw's X-Trans interpolation (`xtrans_interpolate`, built from the patched copy
+  of `3rd_party/patches/libraw_xtrans_tile_order.patch`), each a task that waits for the neighbours it reads from, on a
+  40 MP X-Trans RAW (7752 x 5178, 176 tiles): 17.9 s on 1 thread, 8.9 s on 2, 6.3 s on 3 and 5.1 s on 4, so it takes
+  the program's thread count with no cap; identical pixels at 1, 2, 3 and 4 threads on four RAWs (24, 26 and 40 MP).
+  No race in a ThreadSanitizer build (clang with Archer, LibRaw built with it) at 3, 4 and 8 threads on a 24 MP RAW and
+  at 4 on the 40 MP one, where LibRaw's own loop gives 16 reports in the interpolation; nothing from AddressSanitizer.
+  Measured on 4 cores only: not yet on a many-core machine or a Jetson Orin Nano. The longest chain of tiles that wait
+  for one another is 36 of the 176, which bounds the gain at about 5 times.
+- **Measured so far:** the nodes of a print CLF's neutral-greys LUT3D (`print_curve_nodes`, `print_clf.cc`), with
   their text: 0.47 s on 1 thread, 0.16 s on 4, 0.11 s on 8, 0.082 s on 16, 0.077 s on 32, 0.066 s on 96 and 0.070 s on
   192, of which writing the text, on one thread, is about 0.06 s (a Jetson Orin Nano, the nodes alone: 1.11 s on 1,
   0.30 s on 4, 0.20 s on 6), so it takes the program's thread count with no cap; identical text at 1 to 192 threads,
