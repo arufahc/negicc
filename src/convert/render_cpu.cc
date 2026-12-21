@@ -238,12 +238,12 @@ NEGICC_ROW_INLINE void clip_row(const HighlightClipArgs& a, bool use_view, bool 
 }
 
 #if NEGICC_ROW_AVX2
-__attribute__((noinline, target("avx2,no-fma")))
+__attribute__((noinline, target("avx2")))
 void render_row_nostats_avx2(const RenderArgs& a, bool use_view, bool tone, int y) {
     render_row_nostats(a, use_view, tone, y);
 }
 
-__attribute__((noinline, target("avx2,no-fma")))
+__attribute__((noinline, target("avx2")))
 void render_row_stats_avx2(const RenderArgs& a, bool use_view, bool tone, int y,
                            int x0_crop, int x1_crop, int y0_crop, int y1_crop,
                            RowSums* row_sums,
@@ -254,7 +254,7 @@ void render_row_stats_avx2(const RenderArgs& a, bool use_view, bool tone, int y,
                      loc_hist_rgb, loc_hist_L, loc_wc, loc_bc, loc_mid_n, loc_hi_n, loc_sh_n);
 }
 
-__attribute__((noinline, target("avx2,no-fma")))
+__attribute__((noinline, target("avx2")))
 void clip_row_avx2(const HighlightClipArgs& a, bool use_view, bool count_black,
                    const LabBins& lb, const float* m, int x0, int x1, int y,
                    CandAccum& acc, uint64_t* mh) {

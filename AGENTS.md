@@ -144,10 +144,10 @@ Rules for any OpenMP parallel region added to this repository:
   1.114/0.565/0.291/0.296 s; `subtract_cfa_black_in_place` 61 MP Bayer 0.0257/0.0134/0.0071/0.0088 s vs master
   0.0988/0.0497/0.0255/0.0259 s and 40 MP X-Trans 0.0188/0.0095/0.0066/0.0073 s vs master
   0.1613/0.0794/0.0420/0.0462 s; 50 MP compressed Sony ARW unpack 0.486 s unpatched, 0.491 s on 1 thread,
-  0.292 s on 2, 0.169 s on 4, 0.222 s on 8; 61 MP uncompressed Sony ARW unpack 0.200 s unpatched, 0.120 s on 4
-  threads; 50 MP `dcraw_process` 2.236 s unpatched, 1.893 s on 4 threads; 1-thread `row_kernel_test time` render to
-  8-bit 186 to 53 SSE2 / 42 AVX2 ns/px, clip pass 166 to 39 SSE2 / 29 AVX2 ns/px, wide-gamut 16-bit 153 to 54
-  ns/px; byte-identical across 1, 2, 4 and 8 threads; no race in ThreadSanitizer with Archer). Still to measure and
+  0.292 s on 2, 0.169 s on 4, 0.222 s on 8; 61 MP uncompressed Sony ARW unpack 0.200 s unpatched,
+  0.204/0.160/0.120/0.130 s at 1/2/4/8 threads; 50 MP `dcraw_process` unpatched 6.346/3.631/2.164/2.235 s vs
+  patched 6.290/3.373/1.803/1.848 s at 1/2/4/8 threads; 1-thread `row_kernel_test time` render to 8-bit 186 to 53
+  SSE2 / 42 AVX2 ns/px, clip pass 166 to 39 SSE2 / 29 AVX2 ns/px, wide-gamut 16-bit 153 to 54 ns/px; byte-identical across 1, 2, 4 and 8 threads; no race in ThreadSanitizer with Archer). Still to measure and
   verify in #633: scaling on a many-core machine (1, 8, 32, 96 and 192 threads), a Jetson Orin Nano (1, 4 and 6
   threads, 4-shot peak RSS, native aarch64 `row_kernel_test exhaustive`), `USE_CUDA=1` builds, and `negicc-station`
   parity/golden gates.

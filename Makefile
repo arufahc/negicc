@@ -105,7 +105,8 @@ bin_out/libraw/decoders_dcraw.o: bin_out/libraw_patched/decoders_dcraw.cpp bin_o
 # likewise compiled from patched copies: disjoint rows run on the program's threads with thread-local histograms
 # reduced after the loop, giving identical pixels and histograms at every thread count. Measured on 4 cores: 61 MP
 # uncompressed Sony ARW unpack 0.200 s unpatched, 0.204 s on 1 thread, 0.160 s on 2, 0.120 s on 4 and 0.130 s on 8;
-# 50 MP white-light dcraw_process 2.236 s unpatched to 1.893 s on 4 threads (identical hashes at each).
+# 50 MP white-light dcraw_process unpatched 6.346/3.631/2.164/2.235 s vs patched 6.290/3.373/1.803/1.848 s at
+# 1/2/4/8 threads (identical hashes at each).
 # TODO(#633): measure on a many-core host (1, 8, 32, 96, 192 threads) and a Jetson Orin Nano (1, 4, 6 threads).
 LIBRAW_UNPACKED_PATCH = 3rd_party/patches/libraw_unpacked_rows.patch
 bin_out/libraw_patched/generic.cpp: $(LIBRAW_DIR)/src/decoders/generic.cpp $(LIBRAW_UNPACKED_PATCH)

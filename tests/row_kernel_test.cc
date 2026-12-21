@@ -296,7 +296,7 @@ std::vector<float> make_synthetic_tone_lut() {
 }
 
 #if NEGICC_ROW_AVX2
-__attribute__((noinline, target("avx2,no-fma")))
+__attribute__((noinline, target("avx2")))
 void run_wide_row_avx2(const PipelineConfig& cfg, const WideOutput& wide, const PowerCodes& tbl,
                        const float* mat, const uint16_t* in, int out_ch, int np, uint16_t* out) {
     alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];

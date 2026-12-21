@@ -324,20 +324,20 @@ NEGICC_ROW_INLINE void convert_pcs_row(const negicc::PipelineConfig& pc, const f
 }
 
 #if NEGICC_ROW_AVX2
-__attribute__((noinline, target("avx2,no-fma")))
+__attribute__((noinline, target("avx2")))
 void convert_srgb_row_avx2(const negicc::PipelineConfig& pc, const float merged_matrix[9], bool tone,
                            int width, int ch, uint16_t* row) {
   convert_srgb_row(pc, merged_matrix, tone, width, ch, row);
 }
 
-__attribute__((noinline, target("avx2,no-fma")))
+__attribute__((noinline, target("avx2")))
 void convert_wide_row_avx2(const negicc::PipelineConfig& pc, const negicc::WideOutput& w,
                            const negicc::PowerCodes& ptable, const float merged_matrix[9],
                            int width, int ch, uint16_t* row) {
   convert_wide_row(pc, w, ptable, merged_matrix, width, ch, row);
 }
 
-__attribute__((noinline, target("avx2,no-fma")))
+__attribute__((noinline, target("avx2")))
 void convert_pcs_row_avx2(const negicc::PipelineConfig& pc, const float merged_matrix[9],
                           int width, int ch, const uint16_t* row, float* xyz_row) {
   convert_pcs_row(pc, merged_matrix, width, ch, row, xyz_row);
