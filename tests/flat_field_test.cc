@@ -209,6 +209,125 @@ int main() {
     }
   }
 
+  // A 38%-height mask with 2 unmasked border columns (light leak at bx = 0, 1): still finds the film gate.
+  {
+    Field f;
+    Gate g;
+    g.x0 = 256;
+    g.x1 = 1344;
+    g.y0 = 310;
+    g.y1 = 310 + 380;
+    std::vector<uint16_t> img = mosaic(bay, f, g, kLevel);
+    for (int y = 0; y < kH; ++y) {
+      for (int x = 0; x < 2 * 2 * B; ++x) {
+        const int c = bay[(y % 6) * 6 + x % 6];
+        img[(size_t)y * kW + x] = (uint16_t)std::lround(kLevel[c] * f.truth(c, x / 2 + 0.5, y / 2 + 0.5));
+      }
+    }
+    FlatMeasurement m;
+    const FlatFieldPtr flat = measure(img, bay, m);
+    CHECK(flat && std::abs(m.gate_x0 - g.x0) <= B && std::abs(m.gate_x1 - g.x1) <= B);
+    CHECK(std::abs(m.gate_y0 - g.y0) <= B && std::abs(m.gate_y1 - g.y1) <= B);
+  }
+
+  // An off-center gate leaving sensor center (gw/2, gh/2) inside the mask: normalizes at the measured interior's
+  // center rather than the extrapolated mask.
+  {
+    Field f;
+    f.ev = 0.85;
+    Gate g;
+    g.x0 = 64;
+    g.x1 = 64 + 640;
+    g.y0 = 64;
+    g.y1 = 64 + 640;
+    std::vector<uint16_t> img = mosaic(bay, f, g, kLevel);
+    FlatMeasurement m;
+    const FlatFieldPtr flat = measure(img, bay, m);
+    CHECK(m.interior_x1 <= (gw / 2) * B);
+    const int icx = (m.interior_x0 + m.interior_x1) / (2 * B), icy = (m.interior_y0 + m.interior_y1) / (2 * B);
+    for (int c = 0; c < 3; ++c) {
+      const double expected = kLevel[c] * f.truth(c, (icx + 0.5) * B, (icy + 0.5) * B);
+      CHECK(std::fabs(m.centre_level[c] / expected - 1.0) < 0.05);
+      CHECK(std::fabs(flat->gain()[((size_t)icy * gw + icx) * 3 + c] - 1.0f) < 0.05f);
+    }
+  }
+
+  // Full 61 MP (99x149 grid) tests: real bare-light holder penumbra, defocused carrier mask (sigma 40, 48, 65 half-px),
+  // and a valid gate covering under 1% of sensor area (10x10 open blocks = 100 / 14,751 = 0.68%).
+  {
+    constexpr int kBW = 9536, kBH = 6336;
+    const int bgw = kBW / 2 / B, bgh = kBH / 2 / B;
+    std::vector<uint16_t> big((size_t)kBW * kBH);
+    // Helper: fill a 64x64 sensor block uniformly per channel (very fast for large 61 MP tests).
+    auto fill_block = [&](int bx, int by, double r, double g, double b) {
+      const double lvl[3] = {r, g, b};
+      for (int dy = 0; dy < 2 * B; ++dy) {
+        const int y = by * 2 * B + dy;
+        uint16_t* row = big.data() + (size_t)y * kBW + bx * 2 * B;
+        const uint8_t* pat = bay + (y % 6) * 6;
+        for (int dx = 0; dx < 2 * B; ++dx)
+          row[dx] = (uint16_t)std::lround(std::min(65535.0, std::max(0.0, lvl[pat[(bx * 2 * B + dx) % 6]])));
+      }
+    };
+    auto big_vig = [&](int bx, int by, double ev) {
+      const double cx = (bgw - 1) * 0.5, cy = (bgh - 1) * 0.5;
+      const double r2 = ((bx - cx) * (bx - cx) + (by - cy) * (by - cy)) / (cx * cx + cy * cy);
+      return std::exp2(-ev * r2);
+    };
+    auto erf_p = [](double x, double edge, double sigma) {
+      return 0.5 * (1.0 + std::erf((x - edge) / (std::sqrt(2.0) * sigma)));
+    };
+
+    // Bare-light holder penumbra matching the real capture profile across cols 0..7.
+    static const double kBare[8] = {0.419, 0.444, 0.510, 0.625, 0.753, 0.845, 0.887, 0.901};
+    for (int by = 0; by < bgh; ++by) {
+      const double vy = 1.0 - 0.04 * ((by - (bgh - 1) * 0.5) / ((bgh - 1) * 0.5)) *
+                                  ((by - (bgh - 1) * 0.5) / ((bgh - 1) * 0.5));
+      for (int bx = 0; bx < bgw; ++bx) {
+        const double t = (bx - 74.0) / (7.0 - 74.0);
+        const double vx = bx < 8 ? kBare[bx] : 1.0 - 0.099 * t * t;
+        const double s = vx * vy;
+        fill_block(bx, by, kLevel[0] * s, kLevel[1] * s, kLevel[2] * s);
+      }
+    }
+    FlatMeasurement m;
+    FlatFieldPtr flat = measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "bare_penumbra", &m);
+    CHECK(flat && m.interior_x0 >= 6 * B && m.interior_x1 == bgw * B);
+    CHECK(m.interior_y0 == 0 && m.interior_y1 == bgh * B);
+    CHECK(m.roughness < 0.01);
+
+    // Defocused carrier mask (gate_x = [904, 4168] half-px, Gaussian-erf penumbra with sigma = 40, 48, 65).
+    for (double sig : {40.0, 48.0, 65.0}) {
+      for (int by = 0; by < bgh; ++by) {
+        for (int bx = 0; bx < bgw; ++bx) {
+          const double hx = (bx + 0.5) * B;
+          const double s = big_vig(bx, by, 0.85) * erf_p(hx, 904.0, sig) * (1.0 - erf_p(hx, 4168.0, sig));
+          fill_block(bx, by, kLevel[0] * s, kLevel[1] * s, kLevel[2] * s);
+        }
+      }
+      flat = measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "carrier_penumbra", &m);
+      CHECK(flat && std::abs(m.gate_x0 - 904) <= B && std::abs(m.gate_x1 - 4168) <= B);
+      CHECK(m.roughness < 0.015);
+      // Compare green gain at film edge blocks 29..129 against true unmasked vignetting normalized at center.
+      const int cy = bgh / 2, cx = bgw / 2;
+      const double true_c = big_vig(cx, cy, 0.85);
+      double worst_edge = 0.0;
+      for (int bx = 29; bx <= 129; ++bx) {
+        const double t = big_vig(bx, cy, 0.85) / true_c;
+        worst_edge = std::max(worst_edge, std::fabs(flat->gain()[((size_t)cy * bgw + bx) * 3 + 1] / t - 1.0));
+      }
+      CHECK(worst_edge < (sig <= 48.0 ? 0.02 : 0.04));
+    }
+
+    // Valid 4x4-interior gate (10x10 open blocks = 0.68% of the 61 MP sensor).
+    std::fill(big.begin(), big.end(), (uint16_t)0);
+    for (int by = 45; by < 55; ++by)
+      for (int bx = 70; bx < 80; ++bx) fill_block(bx, by, kLevel[0], kLevel[1], kLevel[2]);
+    flat = measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "tiny_gate", &m);
+    CHECK(flat && m.gate_x0 == 70 * B && m.gate_x1 == 80 * B && m.gate_y0 == 45 * B && m.gate_y1 == 55 * B);
+    CHECK(m.interior_x1 - m.interior_x0 == 4 * B && m.interior_y1 - m.interior_y0 == 4 * B);
+  }
+
   // Refused: an image that clips, one too dark, a picture rather than the empty gate, a black frame, one too small.
   {
     Field f;

@@ -540,19 +540,20 @@ std::pair<int, int> longest_open_run(const std::vector<bool>& open) {
     return best;
 }
 
-// The gate along one axis of the grid: count[k] is the number of open blocks in line k (of those looked at). A line
-// is open when it holds at least half as many open blocks as the fullest line, so a gate that opens less than half of
-// the other axis is found as well as a wide one. Returns [x0, x1) in half-size px; empty (x0 == x1) when no block is
-// open.
-std::pair<int, int> gate_along(const std::vector<int>& count, int block) {
-    const int n = (int)count.size();
-    const int most = n ? *std::max_element(count.begin(), count.end()) : 0;
-    if (most <= 0) return {0, 0};
-    std::vector<bool> open(n);
-    for (int k = 0; k < n; ++k) open[k] = 2 * count[k] >= most;
-    const auto run = longest_open_run(open);
-    if (run.second < run.first) return {0, 0};
-    return {run.first * block, (run.second + 1) * block};
+// The rough gate along one axis of the grid: count[k] is the number of open blocks in line k (of those looked at). A
+// line is open when it holds at least half the median open-block count of the non-empty lines, so a gate narrower than
+// half the other axis survives a 1-2 line border light leak. Returns [first, last] block indices; first > last when
+// no block is open.
+std::pair<int, int> gate_along(const std::vector<int>& count) {
+    std::vector<double> nonzero;
+    nonzero.reserve(count.size());
+    for (int c : count)
+        if (c > 0) nonzero.push_back((double)c);
+    if (nonzero.empty()) return {0, -1};
+    const double ref_count = median(std::move(nonzero));
+    std::vector<bool> open(count.size());
+    for (size_t k = 0; k < count.size(); ++k) open[k] = 2.0 * count[k] >= ref_count;
+    return longest_open_run(open);
 }
 
 // Solves the n x n system a x = b (a row-major, both overwritten) by Gaussian elimination with partial pivoting.
@@ -618,18 +619,52 @@ bool fit_log_quadratic(const std::vector<double>& mean, int gw, int ch, int ix0,
     return true;
 }
 
-// [first, last] block index measured along an axis of n blocks: those wholly inside the gate [g0, g1) less the margin
-// at an edge where the gate meets a mask (not at the edge of the image). first > last for none.
-std::pair<int, int> interior_along(int n, int block, int g0, int g1, int margin) {
-    const int m0 = g0 > 0 ? margin : 0, m1 = g1 < n * block ? margin : 0;
-    int first = n, last = -1;
-    for (int k = 0; k < n; ++k) {
-        if (k * block >= g0 + m0 && (k + 1) * block <= g1 - m1) {
-            first = std::min(first, k);
-            last = k;
+// Refines the left edge of a rough gate [r0, r1] on a 1D cross-axis median-green profile arr (length n, oriented so r0
+// is the outer side). Returns {gate_block, interior_block}. When r0 == 0 (no opaque mask below kFlatMaskLevel), an
+// inward rise steeper than kFlatPenumbraSlope EV/half-axis marks a defocused holder/carrier penumbra; otherwise the
+// edge stays at 0 with zero margin. When r0 > 0, the gate edge goes to the steepest linear rise (the 50% penumbra
+// crossing). Past any detected mask or penumbra edge, the interior starts at least margin_blocks inward and skips any
+// leading blocks still rising steeper than kFlatPenumbraTail EV/half-axis.
+std::pair<int, int> refine_side(const std::vector<double>& arr, int r0, int r1, int margin_blocks) {
+    const int n = (int)arr.size();
+    if (n <= 0 || r0 < 0 || r1 >= n || r0 > r1) return {0, n};
+    const double half_n = 0.5 * n;
+    const int span = r1 - r0 + 1;
+    const int max_k = std::min(r1 - 1, r0 + std::max(4, span / 3));
+    int g = 0;
+    if (r0 == 0) {
+        double best_snorm = 0.0;
+        int best_k = -1;
+        for (int k = 0; k < max_k; ++k) {
+            if (arr[k] > 0.0 && arr[k + 1] > 0.0) {
+                const double sn = std::log2(arr[k + 1] / arr[k]) * half_n;
+                if (sn > best_snorm) {
+                    best_snorm = sn;
+                    best_k = k;
+                }
+            }
         }
+        if (best_snorm <= kFlatPenumbraSlope) return {0, 0};
+        g = best_k + 1;
+    } else {
+        double best_ds = 0.0;
+        int best_lk = std::max(0, r0 - 1);
+        const int limit = std::min(r1, std::max(r0 + 2, (r0 + r1) / 2));
+        for (int k = std::max(0, r0 - 1); k < limit; ++k) {
+            const double ds = arr[k + 1] - arr[k];
+            if (ds > best_ds) {
+                best_ds = ds;
+                best_lk = k;
+            }
+        }
+        g = std::max(r0, best_lk + 1);
     }
-    return {first, last};
+    int i = g + margin_blocks;
+    while (i < max_k && arr[i] > 0.0 && arr[i + 1] > 0.0 &&
+           std::log2(arr[i + 1] / arr[i]) * half_n > kFlatPenumbraTail) {
+        ++i;
+    }
+    return {g, i};
 }
 
 // scipy.ndimage.gaussian_filter1d(mode="nearest", truncate=4.0) along one axis of an [h, w] plane.
@@ -721,16 +756,17 @@ FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, in
         }
     }
 
-    // The open gate. A block is open when its median green is above kFlatMaskLevel of the bright level (the 99th
-    // percentile of the blocks' median green), so a mostly-masked edge block is closed while a vignetted open block
-    // (up to 3.3 stops down) stays open.
-    // The gate is the longest run of block columns that hold at least half as
-    // many open blocks as the fullest column, then of block rows within those columns, so a gate that opens less
-    // than half of the sensor along either axis is found too.
+    // The open gate. First find a rough gate in 2D: a block is open when its median green is above kFlatMaskLevel of
+    // the 16th-brightest block (a valid 4x4 interior has at least 16 open blocks even when under 1% of a 100 MP sensor).
+    // Rough columns and rows use the median open-block count of non-empty lines so 1-2 border leak lines cannot kill
+    // a narrower gate. Then refine all four edges on the middle half of the cross-axis to locate opaque masks' 50%
+    // crossings and catch defocused holder/carrier penumbras before applying kFlatEdgeMargin.
     std::vector<double> line;
     std::vector<float> greens(cells);
     for (size_t k = 0; k < cells; ++k) greens[k] = (float)med_g[k];
-    const double bright = quantile(greens, 0.99);
+    const size_t k_bright = cells - std::min<size_t>(16, cells);
+    std::nth_element(greens.begin(), greens.begin() + k_bright, greens.end());
+    const double bright = greens[k_bright];
     if (!(bright > 0) || !std::isfinite(bright))
         throw std::invalid_argument("flat field: no open gate found in the image (the image is black: is the light "
                                     "off?)");
@@ -739,15 +775,41 @@ FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, in
     std::vector<int> col(gw, 0), row(gh, 0);
     for (int by = 0; by < gh; ++by)
         for (int bx = 0; bx < gw; ++bx) col[bx] += open_block[(size_t)by * gw + bx];
-    const auto gx = gate_along(col, B);
-    for (int by = 0; by < gh; ++by)
-        for (int bx = gx.first / B; bx < gx.second / B; ++bx) row[by] += open_block[(size_t)by * gw + bx];
-    const auto gy = gate_along(row, B);
-    if (gx.second <= gx.first || gy.second <= gy.first)
+    const auto rx = gate_along(col);
+    if (rx.second < rx.first)
         throw std::invalid_argument("flat field: no open gate found in the image (is the carrier mask covering the "
                                     "sensor, or the light off?)");
-    const auto ix = interior_along(gw, B, gx.first, gx.second, kFlatEdgeMargin);
-    const auto iy = interior_along(gh, B, gy.first, gy.second, kFlatEdgeMargin);
+    for (int by = 0; by < gh; ++by)
+        for (int bx = rx.first; bx <= rx.second; ++bx) row[by] += open_block[(size_t)by * gw + bx];
+    const auto ry = gate_along(row);
+    if (ry.second < ry.first)
+        throw std::invalid_argument("flat field: no open gate found in the image (is the carrier mask covering the "
+                                    "sensor, or the light off?)");
+
+    const int margin_blocks = (kFlatEdgeMargin + B - 1) / B;
+    const int rh = ry.second - ry.first + 1, rw = rx.second - rx.first + 1;
+    const int py0 = rh >= 8 ? ry.first + rh / 4 : ry.first, py1 = rh >= 8 ? ry.second - rh / 4 : ry.second;
+    const int px0 = rw >= 8 ? rx.first + rw / 4 : rx.first, px1 = rw >= 8 ? rx.second - rw / 4 : rx.second;
+    std::vector<double> prof_x(gw), prof_y(gh);
+    for (int bx = 0; bx < gw; ++bx) {
+        line.clear();
+        for (int by = py0; by <= py1; ++by) line.push_back(med_g[(size_t)by * gw + bx]);
+        prof_x[bx] = median(line);
+    }
+    for (int by = 0; by < gh; ++by) {
+        line.clear();
+        for (int bx = px0; bx <= px1; ++bx) line.push_back(med_g[(size_t)by * gw + bx]);
+        prof_y[by] = median(line);
+    }
+    std::vector<double> rev_x(prof_x.rbegin(), prof_x.rend()), rev_y(prof_y.rbegin(), prof_y.rend());
+    const auto xl = refine_side(prof_x, rx.first, rx.second, margin_blocks);
+    const auto xr = refine_side(rev_x, gw - 1 - rx.second, gw - 1 - rx.first, margin_blocks);
+    const auto yt = refine_side(prof_y, ry.first, ry.second, margin_blocks);
+    const auto yb = refine_side(rev_y, gh - 1 - ry.second, gh - 1 - ry.first, margin_blocks);
+    const std::pair<int, int> gx{xl.first * B, (gw - xr.first) * B};
+    const std::pair<int, int> gy{yt.first * B, (gh - yb.first) * B};
+    const std::pair<int, int> ix{xl.second, gw - 1 - xr.second};
+    const std::pair<int, int> iy{yt.second, gh - 1 - yb.second};
     if (ix.second - ix.first + 1 < 4 || iy.second - iy.first + 1 < 4)
         throw std::invalid_argument("flat field: no open gate found in the image (is the carrier mask covering the "
                                     "sensor, or the light off?)");
@@ -795,11 +857,19 @@ FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, in
                 rough.push_back(sm > 0 ? (float)std::fabs(mean[((size_t)by * gw + bx) * 3 + c] / sm - 1.0) : 1.0f);
             }
         }
-        const int cy = gh / 2, cx = gw / 2, ry = std::max(1, gh / 20), rx = std::max(1, gw / 20);
+        const int cy0 = gh / 2, cx0 = gw / 2, half_y = std::max(1, gh / 20), half_x = std::max(1, gw / 20);
+        const int c_y0 = std::max(0, cy0 - half_y), c_y1 = std::min(gh - 1, cy0 + half_y);
+        const int c_x0 = std::max(0, cx0 - half_x), c_x1 = std::min(gw - 1, cx0 + half_x);
+        const bool centered = c_y0 >= iy.first && c_y1 <= iy.second && c_x0 >= ix.first && c_x1 <= ix.second;
+        const int cy = centered ? cy0 : (iy.first + iy.second) / 2;
+        const int cx = centered ? cx0 : (ix.first + ix.second) / 2;
+        const int r_y0 = centered ? c_y0 : std::max(iy.first, cy - half_y);
+        const int r_y1 = centered ? c_y1 : std::min(iy.second, cy + half_y);
+        const int r_x0 = centered ? c_x0 : std::max(ix.first, cx - half_x);
+        const int r_x1 = centered ? c_x1 : std::min(ix.second, cx + half_x);
         line.clear();
-        for (int by = std::max(0, cy - ry); by <= std::min(gh - 1, cy + ry); ++by)
-            for (int bx = std::max(0, cx - rx); bx <= std::min(gw - 1, cx + rx); ++bx)
-                line.push_back(plane[(size_t)by * gw + bx]);
+        for (int by = r_y0; by <= r_y1; ++by)
+            for (int bx = r_x0; bx <= r_x1; ++bx) line.push_back(plane[(size_t)by * gw + bx]);
         ref[c] = median(line);
         if (!(std::isfinite(ref[c]) && ref[c] >= kFlatMinLevel * clip_level))
             throw std::invalid_argument(

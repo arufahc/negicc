@@ -339,9 +339,10 @@ crop and orientation. Give it either of:
   camera at the same sensor size, exposed so the brightest channel sits near two thirds of white (slower than 1/60 s
   averages out LED flicker). It is measured as the companion application measures its flat-field capture: 64x64-pixel
   blocks, each channel's mean between its 10th and 90th percentiles (dust and scratches are left out), smoothed by one
-  block and normalised to 1 at the centre. The open gate is found as the blocks whose median green is above a tenth of
-  the brightest (an opaque carrier mask is far below, a lens's vignetting well above), so a gate narrower than half the
-  sensor is found too. Over the mask's shadow (96 half-size pixels inside its edge), the nearest measured block is
+  block and normalised to 1 at the centre (or the measured interior's centre for an off-centre gate). The open gate is
+  found as the blocks whose median green is above a tenth of the 16th-brightest (so gates under half the sensor or
+  under 1% of its area are found, and border light leaks do not kill them), with each mask or defocused holder penumbra
+  edge located before holding the 96 half-size pixel shadow margin. Over that margin, the nearest measured block is
   carried along the measured blocks' smooth trend, so the falloff and the cast are corrected to the frame's edge. A gate
   open to the edge of the sensor is measured to the edge. The image is
   refused if it clips, if a channel's centre is below 1/64 of the clip, if no open gate is found, or if it is a picture

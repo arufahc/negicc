@@ -262,14 +262,18 @@ Code: `src/preprocess/flat_field.h` (`flat_divide`), `src/input/raw_input.cc` (`
 **Measured from a RAW of the empty gate.** `--flat` takes a `.npz` from the companion application, or a RAW of the
 empty gate, which is measured as that application measures its flat-field frames: the black-subtracted mosaic in
 32-pixel half-size blocks, each channel's mean between its 10th and 90th percentiles. A block is open when its median
-green is above a tenth of the blocks' 99th percentile: an opaque carrier mask lies far below that, and a lens's
-vignetting (under 3.3 stops) above it. The gate is the longest run of columns holding at least half as many open
-blocks as the fullest column, then of rows within them, so a gate narrower than half the sensor along either axis is
-found. The blocks within 96 half-size pixels of a mask edge see its shadow and are not measured: they take the nearest
-measured block carried along a quadratic surface fitted to the measured blocks' log gains (at most a stop), so the
-falloff and the cast go on to the frame's edge. The grid is smoothed by one block and normalised at the centre. An image
-that clips, is too dark, shows no gate, or departs from its smoothed grid by over 3% at the 99th percentile (a picture,
-not the empty gate) is refused.
+green is above a tenth of the 16th-brightest block (valid even for a gate under 1% of the sensor): an opaque carrier
+mask lies far below that, and a lens's vignetting (under 3.3 stops) above it. A rough gate is the longest run of
+columns holding at least half the median open-block count of non-empty columns (so a narrow gate survives a border
+light leak), then of rows within them. Each edge is then refined from the middle half of the cross-axis: an opaque
+mask edge moves to the steepest rise (the 50% penumbra crossing), and a sensor edge rising faster than 6 stops per
+half-axis flags a defocused holder or carrier penumbra. Blocks within 96 half-size pixels of a detected mask or
+penumbra edge (and any leading block still rising faster than 3.5 stops per half-axis) are not measured: they take the
+nearest measured block carried along a quadratic surface fitted to the measured blocks' log gains (at most a stop), so
+the falloff and the cast go on to the frame's edge. The grid is smoothed by one block and normalised at the centre (or
+at the measured interior's centre when an off-centre gate leaves the sensor centre outside it). An image that clips, is
+too dark, shows no gate, or departs from its smoothed grid by over 3% at the 99th percentile (a picture, not the empty
+gate) is refused.
 
 Code: `src/preprocess/flat_field.cc` (`measure_flat_field`), `src/input/raw_input.cc` (`read_flat_field`).
 
