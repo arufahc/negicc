@@ -295,6 +295,19 @@ std::vector<float> make_synthetic_tone_lut() {
     return lut;
 }
 
+#if NEGICC_ROW_AVX2
+__attribute__((noinline, target("avx2,no-fma")))
+void run_wide_row_avx2(const PipelineConfig& cfg, const WideOutput& wide, const PowerCodes& tbl,
+                       const float* mat, const uint16_t* in, int out_ch, int np, uint16_t* out) {
+    alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+    alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+    row_load(in, out_ch, np, ur, ug, ub);
+    row_convert_pcs(cfg, mat, ur, ug, ub, r, g, b, np);
+    row_pcs_to_linear_unclamped(r, g, b, np);
+    row_wide_tail(cfg, wide, tbl, r, g, b, np, out, out_ch);
+}
+#endif
+
 void test_primitives_and_tables_sample() {
     // 1. row_max0, row_min1, row_clamp01 on special values including -0.0f, +0.0f, inf, NaN.
     const float specials[] = {
@@ -520,7 +533,7 @@ void test_primitives_and_tables_sample() {
         };
         const int nep = (int)(sizeof(edge_p) / sizeof(edge_p[0]));
 
-        // Out-of-range exponents leave paras_u16 empty and match powf through fallback_u16.
+        // Out-of-range exponents leave paras_u16 empty and match powf(clamp01(x), bad_ig) through fallback_u16.
         for (float bad_ig : {-1.0f, 0.0f, 5.0f, 7.0f, std::nanf("")}) {
             const auto ftbl = power_codes(bad_ig);
             assert(ftbl->paras_u16.empty());
@@ -528,7 +541,7 @@ void test_primitives_and_tables_sample() {
             row_encode_power_channel(edge_p, nep, *ftbl, fo);
             for (int i = 0; i < nep; ++i) {
                 const float x = edge_p[i];
-                const uint16_t want = !(x > 0.0f) ? 0 : (x >= 1.0f ? 65535 : quantize_u16(clamp01(powf(x, bad_ig))));
+                const uint16_t want = quantize_u16(clamp01(powf(clamp01(x), bad_ig)));
                 assert(ftbl->code_u16(x) == want);
                 assert(fo[i] == want);
             }
@@ -607,6 +620,16 @@ void test_primitives_and_tables_sample() {
                         assert(out[(size_t)i * out_ch + 2] == quantize_u16(wp.b));
                         if (out_ch == 4) assert(out[(size_t)i * out_ch + 3] == (uint16_t)(0xBEE0 + i));
                     }
+#if NEGICC_ROW_AVX2
+                    if (row_kernel_use_avx2()) {
+                        std::vector<uint16_t> out_avx((size_t)np * out_ch, 0x5555);
+                        if (out_ch == 4) {
+                            for (int i = 0; i < np; ++i) out_avx[(size_t)i * out_ch + 3] = (uint16_t)(0xBEE0 + i);
+                        }
+                        run_wide_row_avx2(cfg, wide, *ptbl, mat, in.data(), out_ch, np, out_avx.data());
+                        assert(out_avx == out);
+                    }
+#endif
                 }
             }
         }

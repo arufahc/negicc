@@ -389,9 +389,12 @@ struct PowerCodes {
     }
 
     inline uint16_t fallback_u16(float x) const {
-        if (!(x > 0.0f)) return 0;
-        if (x >= 1.0f) return 65535;
-        return quantize_u16(clamp01(powf(x, inv_gamma)));
+        const float c = clamp01(x);
+        if (inv_gamma > 0.0f) {
+            if (c <= 0.0f) return 0;
+            if (c >= 1.0f) return 65535;
+        }
+        return quantize_u16(clamp01(powf(c, inv_gamma)));
     }
 
     inline uint16_t code_u16(float x) const {

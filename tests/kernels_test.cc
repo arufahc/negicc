@@ -7,6 +7,8 @@
 #include "common.h"
 #include "search/tone_stage.h"
 #include "preprocess/film_base.h"
+#include "input/raw_input.h"
+#include "libraw/libraw.h"
 #include "spektrafilm/kg3.h"
 
 #include <omp.h>
@@ -1853,6 +1855,119 @@ static void test_pixel_shift_merge_rows_match_pixels() {
     std::printf("pixel_shift_rows: %d regions + FlatField::apply bit-identical across 1, 2, 3, 5, 8 threads.\n", checked);
 }
 
+static void test_subtract_cfa_black_in_place() {
+    const int orig_threads = omp_get_max_threads();
+    uint64_t seed = 0x718293a4b5c6d7e8ull;
+    auto next_u32 = [&]() -> uint32_t {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (uint32_t)(seed >> 32);
+    };
+
+    // Standard Fuji 6x6 X-Trans pattern (0=R, 1=G, 2=B).
+    static const char kXTrans[6][6] = {
+        {1, 2, 1, 1, 0, 1},
+        {0, 1, 0, 2, 1, 2},
+        {1, 2, 1, 1, 0, 1},
+        {1, 0, 1, 1, 2, 1},
+        {2, 1, 2, 0, 1, 0},
+        {1, 0, 1, 1, 2, 1},
+    };
+
+    const int W = 73, H = 29;  // odd width not a multiple of 2 or 6
+    const int TOP = 3, LEFT = 5;
+    const int PITCH = LEFT + W + 11;
+    const int RAW_H = TOP + H + 4;
+
+    struct PatCase { unsigned dr, dc; };
+    const PatCase pat_cases[] = {
+        {0, 0}, {1, 1}, {2, 2}, {2, 3}, {3, 4}, {6, 6}, {4, 6}, {3, 2},
+    };
+
+    int checked = 0;
+    for (int is_xtrans = 0; is_xtrans < 2; ++is_xtrans) {
+        for (const auto& pc : pat_cases) {
+            std::vector<uint16_t> orig((size_t)PITCH * RAW_H);
+            for (size_t i = 0; i < orig.size(); ++i) {
+                orig[i] = (i % 7 == 0) ? (uint16_t)(next_u32() % 650u) : (uint16_t)(next_u32() % 16384u);
+            }
+
+            LibRaw lr;
+            lr.imgdata.idata.filters = is_xtrans ? 9u : 0x94949494u;
+            if (is_xtrans) std::memcpy(lr.imgdata.idata.xtrans, kXTrans, sizeof(kXTrans));
+            lr.imgdata.sizes.width = W;
+            lr.imgdata.sizes.height = H;
+            lr.imgdata.sizes.top_margin = TOP;
+            lr.imgdata.sizes.left_margin = LEFT;
+            lr.imgdata.sizes.raw_width = PITCH;
+            lr.imgdata.sizes.raw_height = RAW_H;
+            lr.imgdata.sizes.raw_pitch = (unsigned)(PITCH * sizeof(uint16_t));
+
+            lr.imgdata.color.maximum = 16383;
+            lr.imgdata.color.black = 512;
+            lr.imgdata.color.cblack[0] = 7;
+            lr.imgdata.color.cblack[1] = 13;
+            lr.imgdata.color.cblack[2] = 19;
+            lr.imgdata.color.cblack[3] = 29;
+            lr.imgdata.color.cblack[4] = pc.dr;
+            lr.imgdata.color.cblack[5] = pc.dc;
+            for (unsigned i = 0; i < pc.dr * pc.dc; ++i) {
+                lr.imgdata.color.cblack[6 + i] = (unsigned)(next_u32() % 97u);
+            }
+            const auto saved_color = lr.imgdata.color;
+
+            // Naive per-pixel reference.
+            std::vector<uint16_t> want = orig;
+            const bool has_pat = pc.dr > 0 && pc.dc > 0;
+            int pat_sum[4] = {}, pat_n[4] = {};
+            if (has_pat) {
+                for (unsigned r = 0; r < pc.dr; ++r)
+                    for (unsigned c = 0; c < pc.dc; ++c) {
+                        const int k = lr.COLOR((int)r, (int)c) & 3;
+                        pat_sum[k] += (int)saved_color.cblack[6 + r * pc.dc + c];
+                        pat_n[k]++;
+                    }
+            }
+            int max_blk = (int)saved_color.black;
+            for (int k = 0; k < 4; ++k) {
+                const int avg = pat_n[k] > 0 ? pat_sum[k] / pat_n[k] : 0;
+                max_blk = std::max(max_blk, (int)saved_color.black + (int)saved_color.cblack[k] + avg);
+            }
+            const float want_wl = std::max(1.0f, (float)((int)saved_color.maximum - max_blk));
+            for (int r = 0; r < H; ++r) {
+                for (int c = 0; c < W; ++c) {
+                    const int k = lr.COLOR(r, c) & 3;
+                    int blk = (int)saved_color.black + (int)saved_color.cblack[k];
+                    if (has_pat) blk += (int)saved_color.cblack[6 + ((unsigned)r % pc.dr) * pc.dc + ((unsigned)c % pc.dc)];
+                    uint16_t& px = want[(size_t)(TOP + r) * PITCH + (LEFT + c)];
+                    const int v = (int)px - blk;
+                    px = (v > 0) ? (uint16_t)v : 0;
+                }
+            }
+
+            for (int tc : {1, 2, 3, 8}) {
+                omp_set_num_threads(tc);
+                std::vector<uint16_t> got = orig;
+                lr.imgdata.color = saved_color;
+                lr.imgdata.rawdata.raw_image = got.data();
+                float got_wl = -1.0f;
+                const bool ok = subtract_cfa_black_in_place(&lr, got_wl);
+                lr.imgdata.rawdata.raw_image = nullptr;
+                assert(ok);
+                assert(got_wl == want_wl);
+                assert(got == want);
+                assert(lr.imgdata.color.black == 0);
+                ++checked;
+            }
+        }
+    }
+    omp_set_num_threads(orig_threads);
+    assert(checked == 64);
+    std::printf("black_subtract: %d cases (Bayer + X-Trans, dc in {0,1,2,3,4,6}) bit-identical across 1, 2, 3, 8 threads.\n",
+                checked);
+}
+
 int main(int argc, char** argv) {
     // One test by name (to show a single case), or all of them.
     if (argc > 1) {
@@ -1867,6 +1982,7 @@ int main(int argc, char** argv) {
         else if (t == "debayer_rows") test_grain_aware_debayer_rows_match_pixels();
         else if (t == "pixel_shift_rows") test_pixel_shift_merge_rows_match_pixels();
         else if (t == "tone_clip") test_tone_clip_matches_per_pixel();
+        else if (t == "black_subtract") test_subtract_cfa_black_in_place();
         else if (t == "flat") test_flat_field_entry_arguments();
         else if (t == "akima") test_akima_matches_scipy_on_kg3();
         else return std::fprintf(stderr, "unknown test %s\n", t.c_str()), 2;
@@ -1878,6 +1994,7 @@ int main(int argc, char** argv) {
     test_grain_aware_debayer_rows_match_pixels();
     test_pixel_shift_merge_rows_match_pixels();
     test_tone_clip_matches_per_pixel();
+    test_subtract_cfa_black_in_place();
     test_extract_and_transform_roi_throws_on_mismatch();
     test_pixel_shift_white_level_range();
     test_corrupt_npz_overflow_guards();

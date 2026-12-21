@@ -283,7 +283,9 @@ std::vector<negicc::Rgb> tone_clip_sample(const negicc::PipelineConfig& pc, cons
     // Each pixel has its own slot, so the sample is the same at any thread count. Measured on a 192-thread x86-64
     // machine, one conversion at a time (a 6376 x 6376 frame, 2.06 M pixels in the sample): 236 ms at 1 thread, 88 at
     // 4, 37 at 8, 19 at 16, 10 at 32 and 7 at 48. On a Jetson Orin Nano the whole clip check on that frame took 3.9 s
-    // at 1 thread, 2.0 at 2, 1.07 at 4 and 0.71 at 6. It runs with the program's thread count.
+    // at 1 thread, 2.0 at 2, 1.07 at 4 and 0.71 at 6. Measured on a 4-core x86-64 host with row_convert_linear +
+    // row_to_display (60 MP -> 3.05 M sampled px, 33^3 profile): 0.135 s on 1 thread (master 0.373 s), 0.079 s on 2
+    // (0.199 s), 0.058 s on 4 (0.114 s), 0.058 s on 8 (0.118 s). It runs with the program's thread count.
     // TODO(#633): re-measure with row_convert_linear + row_to_display on many-core and Orin Nano.
 #pragma omp parallel for schedule(static)
     for (int j = 0; j < ny; ++j) {
@@ -325,7 +327,9 @@ void tone_clip_shares(const negicc::PipelineConfig& pc, const std::vector<negicc
     // 212 ms at 1 thread, 72 at 4, 38 at 8, 13 at 16, 6.6 at 32 and 5.5 at 48 (about half the tone curve, half the
     // sRGB encoding). With SrgbCodes and the interior check (verified exhaustively over all 70.4M floats in
     // (0.0031308f, 0.999f) where code_u16 is always strictly in [2651, 65506]), powf is skipped for nearly every
-    // pixel. TODO(#633): re-measure on many-core and Orin Nano. It runs with the program's thread count.
+    // pixel. Measured on a 4-core x86-64 host (3.05 M sampled px, 20 evals with curve): 4.185 s on 1 thread (master
+    // 8.807 s), 2.121 s on 2 (4.425 s), 1.095 s on 4 (2.299 s), 1.197 s on 8 (2.249 s). TODO(#633): re-measure on
+    // many-core and Orin Nano. It runs with the program's thread count.
 #pragma omp parallel for schedule(static) reduction(+ : wc, kc)
     for (long long i = 0; i < n; ++i) {
         // convert_pixel (the colour pipeline part of negicc.h) after the display value: the tone curve, then the
