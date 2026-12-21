@@ -225,7 +225,7 @@ struct SrgbCodes {
     std::vector<ScaledParabola> paras_u16;
 
     SrgbCodes() {
-        auto srgb_d = [](double l) { return 1.055 * std::pow(l, 1.0 / 2.4) - 0.055; };
+        auto srgb_d = [](double l) { return (double)1.055f * std::pow(l, (double)(1.0f / 2.4f)) - (double)0.055f; };
         table.init_parabolas(0.0031308f, 1.0f, kGuard, srgb_d);
         table.init_blocks(0.0031308f, 1.0f, [](double y) {
             const double s = y * 255.0 + 0.5;

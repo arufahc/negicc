@@ -713,6 +713,50 @@ void test_passes() {
     }
     assert(render_count == 144);
 
+    // 24 in-place renders (a.out == a.in, out_type == 0): 4 thread counts x 2 stats x 3 configs.
+    int inplace_count = 0;
+    for (int tc : thread_counts) {
+        omp_set_num_threads(tc);
+        for (int with_stats = 0; with_stats < 2; ++with_stats) {
+            for (int cfg_kind = 0; cfg_kind < 3; ++cfg_kind) {
+                PipelineConfig cfg{};
+                cfg.profile = prof.pd;
+                cfg.knee = cfg_kind == 0 ? 0.85f : 1.0f;
+                cfg.encoding = cfg_kind == 2 ? ENCODE_SRGB_LINEAR : ENCODE_SRGB;
+                if (cfg_kind == 1) {
+                    set_shoulder(cfg, 1.35f);
+                    cfg.tone.lut = tone_lut.data();
+                    cfg.tone.n = (int)tone_lut.size() - 1;
+                }
+                std::vector<uint16_t> inplace_buf = rgb;
+                std::vector<uint16_t> ref_buf(rgb.size(), 0xABCD);
+                PositiveStats got_st{}, ref_st{};
+
+                RenderArgs a{};
+                a.in = inplace_buf.data();
+                a.out = inplace_buf.data();
+                a.width = W;
+                a.height = H;
+                a.matrix = mats + (cfg_kind % 3) * 9;
+                a.cfg = cfg;
+                a.out_type = 0;
+                a.stats_crop = with_stats ? InnerCrop{3, 2, W - 6, H - 4} : InnerCrop{};
+                a.stats = with_stats ? &got_st : nullptr;
+                cpu_render(a);
+
+                a.in = rgb.data();
+                a.out = ref_buf.data();
+                a.stats = with_stats ? &ref_st : nullptr;
+                ref_render(a);
+
+                assert(inplace_buf == ref_buf);
+                if (with_stats) assert(std::memcmp(&got_st, &ref_st, sizeof(PositiveStats)) == 0);
+                ++inplace_count;
+            }
+        }
+    }
+    assert(inplace_count == 24);
+
     // 48 clip passes: 4 thread counts x 12 cases (3 inputs x 2 shoulder/hist x 2 black/crop).
     int clip_count = 0;
     for (int tc : thread_counts) {
