@@ -267,12 +267,94 @@ std::unique_ptr<Backend> make_backend(const Options& o) {
   return std::make_unique<CpuBackend>();
 }
 
+namespace {
+
+NEGICC_ROW_INLINE void convert_srgb_row(const negicc::PipelineConfig& pc, const float merged_matrix[9], bool tone,
+                                        int width, int ch, uint16_t* row) {
+  alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
+  alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
+  for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
+    const int len = std::min(negicc::kRowChunk, width - x0);
+    uint16_t* dst = row + (size_t)x0 * ch;
+    negicc::row_load(dst, ch, len, ur, ug, ub);
+    negicc::row_convert_linear(pc, merged_matrix, ur, ug, ub, r, g, b, len);
+    negicc::row_to_display(pc, r, g, b, len);
+    if (tone) {
+      for (int i = 0; i < len; ++i) {
+        const Rgb tv = negicc::apply_tone(pc.tone, Rgb{r[i], g[i], b[i]});
+        r[i] = tv.r;
+        g[i] = tv.g;
+        b[i] = tv.b;
+      }
+    }
+    negicc::row_encode_codes<uint16_t>(r, g, b, len, pc.encoding, dst, ch);
+  }
+}
+
+NEGICC_ROW_INLINE void convert_wide_row(const negicc::PipelineConfig& pc, const negicc::WideOutput& w,
+                                        const negicc::PowerCodes& ptable, const float merged_matrix[9],
+                                        int width, int ch, uint16_t* row) {
+  alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
+  alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
+  for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
+    const int len = std::min(negicc::kRowChunk, width - x0);
+    uint16_t* dst = row + (size_t)x0 * ch;
+    negicc::row_load(dst, ch, len, ur, ug, ub);
+    negicc::row_convert_pcs(pc, merged_matrix, ur, ug, ub, r, g, b, len);
+    negicc::row_pcs_to_linear_unclamped(r, g, b, len);
+    negicc::row_wide_tail(pc, w, ptable, r, g, b, len, dst, ch);
+  }
+}
+
+NEGICC_ROW_INLINE void convert_pcs_row(const negicc::PipelineConfig& pc, const float merged_matrix[9],
+                                       int width, int ch, const uint16_t* row, float* xyz_row) {
+  alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
+  alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
+  for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
+    const int len = std::min(negicc::kRowChunk, width - x0);
+    negicc::row_load(row + (size_t)x0 * ch, ch, len, ur, ug, ub);
+    negicc::row_convert_pcs(pc, merged_matrix, ur, ug, ub, r, g, b, len);
+    float* dst = xyz_row + (size_t)x0 * 3;
+    for (int i = 0; i < len; ++i) {
+      dst[i * 3 + 0] = r[i];
+      dst[i * 3 + 1] = g[i];
+      dst[i * 3 + 2] = b[i];
+    }
+  }
+}
+
+#if NEGICC_ROW_AVX2
+__attribute__((noinline, target("avx2,no-fma")))
+void convert_srgb_row_avx2(const negicc::PipelineConfig& pc, const float merged_matrix[9], bool tone,
+                           int width, int ch, uint16_t* row) {
+  convert_srgb_row(pc, merged_matrix, tone, width, ch, row);
+}
+
+__attribute__((noinline, target("avx2,no-fma")))
+void convert_wide_row_avx2(const negicc::PipelineConfig& pc, const negicc::WideOutput& w,
+                           const negicc::PowerCodes& ptable, const float merged_matrix[9],
+                           int width, int ch, uint16_t* row) {
+  convert_wide_row(pc, w, ptable, merged_matrix, width, ch, row);
+}
+
+__attribute__((noinline, target("avx2,no-fma")))
+void convert_pcs_row_avx2(const negicc::PipelineConfig& pc, const float merged_matrix[9],
+                          int width, int ch, const uint16_t* row, float* xyz_row) {
+  convert_pcs_row(pc, merged_matrix, width, ch, row, xyz_row);
+}
+#endif
+
+}  // namespace
+
 void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc, const float merged_matrix[9],
                          const RgbInput& img) {
   convert_ran = "cpu";
   const int width = img.width, height = img.height, ch = img.channels;
   uint16_t* pixels = img.pixels;
   if (width <= 0 || height <= 0) return;
+#if NEGICC_ROW_AVX2
+  const bool use_avx2 = negicc::row_kernel_use_avx2();
+#endif
 
   if (out.encoding == ENCODE_SRGB || out.encoding == ENCODE_SRGB_LINEAR) {
     const bool tone = pc.encoding == ENCODE_SRGB && pc.tone.lut && pc.tone.n > 0;
@@ -283,25 +365,13 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
     // on a Jetson Orin Nano (including white-light full-size conversion under USE_CUDA=1).
     #pragma omp parallel for schedule(static)
     for (int j = 0; j < height; ++j) {
-      alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
-      alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
       uint16_t* row = &pixels[(size_t)j * width * ch];
-      for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
-        const int len = std::min(negicc::kRowChunk, width - x0);
-        uint16_t* dst = row + (size_t)x0 * ch;
-        negicc::row_load(dst, ch, len, ur, ug, ub);
-        negicc::row_convert_linear(pc, merged_matrix, ur, ug, ub, r, g, b, len);
-        negicc::row_to_display(pc, r, g, b, len);
-        if (tone) {
-          for (int i = 0; i < len; ++i) {
-            const Rgb tv = negicc::apply_tone(pc.tone, Rgb{r[i], g[i], b[i]});
-            r[i] = tv.r;
-            g[i] = tv.g;
-            b[i] = tv.b;
-          }
-        }
-        negicc::row_encode_codes<uint16_t>(r, g, b, len, pc.encoding, dst, ch);
-      }
+#if NEGICC_ROW_AVX2
+      if (use_avx2) convert_srgb_row_avx2(pc, merged_matrix, tone, width, ch, row);
+      else convert_srgb_row(pc, merged_matrix, tone, width, ch, row);
+#else
+      convert_srgb_row(pc, merged_matrix, tone, width, ch, row);
+#endif
     }
   } else if (is_wide_encoding(out.encoding)) {
     const negicc::WideOutput& w = out.wide;
@@ -311,17 +381,13 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
     // TODO(#633): measure on many-core host, Jetson Orin Nano, and USE_CUDA=1 build.
     #pragma omp parallel for schedule(static)
     for (int j = 0; j < height; ++j) {
-      alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
-      alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
       uint16_t* row = &pixels[(size_t)j * width * ch];
-      for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
-        const int len = std::min(negicc::kRowChunk, width - x0);
-        uint16_t* dst = row + (size_t)x0 * ch;
-        negicc::row_load(dst, ch, len, ur, ug, ub);
-        negicc::row_convert_pcs(pc, merged_matrix, ur, ug, ub, r, g, b, len);
-        negicc::row_pcs_to_linear_unclamped(r, g, b, len);
-        negicc::row_wide_tail(pc, w, *ptable, r, g, b, len, dst, ch);
-      }
+#if NEGICC_ROW_AVX2
+      if (use_avx2) convert_wide_row_avx2(pc, w, *ptable, merged_matrix, width, ch, row);
+      else convert_wide_row(pc, w, *ptable, merged_matrix, width, ch, row);
+#else
+      convert_wide_row(pc, w, *ptable, merged_matrix, width, ch, row);
+#endif
     }
   } else if (out.encoding == ENCODE_CUSTOM) {
     // Through Little-CMS from XYZ, a row at a time, into the image's own layout (3 samples, or LibRaw's 4).
@@ -331,23 +397,16 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
       cmsHTRANSFORM thread_xform = cmsCreateTransform(out.xyz, TYPE_XYZ_FLT, out.custom,
                                                       ch == 3 ? TYPE_RGB_16 : TYPE_RGBA_16, INTENT_PERCEPTUAL, 0);
       std::vector<float> xyz_row((size_t)width * 3);
-      alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
-      alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
 
       #pragma omp for schedule(static)
       for (int j = 0; j < height; ++j) {
         uint16_t* row = &pixels[(size_t)j * width * ch];
-        for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
-          const int len = std::min(negicc::kRowChunk, width - x0);
-          negicc::row_load(row + (size_t)x0 * ch, ch, len, ur, ug, ub);
-          negicc::row_convert_pcs(pc, merged_matrix, ur, ug, ub, r, g, b, len);
-          float* dst = xyz_row.data() + (size_t)x0 * 3;
-          for (int i = 0; i < len; ++i) {
-            dst[i * 3 + 0] = r[i];
-            dst[i * 3 + 1] = g[i];
-            dst[i * 3 + 2] = b[i];
-          }
-        }
+#if NEGICC_ROW_AVX2
+        if (use_avx2) convert_pcs_row_avx2(pc, merged_matrix, width, ch, row, xyz_row.data());
+        else convert_pcs_row(pc, merged_matrix, width, ch, row, xyz_row.data());
+#else
+        convert_pcs_row(pc, merged_matrix, width, ch, row, xyz_row.data());
+#endif
         cmsDoTransform(thread_xform, xyz_row.data(), row, width);
       }
       cmsDeleteTransform(thread_xform);

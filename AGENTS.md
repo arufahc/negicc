@@ -131,11 +131,23 @@ Rules for any OpenMP parallel region added to this repository:
   0.30 s on 4, 0.20 s on 6), so it takes the program's thread count with no cap; identical text at 1 to 192 threads,
   and no race in the same ThreadSanitizer build at 4 and 16.
 - **Measured so far (TODO(#633)):** the row-kernel passes (`cpu_render` and `cpu_highlight_clip` in `render_cpu.cc`,
-  `CpuBackend::convert` in `pipeline.cc`), the row-based grain-aware debayer (`grain_aware_rows_cpu` in `debayer.cc`),
-  and LibRaw's parallel Sony ARW2 decoder (`sony_arw2_load_raw` via `3rd_party/patches/libraw_sony_arw2_rows.patch`):
-  verified on a 4-core x86-64 host (default 61 MP TriLED print 28.43 s to 13.22 s at 2 threads; 60 MP RGGB debayer
-  0.792 s on 1 thread, 0.396 s on 2, 0.203 s on 4, 0.223 s on 8; 50 MP compressed Sony ARW unpack 0.486 s unpatched,
-  0.491 s on 1 thread, 0.292 s on 2, 0.169 s on 4, 0.222 s on 8; byte-identical across 1, 2, 4 and 8 threads; no race
-  in ThreadSanitizer with Archer). Still to measure and verify in #633: scaling on a many-core machine (1, 8, 32, 96
-  and 192 threads), a Jetson Orin Nano (1, 4 and 6 threads, 4-shot peak RSS, native aarch64 `row_kernel_test
-  exhaustive`), `USE_CUDA=1` builds, and `negicc-station` parity/golden gates.
+  `CpuBackend::convert` in `pipeline.cc`, with runtime-dispatched x86-64 AVX2 without FMA and wide-gamut
+  `PowerCodes`), the row-based grain-aware debayer and pixel-shift merge (`grain_aware_rows_cpu` and
+  `pixel_shift_rows_cpu` in `debayer.cc`), `FlatField::apply` (`flat_field.cc`), `subtract_cfa_black_in_place`
+  (`raw_input.cc`), and LibRaw's parallel decoders and post-processing (`sony_arw2_load_raw` via
+  `3rd_party/patches/libraw_sony_arw2_rows.patch`, `unpacked_load_raw` via
+  `3rd_party/patches/libraw_unpacked_rows.patch`, and `convert_to_rgb_loop` via
+  `3rd_party/patches/libraw_convert_to_rgb_rows.patch`): verified on a 4-core x86-64 host (60 MP RGGB debayer
+  0.792 s on 1 thread, 0.396 s on 2, 0.203 s on 4, 0.223 s on 8; 60 MP 4-shot pixel-shift merge without flat
+  0.431/0.215/0.109/0.120 s vs master 1.628/0.815/0.411/0.434 s and with flat 1.229/0.623/0.317/0.306 s vs master
+  3.233/1.677/0.907/0.848 s at 1/2/4/8 threads; 60 MP `FlatField::apply` 0.733/0.384/0.194/0.223 s vs master
+  1.114/0.565/0.291/0.296 s; `subtract_cfa_black_in_place` 61 MP Bayer 0.0257/0.0134/0.0071/0.0088 s vs master
+  0.0988/0.0497/0.0255/0.0259 s and 40 MP X-Trans 0.0188/0.0095/0.0066/0.0073 s vs master
+  0.1613/0.0794/0.0420/0.0462 s; 50 MP compressed Sony ARW unpack 0.486 s unpatched, 0.491 s on 1 thread,
+  0.292 s on 2, 0.169 s on 4, 0.222 s on 8; 61 MP uncompressed Sony ARW unpack 0.200 s unpatched, 0.120 s on 4
+  threads; 50 MP `dcraw_process` 2.236 s unpatched, 1.893 s on 4 threads; 1-thread `row_kernel_test time` render to
+  8-bit 186 to 53 SSE2 / 42 AVX2 ns/px, clip pass 166 to 39 SSE2 / 29 AVX2 ns/px, wide-gamut 16-bit 153 to 54
+  ns/px; byte-identical across 1, 2, 4 and 8 threads; no race in ThreadSanitizer with Archer). Still to measure and
+  verify in #633: scaling on a many-core machine (1, 8, 32, 96 and 192 threads), a Jetson Orin Nano (1, 4 and 6
+  threads, 4-shot peak RSS, native aarch64 `row_kernel_test exhaustive`), `USE_CUDA=1` builds, and `negicc-station`
+  parity/golden gates.
