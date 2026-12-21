@@ -150,7 +150,7 @@ struct Options {
   // (split_print_value): with a picture output the print the conversion renders; with a density output the print of
   // the CLF written beside the file. An empty material: no --print.
   PrintChoice print;
-  // A picture output (-P srgb, srgb-g10, prophoto or an ICC profile) prints by default: on kDefaultPrintMaterial, as
+  // A picture output (-P srgb, clay, large, srgb-g10 or an ICC profile) prints by default: on kDefaultPrintMaterial, as
   // --print with it does, when neither --print nor --scene is given (print_default, with the material in
   // default_print). A profile that cannot print (an ICC profile, a bundle without grey_balance_curves) writes the scene
   // picture instead, with a warning (prepare, cli/pipeline.h). --scene: the scene picture, through the brackets' chart

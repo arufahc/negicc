@@ -246,10 +246,10 @@ struct Region {
 // The output encoding and its profiles.
 struct OutputSpec {
   OutputEncoding encoding = ENCODE_NONE;
-  std::string attach_profile;            // "srgb", "srgb-g10", an ICC file, or the -p profile
+  std::string attach_profile;            // "srgb", "srgb-g10", "clay", "large", an ICC file, or the -p profile
   cmsHPROFILE xyz = nullptr;             // ENCODE_CUSTOM: the XYZ input and the output profile
   cmsHPROFILE custom = nullptr;
-  negicc::WideOutput wide{};             // ENCODE_PROPHOTO: the matrix and gamma (prophoto_output)
+  negicc::WideOutput wide{};             // ENCODE_LARGE / ENCODE_CLAY: the matrix and gamma (large_output / clay_output)
 };
 // The density output's conversion (the print part of negicc.h): the measure's matrix, the encoding and the clamped
 // pixels.

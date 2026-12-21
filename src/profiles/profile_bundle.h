@@ -57,7 +57,8 @@ enum OutputEncoding : int {
   ENCODE_CUSTOM = 2,                                // PCS XYZ through Little-CMS into an output ICC profile
   ENCODE_NONE = 3,                                  // the corrected camera RGB, no film profile applied
   ENCODE_DENSITY = 4,                               // density above the film base as code values (density.cc)
-  ENCODE_PROPHOTO = 5                               // -P prophoto: the sRGB render's decisions, written in ProPhoto
+  ENCODE_LARGE = 5,                                 // -P large: the sRGB render's decisions, in LargeRGB (ROMM RGB)
+  ENCODE_CLAY = 6                                   // -P clay: the sRGB render's decisions, in ClayRGB
 };
 
 // The film profile's AToB0 pipeline (negicc::ProfileData) with host defaults: no profile, identity matrix.

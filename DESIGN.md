@@ -26,7 +26,7 @@ pull-request history. A longer write-up of the method is in this
 `neg_process` reads one scan of a negative—a camera RAW, TIFF, JPEG, linear DNG, or three separate R, G, and B captures
 under an RGB LED—and writes one of three outputs:
 
-- **A print** (`-P srgb`, `prophoto`, `srgb-g10` / `srgb-linear`, or an ICC profile): the negative rendered as it would
+- **A print** (`-P srgb`, `clay`, `large`, `srgb-g10` / `srgb-linear`, or an ICC profile): the negative rendered as it would
   look on a print paper, a cinema print film, or a built-in SP-3000 look. Kodak Portra Endura (`kodak_portra_endura`) is
   the default unless `--print <material>` selects another.
 - **A scene picture** (`--scene` with the same `-P` outputs; omitting `-P` writes corrected camera-linear RGB with the
@@ -78,8 +78,8 @@ flowchart TB
     k1 --> c1["Input curves<br/>per-channel table, 4096"]
     c1 --> t1["Colour table<br/>3D LUT, 45³"]
     t1 --> s1["To linear sRGB<br/>3×3 matrix"]
-    s1 --> sh["Shoulder<br/>formula, per channel<br/>sRGB, ProPhoto"]
-    sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ProPhoto"]
+    s1 --> sh["Shoulder<br/>formula, per channel<br/>sRGB, ClayRGB, LargeRGB"]
+    sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ClayRGB, LargeRGB"]
     tone --> o1["Output curve<br/>formula"]
     o1 --> f1[("Picture")]
     auto(["Auto search"]) -.->|"E, g, b"| m1
@@ -88,7 +88,7 @@ flowchart TB
     fit(["Curve fit<br/>white light only"]) -.->|"E, g, b"| m1
     fit -.->|"curves"| c1
     cm1(["CLUT fit<br/>white light by default"]) -.->|"a*, b*"| t1
-    ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
+    ts(["Tone stage<br/>sRGB, ClayRGB, LargeRGB"]) -.-> tone
   end
   subgraph print ["Print"]
     direction TB
@@ -137,7 +137,7 @@ curve shown is sRGB.*
 
 Chart-profile table sizes (4096-entry curves, 45³ LUT) come from the ICC files; print profiles use the same sizes as
 code constants. On CUDA builds, search previews and clip checks run on the GPU; full-resolution debayer/pixel-shift merge
-and conversion also run on the GPU for Sony RGGB RGB-LED scans written as sRGB, linear sRGB, or ProPhoto. All other
+and conversion also run on the GPU for Sony RGGB RGB-LED scans written as sRGB, ClayRGB, LargeRGB, or linear sRGB. All other
 inputs and outputs convert on the CPU.
 
 **Differences by light source.** Flat-field division runs on both lights at different points in the decode. Under the
@@ -165,8 +165,10 @@ balance → flat field (on the mosaic) → film-base balance → demosaic with c
 
 In the CLF, three of the four matrices carry offsets (the scale matrix before the colour 3D LUT does not); the first
 four nodes are emitted only when the print search ran, and the range and neutral-greys nodes are omitted for SP-3000
-looks. For other scene outputs (`--scene`): `-P prophoto` retains negative linear sRGB values (keeping the upper clamp
-after the shoulder), converts via 3×3 matrix to ProPhoto, and encodes with gamma 1.8008; `-P srgb-g10` (`srgb-linear`)
+looks. For other scene outputs (`--scene`): `-P clay` (ClayRGB, D65, gamma 2.1992) and `-P large`
+(LargeRGB / ROMM RGB, D50, gamma 1.8008) retain negative linear sRGB values (keeping the upper clamp
+after the shoulder), convert via the embedded profiles' 3×3 matrix `p⁻¹ s` to target linear RGB with exact white-point
+adaptation, and encode with the profile's gamma; `-P srgb-g10` (`srgb-linear`)
 writes linear sRGB without shoulder, tone curve, or output curve; an ICC output goes from PCS directly through
 Little-CMS without curve fit (on a fresh run), shoulder, or tone curve; omitting `-P` writes post-knee RGB with the
 chart profile embedded.
@@ -494,8 +496,8 @@ flowchart TB
   knee --> curves["Input curves<br/>per-channel table, 4096"]
   curves --> table["Colour table<br/>3D LUT, 45³"]
   table --> srgb["To linear sRGB<br/>3×3 matrix"]
-  srgb --> sh["Highlight shoulder<br/>formula, per channel<br/>sRGB, ProPhoto"]
-  sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ProPhoto"]
+  srgb --> sh["Highlight shoulder<br/>formula, per channel<br/>sRGB, ClayRGB, LargeRGB"]
+  sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ClayRGB, LargeRGB"]
   tone --> enc["Output curve<br/>formula"]
   enc --> file[("Picture file")]
   auto(["Auto search"]) -.->|"E, g, b"| mat
@@ -504,7 +506,7 @@ flowchart TB
   fit(["Curve fit<br/>white light only"]) -.->|"E, g, b"| mat
   fit -.->|"curves"| curves
   cm(["CLUT fit<br/>white light by default"]) -.->|"a*, b*"| table
-  ts(["Tone stage<br/>sRGB, ProPhoto"]) -.-> tone
+  ts(["Tone stage<br/>sRGB, ClayRGB, LargeRGB"]) -.-> tone
   classDef mat stroke-width:2px
   classDef tab stroke-width:2px,stroke-dasharray:7 4
   classDef lut stroke-width:5px
@@ -524,10 +526,10 @@ toward a ceiling just below white so the brightest `0.5 %` of pixels land near s
 at or below 242). It is always measured at the final settings after curve and CLUT fits. Prints omit the shoulder because
 the paper curve rolls off highlights naturally.
 
-Output encoding rules for `-P prophoto`, `srgb-g10` / `srgb-linear`, custom ICC profiles, and omitted `-P` are
+Output encoding rules for `-P clay`, `-P large`, `srgb-g10` / `srgb-linear`, custom ICC profiles, and omitted `-P` are
 summarised in section 1.
 
-Code: `src/convert/color_chain.h` (`convert_pixel`, `convert_pixel_prophoto`), `src/cli/pipeline.cc`,
+Code: `src/convert/color_chain.h` (`convert_pixel`, `convert_pixel_wide`), `src/cli/pipeline.cc`,
 `src/output/image_writer.cc`, `src/convert/render_gpu.cu`.
 
 ## 4.2 The Auto search
@@ -636,7 +638,7 @@ likely greys, adjusts `g`, `b`, and linear slopes on the green and blue input cu
 clamped below the densest cell), and re-meters `E` (plus shoulder) to preserve median lightness. On scenes held at the
 print's exposure (4.2), `E` stays fixed.
 
-It runs on white-light scene pictures written as sRGB, ProPhoto, or linear sRGB (not custom ICC or omitted `-P`), and on
+It runs on white-light scene pictures written as sRGB, ClayRGB, LargeRGB, or linear sRGB (not custom ICC or omitted `-P`), and on
 white-light density files without `--print` only to compute the suggested balance. White-light prints run their own
 equivalent fit (5.5).
 
@@ -684,7 +686,7 @@ Code: `src/search/fit_clut.cc`, `src/search/print_search.cc`.
 
 ## 4.5 The tone stage
 
-The tone stage sets black level, white level, and contrast on sRGB and ProPhoto scene pictures (both lights; not prints
+The tone stage sets black level, white level, and contrast on sRGB, ClayRGB, and LargeRGB scene pictures (both lights; not prints
 or custom ICC outputs). After the search and fits, it queries the tone head (3.5) and builds a single 8193-entry
 luminance curve that moves shadows the full way to the predicted target and highlights/tonal range half way, keeping
 mid-tones anchored. Colour differences in linear sRGB are scaled by `f'(Y) / f'(Y')` (capped at 8) to roughly preserve
@@ -704,7 +706,7 @@ Code: `src/search/tone_stage.cc`, `src/convert/color_chain.h` (`apply_tone`).
 ## 4.6 The skin stage
 
 `--skin` selectively adjusts skin lightness, saturation, and hue—or pulls hue and saturation toward Portra 400 lab-scan
-skin—on the finished picture (`-P srgb`, `srgb-g10`, or `prophoto`). It runs last on both scenes and prints, and does
+skin—on the finished picture (`-P srgb`, `clay`, `large`, or `srgb-g10`). It runs last on both scenes and prints, and does
 nothing unless requested.
 
 ![A white-light scan of two hands as a print, its skin mask, and the print with the skin adjusted](samples/skin_hands.jpg)
@@ -1105,7 +1107,7 @@ No neural search runs: film exposure comes from the camera, and print exposure c
 
 ```mermaid
 flowchart TB
-  raw[/"Camera RAW of a scene"/] --> dec["LibRaw: linear ProPhoto,<br/>camera white balance,<br/>cut at the sensor's clip"]
+  raw[/"Camera RAW of a scene"/] --> dec["LibRaw: linear ROMM RGB,<br/>camera white balance,<br/>cut at the sensor's clip"]
   raw --> jpg["The camera's own JPEG<br/>inside the RAW"]
   jpg --> anchor["Camera's anchor: the raw level<br/>the camera shows as mid grey"]
   dec --> anchor
@@ -1122,7 +1124,7 @@ flowchart TB
 
 ## 7.1 Scene decode and camera anchor
 
-LibRaw decodes the camera RAW to linear ProPhoto RGB using as-shot white balance and the camera matrix, clipped at
+LibRaw decodes the camera RAW to linear ROMM RGB (ISO 22028-2) using as-shot white balance and the camera matrix, clipped at
 sensor white (`1.0`). Because a digital RAW has no film base, exposure is anchored using the **camera's anchor**: the raw
 level the camera itself rendered as mid grey (`L*` 50), estimated by matching luminance quantiles of the inner RAW
 against the embedded JPEG. (If no usable JPEG exists, a fixed fallback offset is used with a warning.)
@@ -1154,7 +1156,7 @@ As with all prints, no tone stage or highlight shoulder runs.
 
 - Grain, halation, glare, and spatial coupler diffusion are not modelled.
 - Available for stocks whose RGB-LED profile sets include `layer_response`: `portra400`, `portra160`, and `ektar100`.
-- Accepts a single camera RAW (not DNG/TIFF/JPEG) and writes `-P srgb`, `srgb-g10`, or `prophoto` with its own sidecar
+- Accepts a single camera RAW (not DNG/TIFF/JPEG) and writes `-P srgb`, `clay`, `large`, or `srgb-g10` with its own sidecar
   schema (`negicc.neg_process.virtual/1`). Scan-specific options, `--brightness`, `--tint`, `--warmth`, and `--skin` are
   not supported.
 

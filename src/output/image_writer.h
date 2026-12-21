@@ -62,18 +62,21 @@ class OutputSet {
 };
 
 // Writes proc's image (or rgb3, 3 samples a pixel, in its place) as a 16-bit TIFF to output with the ICC profile
-// attach_profile names ("srgb", "srgb-g10", "prophoto" or a file) or, when that is empty, embedded_icc. 0 on success.
+// attach_profile names ("srgb", "srgb-g10", "clay", "large" or a file) or, when that is empty, embedded_icc. 0 on
+// success.
 // *opened (when given) is set once output is opened for writing; the density writers below do the same. Each writer
 // writes the path it is given: OutputSet::stage's temporary, or a device or pipe directly.
 int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::string& output,
                const std::vector<uint8_t>& embedded_icc = {}, const uint16_t* rgb3 = nullptr,
                bool* opened = nullptr);
 
-// The ProPhoto output's matrix and curve (-P prophoto), read from the two profiles neg_process embeds: the matrix
-// from linear sRGB to linear ProPhoto is the ProPhoto profile's colorants inverted, times the sRGB profile's
-// (both D50-adapted, both summing to the PCS white, so white maps to white), and the curve is the ProPhoto profile's
-// single gamma (461/256 in its curv tag, as a u8Fixed8 holds 1.8). False if either profile does not read so.
-bool prophoto_output(negicc::WideOutput* w);
+// The wide-gamut outputs' matrix and curve (-P large for LargeRGB, -P clay for ClayRGB), read from the embedded sRGB
+// and target profiles: the matrix from linear sRGB to the target linear RGB is the target profile's colorants inverted,
+// times the sRGB profile's (both D50-adapted, both summing to the PCS white, so white maps to white with proper
+// white-point adaptation: D50 for LargeRGB, D65 for ClayRGB), and the curve is the target profile's single gamma
+// (461/256 for LargeRGB, 563/256 for ClayRGB). False if either profile does not read so.
+bool large_output(negicc::WideOutput* w);
+bool clay_output(negicc::WideOutput* w);
 
 struct DensityFileInfo {
   std::string make, model;            // the camera

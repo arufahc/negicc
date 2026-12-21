@@ -1269,7 +1269,7 @@ LibRaw* load_scene_raw(const std::string& fn, int qual, std::vector<float>* jpeg
   p.highlight = 0;
   p.gamm[0] = p.gamm[1] = 1.0;
   p.output_bps = 16;
-  p.output_color = 4;   // ProPhoto
+  p.output_color = 4;   // ROMM RGB (ISO 22028-2)
   p.user_qual = qual >= 0 ? qual : 3;
   p.user_flip = -1;     // as the camera recorded it
   if ((ret = proc->dcraw_process()) != LIBRAW_SUCCESS) {

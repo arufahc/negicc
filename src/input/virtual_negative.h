@@ -50,9 +50,9 @@
 
 namespace negicc {
 
-// Linear ProPhoto (ROMM) RGB to XYZ relative to D50, as the ROMM specification rounds it: the space the scene is
+// Linear ROMM RGB (ISO 22028-2) to XYZ relative to D50, as the ROMM specification rounds it: the space the scene is
 // decoded to (load_scene_raw).
-constexpr double kProPhotoToXyz[9] = {0.7977, 0.1352, 0.0313, 0.2880, 0.7119, 0.0001, 0.0, 0.0, 0.8249};
+constexpr double kRommToXyz[9] = {0.7977, 0.1352, 0.0313, 0.2880, 0.7119, 0.0001, 0.0, 0.0, 0.8249};
 // The least exposure a layer is given (log10 -10): below the film model's first sample, where the curves are flat.
 constexpr float kVirtualLeastExposure = 1e-10f;
 
@@ -66,8 +66,8 @@ struct VirtualFilm {
   float interlayer[9] = {0};             // donor row, receiver column
   bool has_interlayer = false;
   float to_light[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};     // dye amounts to the light's densities above the base
-  float rgb_to_reference[9] = {0};       // linear ProPhoto to XYZ under the film's reference illuminant
-  float grey_sum = 1.0f;                 // X + Y + Z there of the ProPhoto neutral (1, 1, 1)
+  float rgb_to_reference[9] = {0};       // linear ROMM RGB to XYZ under the film's reference illuminant
+  float grey_sum = 1.0f;                 // X + Y + Z there of the ROMM RGB neutral (1, 1, 1)
   int size = 0;                          // the layer response's table: size x size x 3
   std::vector<float> table;
 
@@ -89,7 +89,7 @@ struct VirtualFilm {
     return y[i] + (t - (float)i) * (y[i + 1] - y[i]);
   }
 
-  // The film RGB of one colour. rgb: linear ProPhoto, scaled so that the scene's mid grey is the neutral (1, 1, 1).
+  // The film RGB of one colour. rgb: linear ROMM RGB, scaled so that the scene's mid grey is the neutral (1, 1, 1).
   // interlayer false: without step 3.
   void expose(const float rgb[3], float out[3], bool interlayer = true) const {
     const float* m = rgb_to_reference;
@@ -229,12 +229,12 @@ inline bool make_virtual_film(const ProfileBundle& bundle, VirtualFilm& out, std
     }
   }
   for (int k = 0; k < 9; ++k) f.to_light[k] = (float)to_light[k];
-  // Linear ProPhoto to XYZ under the film's reference illuminant, and the neutral's X + Y + Z there.
+  // Linear ROMM RGB to XYZ under the film's reference illuminant, and the neutral's X + Y + Z there.
   double sum = 0.0;
   for (int r = 0; r < 3; ++r)
     for (int c = 0; c < 3; ++c) {
       double v = 0.0;
-      for (int k = 0; k < 3; ++k) v += fm.layers.xyz_d50_to_reference[r * 3 + k] * kProPhotoToXyz[k * 3 + c];
+      for (int k = 0; k < 3; ++k) v += fm.layers.xyz_d50_to_reference[r * 3 + k] * kRommToXyz[k * 3 + c];
       f.rgb_to_reference[r * 3 + c] = (float)v;
       sum += v;
     }

@@ -37,6 +37,7 @@
 
 #include "elle_icc_profiles/sRGB_elle_V2_g10.h"
 #include "elle_icc_profiles/sRGB_elle_V2_srgbtrc.h"
+#include "elle_icc_profiles/ClayRGB_elle_V2_g22.h"
 #include "elle_icc_profiles/LargeRGB_elle_V2_g18.h"
 #include <jpeglib.h>  // after <cstdio>: it needs FILE and size_t
 
@@ -54,15 +55,16 @@
 
 // ---- The picture's TIFF ---------------------------------------------------------------------------------------------
 
-bool prophoto_output(negicc::WideOutput* w) {
-  // Each profile's colorants as the columns of its RGB -> PCS matrix, and the ProPhoto profile's curve.
+namespace {
+
+bool wide_output_from_profile(const unsigned char* target_icc, unsigned target_len, negicc::WideOutput* w) {
+  // Each profile's D50-adapted colorants as the columns of its RGB -> PCS matrix, and the target profile's curve.
   double s[9], p[9], gamma = 0.0;
   const struct {
     const unsigned char* icc;
     unsigned len;
     double* m;
-  } prof[2] = {{sRGB_elle_V2_srgbtrc_icc, sRGB_elle_V2_srgbtrc_icc_len, s},
-               {LargeRGB_elle_V2_g18_icc, LargeRGB_elle_V2_g18_icc_len, p}};
+  } prof[2] = {{sRGB_elle_V2_srgbtrc_icc, sRGB_elle_V2_srgbtrc_icc_len, s}, {target_icc, target_len, p}};
   const cmsTagSignature colorant[3] = {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag};
   for (int k = 0; k < 2; ++k) {
     cmsHPROFILE h = cmsOpenProfileFromMem(prof[k].icc, prof[k].len);
@@ -103,6 +105,16 @@ bool prophoto_output(negicc::WideOutput* w) {
       w->m[3 * r + c] = (float)(inv[3 * r] * s[c] + inv[3 * r + 1] * s[3 + c] + inv[3 * r + 2] * s[6 + c]);
   w->inv_gamma = (float)(1.0 / gamma);
   return true;
+}
+
+}  // namespace
+
+bool large_output(negicc::WideOutput* w) {
+  return wide_output_from_profile(LargeRGB_elle_V2_g18_icc, LargeRGB_elle_V2_g18_icc_len, w);
+}
+
+bool clay_output(negicc::WideOutput* w) {
+  return wide_output_from_profile(ClayRGB_elle_V2_g22_icc, ClayRGB_elle_V2_g22_icc_len, w);
 }
 
 // ---- The run's outputs, staged and renamed together (OutputSet, image_writer.h) -------------------------------------
@@ -228,7 +240,10 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
     } else if (attach_profile == "srgb-g10" || attach_profile == "srgb-linear") {
       output_profile = reinterpret_cast<unsigned int*>(sRGB_elle_V2_g10_icc);
       profile_size = sRGB_elle_V2_g10_icc_len;
-    } else if (attach_profile == "prophoto") {
+    } else if (attach_profile == "clay") {
+      output_profile = reinterpret_cast<unsigned int*>(ClayRGB_elle_V2_g22_icc);
+      profile_size = ClayRGB_elle_V2_g22_icc_len;
+    } else if (attach_profile == "large") {
       output_profile = reinterpret_cast<unsigned int*>(LargeRGB_elle_V2_g18_icc);
       profile_size = LargeRGB_elle_V2_g18_icc_len;
     } else {

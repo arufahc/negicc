@@ -59,8 +59,10 @@
   decodes them in parallel on the program's threads, giving the same mosaic at every thread count. After moving LibRaw
   to another release, a patch that no longer applies stops the build: remake it against the new source.
 - `elle_icc_profiles/`: Elle Stone's ICC profiles (CC BY-SA 3.0, `LICENSE` in the directory) as C arrays made with
-  `xxd -i`: the two sRGB profiles the sRGB outputs embed and `LargeRGB_elle_V2_g18.h` (ProPhoto primaries, D50, gamma
-  461/256), which `-P prophoto` embeds, from `profiles/LargeRGB-elle-V2-g18.icc` of
+  `xxd -i`: the two sRGB profiles the sRGB outputs embed, `ClayRGB_elle_V2_g22.h` (ClayRGB primaries, D65, gamma
+  563/256), which `-P clay` embeds, and `LargeRGB_elle_V2_g18.h` (LargeRGB / ROMM RGB primaries, D50, gamma
+  461/256), which `-P large` embeds, from `profiles/ClayRGB-elle-V2-g22.icc` and
+  `profiles/LargeRGB-elle-V2-g18.icc` of
   [elles_icc_profiles](https://github.com/ellelstone/elles_icc_profiles) at `23c6ae3`.
 - `colour/kinoton_75p.h`: the Kinoton 75P projector's relative spectral power, exported from
   [colour-science](https://github.com/colour-science/colour) 0.4.7's `DATA_LIGHT_SOURCES_COMMON["Kinoton 75P"]` (380 to
