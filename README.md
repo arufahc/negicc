@@ -290,8 +290,8 @@ from the default print, on that bracket. Next to `out.tif` it
 writes `out.tif.json` with everything it decided and the command that reproduces it; `--tint` and `--warmth` then
 adjust the result without running the search again. `--brightness` on the automatic scene searches its colour balance
 again at the new exposure, and on white light makes its curve fit and CLUT fit again there, so it gives the picture the
-scene makes at that exposure. `-P prophoto` keeps the colours sRGB cannot hold,
-in a 16-bit ProPhoto TIFF for a colour-managed editor.
+scene makes at that exposure. `-P clay` (ClayRGB, D65) and `-P large` (LargeRGB / ROMM RGB, D50) keep the colours sRGB
+cannot hold, in a 16-bit TIFF with the matching Elle Stone V2 ICC profile embedded for a colour-managed editor.
 
 Under white light the lamp's colour is taken out with the film base found in the scan, so your lamp does not have to
 match the profiles'. Under a narrow-band RGB LED one RAW is enough; pixel-shift sets and three separate R, G and B
@@ -308,7 +308,7 @@ frames (which default to the identity crosstalk matrix) also work.
 | `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops); the print is exposed for it. |
 | `--light_source tri,<key>=<value>,...` | The RGB light the scan was made under when it is not the profile set's own: `light=scanlight`, or its LEDs' peak wavelengths `r_nm=`, `g_nm=`, `b_nm=` in nm ([below](#another-rgb-light---light_source-tri)). |
 | `-p`, `--film_profile` | A profile set's JSON or directory, or a single ICC profile. |
-| `-P srgb\|prophoto\|srgb-g10\|<icc>` | The output picture's encoding; the picture is a print on Kodak Portra Endura unless `--print` or `--scene` is given. |
+| `-P srgb\|clay\|large\|srgb-g10\|<icc>` | The output picture's encoding; the picture is a print on Kodak Portra Endura unless `--print` or `--scene` is given. |
 | `-P statusm\|rp180\|apd` | The negative's density above the film base instead of a picture. |
 | `--print <material>[,<key>=<value>...]` | Print on a material (default `kodak_portra_endura`); `--print` alone lists them and their settings. |
 | `--scene` | The scene, with no print. |
@@ -425,7 +425,7 @@ The scene's colours are laid on the film stock's three layers, turned into the d
 and printed through the same print as a scan. The film is exposed as the camera exposed the picture: the level the
 camera's own JPEG inside the RAW shows as mid grey goes on the film's mid grey, and the print shows it at L\* 50. Nothing
 is searched. It takes `portra400`, `portra160` or `ektar100`, one RAW a camera wrote (not a linear DNG, a TIFF or a
-JPEG), and `-P srgb` (default), `srgb-g10` or `prophoto`; a scan's options are refused. Grain, halation and glare are not
+JPEG), and `-P srgb` (default), `clay`, `large` or `srgb-g10`; a scan's options are refused. Grain, halation and glare are not
 modelled ([DESIGN.md](DESIGN.md#7-the-virtual-negative)).
 
 ### Print emulation (`--print`)
@@ -482,7 +482,7 @@ bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_
 `--skin` finds the skin in the finished picture and changes only that: `lightness` in stops, `saturation` (0.15 is
 15 % more), `hue` in degrees (plus toward yellow, minus toward pink), and `portra`, which sets hue and saturation
 toward the skin of Portra 400 lab scans (`portra=0.5` goes half way). It works on a scene picture and on a print, with
-`-P srgb`, `srgb-g10` or `prophoto`. A picture with no skin is written unchanged.
+`-P srgb`, `clay`, `large` or `srgb-g10`. A picture with no skin is written unchanged.
 
 ![A white-light scan of two hands as a print, its skin mask, and the print with the skin adjusted](samples/skin_hands.jpg)
 

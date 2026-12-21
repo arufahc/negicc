@@ -304,8 +304,8 @@ LibRaw* load_raw(const std::string& fn, bool debayer, int qual, bool crop,
                  const negicc::FlatField* flat = nullptr,
                  LibRaw* unpacked_proc = nullptr);
 
-// A scene RAW (--material virtual): a photograph of a scene, not a scan of film. Decoded by LibRaw to linear ProPhoto
-// RGB, 16 bits, with the camera's white balance as shot and its colour matrix, the highlights cut at the sensor's
+// A scene RAW (--material virtual): a photograph of a scene, not a scan of film. Decoded by LibRaw to linear ROMM
+// RGB (ISO 22028-2), 16 bits, with the camera's white balance as shot and its colour matrix, the highlights cut at the sensor's
 // white and no brightening, so that 65535 is the sensor's clip; demosaiced with qual (below 0: AHD); turned as the
 // camera recorded it was held. The image is in imgdata.image (iwidth x iheight, LibRaw's 4 samples a pixel).
 // jpeg_luminance (when given) gets the linear luminance of the camera's own JPEG inside the file

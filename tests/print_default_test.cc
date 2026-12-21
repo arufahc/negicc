@@ -1,6 +1,6 @@
 // neg_process's print default and --scene (options.cc, validate_scene; sidecar.cc, put_cli_equivalent).
 //
-// 1. A picture output (-P srgb, srgb-g10, prophoto, an ICC profile) without --print or --scene prints by default on
+// 1. A picture output (-P srgb, clay, large, srgb-g10, an ICC profile) without --print or --scene prints by default on
 //    kodak_portra_endura, split as --print's value is; --print keeps its own material and --scene the scene picture,
 //    which still reads the default print's material (a scene takes its exposure from that print's search)
 //    and prints nothing.
@@ -83,7 +83,7 @@ static std::string joined(std::initializer_list<const char*> args) {
 int main() {
   Options o;
   // 1. The default print, and the choices that replace it.
-  for (const char* p : {"srgb", "srgb-g10", "prophoto", "my.icc"}) {
+  for (const char* p : {"srgb", "srgb-g10", "clay", "large", "my.icc"}) {
     const std::string w = std::string("-P ") + p;
     check(parse({"-P", p}, o) == 0, w + ": parses");
     check(o.print_default && o.default_print.material == "kodak_portra_endura" && o.default_print.given.empty(),

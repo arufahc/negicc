@@ -195,7 +195,7 @@ std::vector<float> skin_mask_cells(const SkinMask& mask, int grid_w, int grid_h)
 enum SkinEncoding {
     kSkinSrgb = 0,         // the sRGB curve
     kSkinSrgbLinear = 1,   // linear sRGB
-    kSkinProphoto = 2      // ProPhoto primaries with the profile's gamma (WideOutput)
+    kSkinWide = 2          // wide-gamut primaries with the profile's gamma (WideOutput: ClayRGB, LargeRGB)
 };
 
 // An 8-bit sRGB copy of a 16-bit picture (pixels: height rows of width pixels, `channels` samples each, the first three

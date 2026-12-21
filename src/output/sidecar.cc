@@ -1505,7 +1505,7 @@ static bool same_number(const std::string& a, const std::string& b) {
 
 // Whether the token at i of result_args' list args is a value its option reads, whole, as one file, by that option's own
 // rule: an input; the value of --film_profile or --flat; -P's unless it is a built-in space (srgb, srgb-g10,
-// srgb-linear, prophoto) or a density measure; --film_base's unless it is auto or scan or ends in a region (:x,y,w,h);
+// srgb-linear, clay, large) or a density measure; --film_base's unless it is auto or scan or ends in a region (:x,y,w,h);
 // --dino's when it is one entry without a head before a colon. Not a flag, and not --print's value (a print is compared
 // as a print, same_print_value) or any other option's: a file named like a word such as 645 or kodak_2383 is not what
 // the option reads.
@@ -1519,7 +1519,7 @@ static bool value_is_one_file(const std::vector<std::string>& args, size_t i) {
   const std::string& flag = args[f];
   if (flag == "--film_profile" || flag == "--flat") return true;
   if (flag == "--colorspace") {
-    if (v == "srgb" || v == "srgb-g10" || v == "srgb-linear" || v == "prophoto") return false;
+    if (v == "srgb" || v == "srgb-g10" || v == "srgb-linear" || v == "clay" || v == "large") return false;
     for (int m = 0; m < kDensityMeasures; ++m)
       if (v == density_measure_name((DensityMeasure)m)) return false;
     return true;

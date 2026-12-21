@@ -128,14 +128,14 @@ __global__ void render_kernel(InPix in, int width, long long npx, Mat9 mat, Pipe
     store_pixel<OutT>(out, i, convert_pixel(cfg, mat.m, in_at(in, i - y * width, y)));  // through cfg's tone stage
 }
 
-// The ProPhoto output (-P prophoto): convert_pixel_prophoto with cfg the sRGB render's, as 16-bit codes. As
+// The wide-gamut outputs (-P clay, -P large): convert_pixel_wide with cfg the sRGB render's, as 16-bit codes. As
 // render_kernel, out may be the frame's own copy.
-__global__ void render_prophoto_kernel(InPix in, int width, long long npx, Mat9 mat, PipelineConfig cfg,
-                                       WideOutput wide, uint16_t* out) {
+__global__ void render_wide_kernel(InPix in, int width, long long npx, Mat9 mat, PipelineConfig cfg,
+                                   WideOutput wide, uint16_t* out) {
     const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= npx) return;
     const long long y = i / width;
-    store_pixel<uint16_t>(out, i, convert_pixel_prophoto(cfg, wide, mat.m, in_at(in, i - y * width, y)));
+    store_pixel<uint16_t>(out, i, convert_pixel_wide(cfg, wide, mat.m, in_at(in, i - y * width, y)));
 }
 
 template <typename OutT>
@@ -313,11 +313,11 @@ void gpu_render(const RenderArgs& a) {
     Mat9 mat;
     std::memcpy(mat.m, a.matrix, sizeof(mat.m));
     if (a.wide) {
-        // The write of -P prophoto only (GpuBackend::convert): 16-bit codes, no statistics.
-        if (a.out_type != 0 || a.stats) throw GpuError("the ProPhoto render writes 16-bit codes without statistics");
+        // The write of -P clay / large only (GpuBackend::convert): 16-bit codes, no statistics.
+        if (a.out_type != 0 || a.stats) throw GpuError("the wide-gamut render writes 16-bit codes without statistics");
         const unsigned blocks = (unsigned)((npx + kThreads - 1) / kThreads);
-        render_prophoto_kernel<<<blocks, kThreads>>>(in, a.width, npx, mat, a.cfg, *a.wide,
-                                                     static_cast<uint16_t*>(a.out));
+        render_wide_kernel<<<blocks, kThreads>>>(in, a.width, npx, mat, a.cfg, *a.wide,
+                                                 static_cast<uint16_t*>(a.out));
         NEGICC_CUDA_CHECK(cudaGetLastError());
         NEGICC_CUDA_CHECK(cudaDeviceSynchronize());
         return;

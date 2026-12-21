@@ -522,14 +522,14 @@ void entry_tests() {
           "the move on no picture counts nothing");
     bool null_wide = false;
     try {
-        apply_skin(px.data(), W, H, 3, kSkinProphoto, nullptr, clean, SkinMove{1.0f, 0.0f, 0.0f});
+        apply_skin(px.data(), W, H, 3, kSkinWide, nullptr, clean, SkinMove{1.0f, 0.0f, 0.0f});
     } catch (const std::invalid_argument&) {
         null_wide = true;
     }
-    CHECK(null_wide, "a ProPhoto picture without its WideOutput is refused");
+    CHECK(null_wide, "a wide-gamut picture without its WideOutput is refused");
     null_wide = false;
     try {
-        skin_preview(px.data(), W, H, 3, kSkinProphoto, nullptr, 2048, pw, ph);
+        skin_preview(px.data(), W, H, 3, kSkinWide, nullptr, 2048, pw, ph);
     } catch (const std::invalid_argument&) {
         null_wide = true;
     }

@@ -93,7 +93,7 @@ class ClutFit {
   // moves that shown colour by D = lin(Lab + delta) - lin(Lab). Each channel becomes the value that shows the moved
   // one (through the shoulder's inverse); where the moved value lies beyond what any value shows (below 0, at or above
   // the shoulder's ceiling, or 1 without a shoulder), the channel moves by D from where it is. keeps_outside: the
-  // output keeps what lies outside that range (-P prophoto, an ICC profile, a print's CLF), so a channel that itself
+  // output keeps what lies outside that range (-P clay, -P large, an ICC profile, a print's CLF), so a channel that itself
   // lies outside it also moves by D from where it is, whichever way D points, and is not pulled back inside; without
   // it (an sRGB output, which holds each channel to [0, 1]) such a channel shows the shown colour moved. A colour the
   // CLUT fit does not move is returned as it is.

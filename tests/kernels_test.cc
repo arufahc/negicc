@@ -534,8 +534,8 @@ static void test_shoulder_off_is_bit_identical() {
     assert(n > 100);
 }
 
-// A matrix from linear sRGB to linear ProPhoto as neg_process reads it from the two embedded profiles
-// (prophoto_output), and the profile's gamma 461/256. Any matrix serves the identity checks below, which recompute
+// A matrix from linear sRGB to linear LargeRGB as neg_process reads it from the two embedded profiles
+// (large_output), and the profile's gamma 461/256. Any matrix serves the identity checks below, which recompute
 // from it.
 static WideOutput test_wide() {
     return WideOutput{{0.5292758f, 0.33015793f, 0.14056627f, 0.09836982f, 0.87346345f, 0.02816673f, 0.01686832f,
@@ -543,13 +543,13 @@ static WideOutput test_wide() {
                       (float)(256.0 / 461.0)};
 }
 
-// -P prophoto's kernel (convert_pixel_prophoto) against the sRGB output's stages on the same pixels: wherever no
+// -P clay/-P large's kernel (convert_pixel_wide) against the sRGB output's stages on the same pixels: wherever no
 // channel of the unclamped linear sRGB value is below 0, its steps 1 to 4 (film profile to linear sRGB, the shoulder,
 // the clamp at 1, the tone curve) give exactly the sRGB output's display value through its tone curve, so the result
 // equals that value carried through steps 5 to 7, bit for bit. With and without the shoulder, with no tone table and
 // with tables that lift and that lower the shadows. Where a channel is below 0 the sRGB output clamps it and the
 // kernel does not: there the results differ (the colours sRGB cannot hold), and both stay in [0, 1].
-static void test_prophoto_kernel_matches_srgb_where_unclamped() {
+static void test_wide_kernel_matches_srgb_where_unclamped() {
     const WideOutput w = test_wide();
     // Negative off-diagonal terms, so some pixels leave the sRGB gamut below 0.
     const float m[9] = {1.9f, -0.35f, -0.1f, -0.2f, 1.7f, -0.25f, -0.15f, -0.3f, 1.6f};
@@ -569,7 +569,7 @@ static void test_prophoto_kernel_matches_srgb_where_unclamped() {
                 for (int g = 0; g < 65536; g += 3001) {
                     for (int b = 0; b < 65536; b += 3307) {
                         const uint16_t px[3] = {(uint16_t)r, (uint16_t)g, (uint16_t)b};
-                        const Rgb got = convert_pixel_prophoto(cfg, w, m, px);
+                        const Rgb got = convert_pixel_wide(cfg, w, m, px);
                         assert(got.r >= 0.0f && got.r <= 1.0f && got.g >= 0.0f && got.g <= 1.0f && got.b >= 0.0f &&
                                got.b <= 1.0f);
                         Rgb v = convert_pixel_display(cfg, m, px);
@@ -590,19 +590,19 @@ static void test_prophoto_kernel_matches_srgb_where_unclamped() {
                 }
             }
             assert(same > 1000 && clamped > 100 && differ > clamped / 2);
-            std::printf("prophoto kernel, x_hi %.2f, tone %d: %d pixels equal to the sRGB stages, %d clamped by sRGB "
+            std::printf("wide kernel, x_hi %.2f, tone %d: %d pixels equal to the sRGB stages, %d clamped by sRGB "
                         "(%d differ)\n", x_hi, t, same, clamped, differ);
         }
     }
 }
 
 // Where the sRGB output clamps a channel at 0, the tone curve still takes its luminance from the sRGB output's
-// (clamped) value, so both outputs take the same tone step: the ProPhoto result, carried back to linear sRGB, has
+// (clamped) value, so both outputs take the same tone step: the wide-gamut result, carried back to linear sRGB, has
 // every channel the sRGB output did not clamp equal to the sRGB output's channel through its tone curve. Reading Y
 // from the unclamped channels instead moves those channels too; the count of such pixels shows the check can fail.
-static void test_prophoto_kernel_tone_from_clamped_values() {
+static void test_wide_kernel_tone_from_clamped_values() {
     const WideOutput w = test_wide();
-    double inv[9];   // linear ProPhoto -> linear sRGB, by cofactors
+    double inv[9];   // linear target -> linear sRGB, by cofactors
     {
         const float* a = w.m;
         const double det = (double)a[0] * (a[4] * a[8] - a[5] * a[7]) - (double)a[1] * (a[3] * a[8] - a[5] * a[6]) +
@@ -633,11 +633,11 @@ static void test_prophoto_kernel_tone_from_clamped_values() {
                     const float vv[3] = {v.r, v.g, v.b};
                     if (!(vv[0] < 0.0f || vv[1] < 0.0f || vv[2] < 0.0f)) continue;
                     const Rgb s = apply_tone(cfg.tone, convert_pixel_display(cfg, m, px));  // the sRGB output's
-                    const Rgb o = convert_pixel_prophoto(cfg, w, m, px);
+                    const Rgb o = convert_pixel_wide(cfg, w, m, px);
                     const double lp[3] = {std::pow((double)o.r, 1.0 / w.inv_gamma),
                                           std::pow((double)o.g, 1.0 / w.inv_gamma),
                                           std::pow((double)o.b, 1.0 / w.inv_gamma)};
-                    // Only pixels inside ProPhoto (no clamp in step 6) and with the sRGB result in [0, 1].
+                    // Only pixels inside the wide space (no clamp in step 6) and with the sRGB result in [0, 1].
                     if (lp[0] <= 0.0 || lp[1] <= 0.0 || lp[2] <= 0.0 || lp[0] >= 1.0 || lp[1] >= 1.0 || lp[2] >= 1.0)
                         continue;
                     const float sv[3] = {s.r, s.g, s.b};
@@ -658,7 +658,7 @@ static void test_prophoto_kernel_tone_from_clamped_values() {
             }
         }
         assert(checked > 1000 && unclamped_y_differs > checked / 4);
-        std::printf("prophoto kernel, tone %d, clamped pixels: %d checked, worst %.2g; Y from unclamped channels "
+        std::printf("wide kernel, tone %d, clamped pixels: %d checked, worst %.2g; Y from unclamped channels "
                     "would move %d\n", t, checked, worst, unclamped_y_differs);
     }
 }
@@ -668,7 +668,7 @@ static void test_prophoto_kernel_tone_from_clamped_values() {
 // the matrix. The tone curve reads its Y from the clamped values, its lookup clamps Y to its table and its
 // colour-difference scale stays at most 8, so every result is finite and in [0, 1], with and without the tone table
 // and the shoulder.
-static void test_prophoto_kernel_extreme_inputs() {
+static void test_wide_kernel_extreme_inputs() {
     const WideOutput w = test_wide();
     const float nan = std::nanf(""), inf = INFINITY;
     const uint16_t px[3] = {65535, 65535, 65535};
@@ -695,7 +695,7 @@ static void test_prophoto_kernel_extreme_inputs() {
                 const float m[9] = {c[0], 0, 0, c[1], 0, 0, c[2], 0, 0};
                 const Rgb lin = pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, m, px));
                 y_at_or_below_0 += 0.212671f * lin.r + 0.715160f * lin.g + 0.072169f * lin.b <= 0.0f;
-                const Rgb o = convert_pixel_prophoto(cfg, w, m, px);
+                const Rgb o = convert_pixel_wide(cfg, w, m, px);
                 for (float v : {o.r, o.g, o.b}) assert(std::isfinite(v) && v >= 0.0f && v <= 1.0f);
             }
         }
@@ -1677,9 +1677,9 @@ int main(int argc, char** argv) {
     test_shoulder_off_is_bit_identical();
     test_shoulder_curve();
     test_shoulder_kernels_agree();
-    test_prophoto_kernel_matches_srgb_where_unclamped();
-    test_prophoto_kernel_tone_from_clamped_values();
-    test_prophoto_kernel_extreme_inputs();
+    test_wide_kernel_matches_srgb_where_unclamped();
+    test_wide_kernel_tone_from_clamped_values();
+    test_wide_kernel_extreme_inputs();
     test_tone_fallback_rules();
     test_film_base_detector_inputs();
     test_film_base_capture_output();

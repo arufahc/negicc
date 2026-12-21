@@ -396,8 +396,8 @@ NEGICC_HD float tone_table_Y(const ToneTable& tt, float Y) {
 // Y is the luminance of the displayed linear sRGB against its own white, independent of the PCS conversion: the Y row
 // of OpenCV's cvtColor RGB -> XYZ matrix, the row linear_srgb_to_lab and the tone stage's descriptors read.
 // The three-argument form reads Y, Y' and the scale at the pixel `at` and moves v by them: out = Y'(at) + s(at) (v -
-// Y(at)). -P prophoto passes the sRGB output's clamped display value as `at` and its unclamped value as v, so both
-// outputs take the same tone step and differ only by the colour sRGB cannot hold.
+// Y(at)). -P clay and -P large pass the sRGB output's clamped display value as `at` and its unclamped value as v, so
+// both outputs take the same tone step and differ only by the colour sRGB cannot hold.
 NEGICC_HD Rgb apply_tone(const ToneTable& tt, Rgb at, Rgb v) {
     const float y0 = 0.212671f * at.r + 0.715160f * at.g + 0.072169f * at.b;   // as tone_stage.cc's planner reads Y
     const float y1 = tone_table_Y(tt, y0);
@@ -414,15 +414,18 @@ NEGICC_HD Rgb convert_pixel(const PipelineConfig& cfg, const float* matrix, cons
     return encode_output(v, cfg.encoding);
 }
 
-// ---- Stage: the wide-gamut output (-P prophoto) -------------------------------------------------------------
-// The matrix from linear sRGB to linear ProPhoto (ROMM RGB) and the inverse of the ProPhoto profile's gamma, both read
-// from the two profiles neg_process embeds (prophoto_output in image_writer.cc), so no number here is typed.
+// ---- Stage: the wide-gamut output (-P clay, -P large) -------------------------------------------------------
+// The matrix from linear sRGB to the target profile's linear RGB and the inverse of that profile's single gamma, both
+// read from the embedded sRGB and target V2 profiles (clay_output / large_output in image_writer.cc), so no number
+// here is typed. Because both profiles' colorants are D50-adapted and sum to kPcsWhite, m = p^-1 s maps white
+// (1, 1, 1) to (1, 1, 1) and carries exact chromatic adaptation between sRGB (D65) and the target space (D65 for
+// ClayRGB, D50 for LargeRGB).
 struct WideOutput {
-    float m[9];        // row-major: linear ProPhoto = m x linear sRGB
+    float m[9];        // row-major: target linear RGB = m x linear sRGB
     float inv_gamma;   // 1 / the profile's curv gamma
 };
 
-// The ProPhoto output's code in [0, 1] for one camera-linear pixel: the sRGB output's stages, with every decision as
+// The wide-gamut output's code in [0, 1] for one camera-linear pixel: the sRGB output's stages, with every decision as
 // the sRGB render made it (cfg is that render's: ENCODE_SRGB, its shoulder and its tone table), but without the
 // clamp at 0, which only the sRGB gamut needs. In order:
 //   1. film profile -> PCS -> linear sRGB, unclamped;
@@ -432,12 +435,13 @@ struct WideOutput {
 //      output has here (these channels clamped at 0), and applied to the unclamped v: out = Y'(c) + s(c) (v - Y(c)).
 //      Both outputs take the same tone step; a clamped channel differs from the sRGB one by s(c) times its value
 //      below 0, the colour sRGB cannot hold;
-//   5. linear sRGB -> linear ProPhoto (w.m); ProPhoto's white is D50, the PCS white, so there is no adaptation;
-//   6. the clamp 0..1 in ProPhoto (clamp01; a NaN becomes 0): only colours outside ProPhoto reach it;
+//   5. linear sRGB -> target linear RGB (w.m = p^-1 s), preserving white (1, 1, 1) and the profile's white point
+//      adaptation (D65 for ClayRGB, D50 for LargeRGB);
+//   6. the clamp 0..1 in the target space (clamp01; a NaN becomes 0): only colours outside the target gamut reach it;
 //   7. the profile's curve, x^(1 / gamma).
 // At a pixel where no channel after step 3 is below 0, c = v and steps 1 to 4 give the sRGB output's values exactly.
-NEGICC_HD Rgb convert_pixel_prophoto(const PipelineConfig& cfg, const WideOutput& w, const float* matrix,
-                                     const uint16_t* px) {
+NEGICC_HD Rgb convert_pixel_wide(const PipelineConfig& cfg, const WideOutput& w, const float* matrix,
+                                 const uint16_t* px) {
     Rgb v = apply_shoulder(cfg, pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, matrix, px)));
     v = { v.r > 1.0f ? 1.0f : v.r, v.g > 1.0f ? 1.0f : v.g, v.b > 1.0f ? 1.0f : v.b };
     if (cfg.encoding == ENCODE_SRGB && cfg.tone.lut && cfg.tone.n > 0)

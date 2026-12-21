@@ -67,7 +67,7 @@ struct RenderArgs {
     void* out = nullptr;
     PositiveStats* stats = nullptr;
     InnerCrop stats_crop = {};
-    const WideOutput* wide = nullptr;  // -P prophoto: render convert_pixel_prophoto (16-bit codes, no stats)
+    const WideOutput* wide = nullptr;  // -P clay / large: render convert_pixel_wide (16-bit codes, no stats)
 };
 
 struct IntentLossArgs {
