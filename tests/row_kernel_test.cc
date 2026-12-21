@@ -942,6 +942,7 @@ void test_exhaustive() {
         if (l8 >= 0) ++u8_hits;
         if (l16 >= 0) ++u16_hits;
         if (srgb.code_u8(x) != w8 || srgb.code_u16(x) != w16) ++srgb_bad;
+        if (x < 0.999f && (w16 == 0 || w16 == 65535)) ++srgb_bad;
         const double err = std::fabs(srgb.table.eval_double(x, u) - (double)ref_f);
         if (err > srgb_max_err) srgb_max_err = err;
     }

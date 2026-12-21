@@ -22,6 +22,7 @@
 
 #include "common.h"
 #include "convert/preview_renderer.h"
+#include "convert/row_kernel.h"
 #include "preprocess/rgb_view.h"
 #include "profiles/profile_bundle.h"
 #include "search/dinov3_engine.h"
@@ -283,11 +284,26 @@ std::vector<negicc::Rgb> tone_clip_sample(const negicc::PipelineConfig& pc, cons
     // machine, one conversion at a time (a 6376 x 6376 frame, 2.06 M pixels in the sample): 236 ms at 1 thread, 88 at
     // 4, 37 at 8, 19 at 16, 10 at 32 and 7 at 48. On a Jetson Orin Nano the whole clip check on that frame took 3.9 s
     // at 1 thread, 2.0 at 2, 1.07 at 4 and 0.71 at 6. It runs with the program's thread count.
+    // TODO(#633): re-measure with row_convert_linear + row_to_display on many-core and Orin Nano.
 #pragma omp parallel for schedule(static)
-    for (int j = 0; j < ny; ++j)
-        for (size_t i = 0; i < nx; ++i)
-            sample[(size_t)j * nx + i] =
-                negicc::convert_pixel_display(pc, matrix, img + ((size_t)ys[j] * w + xs[i]) * stride);
+    for (int j = 0; j < ny; ++j) {
+        alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+        alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+        const uint16_t* row_in = img + (size_t)ys[j] * (size_t)w * (size_t)stride;
+        negicc::Rgb* dst = sample.data() + (size_t)j * nx;
+        for (size_t x0 = 0; x0 < nx; x0 += (size_t)kRowChunk) {
+            const int len = (int)std::min<size_t>((size_t)kRowChunk, nx - x0);
+            for (int k = 0; k < len; ++k) {
+                const uint16_t* px = row_in + (size_t)xs[x0 + (size_t)k] * (size_t)stride;
+                ur[k] = px[0];
+                ug[k] = px[1];
+                ub[k] = px[2];
+            }
+            row_convert_linear(pc, matrix, ur, ug, ub, r, g, b, len);
+            row_to_display(pc, r, g, b, len);
+            for (int k = 0; k < len; ++k) dst[x0 + (size_t)k] = {r[k], g[k], b[k]};
+        }
+    }
     return sample;
 }
 
@@ -301,21 +317,45 @@ void tone_clip_shares(const negicc::PipelineConfig& pc, const std::vector<negicc
         c.tone.n = kToneTableSize;
     }
     const bool tone = c.encoding == negicc::ENCODE_SRGB && c.tone.lut && c.tone.n > 0;
+    const bool is_srgb = (c.encoding == negicc::ENCODE_SRGB);
+    const SrgbCodes* srgb = is_srgb ? &srgb_codes() : nullptr;
     const long long n = (long long)sample.size();
     long long wc = 0, kc = 0;
     // The counts are integers, so they are the same at any thread count. Measured as tone_clip_sample, with a curve:
     // 212 ms at 1 thread, 72 at 4, 38 at 8, 13 at 16, 6.6 at 32 and 5.5 at 48 (about half the tone curve, half the
-    // sRGB encoding). It runs with the program's thread count.
+    // sRGB encoding). With SrgbCodes and the interior check (verified exhaustively over all 70.4M floats in
+    // (0.0031308f, 0.999f) where code_u16 is always strictly in [2651, 65506]), powf is skipped for nearly every
+    // pixel. TODO(#633): re-measure on many-core and Orin Nano. It runs with the program's thread count.
 #pragma omp parallel for schedule(static) reduction(+ : wc, kc)
     for (long long i = 0; i < n; ++i) {
         // convert_pixel (the colour pipeline part of negicc.h) after the display value: the tone curve, then the
         // encoding.
         negicc::Rgb v = sample[(size_t)i];
         if (tone) v = negicc::apply_tone(c.tone, v);
-        v = negicc::encode_output(v, c.encoding);
-        const uint16_t o[3] = {negicc::quantize_u16(v.r), negicc::quantize_u16(v.g), negicc::quantize_u16(v.b)};
-        wc += (o[0] == 65535 || o[1] == 65535 || o[2] == 65535);
-        kc += (o[0] == 0 || o[1] == 0 || o[2] == 0);
+        bool is_w = false, is_b = false;
+        const float ch[3] = {v.r, v.g, v.b};
+        if (is_srgb) {
+            for (int k = 0; k < 3; ++k) {
+                const float x = ch[k];
+                if (x > 0.0031308f && x < 0.999f) continue;
+                if (!(x > 0.0031308f)) {
+                    if (!(x > 0.0f) || round_nonneg((x * 12.92f) * 65535.0f) == 0) is_b = true;
+                } else if (srgb->code_u16(x) == 65535) {
+                    is_w = true;
+                }
+            }
+        } else {
+            for (int k = 0; k < 3; ++k) {
+                const float x = ch[k];
+                const float m = x > 0.0f ? x : 0.0f;
+                const float cl = m < 1.0f ? m : 1.0f;
+                const int code = round_nonneg(cl * 65535.0f);
+                if (code == 65535) is_w = true;
+                if (code == 0) is_b = true;
+            }
+        }
+        wc += is_w;
+        kc += is_b;
     }
     if (white) *white = n ? (double)wc / (double)n : 0.0;
     if (black) *black = n ? (double)kc / (double)n : 0.0;

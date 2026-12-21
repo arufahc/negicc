@@ -1646,6 +1646,103 @@ static void test_grain_aware_debayer_rows_match_pixels() {
     std::printf("debayer_rows: %d regions bit-identical across 1, 2, 3, 5, 8 threads.\n", checked);
 }
 
+static void test_tone_clip_matches_per_pixel() {
+    const int orig_threads = omp_get_max_threads();
+    uint64_t seed = 0x55aa1234f00dbeefull;
+    auto next_u32 = [&]() -> uint32_t {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (uint32_t)(seed >> 32);
+    };
+
+    const int W = 131, H = 97;
+    const float mat[9] = {1.35f, -0.10f, 0.04f, -0.06f, 1.28f, -0.03f, 0.02f, -0.08f, 1.40f};
+    ToneCurve q{-4.0, 104.0, 1.08, 1.15};
+    const std::vector<float> lut = tone_table(q);
+
+    for (int stride : {3, 4}) {
+        std::vector<uint16_t> img((size_t)W * H * stride);
+        for (size_t i = 0; i < img.size(); ++i) img[i] = (uint16_t)(next_u32() & 0xFFFFu);
+        for (int mode = 0; mode < 2; ++mode) {
+            PipelineConfig pc{};
+            pc.knee = mode == 0 ? 0.85f : 1.0f;
+            pc.encoding = mode == 0 ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+            if (mode == 0) set_shoulder(pc, 1.35f);
+
+            const InnerCrop ic = compute_inner_crop(W, H, kToneClipCrop);
+            std::vector<int> xs, ys;
+            for (int x = ic.x0; x < ic.x0 + ic.w; ++x)
+                if (x % kToneClipSampleStep < 2) xs.push_back(x);
+            for (int y = ic.y0; y < ic.y0 + ic.h; ++y)
+                if (y % kToneClipSampleStep < 2) ys.push_back(y);
+            std::vector<Rgb> ref_sample(xs.size() * ys.size());
+            for (size_t j = 0; j < ys.size(); ++j)
+                for (size_t i = 0; i < xs.size(); ++i)
+                    ref_sample[j * xs.size() + i] =
+                        convert_pixel_display(pc, mat, img.data() + ((size_t)ys[j] * W + xs[i]) * stride);
+
+            for (int tc : {1, 2, 3, 8}) {
+                omp_set_num_threads(tc);
+                const std::vector<Rgb> got = tone_clip_sample(pc, mat, img.data(), W, H, stride);
+                assert(got.size() == ref_sample.size());
+                assert(std::memcmp(got.data(), ref_sample.data(), got.size() * sizeof(Rgb)) == 0);
+            }
+        }
+    }
+
+    // Build sample covering interior, linear tail, near-white boundary, negatives, >1, +/-Inf, and NaN.
+    std::vector<Rgb> sample;
+    const float edges[] = {
+        -std::numeric_limits<float>::infinity(), -1.0f, -0.0f, 0.0f, 1e-7f, 5e-7f, 1e-6f,
+        std::nextafter(0.0031308f, 0.0f), 0.0031308f, std::nextafter(0.0031308f, 1.0f),
+        0.5f, 0.999f, 0.9999f, 0.99995f, 0.99998f, std::nextafter(1.0f, 0.0f), 1.0f,
+        1.5f, std::numeric_limits<float>::infinity(), std::nanf("")
+    };
+    for (float a : edges) {
+        for (float b : edges) sample.push_back({a, b, 0.5f});
+    }
+    for (int i = 0; i < 4096; ++i) {
+        const float r = (float)(next_u32() & 0xFFFFFFu) / (float)0x1000000u;
+        const float g = (float)(next_u32() & 0xFFFFFFu) / (float)0x1000000u;
+        const float b = (float)(next_u32() & 0xFFFFFFu) / (float)0x1000000u;
+        sample.push_back({r, g, b});
+    }
+
+    for (int enc : {ENCODE_SRGB, ENCODE_SRGB_LINEAR}) {
+        for (int with_q : {0, 1}) {
+            PipelineConfig pc{};
+            pc.encoding = enc;
+            const ToneCurve* qp = with_q ? &q : nullptr;
+            // Reference counts via per-pixel apply_tone + encode_output + quantize_u16.
+            PipelineConfig rc = pc;
+            if (qp) {
+                rc.tone.lut = lut.data();
+                rc.tone.n = kToneTableSize;
+            }
+            const bool tone = rc.encoding == ENCODE_SRGB && rc.tone.lut && rc.tone.n > 0;
+            long long ref_wc = 0, ref_kc = 0;
+            for (const Rgb& s : sample) {
+                Rgb v = tone ? apply_tone(rc.tone, s) : s;
+                v = encode_output(v, rc.encoding);
+                const uint16_t o[3] = {quantize_u16(v.r), quantize_u16(v.g), quantize_u16(v.b)};
+                ref_wc += (o[0] == 65535 || o[1] == 65535 || o[2] == 65535);
+                ref_kc += (o[0] == 0 || o[1] == 0 || o[2] == 0);
+            }
+            const double want_w = (double)ref_wc / (double)sample.size();
+            const double want_b = (double)ref_kc / (double)sample.size();
+            for (int tc : {1, 2, 3, 8}) {
+                omp_set_num_threads(tc);
+                double got_w = -1.0, got_b = -1.0;
+                tone_clip_shares(pc, sample, qp, &got_w, &got_b);
+                assert(got_w == want_w && got_b == want_b);
+            }
+        }
+    }
+    omp_set_num_threads(orig_threads);
+    std::printf("tone_clip: sample and shares bit-identical across 1, 2, 3, 8 threads.\n");
+}
+
 int main(int argc, char** argv) {
     // One test by name (to show a single case), or all of them.
     if (argc > 1) {
@@ -1658,6 +1755,7 @@ int main(int argc, char** argv) {
         else if (t == "film_base_over_tiles") test_film_base_over_tiles_inputs();
         else if (t == "debayer") test_debayer_entry_arguments();
         else if (t == "debayer_rows") test_grain_aware_debayer_rows_match_pixels();
+        else if (t == "tone_clip") test_tone_clip_matches_per_pixel();
         else if (t == "flat") test_flat_field_entry_arguments();
         else if (t == "akima") test_akima_matches_scipy_on_kg3();
         else return std::fprintf(stderr, "unknown test %s\n", t.c_str()), 2;
@@ -1667,6 +1765,7 @@ int main(int argc, char** argv) {
     test_preview_debayer_matches_rgbview_averaged_green();
     test_grain_aware_debayer_and_pixel_shift();
     test_grain_aware_debayer_rows_match_pixels();
+    test_tone_clip_matches_per_pixel();
     test_extract_and_transform_roi_throws_on_mismatch();
     test_pixel_shift_white_level_range();
     test_corrupt_npz_overflow_guards();
