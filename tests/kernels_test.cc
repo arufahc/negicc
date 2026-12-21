@@ -1743,6 +1743,116 @@ static void test_tone_clip_matches_per_pixel() {
     std::printf("tone_clip: sample and shares bit-identical across 1, 2, 3, 8 threads.\n");
 }
 
+static void test_pixel_shift_merge_rows_match_pixels() {
+    const int orig_threads = omp_get_max_threads();
+    uint64_t seed = 0x1029384756abcdefull;
+    auto next_u32 = [&]() -> uint32_t {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (uint32_t)(seed >> 32);
+    };
+
+    const int W = 40, H = 32, PITCH = 47;
+    std::vector<uint16_t> f[4];
+    for (int k = 0; k < 4; ++k) {
+        f[k].resize((size_t)PITCH * H);
+        for (size_t i = 0; i < f[k].size(); ++i) f[k][i] = (uint16_t)(next_u32() % 18000u);
+    }
+    // Inject clipped photosites.
+    for (int r = 4; r < 10; ++r)
+        for (int c = 6; c < 12; ++c)
+            for (int k = 0; k < 4; ++k) f[k][(size_t)r * PITCH + c] = 16383;
+
+    std::vector<float> gains(4 * 4 * 3);
+    for (size_t i = 0; i < gains.size(); ++i) gains[i] = 0.72f + 0.03f * (float)(i % 17);
+    FlatField ff(gains, 4, 4, 5, W / 2, H / 2, "ps_ff");
+    auto tables = ff.tables(W, H, false);
+
+    const unsigned int filters_list[] = {0x94949494u, 0x16161616u, 0x61616161u, 0x49494949u, 0x00000000u};
+    const int rots[] = {0, 90, 180, 270};
+    struct Rect { int rx, ry, rw, rh; };
+    const Rect rects[] = {
+        {0, 0, W, H}, {1, 0, W - 2, H - 1}, {0, 1, W - 1, H - 2}, {5, 3, 19, 15},
+        {-2, -1, 12, 10}, {W - 6, H - 5, 10, 9}, {3, 4, 1, 1}, {2, 2, 3, 2},
+    };
+    const int thread_counts[] = {1, 2, 3, 5, 8};
+
+    int checked = 0;
+    for (unsigned int filt : filters_list) {
+        for (const Rect& rc : rects) {
+            const bool can_flat = (rc.rx >= 0 && rc.ry >= 0 && rc.rx + rc.rw <= W && rc.ry + rc.rh <= H);
+            for (int rot : rots) {
+                for (bool hf : {false, true}) {
+                    for (bool vf : {false, true}) {
+                        const int dw = (rot == 90 || rot == 270) ? rc.rh : rc.rw;
+                        const int dh = (rot == 90 || rot == 270) ? rc.rw : rc.rh;
+                        PixelShiftMergeArgs a{};
+                        a.bayer_f0 = f[0].data(); a.bayer_f1 = f[1].data();
+                        a.bayer_f2 = f[2].data(); a.bayer_f3 = f[3].data();
+                        a.src_w = W; a.src_h = H; a.cfa_pitch = PITCH;
+                        a.filters = filt;
+                        a.white_level = (checked & 1) ? 16383.0f : 12000.0f;
+                        a.rx = rc.rx; a.ry = rc.ry; a.rw = rc.rw; a.rh = rc.rh;
+                        a.dst_w = dw; a.dst_h = dh;
+                        a.rot_cw = rot; a.hflip = hf; a.vflip = vf;
+                        if (can_flat && (checked % 3 == 0)) {
+                            a.flat = tables->host();
+                            a.flat_x0 = rc.rx;
+                            a.flat_y0 = rc.ry;
+                        }
+
+                        std::vector<int32_t> xy((size_t)dw * dh * 2);
+                        for (int y = 0; y < dh; ++y)
+                            for (int x = 0; x < dw; ++x) {
+                                xy[((size_t)y * dw + x) * 2 + 0] = x;
+                                xy[((size_t)y * dw + x) * 2 + 1] = y;
+                            }
+                        std::vector<uint16_t> ref((size_t)dw * dh * 3, 0xABCD);
+                        a.rgb_out = ref.data();
+                        omp_set_num_threads(1);
+                        cpu_pixel_shift_merge_sampled(a, xy.data(), (long long)dw * dh);
+
+                        const int tc = thread_counts[checked % 5];
+                        omp_set_num_threads(tc);
+                        std::vector<uint16_t> got((size_t)dw * dh * 3, 0x1234);
+                        a.rgb_out = got.data();
+                        cpu_pixel_shift_merge(a);
+                        assert(got == ref);
+                        ++checked;
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify FlatField::apply row-hoisted loop matches per-pixel flat_divide bit-for-bit.
+    {
+        std::vector<uint16_t> got_rgb((size_t)W * H * 3);
+        for (size_t i = 0; i < got_rgb.size(); ++i) got_rgb[i] = (uint16_t)(next_u32() & 0xFFFFu);
+        std::vector<uint16_t> ref_rgb = got_rgb;
+        const FlatSampleArgs fs = tables->host();
+        size_t ref_clipped = 0;
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                uint16_t* p = ref_rgb.data() + ((size_t)y * W + x) * 3;
+                ref_clipped += (p[0] >= 50000 || p[1] >= 50000 || p[2] >= 50000) ? 1 : 0;
+                flat_divide(fs, x, y, p);
+            }
+        }
+        for (int tc : {1, 2, 4, 8}) {
+            omp_set_num_threads(tc);
+            std::vector<uint16_t> cur = got_rgb;
+            const size_t got_clipped = ff.apply(cur.data(), W, H, false, 50000);
+            assert(got_clipped == ref_clipped);
+            assert(cur == ref_rgb);
+        }
+    }
+
+    omp_set_num_threads(orig_threads);
+    std::printf("pixel_shift_rows: %d regions + FlatField::apply bit-identical across 1, 2, 3, 5, 8 threads.\n", checked);
+}
+
 int main(int argc, char** argv) {
     // One test by name (to show a single case), or all of them.
     if (argc > 1) {
@@ -1755,6 +1865,7 @@ int main(int argc, char** argv) {
         else if (t == "film_base_over_tiles") test_film_base_over_tiles_inputs();
         else if (t == "debayer") test_debayer_entry_arguments();
         else if (t == "debayer_rows") test_grain_aware_debayer_rows_match_pixels();
+        else if (t == "pixel_shift_rows") test_pixel_shift_merge_rows_match_pixels();
         else if (t == "tone_clip") test_tone_clip_matches_per_pixel();
         else if (t == "flat") test_flat_field_entry_arguments();
         else if (t == "akima") test_akima_matches_scipy_on_kg3();
@@ -1765,6 +1876,7 @@ int main(int argc, char** argv) {
     test_preview_debayer_matches_rgbview_averaged_green();
     test_grain_aware_debayer_and_pixel_shift();
     test_grain_aware_debayer_rows_match_pixels();
+    test_pixel_shift_merge_rows_match_pixels();
     test_tone_clip_matches_per_pixel();
     test_extract_and_transform_roi_throws_on_mismatch();
     test_pixel_shift_white_level_range();

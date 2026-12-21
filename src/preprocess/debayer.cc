@@ -442,6 +442,29 @@ static void grain_row_cpu(const uint16_t* __restrict m, int h, int w, size_t pit
     if (c_in_hi < c_end) compute_edge(c_in_hi, c_end);
 }
 
+// Precomputes the y-interpolated flat-field gain row for sensor row fy (exact same arithmetic as flat_divide).
+static inline void flat_row_gains_cpu(const FlatSampleArgs& f, int fy, float* __restrict row_gain) {
+    const float ty = f.ay_t[fy];
+    const float* __restrict g0 = f.gain + (size_t)f.ay_i[fy] * (size_t)f.grid_w * 3;
+    const float* __restrict g1 = g0 + (size_t)f.grid_w * 3;
+    const size_t n = (size_t)f.grid_w * 3;
+    for (size_t k = 0; k < n; ++k) row_gain[k] = g0[k] + (g1[k] - g0[k]) * ty;
+}
+
+// Applies the x-interpolation and division of flat_divide using a precomputed y-interpolated gain row.
+static inline void flat_divide_row_cpu(const FlatSampleArgs& f, const float* __restrict row_gain, int fx,
+                                       uint16_t px[3]) {
+    const int k = f.ax_i[fx] * 3;
+    const float tx = f.ax_t[fx];
+    for (int c = 0; c < 3; ++c) {
+        const float lo = row_gain[k + c];
+        const float hi = row_gain[k + 3 + c];
+        const float gain = lo + (hi - lo) * tx;
+        const float v = std::nearbyint((float)px[c] / gain);
+        px[c] = (uint16_t)std::min(v, 65535.0f);
+    }
+}
+
 // Debayers the whole region (a.rw x a.rh) a sensor row at a time, sharing soft greens and ratios across a 3-row
 // sliding window per thread, and writing directly at each pixel's rotated/flipped destination.
 static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float eps, size_t pitch,
@@ -462,6 +485,7 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
         GrainRowBuf* prev = &b0;
         GrainRowBuf* cur  = &b1;
         GrainRowBuf* next = &b2;
+        std::vector<float> flat_row(has_flat ? (size_t)a.flat.grid_w * 3 : 0);
 
         #pragma omp for schedule(static)
         for (int y_rel = 0; y_rel < a.rh; ++y_rel) {
@@ -477,6 +501,7 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
                 grain_row_cpu(a.cfa_bayer, a.src_h, a.src_w, pitch, a.white_level, eps, k, r,     c0, ncol, *cur);
                 grain_row_cpu(a.cfa_bayer, a.src_h, a.src_w, pitch, a.white_level, eps, k, r + 1, c0, ncol, *next);
             }
+            if (has_flat) flat_row_gains_cpu(a.flat, a.flat_y0 + y_rel, flat_row.data());
 
             // Destination start (for x_rel = 0) and step per +1 in x_rel (inverse of map_inverse_geometry_cpu).
             int x_dst0 = 0, y_dst0 = 0;
@@ -523,7 +548,7 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
                         B = (G + k) * (0.5f * (p_rat[j] + n_rat[j])) - k;
                     }
                     uint16_t px[3] = {round_u16_cpu(R), round_u16_cpu(G), round_u16_cpu(B)};
-                    if (has_flat) flat_divide(a.flat, a.flat_x0 + x_rel, a.flat_y0 + y_rel, px);
+                    if (has_flat) flat_divide_row_cpu(a.flat, flat_row.data(), a.flat_x0 + x_rel, px);
                     rgb_out[dst_off + 0] = px[0];
                     rgb_out[dst_off + 1] = px[1];
                     rgb_out[dst_off + 2] = px[2];
@@ -546,7 +571,7 @@ static void grain_aware_rows_cpu(const GrainAwareDebayerArgs& a, float k, float 
                         B = c_center;
                     }
                     uint16_t px[3] = {round_u16_cpu(R), round_u16_cpu(G), round_u16_cpu(B)};
-                    if (has_flat) flat_divide(a.flat, a.flat_x0 + x_rel, a.flat_y0 + y_rel, px);
+                    if (has_flat) flat_divide_row_cpu(a.flat, flat_row.data(), a.flat_x0 + x_rel, px);
                     rgb_out[dst_off + 0] = px[0];
                     rgb_out[dst_off + 1] = px[1];
                     rgb_out[dst_off + 2] = px[2];
@@ -660,6 +685,144 @@ static inline void pixel_shift_pixel_cpu(const PixelShiftMergeArgs& a, size_t pi
     px_out[2] = px[2];
 }
 
+// Merges the whole region (a.rw x a.rh) a sensor row at a time, hoisting Bayer colour lookup and flat-field y
+// interpolation per row, using direct reads on interior photosites, and writing at each pixel's rotated/flipped
+// destination via an integer offset.
+static void pixel_shift_rows_cpu(const PixelShiftMergeArgs& a, size_t pitch, int rot_cw, bool hflip, bool vflip) {
+    const uint16_t wl = (uint16_t)a.white_level;
+    const bool has_flat = (a.flat.gain != nullptr);
+    const int rx = a.rx;
+    const int x_in0 = std::min(a.rw, std::max(0, -rx));
+    const int x_in1 = std::max(x_in0, std::min(a.rw, a.src_w - 1 - rx));
+
+    // Output rows are independent; uses the program's thread count with no cap (byte-identical across 1, 2, 3, 5
+    // and 8 threads, clean under TSan+Archer). Measured on a 4-core x86-64 host (60 MP 9504x6336 4-shot RGGB):
+    // without flat 0.431 s on 1 thread (master 1.628 s), 0.215 s on 2 (0.815 s), 0.109 s on 4 (0.411 s),
+    // 0.120 s on 8 (0.434 s); with flat 1.229 s on 1 (3.233 s), 0.623 s on 2 (1.677 s), 0.317 s on 4 (0.907 s),
+    // 0.306 s on 8 (0.848 s). TODO(#633): measure on a many-core host and a Jetson Orin Nano.
+    #pragma omp parallel
+    {
+        std::vector<float> flat_row(has_flat ? (size_t)a.flat.grid_w * 3 : 0);
+
+        #pragma omp for schedule(static)
+        for (int y_rel = 0; y_rel < a.rh; ++y_rel) {
+            const int r = a.ry + y_rel;
+            if (has_flat) flat_row_gains_cpu(a.flat, a.flat_y0 + y_rel, flat_row.data());
+
+            int col_map[2][4];
+            int r_idx[2] = {}, b_idx[2] = {}, g0_idx[2] = {}, g1_idx[2] = {};
+            bool standard_bayer = true;
+            for (int p = 0; p < 2; ++p) {
+                col_map[p][0] = bayer_color_at(r,     p,     a.filters);
+                col_map[p][1] = bayer_color_at(r - 1, p,     a.filters);
+                col_map[p][2] = bayer_color_at(r - 1, p + 1, a.filters);
+                col_map[p][3] = bayer_color_at(r,     p + 1, a.filters);
+                int nr = 0, ng = 0, nb = 0;
+                for (int i = 0; i < 4; ++i) {
+                    const int col = col_map[p][i];
+                    if (col & 1) {
+                        if (ng == 0) g0_idx[p] = i;
+                        else if (ng == 1) g1_idx[p] = i;
+                        ++ng;
+                    } else if (col == 0) {
+                        r_idx[p] = i;
+                        ++nr;
+                    } else {
+                        b_idx[p] = i;
+                        ++nb;
+                    }
+                }
+                if (nr != 1 || ng != 2 || nb != 1) standard_bayer = false;
+            }
+
+            int x_dst0 = 0, y_dst0 = 0;
+            ptrdiff_t dst_step = 0;
+            if (rot_cw == 0) {
+                x_dst0 = hflip ? (a.dst_w - 1) : 0;
+                y_dst0 = vflip ? (a.dst_h - 1 - y_rel) : y_rel;
+                dst_step = hflip ? -3 : 3;
+            } else if (rot_cw == 90) {
+                x_dst0 = hflip ? y_rel : (a.rh - 1 - y_rel);
+                y_dst0 = vflip ? (a.rw - 1) : 0;
+                dst_step = vflip ? -(ptrdiff_t)a.dst_w * 3 : (ptrdiff_t)a.dst_w * 3;
+            } else {  // 270
+                x_dst0 = hflip ? (a.rh - 1 - y_rel) : y_rel;
+                y_dst0 = vflip ? 0 : (a.rw - 1);
+                dst_step = vflip ? (ptrdiff_t)a.dst_w * 3 : -(ptrdiff_t)a.dst_w * 3;
+            }
+            uint16_t* __restrict rgb_out = a.rgb_out;
+            ptrdiff_t dst_off = ((ptrdiff_t)y_dst0 * a.dst_w + x_dst0) * 3;
+
+            auto emit_pixel = [&](int x_rel, const uint16_t samples[4], ptrdiff_t off) {
+                const int p = (rx + x_rel) & 1;
+                uint16_t R = 0, G = 0, B = 0;
+                if (standard_bayer) {
+                    R = samples[r_idx[p]];
+                    B = samples[b_idx[p]];
+                    const uint16_t g0 = samples[g0_idx[p]];
+                    const uint16_t g1 = samples[g1_idx[p]];
+                    G = (uint16_t)(((uint32_t)g0 + (uint32_t)g1) >> 1);
+                    if (g0 >= wl || g1 >= wl || G >= wl) G = wl;
+                } else {
+                    uint32_t G_sum = 0;
+                    int g_count = 0;
+                    bool g_clipped = false;
+                    for (int i = 0; i < 4; ++i) {
+                        const int col = col_map[p][i];
+                        if (col & 1) {
+                            G_sum += samples[i];
+                            ++g_count;
+                            if (samples[i] >= wl) g_clipped = true;
+                        } else if (col == 0) {
+                            R = samples[i];
+                        } else {
+                            B = samples[i];
+                        }
+                    }
+                    G = (g_count > 0) ? (uint16_t)(G_sum / g_count) : 0;
+                    if (g_clipped || G >= wl) G = wl;
+                }
+                if (R >= wl) R = wl;
+                if (B >= wl) B = wl;
+                uint16_t px[3] = {R, G, B};
+                if (has_flat) flat_divide_row_cpu(a.flat, flat_row.data(), a.flat_x0 + x_rel, px);
+                rgb_out[off + 0] = px[0];
+                rgb_out[off + 1] = px[1];
+                rgb_out[off + 2] = px[2];
+            };
+
+            auto run_edge = [&](int x_lo, int x_hi) {
+                for (int x_rel = x_lo; x_rel < x_hi; ++x_rel, dst_off += dst_step) {
+                    const int c = rx + x_rel;
+                    const uint16_t samples[4] = {
+                        (uint16_t)get_px_refl_cpu(a.bayer_f0, r,     c,     a.src_h, a.src_w, pitch),
+                        (uint16_t)get_px_refl_cpu(a.bayer_f1, r - 1, c,     a.src_h, a.src_w, pitch),
+                        (uint16_t)get_px_refl_cpu(a.bayer_f2, r - 1, c + 1, a.src_h, a.src_w, pitch),
+                        (uint16_t)get_px_refl_cpu(a.bayer_f3, r,     c + 1, a.src_h, a.src_w, pitch),
+                    };
+                    emit_pixel(x_rel, samples, dst_off);
+                }
+            };
+
+            if (r >= 1 && r < a.src_h && x_in0 < x_in1) {
+                if (x_in0 > 0) run_edge(0, x_in0);
+                const uint16_t* __restrict f0_row = a.bayer_f0 + (size_t)r * pitch;
+                const uint16_t* __restrict f1_row = a.bayer_f1 + (size_t)(r - 1) * pitch;
+                const uint16_t* __restrict f2_row = a.bayer_f2 + (size_t)(r - 1) * pitch;
+                const uint16_t* __restrict f3_row = a.bayer_f3 + (size_t)r * pitch;
+                for (int x_rel = x_in0; x_rel < x_in1; ++x_rel, dst_off += dst_step) {
+                    const int c = rx + x_rel;
+                    const uint16_t samples[4] = {f0_row[c], f1_row[c], f2_row[c + 1], f3_row[c + 1]};
+                    emit_pixel(x_rel, samples, dst_off);
+                }
+                if (x_in1 < a.rw) run_edge(x_in1, a.rw);
+            } else {
+                run_edge(0, a.rw);
+            }
+        }
+    }
+}
+
 void cpu_pixel_shift_merge(const PixelShiftMergeArgs& a) {
     if (a.rot_cw % 90 != 0) {
         throw std::invalid_argument("cpu_pixel_shift_merge: rot_cw must be a multiple of 90");
@@ -670,6 +833,15 @@ void cpu_pixel_shift_merge(const PixelShiftMergeArgs& a) {
     check_mosaic_args("cpu_pixel_shift_merge", a.dst_w > 0 && a.dst_h > 0, a.src_w, a.src_h, a.rgb_out,
                       {a.bayer_f0, a.bayer_f1, a.bayer_f2, a.bayer_f3});
     const size_t pitch = a.cfa_pitch > 0 ? a.cfa_pitch : (size_t)a.src_w;
+    int rot_cw = a.rot_cw;
+    bool hflip = a.hflip, vflip = a.vflip;
+    normalize_rot_flips(rot_cw, hflip, vflip);
+    const bool whole = (rot_cw == 0 && a.dst_w == a.rw && a.dst_h == a.rh) ||
+                       ((rot_cw == 90 || rot_cw == 270) && a.dst_w == a.rh && a.dst_h == a.rw);
+    if (whole) {
+        pixel_shift_rows_cpu(a, pitch, rot_cw, hflip, vflip);
+        return;
+    }
     #pragma omp parallel for schedule(static)
     for (int y2 = 0; y2 < a.dst_h; ++y2) {
         for (int x2 = 0; x2 < a.dst_w; ++x2) {

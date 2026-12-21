@@ -142,12 +142,33 @@ size_t FlatField::apply(uint16_t* rgb, int width, int height, bool half, uint16_
     if (!rgb && width > 0 && height > 0) throw std::invalid_argument("flat field: no image to apply it to");
     const FlatSampleArgs f = tables(width, height, half)->host();
     size_t clipped = 0;
-    #pragma omp parallel for reduction(+ : clipped) schedule(static)
-    for (int y = 0; y < height; ++y) {
-        uint16_t* p = rgb + (size_t)y * width * 3;
-        for (int x = 0; x < width; ++x, p += 3) {
-            clipped += (p[0] >= clip_level || p[1] >= clip_level || p[2] >= clip_level) ? 1 : 0;
-            flat_divide(f, x, y, p);
+    // Rows are independent; per-row y-interpolated grid gains match flat_divide bit for bit. Uses the program's
+    // thread count with no cap (byte-identical across 1, 2, 4 and 8 threads, clean under TSan+Archer). Measured on
+    // a 4-core x86-64 host (60 MP 9504x6336 3ch RGB): 0.733 s on 1 thread (master 1.114 s), 0.384 s on 2 (0.565 s),
+    // 0.194 s on 4 (0.291 s), 0.223 s on 8 (0.296 s). TODO(#633): measure on many-core and Jetson Orin Nano.
+    #pragma omp parallel reduction(+ : clipped)
+    {
+        std::vector<float> row((size_t)f.grid_w * 3);
+        #pragma omp for schedule(static)
+        for (int y = 0; y < height; ++y) {
+            const float ty = f.ay_t[y];
+            const float* __restrict g0 = f.gain + (size_t)f.ay_i[y] * (size_t)f.grid_w * 3;
+            const float* __restrict g1 = g0 + (size_t)f.grid_w * 3;
+            const size_t rn = row.size();
+            for (size_t k = 0; k < rn; ++k) row[k] = g0[k] + (g1[k] - g0[k]) * ty;
+            uint16_t* __restrict p = rgb + (size_t)y * (size_t)width * 3;
+            for (int x = 0; x < width; ++x, p += 3) {
+                clipped += (p[0] >= clip_level || p[1] >= clip_level || p[2] >= clip_level) ? 1 : 0;
+                const int k = f.ax_i[x] * 3;
+                const float tx = f.ax_t[x];
+                for (int c = 0; c < 3; ++c) {
+                    const float lo = row[k + c];
+                    const float hi = row[k + 3 + c];
+                    const float gain = lo + (hi - lo) * tx;
+                    const float v = std::nearbyint((float)p[c] / gain);
+                    p[c] = (uint16_t)std::min(v, 65535.0f);
+                }
+            }
         }
     }
     return clipped;
