@@ -504,6 +504,113 @@ void test_primitives_and_tables_sample() {
             }
         }
     }
+
+    // 6. PowerCodes and row_wide_tail vs convert_pixel_wide for every built-in wide output (LargeRGB 256/461,
+    // ClayRGB 256/563), 3ch and 4ch preserving channel 3, plus fallback outside (0, PowerCodes::kMaxInvGamma].
+    {
+        const struct { const char* name; float inv_gamma; } wide_exps[] = {
+            {"LargeRGB", (float)(256.0 / 461.0)},
+            {"ClayRGB",  (float)(256.0 / 563.0)},
+        };
+        const float edge_p[] = {
+            -std::numeric_limits<float>::infinity(), -1.0f, -0.0f, 0.0f, 1e-12f,
+            std::nextafter(PowerCodes::kMinX, 0.0f), PowerCodes::kMinX, std::nextafter(PowerCodes::kMinX, 1.0f),
+            1.48e-10f, 1e-8f, 1e-4f, 0.01f, 0.5f, std::nextafter(1.0f, 0.0f), 1.0f,
+            std::nextafter(1.0f, 2.0f), 2.0f, std::numeric_limits<float>::infinity(), std::nanf(""), -std::nanf("")
+        };
+        const int nep = (int)(sizeof(edge_p) / sizeof(edge_p[0]));
+
+        // Out-of-range exponents leave paras_u16 empty and match powf through fallback_u16.
+        for (float bad_ig : {-1.0f, 0.0f, 5.0f, 7.0f, std::nanf("")}) {
+            const auto ftbl = power_codes(bad_ig);
+            assert(ftbl->paras_u16.empty());
+            uint16_t fo[kRowChunk];
+            row_encode_power_channel(edge_p, nep, *ftbl, fo);
+            for (int i = 0; i < nep; ++i) {
+                const float x = edge_p[i];
+                const uint16_t want = !(x > 0.0f) ? 0 : (x >= 1.0f ? 65535 : quantize_u16(clamp01(powf(x, bad_ig))));
+                assert(ftbl->code_u16(x) == want);
+                assert(fo[i] == want);
+            }
+        }
+
+        SyntheticProfile sp;
+        sp.build(rng, true, 65, 65, 9, 9, 9);
+        const std::vector<float> tlut = make_synthetic_tone_lut();
+        const float mat[9] = {1.55f, -0.25f, 0.05f, -0.15f, 1.45f, -0.05f, 0.05f, -0.20f, 1.60f};
+        const float wm[9] = {0.529317f, 0.330092f, 0.140588f,
+                             0.098368f, 0.873465f, 0.028169f,
+                             0.016879f, 0.117663f, 0.865457f};
+
+        for (const auto& we : wide_exps) {
+            const auto ptbl = power_codes(we.inv_gamma);
+            assert(!ptbl->paras_u16.empty());
+            uint16_t po[kRowChunk];
+            row_encode_power_channel(edge_p, nep, *ptbl, po);
+            for (int i = 0; i < nep; ++i) {
+                const float c = clamp01(edge_p[i]);
+                const uint16_t want = quantize_u16(powf(c, we.inv_gamma));
+                assert(ptbl->code_u16(edge_p[i]) == want);
+                assert(po[i] == want);
+            }
+
+            // Dense sample across PowerCodes range.
+            const uint32_t p_lo = float_to_bits(PowerCodes::kMinX) + 1;
+            const uint32_t p_hi = float_to_bits(1.0f);
+            uint64_t p_hits = 0, p_n = 0;
+            for (uint32_t u = p_lo; u < p_hi; u += 541) {
+                const float x = bits_to_float(u);
+                assert(ptbl->code_u16(x) == quantize_u16(powf(x, we.inv_gamma)));
+                if (ptbl->lookup_u16(x) >= 0) ++p_hits;
+                ++p_n;
+            }
+            assert(p_hits * 100 > p_n * 92);
+
+            // Full row_wide_tail vs convert_pixel_wide across profiles, shoulders, tone tables, and out_ch = 3/4.
+            WideOutput wide{};
+            std::memcpy(wide.m, wm, sizeof(wm));
+            wide.inv_gamma = we.inv_gamma;
+
+            for (int mode = 0; mode < 4; ++mode) {
+                PipelineConfig cfg{};
+                cfg.profile = sp.pd;
+                cfg.knee = (mode & 1) ? 0.85f : 1.0f;
+                cfg.encoding = ENCODE_SRGB;
+                if (mode & 2) {
+                    set_shoulder(cfg, 1.35f);
+                    cfg.tone.lut = tlut.data();
+                    cfg.tone.n = (int)tlut.size() - 1;
+                }
+                for (int out_ch : {3, 4}) {
+                    const int np = 200;
+                    std::vector<uint16_t> in((size_t)np * out_ch);
+                    std::vector<uint16_t> out((size_t)np * out_ch, 0x5555);
+                    for (int i = 0; i < np; ++i) {
+                        in[(size_t)i * out_ch + 0] = i < 8 ? (uint16_t)(i * 9362) : rng.next_u16();
+                        in[(size_t)i * out_ch + 1] = i < 8 ? (uint16_t)(65535 - i * 9362) : rng.next_u16();
+                        in[(size_t)i * out_ch + 2] = rng.next_u16();
+                        if (out_ch == 4) {
+                            in[(size_t)i * out_ch + 3] = (uint16_t)(0xC000 + i);
+                            out[(size_t)i * out_ch + 3] = (uint16_t)(0xBEE0 + i);
+                        }
+                    }
+                    alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+                    alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+                    row_load(in.data(), out_ch, np, ur, ug, ub);
+                    row_convert_pcs(cfg, mat, ur, ug, ub, r, g, b, np);
+                    row_pcs_to_linear_unclamped(r, g, b, np);
+                    row_wide_tail(cfg, wide, *ptbl, r, g, b, np, out.data(), out_ch);
+                    for (int i = 0; i < np; ++i) {
+                        const Rgb wp = convert_pixel_wide(cfg, wide, mat, in.data() + (size_t)i * out_ch);
+                        assert(out[(size_t)i * out_ch + 0] == quantize_u16(wp.r));
+                        assert(out[(size_t)i * out_ch + 1] == quantize_u16(wp.g));
+                        assert(out[(size_t)i * out_ch + 2] == quantize_u16(wp.b));
+                        if (out_ch == 4) assert(out[(size_t)i * out_ch + 3] == (uint16_t)(0xBEE0 + i));
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Tests every row function against color_chain.h on 2701 pipelines and 4,055,000+ pixels.
@@ -879,6 +986,34 @@ void test_exhaustive() {
     std::printf("exhaustive row_round: %llu floats, mismatches %llu\n",
                 (unsigned long long)rnd_tot, (unsigned long long)rnd_bad);
     assert(rnd_bad == 0);
+
+    // 4. PowerCodes over every float in (PowerCodes::kMinX, 1.0f) for every built-in wide output exponent.
+    const struct { const char* name; float inv_gamma; } wide_exps[] = {
+        {"LargeRGB 256/461", (float)(256.0 / 461.0)},
+        {"ClayRGB 256/563",  (float)(256.0 / 563.0)},
+    };
+    const uint32_t pwr_lo = float_to_bits(PowerCodes::kMinX) + 1;
+    const uint32_t pwr_hi = float_to_bits(1.0f);
+    const uint64_t pwr_tot = (uint64_t)(pwr_hi - pwr_lo);
+    for (const auto& we : wide_exps) {
+        const auto pwr = power_codes(we.inv_gamma);
+        uint64_t pwr_bad = 0, pwr_hits = 0;
+        double pwr_max_err = 0.0;
+        #pragma omp parallel for schedule(static) reduction(+:pwr_bad,pwr_hits) reduction(max:pwr_max_err)
+        for (uint32_t u = pwr_lo; u < pwr_hi; ++u) {
+            const float x = bits_to_float(u);
+            const float ref_f = powf(x, we.inv_gamma);
+            const uint16_t w16 = quantize_u16(ref_f);
+            if (pwr->lookup_u16(x) >= 0) ++pwr_hits;
+            if (pwr->code_u16(x) != w16) ++pwr_bad;
+            const double err = std::fabs(pwr->table.eval_double(x, u) - (double)ref_f);
+            if (err > pwr_max_err) pwr_max_err = err;
+        }
+        std::printf("exhaustive PowerCodes (%s): %llu floats, mismatches %llu, max_err %.3e, hit %.2f%%\n",
+                    we.name, (unsigned long long)pwr_tot, (unsigned long long)pwr_bad, pwr_max_err,
+                    100.0 * (double)pwr_hits / (double)pwr_tot);
+        assert(pwr_bad == 0);
+    }
 }
 
 void test_time() {

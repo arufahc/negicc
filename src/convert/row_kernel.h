@@ -28,6 +28,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 #include "convert/color_chain.h"
@@ -311,6 +313,83 @@ struct SrgbCodes {
 inline const SrgbCodes& srgb_codes() {
     static const SrgbCodes instance;
     return instance;
+}
+
+// Guarded 16-bit power-curve encoder for x in (kMinX, 1.0f):
+//   f(x) = x^inv_gamma  (built-in wide outputs: LargeRGB 256/461, ClayRGB 256/563)
+// Built only for inv_gamma in (0, kMaxInvGamma]: within (0, 4], the 64-parabola-per-binade error is <= 5.9e-8
+// (4.7e-9 at 256/461, 5.5e-9 at 256/563), so parabola error + libm powf error + one float rounding stays well
+// inside kGuard = 5e-7. Outside (0, 4], paras_u16 stays empty and every input goes through fallback_u16 (powf).
+// Values at or below kMinX (1e-10f) or at/above 1.0f also go through fallback_u16.
+struct PowerCodes {
+    static constexpr float kMinX = 1e-10f;
+    static constexpr float kMaxInvGamma = 4.0f;
+    static constexpr double kGuard = 5e-7;
+    static constexpr double kGuardU16 = kGuard * 65535.0;
+
+    float inv_gamma = 1.0f;
+    uint32_t u_lo_p1 = 0;
+    uint32_t u_span = 0;
+    GuardedTable table;
+    std::vector<SrgbCodes::ScaledParabola> paras_u16;
+
+    explicit PowerCodes(float inv_g) : inv_gamma(inv_g) {
+        u_lo_p1 = float_to_bits(kMinX) + 1u;
+        u_span = float_to_bits(1.0f) - u_lo_p1;
+        if (!(inv_gamma > 0.0f && inv_gamma <= kMaxInvGamma)) return;
+        const double ig = (double)inv_gamma;
+        table.init_parabolas(kMinX, 1.0f, kGuard, [ig](double x) { return std::pow(x, ig); });
+        const size_t np = table.parabolas.size();
+        paras_u16.resize(np);
+        for (size_t i = 0; i < np; ++i) {
+            const uint32_t ua = table.u_base + (uint32_t)(i << GuardedTable::kParabolaShift);
+            const double xm = (double)bits_to_float(ua | GuardedTable::kParabolaHalf);
+            const auto& p = table.parabolas[i];
+            paras_u16[i] = {xm, p.c0 * 65535.0 + 0.5, p.c1 * 65535.0, p.c2 * 65535.0};
+        }
+    }
+
+    // Returns 16-bit code for x in (kMinX, 1.0f), or -1 if within guard of a rounding boundary.
+    inline int lookup_u16(float x) const {
+        if (paras_u16.empty()) return -1;
+        const uint32_t u = float_to_bits(x);
+        const SrgbCodes::ScaledParabola& p = paras_u16[(u - table.u_base) >> GuardedTable::kParabolaShift];
+        const double d = (double)x - p.x0;
+        const double s = (p.c2 * d + p.c1) * d + p.c0;
+        const int klo = (int)(s - kGuardU16);
+        const int khi = (int)(s + kGuardU16);
+        return klo == khi ? klo : -1;
+    }
+
+    inline uint16_t fallback_u16(float x) const {
+        if (!(x > 0.0f)) return 0;
+        if (x >= 1.0f) return 65535;
+        return quantize_u16(clamp01(powf(x, inv_gamma)));
+    }
+
+    inline uint16_t code_u16(float x) const {
+        const uint32_t u = float_to_bits(x);
+        if (!paras_u16.empty() && (u - u_lo_p1) < u_span) {
+            const int c = lookup_u16(x);
+            if (c >= 0) return (uint16_t)c;
+            return quantize_u16(powf(x, inv_gamma));
+        }
+        return fallback_u16(x);
+    }
+};
+
+// Thread-safe single-entry cache for PowerCodes keyed by the exact bit pattern of inv_gamma.
+// Fetch once before an OpenMP loop and pass by const reference into the loop.
+inline std::shared_ptr<const PowerCodes> power_codes(float inv_gamma) {
+    static std::mutex mtx;
+    static uint32_t cached_bits = 0;
+    static std::shared_ptr<const PowerCodes> cached;
+    const uint32_t bits = float_to_bits(inv_gamma);
+    std::lock_guard<std::mutex> lock(mtx);
+    if (cached && cached_bits == bits) return cached;
+    cached = std::make_shared<const PowerCodes>(inv_gamma);
+    cached_bits = bits;
+    return cached;
 }
 
 // Guarded CIELAB L* histogram bin table for Y in ((float)kLabEpsilon, 2.0f):
@@ -791,6 +870,111 @@ inline void row_encode_codes(const float* __restrict r, const float* __restrict 
     } else {
         for (int i = 0; i < n; ++i) {
             T* dst = out + (size_t)i * out_ch;
+            dst[0] = cr[i];
+            dst[1] = cg[i];
+            dst[2] = cb[i];
+        }
+    }
+}
+
+// Encodes one [0, 1] wide-gamut linear channel array to 16-bit codes (quantize_u16(powf(x, inv_gamma))) using PowerCodes.
+inline void row_encode_power_channel(const float* __restrict v, int n, const PowerCodes& tbl, uint16_t* __restrict out) {
+    assert(n >= 0 && n <= kRowChunk);
+    if (tbl.paras_u16.empty()) {
+        for (int i = 0; i < n; ++i) out[i] = tbl.fallback_u16(v[i]);
+        return;
+    }
+    const uint32_t u_base = tbl.table.u_base;
+    const uint32_t u_lo_p1 = tbl.u_lo_p1;
+    const uint32_t u_span = tbl.u_span;
+    const SrgbCodes::ScaledParabola* __restrict paras = tbl.paras_u16.data();
+    int miss[kRowChunk];
+    int n_miss = 0;
+    for (int i = 0; i < n; ++i) {
+        const float x = v[i];
+        const uint32_t u = float_to_bits(x);
+        const bool in_rng = (u - u_lo_p1) < u_span;
+        const uint32_t idx = in_rng ? ((u - u_base) >> GuardedTable::kParabolaShift) : 0u;
+        const SrgbCodes::ScaledParabola& p = paras[idx];
+        const double d = in_rng ? ((double)x - p.x0) : 0.0;
+        const double s = (p.c2 * d + p.c1) * d + p.c0;
+        const int klo = (int)(s - PowerCodes::kGuardU16);
+        const int khi = (int)(s + PowerCodes::kGuardU16);
+        const bool ok = in_rng & (klo == khi);
+        out[i] = (uint16_t)klo;
+        miss[n_miss] = i;
+        n_miss += !ok;
+    }
+    for (int k = 0; k < n_miss; ++k) {
+        const int i = miss[k];
+        out[i] = tbl.fallback_u16(v[i]);
+    }
+}
+
+// Wide-gamut tail after row_pcs_to_linear_unclamped (steps 2 to 7 of convert_pixel_wide, then quantize_u16):
+// shoulder (without clamping at 0), clamp at 1 only (preserving NaN), optional tone stage, linear sRGB -> target
+// linear RGB matrix w.m, clamp01, and 16-bit gamma encoding via PowerCodes into interleaved output (stride out_ch >= 3).
+inline void row_wide_tail(const PipelineConfig& cfg, const WideOutput& w, const PowerCodes& tbl,
+                          float* __restrict r, float* __restrict g, float* __restrict b, int n,
+                          uint16_t* __restrict out, int out_ch = 3) {
+    assert(n >= 0 && n <= kRowChunk);
+    if (cfg.encoding == ENCODE_SRGB && cfg.shoulder_x_hi > kShoulderOff) {
+        const float xk = cfg.shoulder_x_k;
+        float* chs[3] = {r, g, b};
+        for (int c = 0; c < 3; ++c) {
+            float* __restrict v = chs[c];
+            int any = 0;
+            for (int i = 0; i < n; ++i) any |= (v[i] > xk);
+            if (any) {
+                for (int i = 0; i < n; ++i) {
+                    if (v[i] > xk) v[i] = apply_shoulder_channel(cfg, v[i]);
+                }
+            }
+        }
+    }
+    // Clamp at 1 only: negative values and NaN pass through identically to convert_pixel_wide.
+    for (int i = 0; i < n; ++i) {
+        r[i] = r[i] > 1.0f ? 1.0f : r[i];
+        g[i] = g[i] > 1.0f ? 1.0f : g[i];
+        b[i] = b[i] > 1.0f ? 1.0f : b[i];
+    }
+    if (cfg.encoding == ENCODE_SRGB && cfg.tone.lut && cfg.tone.n > 0) {
+        for (int i = 0; i < n; ++i) {
+            const Rgb v = {r[i], g[i], b[i]};
+            const Rgb tv = apply_tone(cfg.tone, Rgb{fmaxf(v.r, 0.0f), fmaxf(v.g, 0.0f), fmaxf(v.b, 0.0f)}, v);
+            r[i] = tv.r;
+            g[i] = tv.g;
+            b[i] = tv.b;
+        }
+    }
+    const float m0 = w.m[0], m1 = w.m[1], m2 = w.m[2];
+    const float m3 = w.m[3], m4 = w.m[4], m5 = w.m[5];
+    const float m6 = w.m[6], m7 = w.m[7], m8 = w.m[8];
+    for (int i = 0; i < n; ++i) {
+        const float vr = r[i], vg = g[i], vb = b[i];
+        r[i] = m0 * vr + m1 * vg + m2 * vb;
+        g[i] = m3 * vr + m4 * vg + m5 * vb;
+        b[i] = m6 * vr + m7 * vg + m8 * vb;
+    }
+    row_clamp01(r, n);
+    row_clamp01(g, n);
+    row_clamp01(b, n);
+
+    alignas(32) uint16_t cr[kRowChunk];
+    alignas(32) uint16_t cg[kRowChunk];
+    alignas(32) uint16_t cb[kRowChunk];
+    row_encode_power_channel(r, n, tbl, cr);
+    row_encode_power_channel(g, n, tbl, cg);
+    row_encode_power_channel(b, n, tbl, cb);
+    if (out_ch == 3) {
+        for (int i = 0; i < n; ++i) {
+            out[i * 3 + 0] = cr[i];
+            out[i * 3 + 1] = cg[i];
+            out[i * 3 + 2] = cb[i];
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            uint16_t* dst = out + (size_t)i * out_ch;
             dst[0] = cr[i];
             dst[1] = cg[i];
             dst[2] = cb[i];
