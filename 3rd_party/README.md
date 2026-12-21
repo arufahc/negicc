@@ -56,8 +56,12 @@
   `src/demosaic/xtrans_demosaic.cpp` (CDDL 1.0 or LGPL 2.1, as LibRaw): its X-Trans interpolation runs its tiles in an
   order that gives the same picture at every thread count. `libraw_sony_arw2_rows.patch` changes LibRaw's
   `src/decoders/decoders_dcraw.cpp` (same licence): `sony_arw2_load_raw` reads 256 rows at a time in file order and
-  decodes them in parallel on the program's threads, giving the same mosaic at every thread count. After moving LibRaw
-  to another release, a patch that no longer applies stops the build: remake it against the new source.
+  decodes them in parallel on the program's threads, giving the same mosaic at every thread count.
+  `libraw_unpacked_rows.patch` changes `src/decoders/generic.cpp` (same licence): `unpacked_load_raw` shifts and
+  range-checks rows in 256-row batches on the program's threads. `libraw_convert_to_rgb_rows.patch` changes
+  `src/postprocessing/postprocessing_utils.cpp` (same licence): `convert_to_rgb_loop` transforms rows in parallel with
+  thread-local histograms reduced after the loop. After moving LibRaw to another release, a patch that no longer
+  applies stops the build: remake it against the new source.
 - `elle_icc_profiles/`: Elle Stone's ICC profiles (CC BY-SA 3.0, `LICENSE` in the directory) as C arrays made with
   `xxd -i`: the two sRGB profiles the sRGB outputs embed, `ClayRGB_elle_V2_g22.h` (ClayRGB primaries, D65, gamma
   563/256), which `-P clay` embeds, and `LargeRGB_elle_V2_g18.h` (LargeRGB / ROMM RGB primaries, D50, gamma

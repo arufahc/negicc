@@ -101,6 +101,32 @@ bin_out/libraw/decoders_dcraw.o: bin_out/libraw_patched/decoders_dcraw.cpp bin_o
 	@mkdir -p bin_out/libraw
 	$(CXX) $(LIBRAW_CXXFLAGS) -I$(LIBRAW_DIR)/src/decoders -c $< -o $@
 
+# Unpacked RAW shift/range-check (generic.cpp) and white-light convert_to_rgb_loop (postprocessing_utils.cpp) are
+# likewise compiled from patched copies: disjoint rows run on the program's threads with thread-local histograms
+# reduced after the loop, giving identical pixels and histograms at every thread count. Measured on 4 cores: 61 MP
+# uncompressed Sony ARW unpack 0.200 s unpatched, 0.204 s on 1 thread, 0.160 s on 2, 0.120 s on 4 and 0.130 s on 8;
+# 50 MP white-light dcraw_process 2.236 s unpatched to 1.893 s on 4 threads (identical hashes at each).
+# TODO(#633): measure on a many-core host (1, 8, 32, 96, 192 threads) and a Jetson Orin Nano (1, 4, 6 threads).
+LIBRAW_UNPACKED_PATCH = 3rd_party/patches/libraw_unpacked_rows.patch
+bin_out/libraw_patched/generic.cpp: $(LIBRAW_DIR)/src/decoders/generic.cpp $(LIBRAW_UNPACKED_PATCH)
+	@mkdir -p bin_out/libraw_patched
+	rm -f $@ $@.tmp $@.rej
+	patch -s -r $@.rej -o $@.tmp $< $(LIBRAW_UNPACKED_PATCH) && mv -f $@.tmp $@
+
+bin_out/libraw/generic.o: bin_out/libraw_patched/generic.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
+	@mkdir -p bin_out/libraw
+	$(CXX) $(LIBRAW_CXXFLAGS) -I$(LIBRAW_DIR)/src/decoders -c $< -o $@
+
+LIBRAW_CONVERT_RGB_PATCH = 3rd_party/patches/libraw_convert_to_rgb_rows.patch
+bin_out/libraw_patched/postprocessing_utils.cpp: $(LIBRAW_DIR)/src/postprocessing/postprocessing_utils.cpp $(LIBRAW_CONVERT_RGB_PATCH)
+	@mkdir -p bin_out/libraw_patched
+	rm -f $@ $@.tmp $@.rej
+	patch -s -r $@.rej -o $@.tmp $< $(LIBRAW_CONVERT_RGB_PATCH) && mv -f $@.tmp $@
+
+bin_out/libraw/postprocessing_utils.o: bin_out/libraw_patched/postprocessing_utils.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
+	@mkdir -p bin_out/libraw
+	$(CXX) $(LIBRAW_CXXFLAGS) -I$(LIBRAW_DIR)/src/postprocessing -c $< -o $@
+
 bin_out/.libraw_jpeg_$(LIBRAW_JPEG):
 	mkdir -p bin_out
 	rm -f bin_out/.libraw_jpeg_*

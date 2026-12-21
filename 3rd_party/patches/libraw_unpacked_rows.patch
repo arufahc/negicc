@@ -1,0 +1,44 @@
+diff --git a/src/decoders/generic.cpp b/src/decoders/generic.cpp
+--- a/src/decoders/generic.cpp
++++ b/src/decoders/generic.cpp
+@@ -26,15 +26,34 @@
+   read_shorts(raw_image, raw_width * raw_height);
+   fseek(ifp, -2, SEEK_CUR); // avoid EOF error
+   if (maximum < 0xffff || load_flags)
+-    for (row = 0; row < raw_height; row++)
++  {
++    /* negicc: shift and range-check rows in 256-row batches on the program's threads. Each row is disjoint,
++       checkCancel() stays outside OpenMP, and derror() is called sequentially after a batch if any in-bounds
++       pixel overflowed. TODO(#633): measure on a many-core host and a Jetson Orin Nano. */
++    const int batch = 256;
++    for (int row0 = 0; row0 < raw_height; row0 += batch)
+     {
+       checkCancel();
+-      for (col = 0; col < raw_width; col++)
+-        if ((RAW(row, col) >>= load_flags) >> bits &&
+-            (unsigned)(row - top_margin) < height &&
+-            (unsigned)(col - left_margin) < width)
+-          derror();
++      const int row1 = MIN(row0 + batch, raw_height);
++      long long errs = 0;
++#if defined(LIBRAW_USE_OPENMP)
++#pragma omp parallel for schedule(static) reduction(+ : errs)
++#endif
++      for (int r = row0; r < row1; r++)
++      {
++        for (int c = 0; c < raw_width; c++)
++          if ((RAW(r, c) >>= load_flags) >> bits &&
++              (unsigned)(r - top_margin) < height &&
++              (unsigned)(c - left_margin) < width)
++            errs++;
++      }
++      if (errs > 0)
++      {
++        derror();
++        data_error += (int)(errs - 1);
++      }
+     }
++  }
+ }
+ 
+ void LibRaw::packed_load_raw()
