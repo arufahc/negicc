@@ -9,6 +9,8 @@
 #include "preprocess/film_base.h"
 #include "spektrafilm/kg3.h"
 
+#include <omp.h>
+
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -1458,6 +1460,192 @@ void test_akima_matches_scipy_on_kg3() {
     }
 }
 
+static void test_grain_aware_debayer_rows_match_pixels() {
+    const int orig_threads = omp_get_max_threads();
+    uint64_t seed = 0x243f6a8885a308d3ull;
+    auto next_u16 = [&]() -> uint16_t {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (uint16_t)(seed >> 48);
+    };
+
+    struct MosaicCase {
+        int w, h;
+        size_t pitch;
+        std::vector<uint16_t> cfa;
+    };
+    std::vector<MosaicCase> mosaics;
+    auto add_mosaic = [&](int w, int h, size_t pitch, bool clipped_blocks) {
+        MosaicCase mc{w, h, pitch, std::vector<uint16_t>(pitch * (size_t)h, 0)};
+        for (int r = 0; r < h; ++r) {
+            for (int c = 0; c < w; ++c) {
+                uint16_t v = next_u16();
+                if (clipped_blocks && (r % 7 == 3 || c % 9 == 4)) v = (uint16_t)(65480 + (v & 55));
+                mc.cfa[(size_t)r * pitch + (size_t)c] = v;
+            }
+        }
+        mosaics.push_back(std::move(mc));
+    };
+
+    // Normal mosaic with pitch > width and clipped blocks, plus tiny mosaics too small to have an interior.
+    add_mosaic(19, 17, 25, true);
+    add_mosaic(1, 1, 1, false);
+    add_mosaic(2, 3, 5, true);
+    add_mosaic(4, 4, 6, false);
+    add_mosaic(5, 3, 7, true);
+    add_mosaic(3, 5, 4, true);
+
+    // Flat field for a 20x16 mosaic (half-size 10x8).
+    MosaicCase flat_mc{20, 16, 24, std::vector<uint16_t>(24 * 16, 0)};
+    for (int r = 0; r < flat_mc.h; ++r) {
+        for (int c = 0; c < flat_mc.w; ++c) {
+            flat_mc.cfa[(size_t)r * flat_mc.pitch + (size_t)c] = (r == 5 && c == 6) ? 65520 : next_u16();
+        }
+    }
+    std::vector<float> fgains(4 * 4 * 3, 1.0f);
+    for (size_t i = 0; i < fgains.size(); ++i) fgains[i] = 0.85f + 0.03f * (float)(i % 11);
+    FlatField ff(fgains, 4, 4, 2, flat_mc.w / 2, flat_mc.h / 2, "debayer_rows_ff");
+    auto flat_tables = ff.tables(flat_mc.w, flat_mc.h, false);
+
+    auto compare_region = [&](const MosaicCase& mc, int rx, int ry, int rw, int rh,
+                              int rot, bool hf, bool vf, float wl, float eps,
+                              const FlatSampleArgs* flat) {
+        const bool swapped = (rot == 90 || rot == 270);
+        const int dw = swapped ? rh : rw;
+        const int dh = swapped ? rw : rh;
+        std::vector<uint16_t> got((size_t)dw * dh * 3, 0xBEEF);
+        std::vector<uint16_t> want((size_t)dw * dh * 3, 0xCAFE);
+        std::vector<int32_t> xy((size_t)dw * dh * 2);
+        for (int y = 0; y < dh; ++y) {
+            for (int x = 0; x < dw; ++x) {
+                const size_t idx = ((size_t)y * dw + (size_t)x) * 2;
+                xy[idx + 0] = x;
+                xy[idx + 1] = y;
+            }
+        }
+        GrainAwareDebayerArgs ga{};
+        ga.cfa_bayer = mc.cfa.data();
+        ga.src_w = mc.w;
+        ga.src_h = mc.h;
+        ga.rx = rx; ga.ry = ry; ga.rw = rw; ga.rh = rh;
+        ga.rot_cw = rot; ga.hflip = hf; ga.vflip = vf;
+        ga.dst_w = dw; ga.dst_h = dh;
+        ga.filters = 0xB4B4B4B4u;
+        ga.white_level = wl;
+        ga.eps = eps;
+        ga.cfa_pitch = mc.pitch;
+        if (flat) {
+            ga.flat = *flat;
+            ga.flat_x0 = rx;
+            ga.flat_y0 = ry;
+        }
+        ga.rgb_out = got.data();
+        cpu_grain_aware_debayer(ga);
+        ga.rgb_out = want.data();
+        cpu_grain_aware_debayer_sampled(ga, xy.data(), (long long)dw * dh);
+        assert(got == want);
+    };
+
+    int checked = 0;
+    const int rots[] = {0, 90, 180, 270};
+    const float wls[] = {65535.0f, 16383.0f, 4095.0f};
+    const float epss[] = {4096.0f, 0.0f, 1.0f, 1e5f};
+
+    // 1. Extensive regions on the main mosaic (even/odd origins, interior, edges, past edges, 1-px strips).
+    struct Rect { int rx, ry, rw, rh; };
+    const Rect main_rects[] = {
+        {0, 0, 19, 17}, {1, 1, 15, 13}, {2, 2, 13, 11}, {3, 4, 11, 9},
+        {-2, -1, 7, 6}, {15, 13, 7, 7}, {-3, 5, 5, 4}, {17, 6, 5, 4},
+        {5, -2, 6, 4}, {6, 15, 6, 5}, {0, 0, 1, 17}, {0, 0, 19, 1},
+        {7, 8, 1, 1}, {1, 2, 2, 2}, {4, 3, 9, 8}, {0, 1, 18, 15},
+        {-1, -1, 21, 19}, {2, 0, 3, 17}, {14, 0, 6, 17}, {0, 14, 19, 5},
+        {1, 0, 18, 17}, {0, 2, 19, 14}, {3, 3, 12, 10}, {2, 1, 14, 13}
+    };
+    omp_set_num_threads(2);
+    for (const Rect& rc : main_rects) {
+        for (float wl : wls) {
+            for (float ep : epss) {
+                for (int rot : rots) {
+                    for (int hf = 0; hf < 2; ++hf) {
+                        for (int vf = 0; vf < 2; ++vf) {
+                            compare_region(mosaics[0], rc.rx, rc.ry, rc.rw, rc.rh,
+                                           rot, hf != 0, vf != 0, wl, ep, nullptr);
+                            ++checked;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Small mosaics too small to have an interior.
+    for (size_t mi = 1; mi < mosaics.size(); ++mi) {
+        const MosaicCase& mc = mosaics[mi];
+        const Rect small_rects[] = {
+            {0, 0, mc.w, mc.h}, {-1, -1, mc.w + 2, mc.h + 2}, {1, 0, mc.w, mc.h}, {0, 1, mc.w, mc.h}
+        };
+        for (const Rect& rc : small_rects) {
+            for (int rot : rots) {
+                for (int hf = 0; hf < 2; ++hf) {
+                    for (int vf = 0; vf < 2; ++vf) {
+                        compare_region(mc, rc.rx, rc.ry, rc.rw, rc.rh,
+                                       rot, hf != 0, vf != 0, 65535.0f, 4096.0f, nullptr);
+                        ++checked;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Flat field + multi-thread checks at 1, 2, 3, 5 and 8 threads.
+    const int threads[] = {1, 2, 3, 5, 8};
+    const Rect flat_rects[] = {{0, 0, 20, 16}, {1, 1, 17, 13}, {2, 3, 14, 11}, {3, 2, 11, 12}};
+    for (int tc : threads) {
+        omp_set_num_threads(tc);
+        for (const Rect& rc : flat_rects) {
+            for (int rot : rots) {
+                for (int hf = 0; hf < 2; ++hf) {
+                    for (int vf = 0; vf < 2; ++vf) {
+                        compare_region(flat_mc, rc.rx, rc.ry, rc.rw, rc.rh,
+                                       rot, hf != 0, vf != 0, 65535.0f, 4096.0f, &flat_tables->host());
+                        ++checked;
+                    }
+                }
+            }
+        }
+        // Also test a larger region at every thread count to exercise multi-thread row splitting.
+        compare_region(mosaics[0], 1, 1, 17, 15, 0, false, false, 65535.0f, 4096.0f, nullptr);
+        compare_region(mosaics[0], 1, 1, 17, 15, 90, true, false, 16383.0f, 1.0f, nullptr);
+        compare_region(mosaics[0], 0, 0, 19, 17, 270, false, true, 65535.0f, 4096.0f, nullptr);
+        checked += 3;
+    }
+
+    // 4. Non-whole-region output (dst_w != rw) falls back to per-pixel path and matches sampled.
+    {
+        GrainAwareDebayerArgs ga{};
+        ga.cfa_bayer = mosaics[0].cfa.data();
+        ga.src_w = mosaics[0].w; ga.src_h = mosaics[0].h;
+        ga.rx = 2; ga.ry = 2; ga.rw = 12; ga.rh = 10;
+        ga.dst_w = 8; ga.dst_h = 6;
+        ga.filters = 0xB4B4B4B4u;
+        ga.cfa_pitch = mosaics[0].pitch;
+        std::vector<uint16_t> got(8 * 6 * 3, 0), want(8 * 6 * 3, 0);
+        std::vector<int32_t> xy(8 * 6 * 2);
+        for (int y = 0; y < 6; ++y)
+            for (int x = 0; x < 8; ++x) { xy[(y * 8 + x) * 2] = x; xy[(y * 8 + x) * 2 + 1] = y; }
+        ga.rgb_out = got.data();
+        cpu_grain_aware_debayer(ga);
+        ga.rgb_out = want.data();
+        cpu_grain_aware_debayer_sampled(ga, xy.data(), 48);
+        assert(got == want);
+    }
+
+    omp_set_num_threads(orig_threads);
+    assert(checked >= 5136);
+    std::printf("debayer_rows: %d regions bit-identical across 1, 2, 3, 5, 8 threads.\n", checked);
+}
+
 int main(int argc, char** argv) {
     // One test by name (to show a single case), or all of them.
     if (argc > 1) {
@@ -1469,6 +1657,7 @@ int main(int argc, char** argv) {
         else if (t == "white_light_capture_thinnest") test_white_light_capture_thinnest_inputs();
         else if (t == "film_base_over_tiles") test_film_base_over_tiles_inputs();
         else if (t == "debayer") test_debayer_entry_arguments();
+        else if (t == "debayer_rows") test_grain_aware_debayer_rows_match_pixels();
         else if (t == "flat") test_flat_field_entry_arguments();
         else if (t == "akima") test_akima_matches_scipy_on_kg3();
         else return std::fprintf(stderr, "unknown test %s\n", t.c_str()), 2;
@@ -1477,6 +1666,7 @@ int main(int argc, char** argv) {
     }
     test_preview_debayer_matches_rgbview_averaged_green();
     test_grain_aware_debayer_and_pixel_shift();
+    test_grain_aware_debayer_rows_match_pixels();
     test_extract_and_transform_roi_throws_on_mismatch();
     test_pixel_shift_white_level_range();
     test_corrupt_npz_overflow_guards();

@@ -11,6 +11,7 @@
 
 #include "preprocess/gpu_common.h"
 #include "convert/render_gpu.h"
+#include "convert/row_kernel.h"
 
 namespace negicc {
 
@@ -50,39 +51,46 @@ void cpu_render(const RenderArgs& a) {
     if (cpu_pass_hook) cpu_pass_hook(0);
     const long long n = (long long)a.width * a.height;
     const bool use_view = (a.in_view != nullptr && a.in_view->valid());
+    const bool tone = a.cfg.encoding == ENCODE_SRGB && a.cfg.tone.lut && a.cfg.tone.n > 0;
+    if (a.cfg.encoding == ENCODE_SRGB && a.out_type != 2) (void)srgb_codes();
+
     if (!a.stats) {
-        if (!use_view) {
-            #pragma omp parallel for schedule(static) if (n > 8192)
-            for (long long i = 0; i < n; ++i) {
-                const Rgb v = convert_pixel(a.cfg, a.matrix, a.in + i * 3);
-                if (a.out_type == 1) {
-                    uint8_t* o = static_cast<uint8_t*>(a.out) + i * 3;
-                    o[0] = quantize_u8(v.r); o[1] = quantize_u8(v.g); o[2] = quantize_u8(v.b);
-                } else if (a.out_type == 0) {
-                    uint16_t* o = static_cast<uint16_t*>(a.out) + i * 3;
-                    o[0] = quantize_u16(v.r); o[1] = quantize_u16(v.g); o[2] = quantize_u16(v.b);
+        if (a.width <= 0 || a.height <= 0) return;
+        // Rows are independent and each chunk writes its own output slice. Uses the program's thread count with no
+        // cap (static schedule over rows; byte-identical at 1, 2, 3, 4 and 8 threads, clean under TSan+Archer).
+        // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads
+        // on a Jetson Orin Nano, and verify USE_CUDA=1 builds and station parity gates.
+        #pragma omp parallel for schedule(static) if (n > 8192)
+        for (int y = 0; y < a.height; ++y) {
+            alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+            alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+            const size_t row_off = (size_t)y * (size_t)a.width * 3;
+            for (int x0 = 0; x0 < a.width; x0 += kRowChunk) {
+                const int len = std::min(kRowChunk, a.width - x0);
+                if (use_view) {
+                    row_load(*a.in_view, x0, y, len, ur, ug, ub);
                 } else {
-                    float* o = static_cast<float*>(a.out) + i * 3;
-                    o[0] = v.r; o[1] = v.g; o[2] = v.b;
+                    row_load(a.in + row_off + (size_t)x0 * 3, 3, len, ur, ug, ub);
                 }
-            }
-        } else {
-            #pragma omp parallel for schedule(static) if (n > 8192)
-            for (int y = 0; y < a.height; ++y) {
-                for (int x = 0; x < a.width; ++x) {
-                    uint16_t px[3];
-                    a.in_view->sample(x, y, px);
-                    const Rgb v = convert_pixel(a.cfg, a.matrix, px);
-                    const long long i = (long long)y * a.width + x;
-                    if (a.out_type == 1) {
-                        uint8_t* o = static_cast<uint8_t*>(a.out) + i * 3;
-                        o[0] = quantize_u8(v.r); o[1] = quantize_u8(v.g); o[2] = quantize_u8(v.b);
-                    } else if (a.out_type == 0) {
-                        uint16_t* o = static_cast<uint16_t*>(a.out) + i * 3;
-                        o[0] = quantize_u16(v.r); o[1] = quantize_u16(v.g); o[2] = quantize_u16(v.b);
-                    } else {
-                        float* o = static_cast<float*>(a.out) + i * 3;
-                        o[0] = v.r; o[1] = v.g; o[2] = v.b;
+                row_convert_linear(a.cfg, a.matrix, ur, ug, ub, r, g, b, len);
+                row_to_display(a.cfg, r, g, b, len);
+                if (tone) {
+                    for (int i = 0; i < len; ++i) {
+                        const Rgb tv = apply_tone(a.cfg.tone, Rgb{r[i], g[i], b[i]});
+                        r[i] = tv.r; g[i] = tv.g; b[i] = tv.b;
+                    }
+                }
+                if (a.out_type == 1) {
+                    row_encode_codes<uint8_t>(r, g, b, len, a.cfg.encoding,
+                                              static_cast<uint8_t*>(a.out) + row_off + (size_t)x0 * 3, 3);
+                } else if (a.out_type == 0) {
+                    row_encode_codes<uint16_t>(r, g, b, len, a.cfg.encoding,
+                                               static_cast<uint16_t*>(a.out) + row_off + (size_t)x0 * 3, 3);
+                } else {
+                    float* o = static_cast<float*>(a.out) + row_off + (size_t)x0 * 3;
+                    for (int i = 0; i < len; ++i) {
+                        const Rgb v = encode_output(Rgb{r[i], g[i], b[i]}, a.cfg.encoding);
+                        o[i * 3 + 0] = v.r; o[i * 3 + 1] = v.g; o[i * 3 + 2] = v.b;
                     }
                 }
             }
@@ -90,11 +98,11 @@ void cpu_render(const RenderArgs& a) {
         return;
     }
 
-    if (a.stats) *a.stats = PositiveStats{};
-    const bool tone = a.cfg.encoding == ENCODE_SRGB && a.cfg.tone.lut && a.cfg.tone.n > 0;
+    *a.stats = PositiveStats{};
+    if (a.cfg.encoding == ENCODE_SRGB) (void)srgb_codes();
     const InnerCrop crop = pass_crop(a.stats_crop, a.width, a.height);
-    const int x0 = crop.x0, x1 = crop.x0 + crop.w;
-    const int y0 = crop.y0, y1 = crop.y0 + crop.h;
+    const int x0_crop = crop.x0, x1_crop = crop.x0 + crop.w;
+    const int y0_crop = crop.y0, y1_crop = crop.y0 + crop.h;
 
     struct RowSums {
         double mid_a = 0, mid_b = 0;
@@ -108,6 +116,10 @@ void cpu_render(const RenderArgs& a) {
     uint64_t total_mid_n = 0, total_hi_n = 0, total_sh_n = 0;
     std::mutex merge_mtx;
 
+    // Rows are independent, per-row Lab sums stay in pixel order and are reduced in row order below. Uses the
+    // program's thread count with no cap (byte-identical at 1, 2, 3, 4 and 8 threads, clean under TSan+Archer).
+    // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads
+    // on a Jetson Orin Nano.
     #pragma omp parallel if (n > 8192)
     {
         uint32_t loc_hist_rgb[3][256] = {};
@@ -115,53 +127,96 @@ void cpu_render(const RenderArgs& a) {
         uint64_t loc_wc = 0, loc_bc = 0;
         uint64_t loc_mid_n = 0, loc_hi_n = 0, loc_sh_n = 0;
 
+        alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+        alignas(32) float lin_r[kRowChunk], lin_g[kRowChunk], lin_b[kRowChunk];
+        alignas(32) float disp_r[kRowChunk], disp_g[kRowChunk], disp_b[kRowChunk];
+        alignas(32) float tone_r[kRowChunk], tone_g[kRowChunk], tone_b[kRowChunk];
+        alignas(32) uint8_t c8r[kRowChunk], c8g[kRowChunk], c8b[kRowChunk];
+
         #pragma omp for schedule(static)
         for (int y = 0; y < a.height; ++y) {
-            const bool in_y = (y >= y0 && y < y1);
+            const bool in_y = (y >= y0_crop && y < y1_crop);
             RowSums rsum{};
-            for (int x = 0; x < a.width; ++x) {
-                const long long i = (long long)y * a.width + x;
-                uint16_t px_buf[3];
-                const uint16_t* px = px_buf;
+            const size_t row_off = (size_t)y * (size_t)a.width * 3;
+
+            for (int x0 = 0; x0 < a.width; x0 += kRowChunk) {
+                const int len = std::min(kRowChunk, a.width - x0);
                 if (use_view) {
-                    a.in_view->sample(x, y, px_buf);
+                    row_load(*a.in_view, x0, y, len, ur, ug, ub);
                 } else {
-                    px = a.in + i * 3;
-                }
-                const Rgb lin = convert_pixel_linear(a.cfg, a.matrix, px);  // pre-shoulder: clip rules
-                const Rgb disp = to_display(a.cfg, lin);                    // post-shoulder: Lab
-                // The picture and its RGB histogram go through the tone stage when cfg has one, as convert_pixel
-                // applies it; the clip rules and the Lab statistics read the values before it.
-                const Rgb v = encode_output(tone ? apply_tone(a.cfg.tone, disp) : disp, a.cfg.encoding);
-                const uint8_t r8 = quantize_u8(v.r);
-                const uint8_t g8 = quantize_u8(v.g);
-                const uint8_t b8 = quantize_u8(v.b);
-                if (a.out_type == 1) {
-                    uint8_t* o = static_cast<uint8_t*>(a.out) + i * 3;
-                    o[0] = r8; o[1] = g8; o[2] = b8;
-                } else if (a.out_type == 0) {
-                    uint16_t* o = static_cast<uint16_t*>(a.out) + i * 3;
-                    o[0] = quantize_u16(v.r); o[1] = quantize_u16(v.g); o[2] = quantize_u16(v.b);
-                } else {
-                    float* o = static_cast<float*>(a.out) + i * 3;
-                    o[0] = v.r; o[1] = v.g; o[2] = v.b;
+                    row_load(a.in + row_off + (size_t)x0 * 3, 3, len, ur, ug, ub);
                 }
 
-                if (in_y && x >= x0 && x < x1) {
-                    loc_hist_rgb[0][r8]++;
-                    loc_hist_rgb[1][g8]++;
-                    loc_hist_rgb[2][b8]++;
-                    if (linear_channel_white_clipped(lin.r) ||
-                        linear_channel_white_clipped(lin.g) ||
-                        linear_channel_white_clipped(lin.b)) {
+                // Pre-shoulder linear sRGB (for clip rules).
+                row_convert_linear(a.cfg, a.matrix, ur, ug, ub, lin_r, lin_g, lin_b, len);
+                std::memcpy(disp_r, lin_r, (size_t)len * sizeof(float));
+                std::memcpy(disp_g, lin_g, (size_t)len * sizeof(float));
+                std::memcpy(disp_b, lin_b, (size_t)len * sizeof(float));
+
+                // Post-shoulder display linear sRGB (for Lab).
+                row_to_display(a.cfg, disp_r, disp_g, disp_b, len);
+
+                // The picture and its RGB histogram go through the tone stage when cfg has one, as convert_pixel
+                // applies it; the clip rules and the Lab statistics read the values before it.
+                const float* er = disp_r;
+                const float* eg = disp_g;
+                const float* eb = disp_b;
+                if (tone) {
+                    for (int i = 0; i < len; ++i) {
+                        const Rgb tv = apply_tone(a.cfg.tone, Rgb{disp_r[i], disp_g[i], disp_b[i]});
+                        tone_r[i] = tv.r; tone_g[i] = tv.g; tone_b[i] = tv.b;
+                    }
+                    er = tone_r; eg = tone_g; eb = tone_b;
+                }
+
+                const int ix_lo = in_y ? std::max(0, x0_crop - x0) : len;
+                const int ix_hi = in_y ? std::min(len, x1_crop - x0) : 0;
+                const bool need_u8 = (a.out_type == 1) || (ix_lo < ix_hi);
+
+                if (a.out_type == 1) {
+                    row_encode_channel_codes<uint8_t>(er, len, a.cfg.encoding, c8r);
+                    row_encode_channel_codes<uint8_t>(eg, len, a.cfg.encoding, c8g);
+                    row_encode_channel_codes<uint8_t>(eb, len, a.cfg.encoding, c8b);
+                    uint8_t* o = static_cast<uint8_t*>(a.out) + row_off + (size_t)x0 * 3;
+                    for (int i = 0; i < len; ++i) {
+                        o[i * 3 + 0] = c8r[i]; o[i * 3 + 1] = c8g[i]; o[i * 3 + 2] = c8b[i];
+                    }
+                } else if (a.out_type == 0) {
+                    row_encode_codes<uint16_t>(er, eg, eb, len, a.cfg.encoding,
+                                               static_cast<uint16_t*>(a.out) + row_off + (size_t)x0 * 3, 3);
+                    if (need_u8) {
+                        row_encode_channel_codes<uint8_t>(er, len, a.cfg.encoding, c8r);
+                        row_encode_channel_codes<uint8_t>(eg, len, a.cfg.encoding, c8g);
+                        row_encode_channel_codes<uint8_t>(eb, len, a.cfg.encoding, c8b);
+                    }
+                } else {
+                    float* o = static_cast<float*>(a.out) + row_off + (size_t)x0 * 3;
+                    for (int i = 0; i < len; ++i) {
+                        const Rgb v = encode_output(Rgb{er[i], eg[i], eb[i]}, a.cfg.encoding);
+                        o[i * 3 + 0] = v.r; o[i * 3 + 1] = v.g; o[i * 3 + 2] = v.b;
+                        if (need_u8) {
+                            c8r[i] = quantize_u8(v.r);
+                            c8g[i] = quantize_u8(v.g);
+                            c8b[i] = quantize_u8(v.b);
+                        }
+                    }
+                }
+
+                for (int i = ix_lo; i < ix_hi; ++i) {
+                    loc_hist_rgb[0][c8r[i]]++;
+                    loc_hist_rgb[1][c8g[i]]++;
+                    loc_hist_rgb[2][c8b[i]]++;
+                    if (linear_channel_white_clipped(lin_r[i]) ||
+                        linear_channel_white_clipped(lin_g[i]) ||
+                        linear_channel_white_clipped(lin_b[i])) {
                         loc_wc++;
                     }
-                    if (linear_channel_black_clipped(lin.r) &&
-                        linear_channel_black_clipped(lin.g) &&
-                        linear_channel_black_clipped(lin.b)) {
+                    if (linear_channel_black_clipped(lin_r[i]) &&
+                        linear_channel_black_clipped(lin_g[i]) &&
+                        linear_channel_black_clipped(lin_b[i])) {
                         loc_bc++;
                     }
-                    const Lab lab = linear_srgb_to_lab(disp);
+                    const Lab lab = linear_srgb_to_lab(Rgb{disp_r[i], disp_g[i], disp_b[i]});
                     loc_hist_L[lab_bin(lab.L)]++;
                     rsum.all_a += lab.a; rsum.all_b += lab.b;
                     if (lab.L >= 20.0f && lab.L <= 75.0f) { rsum.mid_a += lab.a; rsum.mid_b += lab.b; loc_mid_n++; }
@@ -169,7 +224,7 @@ void cpu_render(const RenderArgs& a) {
                     if (lab.L >= 5.0f && lab.L <= 25.0f)  { rsum.sh_a += lab.a; rsum.sh_b += lab.b; loc_sh_n++; }
                 }
             }
-            if (in_y) row_sums[y - y0] = rsum;
+            if (in_y) row_sums[y - y0_crop] = rsum;
         }
 
         std::lock_guard<std::mutex> lock(merge_mtx);
@@ -264,65 +319,73 @@ void cpu_highlight_clip(const HighlightClipArgs& a) {
     std::vector<uint64_t> total_max_hist;
     if (a.max_hist) total_max_hist.assign((size_t)a.n * kMaxHistBins, 0);
     const bool count_black = a.black_out != nullptr;
+    const LabBins& lb = lab_bins();
 
+    // Every accumulation is an exact integer count, reduced across threads at the end. Uses the program's thread
+    // count with no cap (byte-identical at 1, 2, 3, 4 and 8 threads, clean under TSan+Archer).
+    // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads
+    // on a Jetson Orin Nano.
     #pragma omp parallel
     {
         std::vector<CandAccum> local(a.n);
         std::vector<uint64_t> local_max_hist;
         if (a.max_hist) local_max_hist.assign((size_t)a.n * kMaxHistBins, 0);
+
+        alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+        alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+        alignas(32) float lum[kRowChunk];
+
         #pragma omp for collapse(2) schedule(static)
         for (int c = 0; c < a.n; ++c) {
             for (int y = y0; y < y1; ++y) {
                 const float* m = a.matrices + (size_t)c * 9;
                 CandAccum& acc = local[c];
-                if (!use_view) {
-                    const uint16_t* row = a.in + ((long long)y * a.width + x0) * 3;
-                    for (int x = x0; x < x1; ++x, row += 3) {
-                        const Rgb lin = convert_pixel_linear(a.cfg, m, row);
-                        if (lin.r >= cr) acc.exc_r++;
-                        if (lin.g >= cg) acc.exc_g++;
-                        if (lin.b >= cb) acc.exc_b++;
-                        if (linear_channel_white_clipped(lin.r) ||
-                            linear_channel_white_clipped(lin.g) ||
-                            linear_channel_white_clipped(lin.b)) {
-                            acc.wc++;
+                uint64_t* mh = a.max_hist ? (local_max_hist.data() + (size_t)c * kMaxHistBins) : nullptr;
+                for (int x = x0; x < x1; x += kRowChunk) {
+                    const int len = std::min(kRowChunk, x1 - x);
+                    if (use_view) {
+                        row_load(*a.in_view, x, y, len, ur, ug, ub);
+                    } else {
+                        row_load(a.in + ((long long)y * a.width + x) * 3, 3, len, ur, ug, ub);
+                    }
+                    row_convert_linear(a.cfg, m, ur, ug, ub, r, g, b, len);
+
+                    int er = 0, eg = 0, eb = 0, wc = 0;
+                    for (int i = 0; i < len; ++i) {
+                        const float lr = r[i], lg = g[i], lbb = b[i];
+                        er += (int)(lr >= cr);
+                        eg += (int)(lg >= cg);
+                        eb += (int)(lbb >= cb);
+                        wc += ((int)linear_channel_white_clipped(lr) | (int)linear_channel_white_clipped(lg) |
+                               (int)linear_channel_white_clipped(lbb));
+                    }
+                    acc.exc_r += (uint64_t)er;
+                    acc.exc_g += (uint64_t)eg;
+                    acc.exc_b += (uint64_t)eb;
+                    acc.wc += (uint64_t)wc;
+                    if (count_black) {
+                        int bk = 0;
+                        for (int i = 0; i < len; ++i) {
+                            bk += ((int)linear_channel_black_clipped(r[i]) |
+                                   (int)linear_channel_black_clipped(g[i]) |
+                                   (int)linear_channel_black_clipped(b[i]));
                         }
-                        if (count_black && (linear_channel_black_clipped(lin.r) ||
-                                            linear_channel_black_clipped(lin.g) ||
-                                            linear_channel_black_clipped(lin.b))) {
-                            acc.bk++;
-                        }
-                        const float L = linear_srgb_to_L(to_display(a.cfg, lin));
-                        acc.hist_L[lab_bin(L)]++;
-                        if (a.max_hist) {
-                            const float mc = std::max(lin.r, std::max(lin.g, lin.b));
-                            local_max_hist[(size_t)c * kMaxHistBins + max_hist_bin(mc)]++;
+                        acc.bk += (uint64_t)bk;
+                    }
+
+                    if (mh) {
+                        for (int i = 0; i < len; ++i) {
+                            const float mc = std::max(r[i], std::max(g[i], b[i]));
+                            mh[max_hist_bin(mc)]++;
                         }
                     }
-                } else {
-                    for (int x = x0; x < x1; ++x) {
-                        uint16_t px[3];
-                        a.in_view->sample(x, y, px);
-                        const Rgb lin = convert_pixel_linear(a.cfg, m, px);
-                        if (lin.r >= cr) acc.exc_r++;
-                        if (lin.g >= cg) acc.exc_g++;
-                        if (lin.b >= cb) acc.exc_b++;
-                        if (linear_channel_white_clipped(lin.r) ||
-                            linear_channel_white_clipped(lin.g) ||
-                            linear_channel_white_clipped(lin.b)) {
-                            acc.wc++;
-                        }
-                        if (count_black && (linear_channel_black_clipped(lin.r) ||
-                                            linear_channel_black_clipped(lin.g) ||
-                                            linear_channel_black_clipped(lin.b))) {
-                            acc.bk++;
-                        }
-                        const float L = linear_srgb_to_L(to_display(a.cfg, lin));
-                        acc.hist_L[lab_bin(L)]++;
-                        if (a.max_hist) {
-                            const float mc = std::max(lin.r, std::max(lin.g, lin.b));
-                            local_max_hist[(size_t)c * kMaxHistBins + max_hist_bin(mc)]++;
-                        }
+
+                    row_to_display(a.cfg, r, g, b, len);
+                    for (int i = 0; i < len; ++i) {
+                        lum[i] = 0.212671f * r[i] + 0.715160f * g[i] + 0.072169f * b[i];
+                    }
+                    for (int i = 0; i < len; ++i) {
+                        acc.hist_L[lb.bin(lum[i])]++;
                     }
                 }
             }
