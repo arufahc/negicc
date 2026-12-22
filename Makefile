@@ -34,6 +34,7 @@ endif
 
 .PHONY: all lib libraw deps onnxruntime neg_process dinov3_model dinov3_engine clean clean_lib test \
         clean_all release_notices
+.DELETE_ON_ERROR:
 all: neg_process
 
 # ----------------------------------------------------------------------
@@ -78,12 +79,27 @@ bin_out/libraw/%.o: %.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
 LIBRAW_XTRANS_PATCH = 3rd_party/patches/libraw_xtrans_tile_order.patch
 bin_out/libraw_patched/xtrans_demosaic.cpp: $(LIBRAW_DIR)/src/demosaic/xtrans_demosaic.cpp $(LIBRAW_XTRANS_PATCH)
 	@mkdir -p bin_out/libraw_patched
-	rm -f $@
-	patch -s -o $@ $< $(LIBRAW_XTRANS_PATCH)
+	rm -f $@ $@.tmp $@.rej
+	patch -s -r $@.rej -o $@.tmp $< $(LIBRAW_XTRANS_PATCH) && mv -f $@.tmp $@
 
 bin_out/libraw/xtrans_demosaic.o: bin_out/libraw_patched/xtrans_demosaic.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
 	@mkdir -p bin_out/libraw
 	$(CXX) $(LIBRAW_CXXFLAGS) -I$(LIBRAW_DIR)/src/demosaic -c $< -o $@
+
+# Sony's compressed ARW2 decoder (decoders_dcraw.cpp) is likewise compiled from a patched copy: batches of 256 rows are
+# read sequentially and decoded in parallel on the program's threads, giving the same mosaic at every thread count.
+# Measured on a 50 MP compressed Sony ARW (8672 x 5784) on 4 cores: 0.486 s unpatched, 0.491 s on 1 thread, 0.292 s on
+# 2, 0.169 s on 4 and 0.222 s on 8, identical mosaic at each and clean under TSan+Archer.
+# TODO(#633): measure on a many-core host (1, 8, 32, 96, 192 threads) and a Jetson Orin Nano (1, 4, 6 threads).
+LIBRAW_SONY_ARW2_PATCH = 3rd_party/patches/libraw_sony_arw2_rows.patch
+bin_out/libraw_patched/decoders_dcraw.cpp: $(LIBRAW_DIR)/src/decoders/decoders_dcraw.cpp $(LIBRAW_SONY_ARW2_PATCH)
+	@mkdir -p bin_out/libraw_patched
+	rm -f $@ $@.tmp $@.rej
+	patch -s -r $@.rej -o $@.tmp $< $(LIBRAW_SONY_ARW2_PATCH) && mv -f $@.tmp $@
+
+bin_out/libraw/decoders_dcraw.o: bin_out/libraw_patched/decoders_dcraw.cpp bin_out/.libraw_jpeg_$(LIBRAW_JPEG)
+	@mkdir -p bin_out/libraw
+	$(CXX) $(LIBRAW_CXXFLAGS) -I$(LIBRAW_DIR)/src/decoders -c $< -o $@
 
 bin_out/.libraw_jpeg_$(LIBRAW_JPEG):
 	mkdir -p bin_out
@@ -355,8 +371,8 @@ DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC $(OPENMP_CFLAGS) -ffp-contract=off -fsign
 GPU_PASSES_HDRS = src/convert/color_chain.h src/common.h src/preprocess/debayer.h src/preprocess/flat_field.h \
                   src/preprocess/frame_detector.h src/preprocess/gpu_common.h src/convert/render_cpu.h \
                   src/convert/render_gpu.h src/preprocess/rgb_view.h
-CORE_HDRS = $(GPU_PASSES_HDRS) src/search/fit_curves.h src/search/fit_clut.h src/search/tone_stage.h \
-            src/preprocess/film_base.h src/profiles/embedded_data.h src/input/camera_anchor.h
+CORE_HDRS = $(GPU_PASSES_HDRS) src/convert/row_kernel.h src/search/fit_curves.h src/search/fit_clut.h \
+            src/search/tone_stage.h src/preprocess/film_base.h src/profiles/embedded_data.h src/input/camera_anchor.h
 NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
               src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
               src/search/search_common.h src/search/scene_search.h src/search/print_search.h src/print/density.h \

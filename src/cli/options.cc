@@ -402,7 +402,8 @@ static const std::vector<OptionSpec>& option_specs() {
           "mid grey goes on the film's mid grey (3.71 stops below the sensor's clip where the RAW holds no JPEG), and "
           "the print is exposed so that this grey shows at L* 50. Nothing is searched. virtual takes --film_stock "
           "(a stock whose bundle holds the film's response to a scene: portra400, portra160, ektar100), --print, "
-          "-P srgb (default), srgb-g10 or prophoto, --film_exposure, --quality, --no-metadata and -o; every option "
+          "-P srgb (default), srgb-g10, clay or large, --film_exposure, --quality, --no-metadata and -o; "
+          "every option "
           "of a scan (the light, the film base, the crop, the search's and the fits') is refused. Grain, halation "
           "and glare are not modelled."),
       float_option({"--film_exposure"}, 0.0f,
@@ -434,9 +435,11 @@ static const std::vector<OptionSpec>& option_specs() {
       string_option({"-P", "--colorspace"},
           "srgb, srgb-g10 or [ICC profile path]: the corrected RGB is converted using this as the output profile "
           "(an RGB profile). "
-          "prophoto: the -P srgb picture, with every decision made on the sRGB render (the search, the curve fit, the "
-          "tone stage, the shadow alternative), written in ProPhoto (Elle Stone's LargeRGB-elle-V2-g18 profile, "
-          "embedded) without the sRGB gamut's clamp at 0, so the colours sRGB cannot hold are kept. "
+          "clay: the -P srgb picture, with every decision made on the sRGB render (the search, the curve fit, the "
+          "tone stage, the shadow alternative), converted to ClayRGB (Elle Stone's ClayRGB-elle-V2-g22 profile, D65, "
+          "gamma 563/256, embedded) without the sRGB gamut's clamp at 0, so the colours sRGB cannot hold are kept. "
+          "large: the same, converted to LargeRGB / ROMM RGB (Elle Stone's LargeRGB-elle-V2-g18 profile, D50, gamma "
+          "461/256, embedded). "
           "statusm, rp180 or apd: the output is the negative's density above the film base (Status M, SMPTE RP 180 "
           "printing density, or Academy Printing Density), not a picture; -o's extension picks the file: .dpx (10 "
           "bits; rp180 gives a Cineon file, apd ADX10) or .tif/.tiff (16 bits; apd gives ADX16). apd is written "
@@ -453,7 +456,7 @@ static const std::vector<OptionSpec>& option_specs() {
       string_option({"--print"},
           "Print the frame on a print material: one built in, or the path of a spektrafilm print profile (a .json "
           "file), with its settings: --print <material>,<key>=<value>,... With -P srgb (or another picture output: "
-          "srgb-g10, prophoto, an ICC profile) the output is the print, and without --print and --scene it is the "
+          "srgb-g10, clay, large, an ICC profile) the output is the print, and without --print and --scene it is the "
           "print on kodak_portra_endura (Kodak Portra Endura), the default, as --print kodak_portra_endura gives it "
           "(the sidecar's cli_equivalent names it); a profile that cannot print (an ICC profile, a bundle without "
           "grey_balance_curves) writes the scene picture then, with a warning. Auto searches "
@@ -470,7 +473,7 @@ static const std::vector<OptionSpec>& option_specs() {
           "Without a name, --print lists the print materials built in and their keys. ").help_tail(print_settings_help)
           .repeatable(),
       flag_option({"--scene"},
-          "The scene picture in place of the print a picture output (-P srgb, srgb-g10, prophoto, an ICC profile) "
+          "The scene picture in place of the print a picture output (-P srgb, srgb-g10, clay, large, an ICC profile) "
           "makes by default: the brackets' chart profiles render the scene, with the scene's search, curve fit and "
           "tone stage. The scene takes its exposure from the default print's own search on the frame (no print is "
           "made) and searches its own balance there, unless --target, -E, --gain_g or --gain_b gives a setting or "
@@ -519,7 +522,7 @@ static const std::vector<OptionSpec>& option_specs() {
           "the DINOv3 backbone with the skin "
           "head, per 16-pixel cell, and trimmed to the picture's own skin colours, so a wall or sand of skin's colour "
           "stays as it is; a picture in which no skin is found is written unchanged, with a warning. It runs after "
-          "the conversion and the tone stage on any picture with -P srgb, srgb-g10 or prophoto, a print or a scene, "
+          "the conversion and the tone stage on any picture with -P srgb, srgb-g10, clay or large, a print or a scene, "
           "on white light and TriLED alike, and leaves every pixel outside the mask as the conversion made it. Not "
           "with a density output or an ICC output profile. The skin head built in is a first one, trained on "
           "digital photographs and checked on one film frame (models/skin_head/README.md).").not_in_result(),
@@ -528,7 +531,7 @@ static const std::vector<OptionSpec>& option_specs() {
       string_option({"--tone_stage"}, "auto",
           "auto (default), on, off, highlights_first, least_total, or a recorded curve: "
           "curve:black,white,gamma,contrast. auto: the tone stage "
-          "runs on every bundle conversion with -P srgb or prophoto that is not a print, on white-light and TriLED "
+          "runs on every bundle conversion with -P srgb, clay or large that is not a print, on white-light and TriLED "
           "bundles alike, "
           "whether or not the curve fit runs and with or without given --target, -E and gains (with all four given "
           "the search runs for it), and nowhere else (another or no -P, a print, a single ICC profile), so it can be "
@@ -596,7 +599,8 @@ static const std::vector<OptionSpec>& option_specs() {
       string_option({"--fit_curves"}, "auto",
           "auto (default), off, on, or recorded curves: ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB (one value, comma-"
           "separated; ten numbers, with u_loG,u_loB appended, for a curve held below u_lo). auto: as on wherever on "
-          "applies (a white-light bundle search of a scene picture with -P srgb, prophoto or srgb-g10, whether or not "
+          "applies (a white-light bundle search of a scene picture with -P srgb, clay, large or srgb-g10, whether or "
+          "not "
           "--target, -E, "
           "--gain_g or "
           "--gain_b pin part of it), and nothing elsewhere (TriLED, whose curves are the measured ones and are not "
@@ -606,7 +610,7 @@ static const std::vector<OptionSpec>& option_specs() {
           "magenta-green balance agrees with the search's intent field, on the bracket it chose, each candidate at "
           "the E that keeps Auto's grid median L*, then re-meter E on that bracket's profile with its "
           "input tables composed with the curves (the combined profile); "
-          "needs a white-light bundle and -P srgb, prophoto or srgb-g10. A given g or b is held by the fit and a "
+          "needs a white-light bundle and -P srgb, clay, large or srgb-g10. A given g or b is held by the fit and a "
           "given E is "
           "not re-metered; with --target, -E, --gain_g and --gain_b all given only the curves are fitted. off: "
           "no fit, on a white-light bundle (refused where no fit can run: TriLED, an ICC profile; the tone "
@@ -628,7 +632,8 @@ static const std::vector<OptionSpec>& option_specs() {
           "field's chroma taken about the picture's own mean, the cells the neutral head finds grey (where the curve "
           "fit made curves) held to grey, smoothed by Gaussian kernels over L* (8) and over L*, a* and b* (5), shrunk "
           "where the frame has few cells (cells / (cells + 4)). It is composed into the picture's colour table, so "
-          "every output carries it: on a print sRGB, ProPhoto, an ICC output, the print ICC and a density file's CLF; "
+          "every output carries it: on a print sRGB, ClayRGB, LargeRGB, an ICC output, the print ICC and a density "
+          "file's CLF; "
           "on a scene picture (--scene) its output, before the tone stage, which is planned on the moved picture. "
           "auto: on every white-light picture (every print, SP-3000 looks included, and --scene), off on RGB-LED "
           "(TriLED) scans. on: on any picture under either light, RGB-LED prints and scene pictures included; refused "
@@ -1204,8 +1209,8 @@ static bool validate_virtual(const argparse::ArgumentParser& parser, Options& o)
   }
   o.colorspace = parser.is_used("--colorspace") ? parser.get<std::string>("--colorspace") : std::string("srgb");
   if (o.colorspace != "srgb" && o.colorspace != "srgb-g10" && o.colorspace != "srgb-linear" &&
-      o.colorspace != "prophoto") {
-    log_error("--material virtual writes -P srgb, srgb-g10 or prophoto, not '%s'\n",
+      o.colorspace != "clay" && o.colorspace != "large") {
+    log_error("--material virtual writes -P srgb, srgb-g10, clay or large, not '%s'\n",
               control_escaped(o.colorspace).c_str());
     return false;
   }
@@ -1361,7 +1366,7 @@ static bool validate_density(const argparse::ArgumentParser& parser, Options& o)
   return true;
 }
 
-// --scene, or the default print: a picture output (-P srgb, srgb-g10, prophoto or an ICC profile) without --print or
+// --scene, or the default print: a picture output (-P srgb, srgb-g10, clay, large or an ICC profile) without --print or
 // --scene prints on kDefaultPrintMaterial (prepare_print writes the scene picture, with a warning, where the profile
 // cannot print). The scene picture's own options are refused there rather than switching the output: they need
 // --scene.

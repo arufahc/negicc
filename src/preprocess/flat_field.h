@@ -192,8 +192,8 @@ constexpr double kFlatMaskLevel = 0.1;      // a block whose median green is bel
                                              // lens's vignetting and above an opaque mask's level
 constexpr double kFlatPenumbraSlope = 6.0;   // EV per half-axis: a steeper inward rise near a sensor edge marks a
                                              // defocused holder/carrier penumbra (smooth 3 EV vignetting is ~4.2)
-constexpr double kFlatPenumbraTail = 3.5;    // EV per half-axis: past a detected mask or penumbra edge, skip leading
-                                             // blocks still rising more steeply than this
+constexpr double kFlatPenumbraTail = 4.5;    // EV per half-axis: past a detected mask or penumbra edge, skip leading
+                                             // blocks still rising more steeply than this (above 3 EV vignetting)
 constexpr double kFlatRoughRefuse = 0.03;    // a P99 departure of the blocks from the smoothed grid above this refuses
                                              // the image (measured: flats 0.3-0.4%, film scans 30-55%)
 
@@ -215,19 +215,20 @@ struct FlatMeasurement {
 // are averaged); each kFlatBlock-square block of samples gives a channel the mean of its samples between their 10th
 // and 90th percentiles (dust and scratches rejected). A block is open when its median green is above kFlatMaskLevel of
 // the 16th-brightest block (valid even for a gate under 1% of the sensor). A rough gate is the longest run of block
-// columns holding at least half the median open-block count of non-empty columns, then of block rows within them
-// likewise. Each edge of that rough gate is then refined from the middle half of the cross-axis: an opaque mask edge
-// goes to the steepest rise (the 50% penumbra crossing), while a sensor edge with an inward rise above
-// kFlatPenumbraSlope marks a defocused holder/carrier penumbra. Blocks within kFlatEdgeMargin of a detected mask or
-// penumbra edge (and any leading block still rising above kFlatPenumbraTail) are not measured: they, and the mask,
-// take the nearest measured block carried along the measured blocks' smooth trend (a quadratic surface in log gain, at
-// most a stop either way). The grid is smoothed by kFlatSmoothBlocks and normalised to 1 at the median of the central
-// 10% of blocks (or of the measured interior's centre when an off-centre gate leaves sensor centre outside it).
-// Samples at or above clip_level are clipped. Throws std::invalid_argument for an image too small for a 4x4 grid, with
-// no open gate, that clips in more than kFlatClipRefuse of a measured block's samples, whose centre is below
-// kFlatMinLevel of clip_level in a channel (a frame with no light, or too little to measure), whose measured blocks
-// depart from the smoothed grid by more than kFlatRoughRefuse at the 99th percentile (a picture, not the empty gate),
-// or whose gains do not fit FlatField's range.
+// columns holding at least half the median open-block count of lines with at least 4 open blocks (so thin border leaks
+// on either axis do not collapse the count), then of block rows within them, then columns refined within those rows.
+// Each edge of that rough gate is then refined from the middle half of the cross-axis: an opaque mask edge goes to the
+// steepest linear rise (the 50% penumbra crossing), while a sensor edge rising from the border faster than
+// kFlatPenumbraSlope within the outer 6 blocks marks a defocused holder/carrier penumbra and places the edge at its
+// steepest linear rise. Blocks within kFlatEdgeMargin of a detected mask or penumbra edge (and any leading block still
+// rising above kFlatPenumbraTail) are not measured: they, and the mask, take the nearest measured block carried along
+// the measured blocks' smooth trend (a quadratic surface in log gain, at most a stop either way). The grid is smoothed
+// by kFlatSmoothBlocks and normalised to 1 at the median of the central 10% of blocks (or of the measured interior's
+// centre when an off-centre gate leaves sensor centre outside it). Samples at or above clip_level are clipped. Throws
+// std::invalid_argument for an image too small for a 4x4 grid, with no open gate, that clips in more than
+// kFlatClipRefuse of a measured block's samples, whose centre is below kFlatMinLevel of clip_level in a channel (a
+// frame with no light, or too little to measure), whose measured blocks depart from the smoothed grid by more than
+// kFlatRoughRefuse at the 99th percentile (a picture, not the empty gate), or whose gains do not fit FlatField's range.
 FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, int height, const uint8_t pattern[36],
                                 float clip_level, std::string id, FlatMeasurement* found = nullptr);
 

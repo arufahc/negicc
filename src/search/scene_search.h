@@ -543,7 +543,7 @@ bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* s
 // The CLUT fit on a scene picture, composed into the bracket's table prof (run_curve_fit's and
 // run_scene_clut_fit's; fit_clut.cc), its colour part shrunk at colour_prior cells (ClutFitCells::colour_prior; both
 // callers give kClutFitColourPriorAtPrint on a white-light result held at the print's exposure,
-// ParamSearchResult::print_exposure). keeps_outside: the output keeps what lies outside sRGB (-P prophoto, an ICC
+// ParamSearchResult::print_exposure). keeps_outside: the output keeps what lies outside sRGB (-P clay, -P large, an ICC
 // profile; ClutFit::apply_linear_srgb), recorded in out.
 bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
                        const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,

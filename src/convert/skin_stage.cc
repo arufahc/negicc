@@ -434,14 +434,14 @@ inline Rgb hold_in_range(Rgb from, Rgb to) {
 
 // A table from a 16-bit code to its linear value.
 std::vector<float> decode_table(SkinEncoding encoding, const WideOutput* wide) {
-    if (encoding == kSkinProphoto && !wide)
-        throw std::invalid_argument("the skin stage: a ProPhoto picture needs its WideOutput (wide is null)");
+    if (encoding == kSkinWide && !wide)
+        throw std::invalid_argument("the skin stage: a wide-gamut picture needs its WideOutput (wide is null)");
     std::vector<float> t(65536);
     for (int i = 0; i < 65536; ++i) {
         const float c = (float)i / 65535.0f;
         t[(size_t)i] = encoding == kSkinSrgb ? srgb_decode(c)
-                       : encoding == kSkinProphoto ? std::pow(c, 1.0f / wide->inv_gamma)
-                                                   : c;
+                       : encoding == kSkinWide ? std::pow(c, 1.0f / wide->inv_gamma)
+                                               : c;
     }
     return t;
 }
@@ -451,7 +451,7 @@ inline Rgb mul3(const double m[9], Rgb v) {
             (float)(m[6] * v.r + m[7] * v.g + m[8] * v.b)};
 }
 
-// The ProPhoto output's matrix (linear ProPhoto = m x linear sRGB) and its inverse, in double.
+// The wide-gamut output's matrix (target linear RGB = m x linear sRGB) and its inverse, in double.
 struct WideMatrices {
     double to_wide[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, from_wide[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     explicit WideMatrices(const WideOutput* wide) {
@@ -1159,7 +1159,7 @@ std::vector<uint8_t> skin_preview(const uint16_t* pixels, int width, int height,
     out_w = std::max(1, (int)std::lround(width * f));
     out_h = std::max(1, (int)std::lround(height * f));
     const std::vector<float> lin = decode_table(encoding, wide);
-    const WideMatrices wm(encoding == kSkinProphoto ? wide : nullptr);
+    const WideMatrices wm(encoding == kSkinWide ? wide : nullptr);
     std::vector<uint8_t> out((size_t)out_w * out_h * 3);
     // Each output pixel is the mean of its own block of the picture, summed in a fixed order: the same at any thread
     // count. On a 5602 x 5570 picture 0.09 s with 4 threads against 0.28 s with one.
@@ -1181,7 +1181,7 @@ std::vector<uint8_t> skin_preview(const uint16_t* pixels, int width, int height,
             }
             const double cnt = (double)(y1 - y0) * (x1 - x0);
             Rgb v = {(float)(s[0] / cnt), (float)(s[1] / cnt), (float)(s[2] / cnt)};
-            if (encoding == kSkinProphoto) v = mul3(wm.from_wide, v);
+            if (encoding == kSkinWide) v = mul3(wm.from_wide, v);
             uint8_t* o = &out[((size_t)oy * out_w + ox) * 3];
             o[0] = quantize_u8(clamp01f(srgb_encode(clamp01f(v.r))));
             o[1] = quantize_u8(clamp01f(srgb_encode(clamp01f(v.g))));
@@ -1205,7 +1205,7 @@ SkinApplied apply_skin(uint16_t* pixels, int width, int height, int channels, Sk
     if (!pixels || width < 1 || height < 1 || channels < 3) return a;
     a.pixels = (long long)width * height;
     const std::vector<float> lin = decode_table(encoding, wide);
-    const WideMatrices wm(encoding == kSkinProphoto ? wide : nullptr);
+    const WideMatrices wm(encoding == kSkinWide ? wide : nullptr);
     const bool turns = move.saturation != 0.0f || move.hue != 0.0f;
     const float pi = 3.14159265358979323846f;
     long long moved = 0, changed = 0, wb = 0, wa = 0, kb = 0, ka = 0;
@@ -1230,14 +1230,14 @@ SkinApplied apply_skin(uint16_t* pixels, int width, int height, int channels, Sk
             Rgb v = {lin[p[0]], lin[p[1]], lin[p[2]]};
             if (move.lightness != 0.0f) v = lift(v, std::pow(2.0f, move.lightness * w));
             if (turns) {
-                Rgb t = encoding == kSkinProphoto ? mul3(wm.from_wide, v) : v;
+                Rgb t = encoding == kSkinWide ? mul3(wm.from_wide, v) : v;
                 t = turn(t, 1.0f + move.saturation * w, move.hue * w * (pi / 180.0f));
-                if (encoding == kSkinProphoto) t = mul3(wm.to_wide, t);
+                if (encoding == kSkinWide) t = mul3(wm.to_wide, t);
                 v = hold_in_range(v, t);   // in the output's own primaries, where its black and white are
             }
             v = {clamp01f(v.r), clamp01f(v.g), clamp01f(v.b)};
             if (encoding == kSkinSrgb) v = {srgb_encode(v.r), srgb_encode(v.g), srgb_encode(v.b)};
-            else if (encoding == kSkinProphoto)
+            else if (encoding == kSkinWide)
                 v = {std::pow(v.r, wide->inv_gamma), std::pow(v.g, wide->inv_gamma), std::pow(v.b, wide->inv_gamma)};
             uint16_t q[3] = {quantize_u16(clamp01f(v.r)), quantize_u16(clamp01f(v.g)), quantize_u16(clamp01f(v.b))};
             // The shoulder and the range hold keep a value inside the range, but rounding to a code can still land a

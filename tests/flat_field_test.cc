@@ -326,6 +326,88 @@ int main() {
     flat = measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "tiny_gate", &m);
     CHECK(flat && m.gate_x0 == 70 * B && m.gate_x1 == 80 * B && m.gate_y0 == 45 * B && m.gate_y1 == 55 * B);
     CHECK(m.interior_x1 - m.interior_x0 == 4 * B && m.interior_y1 - m.interior_y0 == 4 * B);
+
+    // Narrow <50%-width gate with a 1-block horizontal light leak at by = 0 across all 149 columns (both exact zero
+    // and 2 DN mask read noise): ref_count must ignore count < 4 lines and find the gate cleanly.
+    for (bool noisy_mask : {false, true}) {
+      std::fill(big.begin(), big.end(), (uint16_t)0);
+      if (noisy_mask) {
+        for (size_t i = 0; i < big.size(); i += 7) big[i] = 2;
+      }
+      for (int by = 0; by < bgh; ++by) {
+        for (int bx = 0; bx < bgw; ++bx) {
+          if (by == 0 || (bx >= 50 && bx <= 99 && by >= 30 && by <= 67))
+            fill_block(bx, by, kLevel[0], kLevel[1], kLevel[2]);
+        }
+      }
+      flat = measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "h_leak", &m);
+      CHECK(flat && m.gate_x0 == 50 * B && m.gate_x1 == 100 * B && m.gate_y0 == 30 * B && m.gate_y1 == 68 * B);
+    }
+
+    // Pure Gaussian-erf penumbra (edge = 85 half-px, sigma = 65, no stray-light floor so r0 == 0): placed at the
+    // steepest linear rise (block 3 = 96 half-px), not k = 0.
+    for (int by = 0; by < bgh; ++by) {
+      for (int bx = 0; bx < bgw; ++bx) {
+        const double s = erf_p((bx + 0.5) * B, 85.0, 65.0);
+        fill_block(bx, by, kLevel[0] * s, kLevel[1] * s, kLevel[2] * s);
+      }
+    }
+    flat = measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "pure_erf_61mp", &m);
+    CHECK(flat && m.gate_x0 == 3 * B && m.interior_x0 == 6 * B);
+    for (int bx = 6; bx < bgw; ++bx) {
+      const double err = std::fabs(flat->gain()[((size_t)(bgh / 2) * bgw + bx) * 3 + 1] - 1.0f);
+      CHECK(err < 0.035);
+    }
+
+    // Sharp mask at bx = 4..144 with smooth 3.0 EV radial vignetting: kFlatPenumbraTail = 4.5 must not erode clean
+    // interior blocks beyond kFlatEdgeMargin (interior_x = [7*B, 142*B] = [224, 4544]).
+    std::fill(big.begin(), big.end(), (uint16_t)0);
+    for (int by = 0; by < bgh; ++by) {
+      for (int bx = 4; bx <= 144; ++bx) {
+        const double s = big_vig(bx, by, 3.0);
+        fill_block(bx, by, kLevel[0] * s, kLevel[1] * s, kLevel[2] * s);
+      }
+    }
+    flat = measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "sharp_3ev", &m);
+    CHECK(flat && m.gate_x0 == 4 * B && m.gate_x1 == 145 * B);
+    CHECK(m.interior_x0 == 7 * B && m.interior_x1 == 142 * B);
+
+    // Non-flat pictures with darker surroundings (> kFlatMaskLevel) and a smooth bright center [42..106] x [28..70]:
+    // must be refused, not cropped down to the bright center by refine_side (r0 == 0).
+    for (bool textured : {true, false}) {
+      for (int by = 0; by < bgh; ++by) {
+        for (int bx = 0; bx < bgw; ++bx) {
+          const bool center = bx >= 42 && bx <= 106 && by >= 28 && by <= 70;
+          double s = center ? 1.0 : (textured ? 0.25 + 0.08 * std::sin(bx * 0.9) * std::cos(by * 0.7) : 0.40);
+          fill_block(bx, by, kLevel[0] * s, kLevel[1] * s, kLevel[2] * s);
+        }
+      }
+      bool threw = false;
+      try {
+        measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "picture_center");
+      } catch (const std::invalid_argument& e) {
+        threw = std::string(e.what()).find("not of the empty gate") != std::string::npos;
+      }
+      CHECK(threw);
+    }
+
+    // Pure Gaussian-erf penumbra on the smaller 3000x2000 (46x31) sensor as well.
+    {
+      std::vector<uint16_t> small((size_t)kW * kH);
+      for (int y = 0; y < kH; ++y) {
+        const uint8_t* pat = bay + (y % 6) * 6;
+        for (int x = 0; x < kW; ++x) {
+          const double s = erf_p(x / 2 + 0.5, 85.0, 65.0);
+          small[(size_t)y * kW + x] = (uint16_t)std::lround(kLevel[pat[x % 6]] * s);
+        }
+      }
+      flat = measure_flat_field(small.data(), kW, kW, kH, bay, kClip, "pure_erf_small", &m);
+      CHECK(flat && m.gate_x0 == 3 * B && m.interior_x0 == 6 * B);
+      for (int bx = 6; bx < gw; ++bx) {
+        const double err = std::fabs(flat->gain()[((size_t)(gh / 2) * gw + bx) * 3 + 1] - 1.0f);
+        CHECK(err < 0.035);
+      }
+    }
   }
 
   // Refused: an image that clips, one too dark, a picture rather than the empty gate, a black frame, one too small.

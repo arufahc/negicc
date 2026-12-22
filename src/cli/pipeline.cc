@@ -40,6 +40,7 @@
 
 #include "libraw/libraw.h"
 #include "negicc.h"
+#include "convert/row_kernel.h"
 #include "cli/options.h"
 #include "output/image_writer.h"
 #include "output/sidecar.h"
@@ -226,11 +227,13 @@ void GpuBackend::render(const MosaicInput& in, const Region& region, int dst_w, 
   render_ran = "gpu";
 }
 
+static bool is_wide_encoding(OutputEncoding e) { return e == ENCODE_LARGE || e == ENCODE_CLAY; }
+
 void GpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc, const float merged_matrix[9],
                          const RgbInput& img) {
   // The CPU's for an encoding or a layout the device's render does not make, and when no device runs this build's
   // kernels (asked for last, so that a conversion the device would not run anyway does not start it).
-  if ((out.encoding != ENCODE_SRGB && out.encoding != ENCODE_SRGB_LINEAR && out.encoding != ENCODE_PROPHOTO) ||
+  if ((out.encoding != ENCODE_SRGB && out.encoding != ENCODE_SRGB_LINEAR && !is_wide_encoding(out.encoding)) ||
       img.channels != 3 ||
       !negicc::gpu_device_available()) {
     CpuBackend::convert(out, pc, merged_matrix, img);
@@ -249,7 +252,7 @@ void GpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
   a.cfg = pc;
   a.out_type = 0;   // 16-bit codes
   a.out = img.pixels;
-  if (out.encoding == ENCODE_PROPHOTO) a.wide = &out.wide;
+  if (is_wide_encoding(out.encoding)) a.wide = &out.wide;
   renderer.render(a);
   convert_ran = "gpu";
 }
@@ -269,61 +272,123 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
   convert_ran = "cpu";
   const int width = img.width, height = img.height, ch = img.channels;
   uint16_t* pixels = img.pixels;
-  // The sRGB encodings and ENCODE_NONE (the corrected RGB, already in [0, 1]) write 16-bit codes in place.
-  auto convert_in_place = [&](auto stage) {
+  if (width <= 0 || height <= 0) return;
+
+  if (out.encoding == ENCODE_SRGB || out.encoding == ENCODE_SRGB_LINEAR) {
+    const bool tone = pc.encoding == ENCODE_SRGB && pc.tone.lut && pc.tone.n > 0;
+    if (pc.encoding == ENCODE_SRGB) (void)negicc::srgb_codes();
+    // Rows are independent and write 16-bit codes in place. Uses the program's thread count with no cap (static
+    // schedule over rows; byte-identical at 1, 2, 4 and 8 threads).
+    // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads
+    // on a Jetson Orin Nano (including white-light full-size conversion under USE_CUDA=1).
+    #pragma omp parallel for schedule(static)
+    for (int j = 0; j < height; ++j) {
+      alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
+      alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
+      uint16_t* row = &pixels[(size_t)j * width * ch];
+      for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
+        const int len = std::min(negicc::kRowChunk, width - x0);
+        uint16_t* dst = row + (size_t)x0 * ch;
+        negicc::row_load(dst, ch, len, ur, ug, ub);
+        negicc::row_convert_linear(pc, merged_matrix, ur, ug, ub, r, g, b, len);
+        negicc::row_to_display(pc, r, g, b, len);
+        if (tone) {
+          for (int i = 0; i < len; ++i) {
+            const Rgb tv = negicc::apply_tone(pc.tone, Rgb{r[i], g[i], b[i]});
+            r[i] = tv.r;
+            g[i] = tv.g;
+            b[i] = tv.b;
+          }
+        }
+        negicc::row_encode_codes<uint16_t>(r, g, b, len, pc.encoding, dst, ch);
+      }
+    }
+  } else if (is_wide_encoding(out.encoding)) {
+    const bool tone = pc.encoding == ENCODE_SRGB && pc.tone.lut && pc.tone.n > 0;
+    const negicc::WideOutput& w = out.wide;
+    // Rows are independent and write 16-bit codes in place. Uses the program's thread count with no cap (static
+    // schedule over rows; TODO(#633): measure on many-core host, Jetson Orin Nano, and USE_CUDA=1 build).
+    #pragma omp parallel for schedule(static)
+    for (int j = 0; j < height; ++j) {
+      alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
+      alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
+      uint16_t* row = &pixels[(size_t)j * width * ch];
+      for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
+        const int len = std::min(negicc::kRowChunk, width - x0);
+        uint16_t* dst = row + (size_t)x0 * ch;
+        negicc::row_load(dst, ch, len, ur, ug, ub);
+        negicc::row_convert_pcs(pc, merged_matrix, ur, ug, ub, r, g, b, len);
+        negicc::row_pcs_to_linear_unclamped(r, g, b, len);
+        for (int i = 0; i < len; ++i) {
+          Rgb v = negicc::apply_shoulder(pc, Rgb{r[i], g[i], b[i]});
+          v = {v.r > 1.0f ? 1.0f : v.r, v.g > 1.0f ? 1.0f : v.g, v.b > 1.0f ? 1.0f : v.b};
+          if (tone) v = negicc::apply_tone(pc.tone, Rgb{fmaxf(v.r, 0.0f), fmaxf(v.g, 0.0f), fmaxf(v.b, 0.0f)}, v);
+          const Rgb p = {negicc::clamp01(w.m[0] * v.r + w.m[1] * v.g + w.m[2] * v.b),
+                         negicc::clamp01(w.m[3] * v.r + w.m[4] * v.g + w.m[5] * v.b),
+                         negicc::clamp01(w.m[6] * v.r + w.m[7] * v.g + w.m[8] * v.b)};
+          uint16_t* px = dst + (size_t)i * ch;
+          px[0] = negicc::quantize_u16(powf(p.r, w.inv_gamma));
+          px[1] = negicc::quantize_u16(powf(p.g, w.inv_gamma));
+          px[2] = negicc::quantize_u16(powf(p.b, w.inv_gamma));
+        }
+      }
+    }
+  } else if (out.encoding == ENCODE_CUSTOM) {
+    // Through Little-CMS from XYZ, a row at a time, into the image's own layout (3 samples, or LibRaw's 4).
+    // Uses the program's thread count with no cap (TODO(#633): measure on many-core host and Jetson Orin Nano).
+    #pragma omp parallel
+    {
+      cmsHTRANSFORM thread_xform = cmsCreateTransform(out.xyz, TYPE_XYZ_FLT, out.custom,
+                                                      ch == 3 ? TYPE_RGB_16 : TYPE_RGBA_16, INTENT_PERCEPTUAL, 0);
+      std::vector<float> xyz_row((size_t)width * 3);
+      alignas(32) uint16_t ur[negicc::kRowChunk], ug[negicc::kRowChunk], ub[negicc::kRowChunk];
+      alignas(32) float r[negicc::kRowChunk], g[negicc::kRowChunk], b[negicc::kRowChunk];
+
+      #pragma omp for schedule(static)
+      for (int j = 0; j < height; ++j) {
+        uint16_t* row = &pixels[(size_t)j * width * ch];
+        for (int x0 = 0; x0 < width; x0 += negicc::kRowChunk) {
+          const int len = std::min(negicc::kRowChunk, width - x0);
+          negicc::row_load(row + (size_t)x0 * ch, ch, len, ur, ug, ub);
+          negicc::row_convert_pcs(pc, merged_matrix, ur, ug, ub, r, g, b, len);
+          float* dst = xyz_row.data() + (size_t)x0 * 3;
+          for (int i = 0; i < len; ++i) {
+            dst[i * 3 + 0] = r[i];
+            dst[i * 3 + 1] = g[i];
+            dst[i * 3 + 2] = b[i];
+          }
+        }
+        cmsDoTransform(thread_xform, xyz_row.data(), row, width);
+      }
+      cmsDeleteTransform(thread_xform);
+    }
+  } else {
+    // ENCODE_NONE: corrected RGB (already in [0, 1]), written in place.
     #pragma omp parallel for schedule(static)
     for (int j = 0; j < height; ++j) {
       for (int i = 0; i < width; ++i) {
         uint16_t* px = &pixels[((size_t)j * width + i) * ch];
-        const Rgb v = stage(px);
+        const Rgb v = negicc::convert_pixel_corrected(pc, merged_matrix, px);
         px[0] = negicc::quantize_u16(v.r);
         px[1] = negicc::quantize_u16(v.g);
         px[2] = negicc::quantize_u16(v.b);
       }
     }
-  };
-  if (out.encoding == ENCODE_SRGB || out.encoding == ENCODE_SRGB_LINEAR) {
-    convert_in_place([&](const uint16_t* px) { return negicc::convert_pixel(pc, merged_matrix, px); });
-  } else if (out.encoding == ENCODE_PROPHOTO) {
-    convert_in_place([&](const uint16_t* px) {
-      return negicc::convert_pixel_prophoto(pc, out.wide, merged_matrix, px);
-    });
-  } else if (out.encoding == ENCODE_CUSTOM) {
-    // Through Little-CMS from XYZ, a row at a time, into the image's own layout (3 samples, or LibRaw's 4).
-    #pragma omp parallel
-    {
-      cmsHTRANSFORM thread_xform = cmsCreateTransform(out.xyz, TYPE_XYZ_FLT, out.custom,
-                                                      ch == 3 ? TYPE_RGB_16 : TYPE_RGBA_16, INTENT_PERCEPTUAL, 0);
-      std::vector<float> xyz_row(width * 3);
-
-      #pragma omp for schedule(static)
-      for (int j = 0; j < height; ++j) {
-        for (int i = 0; i < width; ++i) {
-          const uint16_t* px = &pixels[((size_t)j * width + i) * ch];
-          const Rgb v = negicc::convert_pixel_pcs(pc, merged_matrix, px);
-          xyz_row[i * 3 + 0] = v.r;
-          xyz_row[i * 3 + 1] = v.g;
-          xyz_row[i * 3 + 2] = v.b;
-        }
-        cmsDoTransform(thread_xform, xyz_row.data(), &pixels[(size_t)j * width * ch], width);
-      }
-      cmsDeleteTransform(thread_xform);
-    }
-  } else {
-    convert_in_place([&](const uint16_t* px) { return negicc::convert_pixel_corrected(pc, merged_matrix, px); });
   }
 }
 
 // ---- Shared by the stages: the output space's checks, the print's white, the search's renderer ----------------------
 
-// Whether -P makes its decisions as -P srgb does: srgb itself, and prophoto, which writes the sRGB render's decisions
-// (the search, the curve fit, the tone stage, the shadow alternative and their checks, all made on the sRGB render)
-// in ProPhoto without the sRGB gamut's clamp at 0 (negicc.h convert_pixel_prophoto).
-static bool decides_as_srgb(const std::string& colorspace) { return colorspace == "srgb" || colorspace == "prophoto"; }
+// Whether -P makes its decisions as -P srgb does: srgb itself, and clay / large, which write the sRGB render's
+// decisions (the search, the curve fit, the tone stage, the shadow alternative and their checks, all made on the sRGB
+// render) in ClayRGB or LargeRGB without the sRGB gamut's clamp at 0 (negicc.h convert_pixel_wide).
+static bool decides_as_srgb(const std::string& colorspace) {
+  return colorspace == "srgb" || colorspace == "clay" || colorspace == "large";
+}
 
-// The picture's output keeps what lies outside linear sRGB's [0, 1] (-P prophoto, an ICC profile), which the sRGB
-// encodings (srgb, srgb-g10 and srgb-linear, every sample format) hold to it (encode_output): a scene's CLUT fit is
-// composed for it so (ClutFit::apply_linear_srgb's keeps_outside).
+// The picture's output keeps what lies outside linear sRGB's [0, 1] (-P clay, -P large, an ICC profile), which the
+// sRGB encodings (srgb, srgb-g10 and srgb-linear, every sample format) hold to it (encode_output): a scene's CLUT fit
+// is composed for it so (ClutFit::apply_linear_srgb's keeps_outside).
 static bool keeps_outside_srgb(const Options& o, const Setup& s) {
   return !s.density && !o.colorspace.empty() && o.colorspace != "srgb" && o.colorspace != "srgb-g10" &&
          o.colorspace != "srgb-linear";
@@ -805,8 +870,8 @@ static int plan_search(const Options& o, Setup& s) {
     return 1;
   }
   // The tone stage is one L* curve between the display value and the sRGB encoding (negicc.h apply_tone), so
-  // it takes -P srgb (and prophoto, which writes the sRGB render's plan); it runs on white light and TriLED alike, with
-  // or without the curve fit.
+  // it takes -P srgb (and clay / large, which write the sRGB render's plan); it runs on white light and TriLED alike,
+  // with or without the curve fit.
   // A print (--print on a profile bundle) has its tone from the print material's own curve: no tone stage.
   const bool tone_on = o.tone_stage == Options::kToneStageOn;
   const bool tone_wanted = o.tone_stage != Options::kToneStageOff && !o.tone_replay_given &&
@@ -863,7 +928,7 @@ static int plan_search(const Options& o, Setup& s) {
     return 1;
   }
   if (fit_on && !fit_encoding_ok) {
-    log_error("--fit_curves on needs -P srgb, prophoto or srgb-g10: the fit scores the frame through linear sRGB, "
+    log_error("--fit_curves on needs -P srgb, clay, large or srgb-g10: the fit scores the frame through linear sRGB, "
               "not through a custom output profile\n");
     return 1;
   }
@@ -872,7 +937,7 @@ static int plan_search(const Options& o, Setup& s) {
     return 1;
   }
   if ((tone_on || o.tone_replay_given) && !decides_as_srgb(o.colorspace)) {
-    log_error("--tone_stage %s needs -P srgb or prophoto: the stage is a lightness curve planned on the sRGB render\n",
+    log_error("--tone_stage %s needs -P srgb, clay or large: the stage is a lightness curve planned on the sRGB render\n",
               tone_on ? "on" : "curve:");
     return 1;
   }
@@ -1257,9 +1322,9 @@ static int prepare_skin(const Options& o, const Setup& s) {
     return 1;
   }
   if (o.colorspace != "srgb" && o.colorspace != "srgb-g10" && o.colorspace != "srgb-linear" &&
-      o.colorspace != "prophoto") {
-    log_error("--skin needs -P srgb, srgb-g10 or prophoto: it reads the finished picture in one of these encodings "
-              "(not an ICC output profile, and not a conversion without -P)\n");
+      o.colorspace != "clay" && o.colorspace != "large") {
+    log_error("--skin needs -P srgb, srgb-g10, clay or large: it reads the finished picture in one of these "
+              "encodings (not an ICC output profile, and not a conversion without -P)\n");
     return 1;
   }
   if (!find_embedded_backbone(true) && !find_embedded_backbone(false)) {
@@ -4169,8 +4234,9 @@ static int convert_density(const Options& o, const Setup& s, Scan& scan, Convers
   return 0;
 }
 
-// The output colour space chosen by -P: out's encoding, the profile to attach, and for ProPhoto or an ICC profile its
-// colorants or opened profile. Without -P, a film profile's own (none for a bundle). False if a profile cannot be read.
+// The output colour space chosen by -P: out's encoding, the profile to attach, and for clay / large or an ICC profile
+// its colorants or opened profile. Without -P, a film profile's own (none for a bundle). False if a profile cannot be
+// read.
 static bool choose_output_space(const Options& o, const Setup& s, OutputSpec& out) {
   if (!o.colorspace.empty()) {
     const std::string& colorspace_str = o.colorspace;
@@ -4182,15 +4248,25 @@ static bool choose_output_space(const Options& o, const Setup& s, OutputSpec& ou
       out.encoding = ENCODE_SRGB_LINEAR;
       out.attach_profile = "srgb-g10";
       log_info("Using elle sRGB Linear (Gamma = 1.0) as output profile\n");
-    } else if (colorspace_str == "prophoto") {
-      // The sRGB render's decisions, written in ProPhoto: export_pc below stays the sRGB output's.
-      if (!prophoto_output(&out.wide)) {
-        log_error("Cannot read the embedded sRGB and ProPhoto profiles' colorants and curve\n");
+    } else if (colorspace_str == "clay") {
+      // The sRGB render's decisions, written in ClayRGB (D65): export_pc stays sRGB's.
+      if (!clay_output(&out.wide)) {
+        log_error("Cannot read the embedded sRGB and ClayRGB profiles' colorants and curve\n");
         return false;
       }
-      out.encoding = ENCODE_PROPHOTO;
-      out.attach_profile = "prophoto";
-      log_info("Using elle LargeRGB (ProPhoto primaries, gamma %.6f) as output profile\n", 1.0 / out.wide.inv_gamma);
+      out.encoding = ENCODE_CLAY;
+      out.attach_profile = "clay";
+      log_info("Using elle ClayRGB (D65, gamma %.6f) as output profile\n", 1.0 / out.wide.inv_gamma);
+    } else if (colorspace_str == "large") {
+      // The sRGB render's decisions, written in LargeRGB / ROMM RGB (D50): export_pc stays sRGB's.
+      if (!large_output(&out.wide)) {
+        log_error("Cannot read the embedded sRGB and LargeRGB profiles' colorants and curve\n");
+        return false;
+      }
+      out.encoding = ENCODE_LARGE;
+      out.attach_profile = "large";
+      log_info("Using elle LargeRGB (ROMM RGB primaries, D50, gamma %.6f) as output profile\n",
+               1.0 / out.wide.inv_gamma);
     } else {
       std::string resolved_custom = resolve_profile_path(colorspace_str);
       out.custom = cmsOpenProfileFromFile(resolved_custom.c_str(), "r");
@@ -4210,8 +4286,9 @@ static bool choose_output_space(const Options& o, const Setup& s, OutputSpec& ou
   return true;
 }
 
-// The full-size conversion with the colour pipeline export_pc: through the tone stage on an sRGB or ProPhoto output
-// when the run has one (scan.cand.has_tone), with its clip check, curve and shares written to scan; else without it.
+// The full-size conversion with the colour pipeline export_pc: through the tone stage on an sRGB, ClayRGB or LargeRGB
+// output when the run has one (scan.cand.has_tone), with its clip check, curve and shares written to scan; else
+// without it.
 static void convert_through_tone_stage(const Options& o, Scan& scan, const Conversion& c, const OutputSpec& out,
                                        const negicc::PipelineConfig& export_pc, Backend& backend) {
   // The tone stage (the tone stage part of negicc.h): this run's plan, or the recorded curve on a replay, applied
@@ -4222,7 +4299,7 @@ static void convert_through_tone_stage(const Options& o, Scan& scan, const Conve
   // the export; a brighter knob gives a brighter result), not re-solved against the knobbed render, which would pull
   // the shadow level back to the prediction and undo the knob.
   scan.tone_applied = false;
-  const bool tone_here = scan.cand.has_tone && (out.encoding == ENCODE_SRGB || out.encoding == ENCODE_PROPHOTO);
+  const bool tone_here = scan.cand.has_tone && (out.encoding == ENCODE_SRGB || is_wide_encoding(out.encoding));
   LibRaw* tp = scan.proc.get();
   uint16_t* rgb = !scan.rgb3.empty() ? scan.rgb3.data() : &tp->imgdata.image[0][0];
   const int stride = !scan.rgb3.empty() ? 3 : 4;
@@ -4330,7 +4407,7 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   // runs. Only the sRGB encoding applies it.
   const negicc::PipelineConfig export_pc =
       make_pipeline_config(c.film_prof.data, c.knee, c.shoulder.x_hi,
-                           out.encoding == ENCODE_PROPHOTO ? ENCODE_SRGB : out.encoding);
+                           is_wide_encoding(out.encoding) ? ENCODE_SRGB : out.encoding);
   convert_through_tone_stage(o, scan, c, out, export_pc, backend);
   scan.full_size_conversion = backend.convert_ran;
   if (out.encoding == ENCODE_CUSTOM) {
@@ -4393,11 +4470,11 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   if (!o.skin) return 0;
   const double t0 = omp_get_wtime();
   const OutputSpec& out = c.out;
-  if (out.encoding != ENCODE_SRGB && out.encoding != ENCODE_SRGB_LINEAR && out.encoding != ENCODE_PROPHOTO) {
-    log_error("--skin needs a picture with -P srgb, srgb-g10 or prophoto\n");
+  if (out.encoding != ENCODE_SRGB && out.encoding != ENCODE_SRGB_LINEAR && !is_wide_encoding(out.encoding)) {
+    log_error("--skin needs a picture with -P srgb, srgb-g10, clay or large\n");
     return 1;
   }
-  const negicc::SkinEncoding enc = out.encoding == ENCODE_PROPHOTO      ? negicc::kSkinProphoto
+  const negicc::SkinEncoding enc = is_wide_encoding(out.encoding)        ? negicc::kSkinWide
                                    : out.encoding == ENCODE_SRGB_LINEAR ? negicc::kSkinSrgbLinear
                                                                         : negicc::kSkinSrgb;
   LibRaw* tp = scan.proc.get();
@@ -4651,8 +4728,10 @@ static std::string colorspace_name(const Options& o, OutputEncoding encoding, co
     cs_name = attach_profile.empty() ? "camera-linear" : attach_profile;
   } else if (encoding == ENCODE_DENSITY) {
     cs_name = o.colorspace;
-  } else if (encoding == ENCODE_PROPHOTO) {
-    cs_name = "prophoto";
+  } else if (encoding == ENCODE_CLAY) {
+    cs_name = "clay";
+  } else if (encoding == ENCODE_LARGE) {
+    cs_name = "large";
   }
   return cs_name;
 }
@@ -4807,7 +4886,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   }
   sc.knee = c.knee;
   sc.shoulder = c.shoulder;
-  if (encoding != ENCODE_SRGB && encoding != ENCODE_PROPHOTO && sc.shoulder.active()) {
+  if (encoding != ENCODE_SRGB && !is_wide_encoding(encoding) && sc.shoulder.active()) {
     // Only the sRGB output applies the roll-off: record it as off (keeping the measured 99.5% point).
     sc.shoulder.x_hi = 1.0f;
     sc.shoulder.source = "off";
@@ -4997,7 +5076,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
 // The luminance of a scene picture's display grey: CIE Y at L* 50.
 static constexpr double kVirtualGreyY = 0.18418651851244416;
 
-// The camera's anchor of a decoded scene RAW (linear ProPhoto, LibRaw's 4 samples a pixel, 65535 the sensor's clip):
+// The camera's anchor of a decoded scene RAW (linear ROMM RGB, LibRaw's 4 samples a pixel, 65535 the sensor's clip):
 // its luminance over the inner area the anchor was measured on (5 % cut from each side), every step-th pixel each way
 // so that about a million are read, against the luminance of the camera's own JPEG.
 static negicc::CameraAnchor scene_anchor(const LibRaw& proc, const std::vector<float>& jpeg_luminance,
@@ -5015,8 +5094,8 @@ static negicc::CameraAnchor scene_anchor(const LibRaw& proc, const std::vector<f
   for (int y = y0; y < y1; y += step) {
     const ushort(*row)[4] = proc.imgdata.image + (size_t)y * w;
     for (int x = x0; x < x1; x += step)
-      lum.push_back((float)((negicc::kProPhotoToXyz[3] * row[x][0] + negicc::kProPhotoToXyz[4] * row[x][1] +
-                             negicc::kProPhotoToXyz[5] * row[x][2]) / 65535.0));
+      lum.push_back((float)((negicc::kRommToXyz[3] * row[x][0] + negicc::kRommToXyz[4] * row[x][1] +
+                             negicc::kRommToXyz[5] * row[x][2]) / 65535.0));
   }
   return negicc::fit_camera_anchor(negicc::luminance_quantiles(std::move(lum)),
                                    negicc::luminance_quantiles(jpeg_luminance));
@@ -5112,7 +5191,7 @@ int run_virtual(const Options& o) {
   // tone stage, as on every print.
   static const float kIdentity[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   const negicc::PipelineConfig pc = make_pipeline_config(
-      pp.prof.data, negicc::kKnee, 1.0f, out.encoding == ENCODE_PROPHOTO ? ENCODE_SRGB : out.encoding);
+      pp.prof.data, negicc::kKnee, 1.0f, is_wide_encoding(out.encoding) ? ENCODE_SRGB : out.encoding);
   CpuBackend backend;
   backend.convert(out, pc, kIdentity, RgbInput{&image[0][0], w, h, 4});
   const double t_print_1 = omp_get_wtime();

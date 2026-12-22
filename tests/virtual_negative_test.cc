@@ -43,7 +43,7 @@ static bool load(const char* stock, const char* light, ProfileBundle& b) {
   return !key.empty() && load_embedded_bundle(key, b);
 }
 
-// Portra 400: linear ProPhoto with the scene's mid grey at (1, 1, 1), the film RGB with the inter-layer effect, and
+// Portra 400: linear ROMM RGB with the scene's mid grey at (1, 1, 1), the film RGB with the inter-layer effect, and
 // without it.
 static const float kColours[10][3][3] = {
     {{1.f, 1.f, 1.f}, {0.209724f, 0.161458f, 0.143994f}, {0.209563f, 0.161286f, 0.143978f}},
