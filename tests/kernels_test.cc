@@ -7,6 +7,8 @@
 #include "common.h"
 #include "search/tone_stage.h"
 #include "preprocess/film_base.h"
+#include "input/raw_input.h"
+#include "libraw/libraw.h"
 #include "spektrafilm/kg3.h"
 
 #include <omp.h>
@@ -1646,6 +1648,326 @@ static void test_grain_aware_debayer_rows_match_pixels() {
     std::printf("debayer_rows: %d regions bit-identical across 1, 2, 3, 5, 8 threads.\n", checked);
 }
 
+static void test_tone_clip_matches_per_pixel() {
+    const int orig_threads = omp_get_max_threads();
+    uint64_t seed = 0x55aa1234f00dbeefull;
+    auto next_u32 = [&]() -> uint32_t {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (uint32_t)(seed >> 32);
+    };
+
+    const int W = 131, H = 97;
+    const float mat[9] = {1.35f, -0.10f, 0.04f, -0.06f, 1.28f, -0.03f, 0.02f, -0.08f, 1.40f};
+    ToneCurve q{-4.0, 104.0, 1.08, 1.15};
+    const std::vector<float> lut = tone_table(q);
+
+    for (int stride : {3, 4}) {
+        std::vector<uint16_t> img((size_t)W * H * stride);
+        for (size_t i = 0; i < img.size(); ++i) img[i] = (uint16_t)(next_u32() & 0xFFFFu);
+        for (int mode = 0; mode < 2; ++mode) {
+            PipelineConfig pc{};
+            pc.knee = mode == 0 ? 0.85f : 1.0f;
+            pc.encoding = mode == 0 ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+            if (mode == 0) set_shoulder(pc, 1.35f);
+
+            const InnerCrop ic = compute_inner_crop(W, H, kToneClipCrop);
+            std::vector<int> xs, ys;
+            for (int x = ic.x0; x < ic.x0 + ic.w; ++x)
+                if (x % kToneClipSampleStep < 2) xs.push_back(x);
+            for (int y = ic.y0; y < ic.y0 + ic.h; ++y)
+                if (y % kToneClipSampleStep < 2) ys.push_back(y);
+            std::vector<Rgb> ref_sample(xs.size() * ys.size());
+            for (size_t j = 0; j < ys.size(); ++j)
+                for (size_t i = 0; i < xs.size(); ++i)
+                    ref_sample[j * xs.size() + i] =
+                        convert_pixel_display(pc, mat, img.data() + ((size_t)ys[j] * W + xs[i]) * stride);
+
+            for (int tc : {1, 2, 3, 8}) {
+                omp_set_num_threads(tc);
+                const std::vector<Rgb> got = tone_clip_sample(pc, mat, img.data(), W, H, stride);
+                assert(got.size() == ref_sample.size());
+                assert(std::memcmp(got.data(), ref_sample.data(), got.size() * sizeof(Rgb)) == 0);
+            }
+        }
+    }
+
+    // Build sample covering interior, linear tail, near-white boundary, negatives, >1, +/-Inf, and NaN.
+    std::vector<Rgb> sample;
+    const float edges[] = {
+        -std::numeric_limits<float>::infinity(), -1.0f, -0.0f, 0.0f, 1e-7f, 5e-7f, 1e-6f,
+        std::nextafter(0.0031308f, 0.0f), 0.0031308f, std::nextafter(0.0031308f, 1.0f),
+        0.5f, 0.999f, 0.9999f, 0.99995f, 0.99998f, std::nextafter(1.0f, 0.0f), 1.0f,
+        1.5f, std::numeric_limits<float>::infinity(), std::nanf("")
+    };
+    for (float a : edges) {
+        for (float b : edges) sample.push_back({a, b, 0.5f});
+    }
+    for (int i = 0; i < 4096; ++i) {
+        const float r = (float)(next_u32() & 0xFFFFFFu) / (float)0x1000000u;
+        const float g = (float)(next_u32() & 0xFFFFFFu) / (float)0x1000000u;
+        const float b = (float)(next_u32() & 0xFFFFFFu) / (float)0x1000000u;
+        sample.push_back({r, g, b});
+    }
+
+    for (int enc : {ENCODE_SRGB, ENCODE_SRGB_LINEAR}) {
+        for (int with_q : {0, 1}) {
+            PipelineConfig pc{};
+            pc.encoding = enc;
+            const ToneCurve* qp = with_q ? &q : nullptr;
+            // Reference counts via per-pixel apply_tone + encode_output + quantize_u16.
+            PipelineConfig rc = pc;
+            if (qp) {
+                rc.tone.lut = lut.data();
+                rc.tone.n = kToneTableSize;
+            }
+            const bool tone = rc.encoding == ENCODE_SRGB && rc.tone.lut && rc.tone.n > 0;
+            long long ref_wc = 0, ref_kc = 0;
+            for (const Rgb& s : sample) {
+                Rgb v = tone ? apply_tone(rc.tone, s) : s;
+                v = encode_output(v, rc.encoding);
+                const uint16_t o[3] = {quantize_u16(v.r), quantize_u16(v.g), quantize_u16(v.b)};
+                ref_wc += (o[0] == 65535 || o[1] == 65535 || o[2] == 65535);
+                ref_kc += (o[0] == 0 || o[1] == 0 || o[2] == 0);
+            }
+            const double want_w = (double)ref_wc / (double)sample.size();
+            const double want_b = (double)ref_kc / (double)sample.size();
+            for (int tc : {1, 2, 3, 8}) {
+                omp_set_num_threads(tc);
+                double got_w = -1.0, got_b = -1.0;
+                tone_clip_shares(pc, sample, qp, &got_w, &got_b);
+                assert(got_w == want_w && got_b == want_b);
+            }
+        }
+    }
+    omp_set_num_threads(orig_threads);
+    std::printf("tone_clip: sample and shares bit-identical across 1, 2, 3, 8 threads.\n");
+}
+
+static void test_pixel_shift_merge_rows_match_pixels() {
+    const int orig_threads = omp_get_max_threads();
+    uint64_t seed = 0x1029384756abcdefull;
+    auto next_u32 = [&]() -> uint32_t {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (uint32_t)(seed >> 32);
+    };
+
+    const int W = 40, H = 32, PITCH = 47;
+    std::vector<uint16_t> f[4];
+    for (int k = 0; k < 4; ++k) {
+        f[k].resize((size_t)PITCH * H);
+        for (size_t i = 0; i < f[k].size(); ++i) f[k][i] = (uint16_t)(next_u32() % 18000u);
+    }
+    // Inject clipped photosites.
+    for (int r = 4; r < 10; ++r)
+        for (int c = 6; c < 12; ++c)
+            for (int k = 0; k < 4; ++k) f[k][(size_t)r * PITCH + c] = 16383;
+
+    std::vector<float> gains(4 * 4 * 3);
+    for (size_t i = 0; i < gains.size(); ++i) gains[i] = 0.72f + 0.03f * (float)(i % 17);
+    FlatField ff(gains, 4, 4, 5, W / 2, H / 2, "ps_ff");
+    auto tables = ff.tables(W, H, false);
+
+    const unsigned int filters_list[] = {0x94949494u, 0x16161616u, 0x61616161u, 0x49494949u, 0x00000000u};
+    const int rots[] = {0, 90, 180, 270};
+    struct Rect { int rx, ry, rw, rh; };
+    const Rect rects[] = {
+        {0, 0, W, H}, {1, 0, W - 2, H - 1}, {0, 1, W - 1, H - 2}, {5, 3, 19, 15},
+        {-2, -1, 12, 10}, {W - 6, H - 5, 10, 9}, {3, 4, 1, 1}, {2, 2, 3, 2},
+    };
+    const int thread_counts[] = {1, 2, 3, 5, 8};
+
+    int checked = 0;
+    for (unsigned int filt : filters_list) {
+        for (const Rect& rc : rects) {
+            const bool can_flat = (rc.rx >= 0 && rc.ry >= 0 && rc.rx + rc.rw <= W && rc.ry + rc.rh <= H);
+            for (int rot : rots) {
+                for (bool hf : {false, true}) {
+                    for (bool vf : {false, true}) {
+                        const int dw = (rot == 90 || rot == 270) ? rc.rh : rc.rw;
+                        const int dh = (rot == 90 || rot == 270) ? rc.rw : rc.rh;
+                        PixelShiftMergeArgs a{};
+                        a.bayer_f0 = f[0].data(); a.bayer_f1 = f[1].data();
+                        a.bayer_f2 = f[2].data(); a.bayer_f3 = f[3].data();
+                        a.src_w = W; a.src_h = H; a.cfa_pitch = PITCH;
+                        a.filters = filt;
+                        a.white_level = (checked & 1) ? 16383.0f : 12000.0f;
+                        a.rx = rc.rx; a.ry = rc.ry; a.rw = rc.rw; a.rh = rc.rh;
+                        a.dst_w = dw; a.dst_h = dh;
+                        a.rot_cw = rot; a.hflip = hf; a.vflip = vf;
+                        if (can_flat && (checked % 3 == 0)) {
+                            a.flat = tables->host();
+                            a.flat_x0 = rc.rx;
+                            a.flat_y0 = rc.ry;
+                        }
+
+                        std::vector<int32_t> xy((size_t)dw * dh * 2);
+                        for (int y = 0; y < dh; ++y)
+                            for (int x = 0; x < dw; ++x) {
+                                xy[((size_t)y * dw + x) * 2 + 0] = x;
+                                xy[((size_t)y * dw + x) * 2 + 1] = y;
+                            }
+                        std::vector<uint16_t> ref((size_t)dw * dh * 3, 0xABCD);
+                        a.rgb_out = ref.data();
+                        omp_set_num_threads(1);
+                        cpu_pixel_shift_merge_sampled(a, xy.data(), (long long)dw * dh);
+
+                        const int tc = thread_counts[checked % 5];
+                        omp_set_num_threads(tc);
+                        std::vector<uint16_t> got((size_t)dw * dh * 3, 0x1234);
+                        a.rgb_out = got.data();
+                        cpu_pixel_shift_merge(a);
+                        assert(got == ref);
+                        ++checked;
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify FlatField::apply row-hoisted loop matches per-pixel flat_divide bit-for-bit.
+    {
+        std::vector<uint16_t> got_rgb((size_t)W * H * 3);
+        for (size_t i = 0; i < got_rgb.size(); ++i) got_rgb[i] = (uint16_t)(next_u32() & 0xFFFFu);
+        std::vector<uint16_t> ref_rgb = got_rgb;
+        const FlatSampleArgs fs = tables->host();
+        size_t ref_clipped = 0;
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                uint16_t* p = ref_rgb.data() + ((size_t)y * W + x) * 3;
+                ref_clipped += (p[0] >= 50000 || p[1] >= 50000 || p[2] >= 50000) ? 1 : 0;
+                flat_divide(fs, x, y, p);
+            }
+        }
+        for (int tc : {1, 2, 4, 8}) {
+            omp_set_num_threads(tc);
+            std::vector<uint16_t> cur = got_rgb;
+            const size_t got_clipped = ff.apply(cur.data(), W, H, false, 50000);
+            assert(got_clipped == ref_clipped);
+            assert(cur == ref_rgb);
+        }
+    }
+
+    omp_set_num_threads(orig_threads);
+    std::printf("pixel_shift_rows: %d regions + FlatField::apply bit-identical across 1, 2, 3, 5, 8 threads.\n", checked);
+}
+
+static void test_subtract_cfa_black_in_place() {
+    const int orig_threads = omp_get_max_threads();
+    uint64_t seed = 0x718293a4b5c6d7e8ull;
+    auto next_u32 = [&]() -> uint32_t {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (uint32_t)(seed >> 32);
+    };
+
+    // Standard Fuji 6x6 X-Trans pattern (0=R, 1=G, 2=B).
+    static const char kXTrans[6][6] = {
+        {1, 2, 1, 1, 0, 1},
+        {0, 1, 0, 2, 1, 2},
+        {1, 2, 1, 1, 0, 1},
+        {1, 0, 1, 1, 2, 1},
+        {2, 1, 2, 0, 1, 0},
+        {1, 0, 1, 1, 2, 1},
+    };
+
+    const int W = 73, H = 29;  // odd width not a multiple of 2 or 6
+    const int TOP = 3, LEFT = 5;
+    const int PITCH = LEFT + W + 11;
+    const int RAW_H = TOP + H + 4;
+
+    struct PatCase { unsigned dr, dc; };
+    const PatCase pat_cases[] = {
+        {0, 0}, {1, 1}, {2, 2}, {2, 3}, {3, 4}, {6, 6}, {4, 6}, {3, 2},
+    };
+
+    int checked = 0;
+    for (int is_xtrans = 0; is_xtrans < 2; ++is_xtrans) {
+        for (const auto& pc : pat_cases) {
+            std::vector<uint16_t> orig((size_t)PITCH * RAW_H);
+            for (size_t i = 0; i < orig.size(); ++i) {
+                orig[i] = (i % 7 == 0) ? (uint16_t)(next_u32() % 650u) : (uint16_t)(next_u32() % 16384u);
+            }
+
+            LibRaw lr;
+            lr.imgdata.idata.filters = is_xtrans ? 9u : 0x94949494u;
+            if (is_xtrans) std::memcpy(lr.imgdata.idata.xtrans, kXTrans, sizeof(kXTrans));
+            lr.imgdata.sizes.width = W;
+            lr.imgdata.sizes.height = H;
+            lr.imgdata.sizes.top_margin = TOP;
+            lr.imgdata.sizes.left_margin = LEFT;
+            lr.imgdata.sizes.raw_width = PITCH;
+            lr.imgdata.sizes.raw_height = RAW_H;
+            lr.imgdata.sizes.raw_pitch = (unsigned)(PITCH * sizeof(uint16_t));
+
+            lr.imgdata.color.maximum = 16383;
+            lr.imgdata.color.black = 512;
+            lr.imgdata.color.cblack[0] = 7;
+            lr.imgdata.color.cblack[1] = 13;
+            lr.imgdata.color.cblack[2] = 19;
+            lr.imgdata.color.cblack[3] = 29;
+            lr.imgdata.color.cblack[4] = pc.dr;
+            lr.imgdata.color.cblack[5] = pc.dc;
+            for (unsigned i = 0; i < pc.dr * pc.dc; ++i) {
+                lr.imgdata.color.cblack[6 + i] = (unsigned)(next_u32() % 97u);
+            }
+            const auto saved_color = lr.imgdata.color;
+
+            // Naive per-pixel reference.
+            std::vector<uint16_t> want = orig;
+            const bool has_pat = pc.dr > 0 && pc.dc > 0;
+            int pat_sum[4] = {}, pat_n[4] = {};
+            if (has_pat) {
+                for (unsigned r = 0; r < pc.dr; ++r)
+                    for (unsigned c = 0; c < pc.dc; ++c) {
+                        const int k = lr.COLOR((int)r, (int)c) & 3;
+                        pat_sum[k] += (int)saved_color.cblack[6 + r * pc.dc + c];
+                        pat_n[k]++;
+                    }
+            }
+            int max_blk = (int)saved_color.black;
+            for (int k = 0; k < 4; ++k) {
+                const int avg = pat_n[k] > 0 ? pat_sum[k] / pat_n[k] : 0;
+                max_blk = std::max(max_blk, (int)saved_color.black + (int)saved_color.cblack[k] + avg);
+            }
+            const float want_wl = std::max(1.0f, (float)((int)saved_color.maximum - max_blk));
+            for (int r = 0; r < H; ++r) {
+                for (int c = 0; c < W; ++c) {
+                    const int k = lr.COLOR(r, c) & 3;
+                    int blk = (int)saved_color.black + (int)saved_color.cblack[k];
+                    if (has_pat) blk += (int)saved_color.cblack[6 + ((unsigned)r % pc.dr) * pc.dc + ((unsigned)c % pc.dc)];
+                    uint16_t& px = want[(size_t)(TOP + r) * PITCH + (LEFT + c)];
+                    const int v = (int)px - blk;
+                    px = (v > 0) ? (uint16_t)v : 0;
+                }
+            }
+
+            for (int tc : {1, 2, 3, 8}) {
+                omp_set_num_threads(tc);
+                std::vector<uint16_t> got = orig;
+                lr.imgdata.color = saved_color;
+                lr.imgdata.rawdata.raw_image = got.data();
+                float got_wl = -1.0f;
+                const bool ok = subtract_cfa_black_in_place(&lr, got_wl);
+                lr.imgdata.rawdata.raw_image = nullptr;
+                assert(ok);
+                assert(got_wl == want_wl);
+                assert(got == want);
+                assert(lr.imgdata.color.black == 0);
+                ++checked;
+            }
+        }
+    }
+    omp_set_num_threads(orig_threads);
+    assert(checked == 64);
+    std::printf("black_subtract: %d cases (Bayer + X-Trans, dc in {0,1,2,3,4,6}) bit-identical across 1, 2, 3, 8 threads.\n",
+                checked);
+}
+
 int main(int argc, char** argv) {
     // One test by name (to show a single case), or all of them.
     if (argc > 1) {
@@ -1658,6 +1980,9 @@ int main(int argc, char** argv) {
         else if (t == "film_base_over_tiles") test_film_base_over_tiles_inputs();
         else if (t == "debayer") test_debayer_entry_arguments();
         else if (t == "debayer_rows") test_grain_aware_debayer_rows_match_pixels();
+        else if (t == "pixel_shift_rows") test_pixel_shift_merge_rows_match_pixels();
+        else if (t == "tone_clip") test_tone_clip_matches_per_pixel();
+        else if (t == "black_subtract") test_subtract_cfa_black_in_place();
         else if (t == "flat") test_flat_field_entry_arguments();
         else if (t == "akima") test_akima_matches_scipy_on_kg3();
         else return std::fprintf(stderr, "unknown test %s\n", t.c_str()), 2;
@@ -1667,6 +1992,9 @@ int main(int argc, char** argv) {
     test_preview_debayer_matches_rgbview_averaged_green();
     test_grain_aware_debayer_and_pixel_shift();
     test_grain_aware_debayer_rows_match_pixels();
+    test_pixel_shift_merge_rows_match_pixels();
+    test_tone_clip_matches_per_pixel();
+    test_subtract_cfa_black_in_place();
     test_extract_and_transform_roi_throws_on_mismatch();
     test_pixel_shift_white_level_range();
     test_corrupt_npz_overflow_guards();

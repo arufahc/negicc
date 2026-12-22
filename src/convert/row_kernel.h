@@ -28,6 +28,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 #include "convert/color_chain.h"
@@ -36,6 +38,33 @@
 namespace negicc {
 
 constexpr int kRowChunk = 256;
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#define NEGICC_ROW_AVX2 1
+#define NEGICC_ROW_INLINE inline __attribute__((always_inline))
+#else
+#define NEGICC_ROW_AVX2 0
+#define NEGICC_ROW_INLINE inline
+#endif
+
+// Runtime toggle for the x86-64 AVX2 (no-FMA) row paths; defaults to true when the CPU supports AVX2.
+// Tests can set this to false to verify the SSE2 fallback path in the same binary.
+inline bool& row_kernel_avx2_override() {
+    static bool on = true;
+    return on;
+}
+
+inline bool row_kernel_use_avx2() {
+#if NEGICC_ROW_AVX2
+    static const bool supported = []() {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("avx2") != 0;
+    }();
+    return supported && row_kernel_avx2_override();
+#else
+    return false;
+#endif
+}
 
 inline uint32_t float_to_bits(float v) {
     uint32_t u = 0;
@@ -61,7 +90,7 @@ inline bool libm_fmax_tie_negative() {
 
 // ---- Comparison forms of fmaxf(0, v), fminf(1, v), clamp01 and roundf --------------------------------------
 
-inline void row_max0(float* __restrict v, int n) {
+NEGICC_ROW_INLINE void row_max0(float* __restrict v, int n) {
     if (!libm_fmax_tie_negative()) {
         for (int i = 0; i < n; ++i) {
             const float x = v[i];
@@ -75,14 +104,14 @@ inline void row_max0(float* __restrict v, int n) {
     }
 }
 
-inline void row_min1(float* __restrict v, int n) {
+NEGICC_ROW_INLINE void row_min1(float* __restrict v, int n) {
     for (int i = 0; i < n; ++i) {
         const float x = v[i];
         v[i] = x < 1.0f ? x : 1.0f;
     }
 }
 
-inline void row_clamp01(float* __restrict v, int n) {
+NEGICC_ROW_INLINE void row_clamp01(float* __restrict v, int n) {
     if (!libm_fmax_tie_negative()) {
         for (int i = 0; i < n; ++i) {
             const float x = v[i];
@@ -101,12 +130,12 @@ inline void row_clamp01(float* __restrict v, int n) {
 // Rounds non-negative floats in [0, 65536) to nearest integer, ties away from zero, matching (int)roundf(x) bit for
 // bit. For every float in [0, 65536), t = (int)x is exact in float32, so x - (float)t is exact with no rounding
 // error (avoiding the x + 0.5f double-rounding bug at nextafter(0.5f, 0.0f)).
-inline int round_nonneg(float x) {
+NEGICC_ROW_INLINE int round_nonneg(float x) {
     const int t = (int)x;
     return t + (x - (float)t >= 0.5f ? 1 : 0);
 }
 
-inline void row_round(const float* __restrict v, int* __restrict out, int n) {
+NEGICC_ROW_INLINE void row_round(const float* __restrict v, int* __restrict out, int n) {
     for (int i = 0; i < n; ++i) {
         const float x = v[i];
         const int t = (int)x;
@@ -225,7 +254,7 @@ struct SrgbCodes {
     std::vector<ScaledParabola> paras_u16;
 
     SrgbCodes() {
-        auto srgb_d = [](double l) { return 1.055 * std::pow(l, 1.0 / 2.4) - 0.055; };
+        auto srgb_d = [](double l) { return (double)1.055f * std::pow(l, (double)(1.0f / 2.4f)) - (double)0.055f; };
         table.init_parabolas(0.0031308f, 1.0f, kGuard, srgb_d);
         table.init_blocks(0.0031308f, 1.0f, [](double y) {
             const double s = y * 255.0 + 0.5;
@@ -313,6 +342,86 @@ inline const SrgbCodes& srgb_codes() {
     return instance;
 }
 
+// Guarded 16-bit power-curve encoder for x in (kMinX, 1.0f):
+//   f(x) = x^inv_gamma  (built-in wide outputs: LargeRGB 256/461, ClayRGB 256/563)
+// Built only for inv_gamma in (0, kMaxInvGamma]: within (0, 4], the 64-parabola-per-binade error is <= 5.9e-8
+// (4.7e-9 at 256/461, 5.5e-9 at 256/563), so parabola error + libm powf error + one float rounding stays well
+// inside kGuard = 5e-7. Outside (0, 4], paras_u16 stays empty and every input goes through fallback_u16 (powf).
+// Values at or below kMinX (1e-10f) or at/above 1.0f also go through fallback_u16.
+struct PowerCodes {
+    static constexpr float kMinX = 1e-10f;
+    static constexpr float kMaxInvGamma = 4.0f;
+    static constexpr double kGuard = 5e-7;
+    static constexpr double kGuardU16 = kGuard * 65535.0;
+
+    float inv_gamma = 1.0f;
+    uint32_t u_lo_p1 = 0;
+    uint32_t u_span = 0;
+    GuardedTable table;
+    std::vector<SrgbCodes::ScaledParabola> paras_u16;
+
+    explicit PowerCodes(float inv_g) : inv_gamma(inv_g) {
+        u_lo_p1 = float_to_bits(kMinX) + 1u;
+        u_span = float_to_bits(1.0f) - u_lo_p1;
+        if (!(inv_gamma > 0.0f && inv_gamma <= kMaxInvGamma)) return;
+        const double ig = (double)inv_gamma;
+        table.init_parabolas(kMinX, 1.0f, kGuard, [ig](double x) { return std::pow(x, ig); });
+        const size_t np = table.parabolas.size();
+        paras_u16.resize(np);
+        for (size_t i = 0; i < np; ++i) {
+            const uint32_t ua = table.u_base + (uint32_t)(i << GuardedTable::kParabolaShift);
+            const double xm = (double)bits_to_float(ua | GuardedTable::kParabolaHalf);
+            const auto& p = table.parabolas[i];
+            paras_u16[i] = {xm, p.c0 * 65535.0 + 0.5, p.c1 * 65535.0, p.c2 * 65535.0};
+        }
+    }
+
+    // Returns 16-bit code for x in (kMinX, 1.0f), or -1 if within guard of a rounding boundary.
+    inline int lookup_u16(float x) const {
+        if (paras_u16.empty()) return -1;
+        const uint32_t u = float_to_bits(x);
+        const SrgbCodes::ScaledParabola& p = paras_u16[(u - table.u_base) >> GuardedTable::kParabolaShift];
+        const double d = (double)x - p.x0;
+        const double s = (p.c2 * d + p.c1) * d + p.c0;
+        const int klo = (int)(s - kGuardU16);
+        const int khi = (int)(s + kGuardU16);
+        return klo == khi ? klo : -1;
+    }
+
+    inline uint16_t fallback_u16(float x) const {
+        const float c = clamp01(x);
+        if (inv_gamma > 0.0f) {
+            if (c <= 0.0f) return 0;
+            if (c >= 1.0f) return 65535;
+        }
+        return quantize_u16(clamp01(powf(c, inv_gamma)));
+    }
+
+    inline uint16_t code_u16(float x) const {
+        const uint32_t u = float_to_bits(x);
+        if (!paras_u16.empty() && (u - u_lo_p1) < u_span) {
+            const int c = lookup_u16(x);
+            if (c >= 0) return (uint16_t)c;
+            return quantize_u16(powf(x, inv_gamma));
+        }
+        return fallback_u16(x);
+    }
+};
+
+// Thread-safe single-entry cache for PowerCodes keyed by the exact bit pattern of inv_gamma.
+// Fetch once before an OpenMP loop and pass by const reference into the loop.
+inline std::shared_ptr<const PowerCodes> power_codes(float inv_gamma) {
+    static std::mutex mtx;
+    static uint32_t cached_bits = 0;
+    static std::shared_ptr<const PowerCodes> cached;
+    const uint32_t bits = float_to_bits(inv_gamma);
+    std::lock_guard<std::mutex> lock(mtx);
+    if (cached && cached_bits == bits) return cached;
+    cached = std::make_shared<const PowerCodes>(inv_gamma);
+    cached_bits = bits;
+    return cached;
+}
+
 // Guarded CIELAB L* histogram bin table for Y in ((float)kLabEpsilon, 2.0f):
 //   f(Y) = 10 * (116 * cbrt(Y) - 16)
 // Guard = 1e-3 of a bin (pipeline float rounding difference <= 2.5e-4 of a bin).
@@ -374,7 +483,7 @@ inline const LabBins& lab_bins() {
 // ---- Row stages --------------------------------------------------------------------------------------------
 
 // Loads n pixels from an interleaved uint16_t buffer (3 or 4 channels per pixel) into three arrays.
-inline void row_load(const uint16_t* __restrict in, int channels, int n,
+NEGICC_ROW_INLINE void row_load(const uint16_t* __restrict in, int channels, int n,
                      uint16_t* __restrict r, uint16_t* __restrict g, uint16_t* __restrict b) {
     if (channels == 3) {
         for (int i = 0; i < n; ++i) {
@@ -393,7 +502,7 @@ inline void row_load(const uint16_t* __restrict in, int channels, int n,
 }
 
 // Loads n pixels starting at (x0, y) from an RgbView into three arrays, matching RgbView::sample bit for bit.
-inline void row_load(const RgbView& view, int x0, int y, int n,
+NEGICC_ROW_INLINE void row_load(const RgbView& view, int x0, int y, int n,
                      uint16_t* __restrict r, uint16_t* __restrict g, uint16_t* __restrict b) {
     if (!view.flat.gain) {
         const ptrdiff_t base = (ptrdiff_t)y * view.stride + (ptrdiff_t)x0 * view.pitch;
@@ -429,7 +538,7 @@ inline void row_load(const RgbView& view, int x0, int y, int n,
 }
 
 // Soft knee (knee_compress) over a channel array: two branchless loops, then knee_compress for values above knee.
-inline void row_knee(float* __restrict v, int n, float knee) {
+NEGICC_ROW_INLINE void row_knee(float* __restrict v, int n, float knee) {
     if (knee >= 1.0f) {
         for (int i = 0; i < n; ++i) {
             const float x = v[i];
@@ -454,7 +563,7 @@ inline void row_knee(float* __restrict v, int n, float knee) {
 
 // 1D tone curve (apply_trc(v, curve, size) * gain) over a channel array: three loops (segment/fraction, loads,
 // interpolation).
-inline void row_trc(float* __restrict v, int n, const float* __restrict curve, int size, float gain = 1.0f) {
+NEGICC_ROW_INLINE void row_trc(float* __restrict v, int n, const float* __restrict curve, int size, float gain = 1.0f) {
     assert(n >= 0 && n <= kRowChunk);
     if (size <= 0 || !curve) {
         if (gain != 1.0f) {
@@ -500,7 +609,7 @@ inline void row_trc(float* __restrict v, int n, const float* __restrict curve, i
 // Tetrahedral cLUT interpolation (interpolate_clut) over three channel arrays:
 // Loop 1 chooses the tetrahedron with branchless masks from the same five comparisons;
 // Loop 2 performs the twelve table loads and weighted sums in the exact per-pixel order.
-inline void row_clut(float* __restrict r, float* __restrict g, float* __restrict b, int n,
+NEGICC_ROW_INLINE void row_clut(float* __restrict r, float* __restrict g, float* __restrict b, int n,
                      const float* __restrict clut, int dim_r, int dim_g, int dim_b) {
     assert(n >= 0 && n <= kRowChunk);
     if (!clut || dim_r <= 0 || dim_g <= 0 || dim_b <= 0) return;
@@ -613,7 +722,7 @@ inline void row_clut(float* __restrict r, float* __restrict g, float* __restrict
 
 // Camera-linear uint16_t triples -> ICC PCS XYZ D50 (convert_pixel_pcs): load_u16 + input matrix in one loop,
 // soft knee, then the ICC AToB0 profile (in TRCs, matrix + offset + clamp, cLUT, out TRCs * kPcsScale).
-inline void row_convert_pcs(const PipelineConfig& cfg, const float* __restrict matrix,
+NEGICC_ROW_INLINE void row_convert_pcs(const PipelineConfig& cfg, const float* __restrict matrix,
                             const uint16_t* __restrict ur, const uint16_t* __restrict ug, const uint16_t* __restrict ub,
                             float* __restrict r, float* __restrict g, float* __restrict b, int n) {
     const float m0 = matrix[0], m1 = matrix[1], m2 = matrix[2];
@@ -661,7 +770,7 @@ inline void row_convert_pcs(const PipelineConfig& cfg, const float* __restrict m
 }
 
 // PCS XYZ (D50) -> unclamped linear sRGB (pcs_to_linear_srgb_unclamped), in place.
-inline void row_pcs_to_linear_unclamped(float* __restrict r, float* __restrict g, float* __restrict b, int n) {
+NEGICC_ROW_INLINE void row_pcs_to_linear_unclamped(float* __restrict r, float* __restrict g, float* __restrict b, int n) {
     for (int i = 0; i < n; ++i) {
         const float vr = r[i], vg = g[i], vb = b[i];
         r[i] = vr * 3.13427485f + vg * -1.61727573f + vb * -0.490724277f;
@@ -671,7 +780,7 @@ inline void row_pcs_to_linear_unclamped(float* __restrict r, float* __restrict g
 }
 
 // Camera-linear uint16_t triples -> pre-shoulder linear sRGB clamped at 0 only (convert_pixel_linear).
-inline void row_convert_linear(const PipelineConfig& cfg, const float* __restrict matrix,
+NEGICC_ROW_INLINE void row_convert_linear(const PipelineConfig& cfg, const float* __restrict matrix,
                                const uint16_t* __restrict ur, const uint16_t* __restrict ug,
                                const uint16_t* __restrict ub,
                                float* __restrict r, float* __restrict g, float* __restrict b, int n) {
@@ -683,7 +792,7 @@ inline void row_convert_linear(const PipelineConfig& cfg, const float* __restric
 }
 
 // Highlight shoulder (for channels above cfg.shoulder_x_k) then clamp to [0, 1] (to_display), in place.
-inline void row_to_display(const PipelineConfig& cfg, float* __restrict r, float* __restrict g, float* __restrict b,
+NEGICC_ROW_INLINE void row_to_display(const PipelineConfig& cfg, float* __restrict r, float* __restrict g, float* __restrict b,
                            int n) {
     if (cfg.encoding == ENCODE_SRGB && cfg.shoulder_x_hi > kShoulderOff) {
         const float xk = cfg.shoulder_x_k;
@@ -707,7 +816,7 @@ inline void row_to_display(const PipelineConfig& cfg, float* __restrict r, float
 // Encodes display linear RGB arrays to 8-bit or 16-bit codes (encode_output + quantize_u8/u16) into three code
 // arrays (or interleaved output via the overload below).
 template <typename T>
-inline void row_encode_channel_codes(const float* __restrict v, int n, int encoding, T* __restrict out) {
+NEGICC_ROW_INLINE void row_encode_channel_codes(const float* __restrict v, int n, int encoding, T* __restrict out) {
     static_assert(sizeof(T) == 1 || sizeof(T) == 2, "row_encode_channel_codes expects uint8_t or uint16_t");
     assert(n >= 0 && n <= kRowChunk);
     constexpr float kScale = sizeof(T) == 1 ? 255.0f : 65535.0f;
@@ -773,7 +882,7 @@ inline void row_encode_channel_codes(const float* __restrict v, int n, int encod
 
 // Encodes three display linear RGB arrays to interleaved 8-bit or 16-bit output (stride out_ch >= 3).
 template <typename T>
-inline void row_encode_codes(const float* __restrict r, const float* __restrict g, const float* __restrict b, int n,
+NEGICC_ROW_INLINE void row_encode_codes(const float* __restrict r, const float* __restrict g, const float* __restrict b, int n,
                              int encoding, T* __restrict out, int out_ch = 3) {
     assert(n >= 0 && n <= kRowChunk);
     alignas(32) T cr[kRowChunk];
@@ -791,6 +900,111 @@ inline void row_encode_codes(const float* __restrict r, const float* __restrict 
     } else {
         for (int i = 0; i < n; ++i) {
             T* dst = out + (size_t)i * out_ch;
+            dst[0] = cr[i];
+            dst[1] = cg[i];
+            dst[2] = cb[i];
+        }
+    }
+}
+
+// Encodes one [0, 1] wide-gamut linear channel array to 16-bit codes (quantize_u16(powf(x, inv_gamma))) using PowerCodes.
+NEGICC_ROW_INLINE void row_encode_power_channel(const float* __restrict v, int n, const PowerCodes& tbl, uint16_t* __restrict out) {
+    assert(n >= 0 && n <= kRowChunk);
+    if (tbl.paras_u16.empty()) {
+        for (int i = 0; i < n; ++i) out[i] = tbl.fallback_u16(v[i]);
+        return;
+    }
+    const uint32_t u_base = tbl.table.u_base;
+    const uint32_t u_lo_p1 = tbl.u_lo_p1;
+    const uint32_t u_span = tbl.u_span;
+    const SrgbCodes::ScaledParabola* __restrict paras = tbl.paras_u16.data();
+    int miss[kRowChunk];
+    int n_miss = 0;
+    for (int i = 0; i < n; ++i) {
+        const float x = v[i];
+        const uint32_t u = float_to_bits(x);
+        const bool in_rng = (u - u_lo_p1) < u_span;
+        const uint32_t idx = in_rng ? ((u - u_base) >> GuardedTable::kParabolaShift) : 0u;
+        const SrgbCodes::ScaledParabola& p = paras[idx];
+        const double d = in_rng ? ((double)x - p.x0) : 0.0;
+        const double s = (p.c2 * d + p.c1) * d + p.c0;
+        const int klo = (int)(s - PowerCodes::kGuardU16);
+        const int khi = (int)(s + PowerCodes::kGuardU16);
+        const bool ok = in_rng & (klo == khi);
+        out[i] = (uint16_t)klo;
+        miss[n_miss] = i;
+        n_miss += !ok;
+    }
+    for (int k = 0; k < n_miss; ++k) {
+        const int i = miss[k];
+        out[i] = tbl.fallback_u16(v[i]);
+    }
+}
+
+// Wide-gamut tail after row_pcs_to_linear_unclamped (steps 2 to 7 of convert_pixel_wide, then quantize_u16):
+// shoulder (without clamping at 0), clamp at 1 only (preserving NaN), optional tone stage, linear sRGB -> target
+// linear RGB matrix w.m, clamp01, and 16-bit gamma encoding via PowerCodes into interleaved output (stride out_ch >= 3).
+NEGICC_ROW_INLINE void row_wide_tail(const PipelineConfig& cfg, const WideOutput& w, const PowerCodes& tbl,
+                                     float* __restrict r, float* __restrict g, float* __restrict b, int n,
+                                     uint16_t* __restrict out, int out_ch = 3) {
+    assert(n >= 0 && n <= kRowChunk);
+    if (cfg.encoding == ENCODE_SRGB && cfg.shoulder_x_hi > kShoulderOff) {
+        const float xk = cfg.shoulder_x_k;
+        float* chs[3] = {r, g, b};
+        for (int c = 0; c < 3; ++c) {
+            float* __restrict v = chs[c];
+            int any = 0;
+            for (int i = 0; i < n; ++i) any |= (v[i] > xk);
+            if (any) {
+                for (int i = 0; i < n; ++i) {
+                    if (v[i] > xk) v[i] = apply_shoulder_channel(cfg, v[i]);
+                }
+            }
+        }
+    }
+    // Clamp at 1 only: negative values and NaN pass through identically to convert_pixel_wide.
+    for (int i = 0; i < n; ++i) {
+        r[i] = r[i] > 1.0f ? 1.0f : r[i];
+        g[i] = g[i] > 1.0f ? 1.0f : g[i];
+        b[i] = b[i] > 1.0f ? 1.0f : b[i];
+    }
+    if (cfg.encoding == ENCODE_SRGB && cfg.tone.lut && cfg.tone.n > 0) {
+        for (int i = 0; i < n; ++i) {
+            const Rgb v = {r[i], g[i], b[i]};
+            const Rgb tv = apply_tone(cfg.tone, Rgb{fmaxf(v.r, 0.0f), fmaxf(v.g, 0.0f), fmaxf(v.b, 0.0f)}, v);
+            r[i] = tv.r;
+            g[i] = tv.g;
+            b[i] = tv.b;
+        }
+    }
+    const float m0 = w.m[0], m1 = w.m[1], m2 = w.m[2];
+    const float m3 = w.m[3], m4 = w.m[4], m5 = w.m[5];
+    const float m6 = w.m[6], m7 = w.m[7], m8 = w.m[8];
+    for (int i = 0; i < n; ++i) {
+        const float vr = r[i], vg = g[i], vb = b[i];
+        r[i] = m0 * vr + m1 * vg + m2 * vb;
+        g[i] = m3 * vr + m4 * vg + m5 * vb;
+        b[i] = m6 * vr + m7 * vg + m8 * vb;
+    }
+    row_clamp01(r, n);
+    row_clamp01(g, n);
+    row_clamp01(b, n);
+
+    alignas(32) uint16_t cr[kRowChunk];
+    alignas(32) uint16_t cg[kRowChunk];
+    alignas(32) uint16_t cb[kRowChunk];
+    row_encode_power_channel(r, n, tbl, cr);
+    row_encode_power_channel(g, n, tbl, cg);
+    row_encode_power_channel(b, n, tbl, cb);
+    if (out_ch == 3) {
+        for (int i = 0; i < n; ++i) {
+            out[i * 3 + 0] = cr[i];
+            out[i * 3 + 1] = cg[i];
+            out[i * 3 + 2] = cb[i];
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            uint16_t* dst = out + (size_t)i * out_ch;
             dst[0] = cr[i];
             dst[1] = cg[i];
             dst[2] = cb[i];

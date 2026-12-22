@@ -295,6 +295,19 @@ std::vector<float> make_synthetic_tone_lut() {
     return lut;
 }
 
+#if NEGICC_ROW_AVX2
+__attribute__((noinline, target("avx2")))
+void run_wide_row_avx2(const PipelineConfig& cfg, const WideOutput& wide, const PowerCodes& tbl,
+                       const float* mat, const uint16_t* in, int out_ch, int np, uint16_t* out) {
+    alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+    alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+    row_load(in, out_ch, np, ur, ug, ub);
+    row_convert_pcs(cfg, mat, ur, ug, ub, r, g, b, np);
+    row_pcs_to_linear_unclamped(r, g, b, np);
+    row_wide_tail(cfg, wide, tbl, r, g, b, np, out, out_ch);
+}
+#endif
+
 void test_primitives_and_tables_sample() {
     // 1. row_max0, row_min1, row_clamp01 on special values including -0.0f, +0.0f, inf, NaN.
     const float specials[] = {
@@ -504,6 +517,123 @@ void test_primitives_and_tables_sample() {
             }
         }
     }
+
+    // 6. PowerCodes and row_wide_tail vs convert_pixel_wide for every built-in wide output (LargeRGB 256/461,
+    // ClayRGB 256/563), 3ch and 4ch preserving channel 3, plus fallback outside (0, PowerCodes::kMaxInvGamma].
+    {
+        const struct { const char* name; float inv_gamma; } wide_exps[] = {
+            {"LargeRGB", (float)(256.0 / 461.0)},
+            {"ClayRGB",  (float)(256.0 / 563.0)},
+        };
+        const float edge_p[] = {
+            -std::numeric_limits<float>::infinity(), -1.0f, -0.0f, 0.0f, 1e-12f,
+            std::nextafter(PowerCodes::kMinX, 0.0f), PowerCodes::kMinX, std::nextafter(PowerCodes::kMinX, 1.0f),
+            1.48e-10f, 1e-8f, 1e-4f, 0.01f, 0.5f, std::nextafter(1.0f, 0.0f), 1.0f,
+            std::nextafter(1.0f, 2.0f), 2.0f, std::numeric_limits<float>::infinity(), std::nanf(""), -std::nanf("")
+        };
+        const int nep = (int)(sizeof(edge_p) / sizeof(edge_p[0]));
+
+        // Out-of-range exponents leave paras_u16 empty and match powf(clamp01(x), bad_ig) through fallback_u16.
+        for (float bad_ig : {-1.0f, 0.0f, 5.0f, 7.0f, std::nanf("")}) {
+            const auto ftbl = power_codes(bad_ig);
+            assert(ftbl->paras_u16.empty());
+            uint16_t fo[kRowChunk];
+            row_encode_power_channel(edge_p, nep, *ftbl, fo);
+            for (int i = 0; i < nep; ++i) {
+                const float x = edge_p[i];
+                const uint16_t want = quantize_u16(clamp01(powf(clamp01(x), bad_ig)));
+                assert(ftbl->code_u16(x) == want);
+                assert(fo[i] == want);
+            }
+        }
+
+        SyntheticProfile sp;
+        sp.build(rng, true, 65, 65, 9, 9, 9);
+        const std::vector<float> tlut = make_synthetic_tone_lut();
+        const float mat[9] = {1.55f, -0.25f, 0.05f, -0.15f, 1.45f, -0.05f, 0.05f, -0.20f, 1.60f};
+        const float wm[9] = {0.529317f, 0.330092f, 0.140588f,
+                             0.098368f, 0.873465f, 0.028169f,
+                             0.016879f, 0.117663f, 0.865457f};
+
+        for (const auto& we : wide_exps) {
+            const auto ptbl = power_codes(we.inv_gamma);
+            assert(!ptbl->paras_u16.empty());
+            uint16_t po[kRowChunk];
+            row_encode_power_channel(edge_p, nep, *ptbl, po);
+            for (int i = 0; i < nep; ++i) {
+                const float c = clamp01(edge_p[i]);
+                const uint16_t want = quantize_u16(powf(c, we.inv_gamma));
+                assert(ptbl->code_u16(edge_p[i]) == want);
+                assert(po[i] == want);
+            }
+
+            // Dense sample across PowerCodes range.
+            const uint32_t p_lo = float_to_bits(PowerCodes::kMinX) + 1;
+            const uint32_t p_hi = float_to_bits(1.0f);
+            uint64_t p_hits = 0, p_n = 0;
+            for (uint32_t u = p_lo; u < p_hi; u += 541) {
+                const float x = bits_to_float(u);
+                assert(ptbl->code_u16(x) == quantize_u16(powf(x, we.inv_gamma)));
+                if (ptbl->lookup_u16(x) >= 0) ++p_hits;
+                ++p_n;
+            }
+            assert(p_hits * 100 > p_n * 92);
+
+            // Full row_wide_tail vs convert_pixel_wide across profiles, shoulders, tone tables, and out_ch = 3/4.
+            WideOutput wide{};
+            std::memcpy(wide.m, wm, sizeof(wm));
+            wide.inv_gamma = we.inv_gamma;
+
+            for (int mode = 0; mode < 4; ++mode) {
+                PipelineConfig cfg{};
+                cfg.profile = sp.pd;
+                cfg.knee = (mode & 1) ? 0.85f : 1.0f;
+                cfg.encoding = ENCODE_SRGB;
+                if (mode & 2) {
+                    set_shoulder(cfg, 1.35f);
+                    cfg.tone.lut = tlut.data();
+                    cfg.tone.n = (int)tlut.size() - 1;
+                }
+                for (int out_ch : {3, 4}) {
+                    const int np = 200;
+                    std::vector<uint16_t> in((size_t)np * out_ch);
+                    std::vector<uint16_t> out((size_t)np * out_ch, 0x5555);
+                    for (int i = 0; i < np; ++i) {
+                        in[(size_t)i * out_ch + 0] = i < 8 ? (uint16_t)(i * 9362) : rng.next_u16();
+                        in[(size_t)i * out_ch + 1] = i < 8 ? (uint16_t)(65535 - i * 9362) : rng.next_u16();
+                        in[(size_t)i * out_ch + 2] = rng.next_u16();
+                        if (out_ch == 4) {
+                            in[(size_t)i * out_ch + 3] = (uint16_t)(0xC000 + i);
+                            out[(size_t)i * out_ch + 3] = (uint16_t)(0xBEE0 + i);
+                        }
+                    }
+                    alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+                    alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+                    row_load(in.data(), out_ch, np, ur, ug, ub);
+                    row_convert_pcs(cfg, mat, ur, ug, ub, r, g, b, np);
+                    row_pcs_to_linear_unclamped(r, g, b, np);
+                    row_wide_tail(cfg, wide, *ptbl, r, g, b, np, out.data(), out_ch);
+                    for (int i = 0; i < np; ++i) {
+                        const Rgb wp = convert_pixel_wide(cfg, wide, mat, in.data() + (size_t)i * out_ch);
+                        assert(out[(size_t)i * out_ch + 0] == quantize_u16(wp.r));
+                        assert(out[(size_t)i * out_ch + 1] == quantize_u16(wp.g));
+                        assert(out[(size_t)i * out_ch + 2] == quantize_u16(wp.b));
+                        if (out_ch == 4) assert(out[(size_t)i * out_ch + 3] == (uint16_t)(0xBEE0 + i));
+                    }
+#if NEGICC_ROW_AVX2
+                    if (row_kernel_use_avx2()) {
+                        std::vector<uint16_t> out_avx((size_t)np * out_ch, 0x5555);
+                        if (out_ch == 4) {
+                            for (int i = 0; i < np; ++i) out_avx[(size_t)i * out_ch + 3] = (uint16_t)(0xBEE0 + i);
+                        }
+                        run_wide_row_avx2(cfg, wide, *ptbl, mat, in.data(), out_ch, np, out_avx.data());
+                        assert(out_avx == out);
+                    }
+#endif
+                }
+            }
+        }
+    }
 }
 
 // Tests every row function against color_chain.h on 2701 pipelines and 4,055,000+ pixels.
@@ -651,124 +781,175 @@ void test_passes() {
     };
 
     const int thread_counts[] = {1, 2, 3, 8};
+    const bool have_avx2 = row_kernel_use_avx2();
+    const int n_modes = have_avx2 ? 2 : 1;
 
-    // 144 renders: 4 thread counts x 36 cases (3 out_types x 2 stats x 2 inputs x 3 configs).
+    // 144 renders per ISA mode: 4 thread counts x 36 cases (3 out_types x 2 stats x 2 inputs x 3 configs).
     int render_count = 0;
-    for (int tc : thread_counts) {
-        omp_set_num_threads(tc);
-        for (int out_type = 0; out_type < 3; ++out_type) {
-            for (int with_stats = 0; with_stats < 2; ++with_stats) {
-                for (int src_kind = 0; src_kind < 2; ++src_kind) {
-                    for (int cfg_kind = 0; cfg_kind < 3; ++cfg_kind) {
-                        PipelineConfig cfg{};
-                        cfg.profile = prof.pd;
-                        cfg.knee = cfg_kind == 0 ? 0.85f : 1.0f;
-                        cfg.encoding = cfg_kind == 2 ? ENCODE_SRGB_LINEAR : ENCODE_SRGB;
-                        if (cfg_kind == 1) {
-                            set_shoulder(cfg, 1.35f);
-                            cfg.tone.lut = tone_lut.data();
-                            cfg.tone.n = (int)tone_lut.size() - 1;
+    int inplace_count = 0;
+    int clip_count = 0;
+    for (int isa = 0; isa < n_modes; ++isa) {
+        row_kernel_avx2_override() = (isa == 1);
+        for (int tc : thread_counts) {
+            omp_set_num_threads(tc);
+            for (int out_type = 0; out_type < 3; ++out_type) {
+                for (int with_stats = 0; with_stats < 2; ++with_stats) {
+                    for (int src_kind = 0; src_kind < 2; ++src_kind) {
+                        for (int cfg_kind = 0; cfg_kind < 3; ++cfg_kind) {
+                            PipelineConfig cfg{};
+                            cfg.profile = prof.pd;
+                            cfg.knee = cfg_kind == 0 ? 0.85f : 1.0f;
+                            cfg.encoding = cfg_kind == 2 ? ENCODE_SRGB_LINEAR : ENCODE_SRGB;
+                            if (cfg_kind == 1) {
+                                set_shoulder(cfg, 1.35f);
+                                cfg.tone.lut = tone_lut.data();
+                                cfg.tone.n = (int)tone_lut.size() - 1;
+                            }
+
+                            const RgbView* vptr = nullptr;
+                            int iw = W, ih = H;
+                            if (src_kind == 1) {
+                                vptr = (cfg_kind == 0) ? &view_plain : (cfg_kind == 1 ? &view_rot : &view_flat);
+                                iw = vptr->width;
+                                ih = vptr->height;
+                            }
+
+                            const size_t elem_sz = out_type == 1 ? 1 : (out_type == 0 ? 2 : 4);
+                            std::vector<uint8_t> got_buf((size_t)iw * ih * 3 * elem_sz, 0xCD);
+                            std::vector<uint8_t> ref_buf((size_t)iw * ih * 3 * elem_sz, 0xAB);
+                            PositiveStats got_st{}, ref_st{};
+
+                            RenderArgs a{};
+                            a.in = vptr ? nullptr : rgb.data();
+                            a.in_view = vptr;
+                            a.width = iw;
+                            a.height = ih;
+                            a.matrix = mats + (cfg_kind % 3) * 9;
+                            a.cfg = cfg;
+                            a.out_type = out_type;
+                            a.stats_crop = with_stats ? InnerCrop{3, 2, iw - 6, ih - 4} : InnerCrop{};
+
+                            a.out = got_buf.data();
+                            a.stats = with_stats ? &got_st : nullptr;
+                            cpu_render(a);
+
+                            a.out = ref_buf.data();
+                            a.stats = with_stats ? &ref_st : nullptr;
+                            ref_render(a);
+
+                            assert(got_buf == ref_buf);
+                            if (with_stats) {
+                                assert(std::memcmp(&got_st, &ref_st, sizeof(PositiveStats)) == 0);
+                            }
+                            ++render_count;
                         }
-
-                        const RgbView* vptr = nullptr;
-                        int iw = W, ih = H;
-                        if (src_kind == 1) {
-                            vptr = (cfg_kind == 0) ? &view_plain : (cfg_kind == 1 ? &view_rot : &view_flat);
-                            iw = vptr->width;
-                            ih = vptr->height;
-                        }
-
-                        const size_t elem_sz = out_type == 1 ? 1 : (out_type == 0 ? 2 : 4);
-                        std::vector<uint8_t> got_buf((size_t)iw * ih * 3 * elem_sz, 0xCD);
-                        std::vector<uint8_t> ref_buf((size_t)iw * ih * 3 * elem_sz, 0xAB);
-                        PositiveStats got_st{}, ref_st{};
-
-                        RenderArgs a{};
-                        a.in = vptr ? nullptr : rgb.data();
-                        a.in_view = vptr;
-                        a.width = iw;
-                        a.height = ih;
-                        a.matrix = mats + (cfg_kind % 3) * 9;
-                        a.cfg = cfg;
-                        a.out_type = out_type;
-                        a.stats_crop = with_stats ? InnerCrop{3, 2, iw - 6, ih - 4} : InnerCrop{};
-
-                        a.out = got_buf.data();
-                        a.stats = with_stats ? &got_st : nullptr;
-                        cpu_render(a);
-
-                        a.out = ref_buf.data();
-                        a.stats = with_stats ? &ref_st : nullptr;
-                        ref_render(a);
-
-                        assert(got_buf == ref_buf);
-                        if (with_stats) {
-                            assert(std::memcmp(&got_st, &ref_st, sizeof(PositiveStats)) == 0);
-                        }
-                        ++render_count;
                     }
                 }
             }
         }
-    }
-    assert(render_count == 144);
 
-    // 48 clip passes: 4 thread counts x 12 cases (3 inputs x 2 shoulder/hist x 2 black/crop).
-    int clip_count = 0;
-    for (int tc : thread_counts) {
-        omp_set_num_threads(tc);
-        for (int src_kind = 0; src_kind < 3; ++src_kind) {
-            for (int mode = 0; mode < 2; ++mode) {
-                for (int blk = 0; blk < 2; ++blk) {
+        // 24 in-place renders per ISA mode (a.out == a.in, out_type == 0): 4 thread counts x 2 stats x 3 configs.
+        for (int tc : thread_counts) {
+            omp_set_num_threads(tc);
+            for (int with_stats = 0; with_stats < 2; ++with_stats) {
+                for (int cfg_kind = 0; cfg_kind < 3; ++cfg_kind) {
                     PipelineConfig cfg{};
                     cfg.profile = prof.pd;
-                    cfg.knee = 0.85f;
-                    cfg.encoding = ENCODE_SRGB;
-                    if (mode == 1) set_shoulder(cfg, 1.35f);
-
-                    const RgbView* vptr = src_kind == 0 ? nullptr : (src_kind == 1 ? &view_plain : &view_flat);
-                    const int iw = vptr ? vptr->width : W;
-                    const int ih = vptr ? vptr->height : H;
-                    const int nc = 3;
-
-                    std::vector<float> got_out(nc * 5, -1.0f), ref_out(nc * 5, -2.0f);
-                    std::vector<float> got_blk(nc, -1.0f), ref_blk(nc, -2.0f);
-                    std::vector<uint64_t> got_mh((size_t)nc * kMaxHistBins, 7), ref_mh((size_t)nc * kMaxHistBins, 9);
-
-                    HighlightClipArgs ha{};
-                    ha.in = vptr ? nullptr : rgb.data();
-                    ha.in_view = vptr;
-                    ha.width = iw;
-                    ha.height = ih;
-                    ha.crop = blk == 0 ? InnerCrop{5, 3, iw - 10, ih - 6} : InnerCrop{};
-                    ha.matrices = mats;
-                    ha.n = nc;
-                    ha.cfg = cfg;
-                    ha.ceil_lin[0] = 0.92f; ha.ceil_lin[1] = 0.95f; ha.ceil_lin[2] = 0.90f;
-
-                    ha.out = got_out.data();
-                    ha.max_hist = mode == 1 ? got_mh.data() : nullptr;
-                    ha.black_out = blk == 1 ? got_blk.data() : nullptr;
-                    cpu_highlight_clip(ha);
-
-                    ha.out = ref_out.data();
-                    ha.max_hist = mode == 1 ? ref_mh.data() : nullptr;
-                    ha.black_out = blk == 1 ? ref_blk.data() : nullptr;
-                    ref_highlight_clip(ha);
-
-                    assert(std::memcmp(got_out.data(), ref_out.data(), got_out.size() * sizeof(float)) == 0);
-                    if (mode == 1) assert(got_mh == ref_mh);
-                    if (blk == 1) {
-                        assert(std::memcmp(got_blk.data(), ref_blk.data(), got_blk.size() * sizeof(float)) == 0);
+                    cfg.knee = cfg_kind == 0 ? 0.85f : 1.0f;
+                    cfg.encoding = cfg_kind == 2 ? ENCODE_SRGB_LINEAR : ENCODE_SRGB;
+                    if (cfg_kind == 1) {
+                        set_shoulder(cfg, 1.35f);
+                        cfg.tone.lut = tone_lut.data();
+                        cfg.tone.n = (int)tone_lut.size() - 1;
                     }
-                    ++clip_count;
+                    std::vector<uint16_t> inplace_buf = rgb;
+                    std::vector<uint16_t> ref_buf(rgb.size(), 0xABCD);
+                    PositiveStats got_st{}, ref_st{};
+
+                    RenderArgs a{};
+                    a.in = inplace_buf.data();
+                    a.out = inplace_buf.data();
+                    a.width = W;
+                    a.height = H;
+                    a.matrix = mats + (cfg_kind % 3) * 9;
+                    a.cfg = cfg;
+                    a.out_type = 0;
+                    a.stats_crop = with_stats ? InnerCrop{3, 2, W - 6, H - 4} : InnerCrop{};
+                    a.stats = with_stats ? &got_st : nullptr;
+                    cpu_render(a);
+
+                    a.in = rgb.data();
+                    a.out = ref_buf.data();
+                    a.stats = with_stats ? &ref_st : nullptr;
+                    ref_render(a);
+
+                    assert(inplace_buf == ref_buf);
+                    if (with_stats) assert(std::memcmp(&got_st, &ref_st, sizeof(PositiveStats)) == 0);
+                    ++inplace_count;
+                }
+            }
+        }
+
+        // 48 clip passes per ISA mode: 4 thread counts x 12 cases (3 inputs x 2 shoulder/hist x 2 black/crop).
+        for (int tc : thread_counts) {
+            omp_set_num_threads(tc);
+            for (int src_kind = 0; src_kind < 3; ++src_kind) {
+                for (int mode = 0; mode < 2; ++mode) {
+                    for (int blk = 0; blk < 2; ++blk) {
+                        PipelineConfig cfg{};
+                        cfg.profile = prof.pd;
+                        cfg.knee = 0.85f;
+                        cfg.encoding = ENCODE_SRGB;
+                        if (mode == 1) set_shoulder(cfg, 1.35f);
+
+                        const RgbView* vptr = src_kind == 0 ? nullptr : (src_kind == 1 ? &view_plain : &view_flat);
+                        const int iw = vptr ? vptr->width : W;
+                        const int ih = vptr ? vptr->height : H;
+                        const int nc = 3;
+
+                        std::vector<float> got_out(nc * 5, -1.0f), ref_out(nc * 5, -2.0f);
+                        std::vector<float> got_blk(nc, -1.0f), ref_blk(nc, -2.0f);
+                        std::vector<uint64_t> got_mh((size_t)nc * kMaxHistBins, 7), ref_mh((size_t)nc * kMaxHistBins, 9);
+
+                        HighlightClipArgs ha{};
+                        ha.in = vptr ? nullptr : rgb.data();
+                        ha.in_view = vptr;
+                        ha.width = iw;
+                        ha.height = ih;
+                        ha.crop = blk == 0 ? InnerCrop{5, 3, iw - 10, ih - 6} : InnerCrop{};
+                        ha.matrices = mats;
+                        ha.n = nc;
+                        ha.cfg = cfg;
+                        ha.ceil_lin[0] = 0.92f; ha.ceil_lin[1] = 0.95f; ha.ceil_lin[2] = 0.90f;
+
+                        ha.out = got_out.data();
+                        ha.max_hist = mode == 1 ? got_mh.data() : nullptr;
+                        ha.black_out = blk == 1 ? got_blk.data() : nullptr;
+                        cpu_highlight_clip(ha);
+
+                        ha.out = ref_out.data();
+                        ha.max_hist = mode == 1 ? ref_mh.data() : nullptr;
+                        ha.black_out = blk == 1 ? ref_blk.data() : nullptr;
+                        ref_highlight_clip(ha);
+
+                        assert(std::memcmp(got_out.data(), ref_out.data(), got_out.size() * sizeof(float)) == 0);
+                        if (mode == 1) assert(got_mh == ref_mh);
+                        if (blk == 1) {
+                            assert(std::memcmp(got_blk.data(), ref_blk.data(), got_blk.size() * sizeof(float)) == 0);
+                        }
+                        ++clip_count;
+                    }
                 }
             }
         }
     }
-    assert(clip_count == 48);
+    row_kernel_avx2_override() = true;
+    assert(render_count == 144 * n_modes);
+    assert(inplace_count == 24 * n_modes);
+    assert(clip_count == 48 * n_modes);
     omp_set_num_threads(orig_threads);
-    std::printf("row_kernel passes: %d renders, %d clip passes ok.\n", render_count, clip_count);
+    std::printf("row_kernel passes: %d renders, %d in-place, %d clip passes ok (avx2=%d).\n",
+                render_count, inplace_count, clip_count, have_avx2 ? 1 : 0);
 }
 
 void test_exhaustive() {
@@ -791,6 +972,7 @@ void test_exhaustive() {
         if (l8 >= 0) ++u8_hits;
         if (l16 >= 0) ++u16_hits;
         if (srgb.code_u8(x) != w8 || srgb.code_u16(x) != w16) ++srgb_bad;
+        if (x < 0.999f && (w16 == 0 || w16 == 65535)) ++srgb_bad;
         const double err = std::fabs(srgb.table.eval_double(x, u) - (double)ref_f);
         if (err > srgb_max_err) srgb_max_err = err;
     }
@@ -835,6 +1017,34 @@ void test_exhaustive() {
     std::printf("exhaustive row_round: %llu floats, mismatches %llu\n",
                 (unsigned long long)rnd_tot, (unsigned long long)rnd_bad);
     assert(rnd_bad == 0);
+
+    // 4. PowerCodes over every float in (PowerCodes::kMinX, 1.0f) for every built-in wide output exponent.
+    const struct { const char* name; float inv_gamma; } wide_exps[] = {
+        {"LargeRGB 256/461", (float)(256.0 / 461.0)},
+        {"ClayRGB 256/563",  (float)(256.0 / 563.0)},
+    };
+    const uint32_t pwr_lo = float_to_bits(PowerCodes::kMinX) + 1;
+    const uint32_t pwr_hi = float_to_bits(1.0f);
+    const uint64_t pwr_tot = (uint64_t)(pwr_hi - pwr_lo);
+    for (const auto& we : wide_exps) {
+        const auto pwr = power_codes(we.inv_gamma);
+        uint64_t pwr_bad = 0, pwr_hits = 0;
+        double pwr_max_err = 0.0;
+        #pragma omp parallel for schedule(static) reduction(+:pwr_bad,pwr_hits) reduction(max:pwr_max_err)
+        for (uint32_t u = pwr_lo; u < pwr_hi; ++u) {
+            const float x = bits_to_float(u);
+            const float ref_f = powf(x, we.inv_gamma);
+            const uint16_t w16 = quantize_u16(ref_f);
+            if (pwr->lookup_u16(x) >= 0) ++pwr_hits;
+            if (pwr->code_u16(x) != w16) ++pwr_bad;
+            const double err = std::fabs(pwr->table.eval_double(x, u) - (double)ref_f);
+            if (err > pwr_max_err) pwr_max_err = err;
+        }
+        std::printf("exhaustive PowerCodes (%s): %llu floats, mismatches %llu, max_err %.3e, hit %.2f%%\n",
+                    we.name, (unsigned long long)pwr_tot, (unsigned long long)pwr_bad, pwr_max_err,
+                    100.0 * (double)pwr_hits / (double)pwr_tot);
+        assert(pwr_bad == 0);
+    }
 }
 
 void test_time() {
@@ -866,6 +1076,8 @@ void test_time() {
     a.out_type = 1;
     a.out = out8.data();
 
+    const bool have_avx2 = row_kernel_use_avx2();
+
     // Warm up tables.
     cpu_render(a);
 
@@ -873,16 +1085,26 @@ void test_time() {
         const auto t0 = std::chrono::steady_clock::now();
         fn();
         const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
-        std::printf("%-26s %.2f ns/px\n", label, ns / (double)N);
+        std::printf("%-28s %.2f ns/px\n", label, ns / (double)N);
     };
 
     measure("ref_render u8:", [&] { ref_render(a); });
-    measure("cpu_render u8:", [&] { cpu_render(a); });
+    row_kernel_avx2_override() = false;
+    measure("cpu_render u8 (base):", [&] { cpu_render(a); });
+    if (have_avx2) {
+        row_kernel_avx2_override() = true;
+        measure("cpu_render u8 (avx2):", [&] { cpu_render(a); });
+    }
 
     a.out_type = 0;
     a.out = out16.data();
     measure("ref_render u16:", [&] { ref_render(a); });
-    measure("cpu_render u16:", [&] { cpu_render(a); });
+    row_kernel_avx2_override() = false;
+    measure("cpu_render u16 (base):", [&] { cpu_render(a); });
+    if (have_avx2) {
+        row_kernel_avx2_override() = true;
+        measure("cpu_render u16 (avx2):", [&] { cpu_render(a); });
+    }
 
     float clip_out[5] = {};
     HighlightClipArgs ha{};
@@ -894,7 +1116,13 @@ void test_time() {
     ha.cfg = cfg;
     ha.out = clip_out;
     measure("ref_highlight_clip:", [&] { ref_highlight_clip(ha); });
-    measure("cpu_highlight_clip:", [&] { cpu_highlight_clip(ha); });
+    row_kernel_avx2_override() = false;
+    measure("cpu_highlight_clip (base):", [&] { cpu_highlight_clip(ha); });
+    if (have_avx2) {
+        row_kernel_avx2_override() = true;
+        measure("cpu_highlight_clip (avx2):", [&] { cpu_highlight_clip(ha); });
+    }
+    row_kernel_avx2_override() = true;
 
     // Per-stage breakdown on uniform [0.01, 0.99] linear values.
     std::vector<float> sr(N), sg(N), sb(N);
@@ -913,6 +1141,32 @@ void test_time() {
         for (size_t i = 0; i < N; i += kRowChunk) {
             const int len = (int)std::min<size_t>(kRowChunk, N - i);
             row_encode_codes<uint16_t>(sr.data() + i, sg.data() + i, sb.data() + i, len, ENCODE_SRGB, out16.data() + i * 3);
+        }
+    });
+    const auto pwr = power_codes((float)(256.0 / 461.0));
+    WideOutput wide{};
+    const float wm[9] = {0.529317f, 0.330092f, 0.140588f,
+                         0.098368f, 0.873465f, 0.028169f,
+                         0.016879f, 0.117663f, 0.865457f};
+    std::memcpy(wide.m, wm, sizeof(wm));
+    wide.inv_gamma = (float)(256.0 / 461.0);
+    measure("ref_wide u16:", [&] {
+        for (size_t i = 0; i < N; ++i) {
+            const Rgb v = convert_pixel_wide(cfg, wide, m, in.data() + i * 3);
+            out16[i * 3 + 0] = quantize_u16(v.r);
+            out16[i * 3 + 1] = quantize_u16(v.g);
+            out16[i * 3 + 2] = quantize_u16(v.b);
+        }
+    });
+    measure("row_wide u16:", [&] {
+        alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+        alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+        for (size_t i = 0; i < N; i += kRowChunk) {
+            const int len = (int)std::min<size_t>(kRowChunk, N - i);
+            row_load(in.data() + i * 3, 3, len, ur, ug, ub);
+            row_convert_pcs(cfg, m, ur, ug, ub, r, g, b, len);
+            row_pcs_to_linear_unclamped(r, g, b, len);
+            row_wide_tail(cfg, wide, *pwr, r, g, b, len, out16.data() + i * 3, 3);
         }
     });
     measure("row_convert_linear:", [&] {
