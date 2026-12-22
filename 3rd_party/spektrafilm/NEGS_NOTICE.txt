@@ -1,0 +1,19 @@
+The Negs print film profiles built into neg_process
+
+Five print film profiles built into neg_process (3rd_party/spektrafilm/profiles/*.json) come verbatim from Negs
+(https://github.com/noahhaasis/negs, data/profiles/ at commit 8ec02cf1d61f1f392588f8812a0ac193a5141d72):
+
+  agfa_print_cp30.json            Agfa Print CP30
+  fujifilm_eterna_cp_3513di.json  Fujifilm Eterna-CP 3513DI
+  fujifilm_eterna_cp_3514di.json  Fujifilm Eterna-CP 3514DI
+  fujifilm_eterna_cp_3521xd.json  Fujifilm Eterna-CP 3521XD
+  fujifilm_eterna_cp_3523xd.json  Fujifilm Eterna-CP 3523XD
+
+Copyright (c) 2026 Noah Haasis (Negs preparation). Method by Andrea Volpato (spektrafilm).
+Measurement data (c) Agfa-Gevaert N.V. / AG (CP30) and FUJIFILM Corporation (Eterna-CP).
+
+These profiles are licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). They were prepared
+with the profile-creation method of spektrafilm by Andrea Volpato (https://github.com/andreavolpato/spektrafilm;
+CC BY-SA 4.0 full licence text in LICENSE.spektrafilm / 3rd_party/spektrafilm/SPEKTRAFILM_LICENSE.txt). Derivatives
+(such as print ICC tables and CLF tables computed from these profiles) must credit both Noah Haasis (Negs) and Andrea
+Volpato (spektrafilm), note their modifications, and remain under CC BY-SA 4.0.

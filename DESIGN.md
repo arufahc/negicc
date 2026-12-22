@@ -773,10 +773,10 @@ Code: `src/convert/skin_stage.cc`, `src/search/dinov3_engine.h` (`SkinHead`), `s
 
 Print emulation is negicc's own pipeline for turning a negative's densities into a print or print-film look. It loads
 published print-material data files—sensitivities, characteristic curves, dye spectra, and base spectra—from
-[spektrafilm](https://github.com/andreavolpato/spektrafilm) (`3rd_party/spektrafilm/profiles/*.json`, CC BY-SA 4.0) or
-from a user-supplied JSON file via `--print <file>`, along with spektrafilm's Schott KG3 filter table for the TH-KG3
-printer lamp. All spectral integration, matrix fitting, grey-balance handling, ICC/CLF generation, and search logic are
-implemented in negicc.
+[spektrafilm](https://github.com/andreavolpato/spektrafilm) and [Negs](https://github.com/noahhaasis/negs)
+(`3rd_party/spektrafilm/profiles/*.json`, CC BY-SA 4.0) or from a user-supplied JSON file via `--print <file>`, along
+with spektrafilm's Schott KG3 filter table for the TH-KG3 printer lamp. All spectral integration, matrix fitting,
+grey-balance handling, ICC/CLF generation, and search logic are implemented in negicc.
 
 ## 5.1 What it models
 
@@ -876,8 +876,10 @@ Code: `src/print/density.cc`; matrices and curves live in `bundle.json`.
 
 ## 5.3 Print materials and settings
 
-Ten materials are built in: eight spektrafilm data profiles (six papers and two cinema print films, Kodak Vision 2383
-and 2393) and two SP-3000 looks (section 6). `--print <file>` loads any other spektrafilm `stage: "printing"` JSON file.
+Fifteen materials are built in: thirteen datasheet print profiles (six papers and two cinema print films, Kodak Vision
+2383 and 2393, from spektrafilm; five cinema print films, Agfa Print CP30 and Fujifilm Eterna-CP 3513DI, 3514DI,
+3521XD, and 3523XD, from Negs) and two SP-3000 looks (section 6). `--print <file>` loads any other spektrafilm-format
+`stage: "printing"` JSON file.
 
 From the material data, negicc computes:
 
@@ -953,7 +955,12 @@ sRGB.
 
 | Material | Light | Base `Y` | `L*` | `a*` | `b*` |
 |---|---|---|---|---|---|
+| Agfa Print CP30 (print film) | K75P | 0.802 | 91.8 | −0.35 | +3.44 |
 | Fujifilm Crystal Archive Type II | D50 | 0.828 | 92.9 | +0.11 | +0.29 |
+| Fujifilm Eterna-CP 3513DI (print film) | K75P | 0.802 | 91.8 | +0.26 | +5.65 |
+| Fujifilm Eterna-CP 3514DI (print film) | K75P | 0.828 | 92.9 | +1.01 | +0.08 |
+| Fujifilm Eterna-CP 3521XD (print film) | K75P | 0.813 | 92.3 | −0.57 | +5.95 |
+| Fujifilm Eterna-CP 3523XD (print film) | K75P | 0.829 | 93.0 | +0.98 | +0.02 |
 | Kodak Ektacolor Edge | D50 | 0.787 | 91.1 | +0.21 | +0.00 |
 | Kodak Professional Endura Premier | D50 | 0.788 | 91.1 | +0.57 | −2.75 |
 | Kodak Professional Portra Endura | D50 | 0.814 | 92.3 | +0.17 | +0.77 |
@@ -962,8 +969,8 @@ sRGB.
 | Kodak Vision 2383 (print film) | K75P | 0.869 | 94.7 | +0.16 | +5.88 |
 | Kodak Vision Premier 2393 (print film) | K75P | 0.873 | 94.9 | −0.09 | +1.79 |
 
-*Paper/film base values from the spektrafilm profile data (computed with the Portra 400 RGB-LED profile set). Ultra
-Endura's dark base reflects the upstream profile data as published.*
+*Paper/film base values from the spektrafilm and Negs profile data (computed with the Portra 400 RGB-LED profile set).
+Ultra Endura's dark base reflects the upstream profile data as published.*
 
 ## 5.8 Film base floor for prints
 
@@ -1192,7 +1199,7 @@ Code: `src/input/virtual_negative.h`, `src/input/camera_anchor.h`, `src/input/ra
 | Grey balance, mid greys, tilts | Chart grey steps | `bundle.json` | Film is re-profiled |
 | Density matrices | Light spectra and film dyes | `bundle.json` | Light or stock changes |
 | Film model & layer response (7.2) | spektrafilm film profile data (CC BY-SA 4.0) | `bundle.json` (`film_model`) | Stock changes |
-| Print material data & KG3 filter | spektrafilm data files (CC BY-SA 4.0 / GPL-3.0) | `3rd_party/spektrafilm/` | Materials change |
+| Print material data & KG3 filter | spektrafilm and Negs data files (CC BY-SA 4.0 / GPL-3.0) | `3rd_party/spektrafilm/` | Materials change |
 | Print ICC / CLF | Profile set + print material + negicc engine | Computed on demand | Either changes |
 | Bracket, `E`, `g`, `b`, `A` | Current frame | Sidecar JSON, CLF | Each frame |
 | Intent, neutral, tone, and skin heads | Trained networks | `models/` | Models are retrained |

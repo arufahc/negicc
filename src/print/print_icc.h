@@ -62,6 +62,14 @@ constexpr const char* kPrintIccCopyright =
     "https://github.com/andreavolpato/spektrafilm), modified: its curves resampled and its dye spectra computed into "
     "colours. CC BY-SA 4.0, https://github.com/andreavolpato/spektrafilm/blob/"
     "3bb2c2d2801ff68b92019cf1dbcbb133d60832bc/SPEKTRAFILM_LICENSE.txt";
+// The same copyright tag for print profiles from Negs (Noah Haasis), prepared with spektrafilm's method (Andrea
+// Volpato): both must be credited on derivatives under CC BY-SA 4.0.
+constexpr const char* kNegsPrintIccCopyright =
+    "Tables derived by negicc from a Negs print profile (Noah Haasis, https://github.com/noahhaasis/negs), prepared "
+    "with the method of spektrafilm (Andrea Volpato, https://github.com/andreavolpato/spektrafilm), modified: its "
+    "curves resampled and its dye spectra computed into colours. CC BY-SA 4.0, "
+    "https://creativecommons.org/licenses/by-sa/4.0/ and "
+    "https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt";
 constexpr int kPrintIccPoints = 4096;
 constexpr int kPrintIccCube = 45;
 // Paper_c's grid: -1.5 to 1.8 in steps of 0.005, 661 points.
