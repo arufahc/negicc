@@ -173,6 +173,10 @@ struct PrintMaterial {
   // Set by its kind's build: the gains g and b change no colour on this material at its settings, only lightness,
   // which A sets; the print's search holds them at 1 (ContinuousPrint::gains_held).
   bool gains_held = false;
+  // Optional overrides of kind->source, kind->copyright and the CLF's table attribution for profiles whose metadata
+  // carries its own authorship (such as Negs profiles under CC BY-SA 4.0). Empty falls back to the kind's defaults,
+  // keeping upstream spektrafilm ICCs and CLFs unchanged.
+  std::string icc_source, icc_copyright, clf_tables;
 };
 
 // What the print's search record says when it held g and b at 1 (PrintMaterial::gains_held).
