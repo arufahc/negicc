@@ -19,6 +19,15 @@ a CLF that renders the file as a print on that material (`print_clf.cc`, and "Pr
 | `profiles/fujifilm_crystal_archive_typeii.json` | Fujifilm Crystal Archive Type II (paper) |
 | `profiles/kodak_2383.json` | Kodak Vision 2383 (print film) |
 | `profiles/kodak_2393.json` | Kodak Vision Premier 2393 (print film) |
+| `profiles/agfa_print_cp30.json` | Agfa Print CP30 (print film, from `noahhaasis/negs`) |
+| `profiles/fujifilm_eterna_cp_3513di.json` | Fujifilm Eterna-CP 3513DI (print film, from `noahhaasis/negs`) |
+| `profiles/fujifilm_eterna_cp_3514di.json` | Fujifilm Eterna-CP 3514DI (print film, from `noahhaasis/negs`) |
+| `profiles/fujifilm_eterna_cp_3521xd.json` | Fujifilm Eterna-CP 3521XD (print film, from `noahhaasis/negs`) |
+| `profiles/fujifilm_eterna_cp_3523xd.json` | Fujifilm Eterna-CP 3523XD (print film, from `noahhaasis/negs`) |
+
+The five profiles marked as from [negs](https://github.com/noahhaasis/negs) (`data/profiles/` at commit
+`8ec02cf1d61f1f392588f8812a0ac193a5141d72`) are prepared from the manufacturers' datasheets with spektrafilm's
+profile-creation method and released under CC BY-SA 4.0.
 
 **Licence.** The profiles are under CC BY-SA 4.0 (`SPEKTRAFILM_LICENSE.txt`), not under negicc's licence. A CLF that
 `neg_process` writes with one carries that notice for its two tables, the curve per layer and the colour cube, which
