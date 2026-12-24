@@ -71,6 +71,7 @@ constexpr const char* kNegsPrintIccCopyright =
     "https://creativecommons.org/licenses/by-sa/4.0/ and "
     "https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt";
 constexpr int kPrintIccPoints = 4096;
+constexpr int kPrintTrcPoints = 65536;
 constexpr int kPrintIccCube = 45;
 // Paper_c's grid: -1.5 to 1.8 in steps of 0.005, 661 points.
 constexpr double kPaperAlphaStart = -1.5, kPaperAlphaStep = 0.005;
@@ -110,12 +111,13 @@ struct PrintSceneCurve {
   bool active() const { return curves.active(); }
   double apply(int c, double u) const;
 };
-// A bracket's input curves on x = i / (kPrintIccPoints - 1), held non-decreasing (a 1e-9 ramp). gains (r, g, b): the
-// print's gains as a density offset after the knee, dL_c = -log10(f_c(unknee(x)) g_c / n0) (null: none); f_c the
-// fitted curves (scene, PrintSceneCurve::apply; null or inactive: the identity).
+// A bracket's input curves on x = i / (points - 1), held non-decreasing (with a tiny monotone ramp). gains (r, g, b):
+// the print's gains as a density offset after the knee, dL_c = -log10(f_c(unknee(x)) g_c / n0) (null: none); f_c the
+// fitted curves (scene, PrintSceneCurve::apply; null or inactive: the identity). points defaults to kPrintIccPoints
+// (4096) for ICC v2 mft2 tables; rendered print tables use kPrintTrcPoints (65536).
 PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0,
                                  const double tilt[3], const double gains[3] = nullptr,
-                                 const PrintSceneCurve* scene = nullptr);
+                                 const PrintSceneCurve* scene = nullptr, int points = kPrintIccPoints);
 // The print's greys held neutral along the tone ramp (DESIGN.md 5.4): a correction of tilted alpha, the table's own
 // axes, toward the alpha that prints each grey neutral, its share falling with the colour's chroma.
 //   N_c       one curve per channel on Paper_c's alpha grid, solved through the whole print chain: for each grid
@@ -180,8 +182,8 @@ bool set_print_icc_curves(std::vector<uint8_t>& icc, const PrintCurves& curves);
 
 // The print at a continuous mid grey A (pipeline.cc: the print search): the input curves above with A for
 // A_mid and the brackets' tilt at A (print_tilt_at: linear in A between the two neighbouring brackets, held beyond
-// the end ones). At A = A_mid of a bracket the profile is that bracket's to the bit (set_curves_at writes the 16-bit
-// codes an ICC holds, as code / 65535).
+// the end ones). Rendered print profiles hold float input tables of kPrintTrcPoints (65536) entries (trc_at /
+// set_curves_at); embedded ICC v2 mft2 tables hold kPrintIccPoints (4096) entries (curves_at).
 struct PrintContinuum {
   GreyBalanceCurves g;
   PrintCurves paper;
@@ -195,13 +197,19 @@ struct PrintContinuum {
   // are held non-decreasing and coded. The print's own fit renders its grid cells with it.
   double value_at(double a, const double t[3], double gain, int c, double v, const PrintSceneCurve* curve) const;
   // gains (r, g, b): the print's gains in its curves, after the knee (null: none).
-  PrintCurves curves_at(double a, const double gains[3] = nullptr) const;
-  void set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3] = nullptr) const;
-  // The tables set_curves_at writes into prof.in_trc.
-  void trc_at(double a, const double gains[3], std::vector<float> trc[3]) const;
-  // Entries k[c] and k[c] + 1 (k[c] from 0 to kPrintIccPoints - 2) of each of those tables, the same values, computed
+  PrintCurves curves_at(double a, const double gains[3] = nullptr, int points = kPrintIccPoints) const;
+  void set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3] = nullptr,
+                     int points = kPrintTrcPoints) const;
+  // The float input tables set_curves_at writes into prof.in_trc.
+  void trc_at(double a, const double gains[3], std::vector<float> trc[3], int points = kPrintTrcPoints) const;
+  // Entries k[c] and k[c] + 1 (k[c] from 0 to points - 2) of each of those tables, the same values, computed
   // alone: out[c][0] and out[c][1].
-  void trc_entries_at(double a, const double gains[3], const int k[3], float out[3][2]) const;
+  void trc_entries_at(double a, const double gains[3], const int k[3], float out[3][2],
+                      int points = kPrintTrcPoints) const;
+  // Applies the three input tables at A and gains directly to count corrected RGB pixels (bit-identical to apply_trc
+  // on trc_at's tables without building all 3 x points entries when the curves are monotone).
+  void apply_trc_at(double a, const double gains[3], const Rgb* in, Rgb* out, int count,
+                    int points = kPrintTrcPoints) const;
   double a_lo() const;                        // the range A is searched in: the curve's green APD range
   double a_hi() const;
 };

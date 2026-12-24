@@ -53,13 +53,17 @@ static int entries_differ(const PrintContinuum& pc, double a) {
   for (const auto& gains : gain_sets) {
     std::vector<float> trc[3];
     pc.trc_at(a, gains, trc);
-    for (int kk = 0; kk + 1 < kPrintIccPoints; kk += 7) {
+    for (int c = 0; c < 3; ++c) n += (int)trc[c].size() != kPrintTrcPoints;
+    auto check_at = [&](int kk) {
       const int k[3] = {kk, kk, kk};
       float e[3][2];
       pc.trc_entries_at(a, gains, k, e);
       for (int c = 0; c < 3; ++c)
         for (int j = 0; j < 2; ++j) n += e[c][j] != trc[c][kk + j];
-    }
+    };
+    for (int kk = 0; kk < 128; ++kk) check_at(kk);
+    for (int kk = 128; kk + 1 < kPrintTrcPoints; kk += 509) check_at(kk);
+    check_at(kPrintTrcPoints - 2);
   }
   return n;
 }

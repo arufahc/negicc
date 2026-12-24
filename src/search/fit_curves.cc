@@ -1742,20 +1742,108 @@ class PrintCellModel : public JointCurveModel {
   std::vector<float> x_;
 };
 
-// The grid's median L* (nearest rank) through the print's real tables at A, the gains (1, g, b) and its curves
-// (pc.scene), the matrix at E = 1: what the conversion renders.
-float print_grid_median_L(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, double a,
-                          float g, float b) {
-  std::vector<float> trc[3];
-  const double gains[3] = {1.0, g, b};
-  pc.trc_at(a, gains, trc);
-  ::ProfileData p = prof;
-  for (int c = 0; c < 3; ++c) {
-    p.in_trc[c] = trc[c].data();
-    p.in_trc_size[c] = (int)trc[c].size();
+// Evaluates the grid's median L* (nearest rank) through the print's real 65536-entry tables at A, gains (1, g, b),
+// and pc.scene, with the matrix at E = 1: bit-identical to building trc_at(a, gains) per call, without rebuilding
+// 3 x 65536 tables on every iteration of fit_print_curves's A bisection.
+class PrintGridMedianEval {
+ public:
+  PrintGridMedianEval(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, float g, float b)
+      : pc_(pc), prof_(prof), n_cells_(f.n), gains_{1.0, g, b} {
+    for (int c = 0; c < 3; ++c) {
+      prof_.in_trc[c] = nullptr;
+      prof_.in_trc_size[c] = 0;
+    }
+    cfg_ = make_pipeline_config(prof_, AUTO_KNEE, 1.0f);
+    if (n_cells_ <= 0) return;
+    float m[9];
+    candidate_matrix(f.merged, 1.0f, 1.0f, 1.0f, m);
+    corr_.resize((size_t)n_cells_);
+    trc_out_.resize((size_t)n_cells_);
+    for (int i = 0; i < n_cells_; ++i) corr_[(size_t)i] = convert_pixel_corrected(cfg_, m, f.grid + 3 * i);
+    if (pc_.scene.active()) {
+      pc_plain_ = pc_;
+      pc_plain_.scene = PrintSceneCurve{};
+      for (int c = 1; c < 3; ++c) {
+        const std::vector<double>& paper = pc_.paper[c];
+        bool falling = true;
+        for (size_t i = 1; i < paper.size() && falling; ++i) falling = paper[i] <= paper[i - 1];
+        paper_falling_[c] = falling;
+        if (!falling) continue;
+        // Because (x - A) * (1 + t) is non-decreasing in x for 1 + t >= 0 and Paper_c is non-increasing in alpha,
+        // max_{j <= i} Paper_c((x_j - A) * (1 + t)) == Paper_c((min_{j <= i} x_j - A) * (1 + t)) bit-for-bit,
+        // and min_{j <= i} x_j depends only on (pc, gains, scene), not on A.
+        x_min_[c].resize((size_t)kPrintTrcPoints);
+        const double d = 1.0 - kKnee;
+        double run_min = INFINITY;
+        for (int i = 0; i < kPrintTrcPoints; ++i) {
+          const double v = (double)i / (double)(kPrintTrcPoints - 1);
+          double u = v <= kKnee ? v : kKnee + d * std::atanh(std::min(std::max((v - kKnee) / d, 0.0), 0.998));
+          u = pc_.scene.apply(c, u);
+          const double dl = -std::log10(std::max(u * gains_[c], 1e-7) / pc_.n0);
+          run_min = std::min(run_min, on_grid(pc_.g.apd[c], pc_.g.start, pc_.g.step, dl));
+          x_min_[c][(size_t)i] = run_min;
+        }
+      }
+    }
   }
-  return grid_median_L(make_pipeline_config(p, AUTO_KNEE, 1.0f), f.merged, 1.0f, 1.0f, 1.0f, f.grid, f.n);
-}
+
+  float eval(double a) const {
+    if (n_cells_ <= 0) return 0.0f;
+    if (!pc_.scene.active()) {
+      pc_.apply_trc_at(a, gains_, corr_.data(), trc_out_.data(), n_cells_, kPrintTrcPoints);
+    } else {
+      double t[3] = {0.0, 0.0, 0.0};
+      if (!pc_.a_mid.empty()) pc_.tilt_at(a, t);
+      if (paper_falling_[1] && paper_falling_[2] && 1.0 + t[1] >= 0.0 && 1.0 + t[2] >= 0.0) {
+        pc_plain_.apply_trc_at(a, gains_, corr_.data(), trc_out_.data(), n_cells_, kPrintTrcPoints);
+        const int n = kPrintTrcPoints;
+        const float scale_n = (float)(n - 1);
+        const double ramp = 1e-7 / (double)(n - 1);
+        for (int c = 1; c < 3; ++c) {
+          const std::vector<double>& paper = pc_.paper[c];
+          const std::vector<double>& xmin = x_min_[c];
+          const double slope = 1.0 + t[c];
+          for (int p = 0; p < n_cells_; ++p) {
+            const float val = c == 1 ? corr_[(size_t)p].g : corr_[(size_t)p].b;
+            const float scaled = val * scale_n;
+            int k = (int)scaled;
+            k = k < 0 ? 0 : (k > n - 2 ? n - 2 : k);
+            const float delta = scaled - (float)k;
+            const float y0 = (float)std::clamp(
+                on_grid(paper, kPaperAlphaStart, kPaperAlphaStep, (xmin[(size_t)k] - a) * slope) + ramp * k, 0.0, 1.0);
+            const float y1 = (float)std::clamp(
+                on_grid(paper, kPaperAlphaStart, kPaperAlphaStep, (xmin[(size_t)k + 1] - a) * slope) + ramp * (k + 1),
+                0.0, 1.0);
+            const float res = y0 * (1.0f - delta) + y1 * delta;
+            if (c == 1) trc_out_[(size_t)p].g = res;
+            else trc_out_[(size_t)p].b = res;
+          }
+        }
+      } else {
+        pc_.apply_trc_at(a, gains_, corr_.data(), trc_out_.data(), n_cells_, kPrintTrcPoints);
+      }
+    }
+    std::vector<float> L((size_t)n_cells_);
+    for (int i = 0; i < n_cells_; ++i) {
+      const Rgb pcs = apply_profile(prof_, trc_out_[(size_t)i]);
+      L[(size_t)i] = linear_srgb_to_lab(to_display(cfg_, pcs_to_linear_srgb_pre_shoulder(pcs))).L;
+    }
+    std::nth_element(L.begin(), L.begin() + n_cells_ / 2, L.end());
+    return L[(size_t)(n_cells_ / 2)];
+  }
+
+ private:
+  const PrintContinuum& pc_;
+  PrintContinuum pc_plain_;
+  ::ProfileData prof_;
+  PipelineConfig cfg_;
+  int n_cells_ = 0;
+  double gains_[3] = {1.0, 1.0, 1.0};
+  bool paper_falling_[3] = {false, false, false};
+  std::vector<double> x_min_[3];
+  std::vector<Rgb> corr_;
+  mutable std::vector<Rgb> trc_out_;
+};
 
 }  // namespace
 
@@ -1821,7 +1909,8 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   out.neutral_auto = model.neutral_stats_model(e0, g0, b0, none);
   out.neutral_anchors = model.has_anchors();
   out.e_lo = out.e_hi = 1.0f;   // E is held at 1; A moves in [a_lo, a_hi]
-  const int table_n[2] = {kPrintIccPoints, kPrintIccPoints};
+  const int table_n[2] = {d.prof->in_trc_size[1] > 0 ? d.prof->in_trc_size[1] : kPrintTrcPoints,
+                          d.prof->in_trc_size[2] > 0 ? d.prof->in_trc_size[2] : kPrintTrcPoints};
 
   // 1. The fit, each candidate at the A that keeps target_L.
   out.fit_passes = 1;
@@ -1845,23 +1934,25 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   // same tables (bisection in A over its range; L* falls as A rises).
   PrintContinuum pc = *d.continuum;
   pc.scene = PrintSceneCurve{};
-  const float target_real = print_grid_median_L(pc, *d.prof, cf, a0, g0, b0);
+  const float target_real = PrintGridMedianEval(pc, *d.prof, cf, g0, b0).eval(a0);
   double a_new = a0;
   out.remeter_passes = 1;
   out.remeter_converged = false;
+  std::unique_ptr<PrintGridMedianEval> fitted_median;
   if (!why) {
     pc.scene.curves = fitted;
     pc.scene.k[1] = gf;
     pc.scene.k[2] = bf;
+    fitted_median = std::make_unique<PrintGridMedianEval>(pc, *d.prof, cf, gf, bf);
     double lo = d.a_lo, hi = d.a_hi;
-    const float L_lo = print_grid_median_L(pc, *d.prof, cf, lo, gf, bf);
-    const float L_hi = print_grid_median_L(pc, *d.prof, cf, hi, gf, bf);
+    const float L_lo = fitted_median->eval(lo);
+    const float L_hi = fitted_median->eval(hi);
     if (L_lo < target_real || L_hi > target_real) {
       why = "clip";
     } else {
       for (int it = 0; it < 48 && hi - lo > 1e-9; ++it) {
         const double mid = 0.5 * (lo + hi);
-        if (print_grid_median_L(pc, *d.prof, cf, mid, gf, bf) > target_real) lo = mid;
+        if (fitted_median->eval(mid) > target_real) lo = mid;
         else hi = mid;
       }
       a_new = 0.5 * (lo + hi);
@@ -1886,7 +1977,7 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
     b = bf;
     curve = pc.scene;
     out.params = {1.0f, g, b, 1.0f};
-    out.median_L = print_grid_median_L(pc, *d.prof, cf, a, g, b);
+    out.median_L = fitted_median->eval(a);
     const float e_new = (float)std::pow(10.0, a);
     out.parts_export = model.loss_parts_model(e_new, g, b, fitted, mu.data(), sigma.data());
     out.neutral_export = model.neutral_stats_model(e_new, g, b, fitted);

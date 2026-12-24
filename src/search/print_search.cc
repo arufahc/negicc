@@ -692,10 +692,15 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
     if (fitted) fitted->trc_at(cur_a, gains, trc);
     else in.trc_at(cur_a, gains, trc);
   };
+  const GainTrcEval gain_trc_eval = [&](float g, float b, const negicc::Rgb* in_px, negicc::Rgb* out_px, int n) {
+    const double gains[3] = {1.0, g, b};
+    if (fitted) fitted->apply_trc_at(cur_a, gains, in_px, out_px, n);
+    else in.continuum->apply_trc_at(cur_a, gains, in_px, out_px, n);
+  };
   out = ParamSearchResult{};
   SearchFrame fr(pb, engine, opts.verbose, opts.max_steps, out);
   fr.set_renderer(opts.renderer);
-  fr.set_gain_curves(&gain_curves);
+  fr.set_gain_curves(&gain_curves, in.continuum ? &gain_trc_eval : nullptr);
   fr.set_shoulder(1.0f, false);   // a print keeps no highlight shoulder (the paper rolls off to its white)
   fr.set_frame(frame, pf.crop, pf.stats);
   // Kept for a scene of the same frame searched at the print's exposure (search_scene_at_print), as the scene's search

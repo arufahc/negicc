@@ -4006,7 +4006,7 @@ static bool apply_print_conversion(Setup& s, Conversion& c, const float station_
   const double gains[3] = {1.0, (double)(*c.station_params)[1], (double)(*c.station_params)[2]};
   negicc::candidate_matrix(station_base, (*c.station_params)[0], 1.0f, 1.0f, c.merged_matrix);
   s.print.continuum.set_curves_at(s.print_a, c.film_prof, gains);
-  set_print_icc_curves(c.embedded_icc, s.print.continuum.curves_at(s.print_a, gains));
+  set_print_icc_curves(c.embedded_icc, s.print.continuum.curves_at(s.print_a, gains, kPrintIccPoints));
   return true;
 }
 

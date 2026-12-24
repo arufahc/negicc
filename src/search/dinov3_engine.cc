@@ -1409,6 +1409,26 @@ negicc::PipelineConfig candidate_config(const SolverConfig& cfg, const float* me
 void intent_cells(const SolverConfig& cfg, const float* merged, const uint16_t* grid_rgb16, int n_px,
                   const IntentGains& cand, float* lab_out) {
   float m[9];
+  if (cfg.gain_trc_eval && cfg.prof && cfg.prof->has_profile) {
+    negicc::candidate_matrix(merged, cand.e, 1.0f, 1.0f, m);
+    ::ProfileData no_in = *cfg.prof;
+    for (int c = 0; c < 3; ++c) {
+      no_in.in_trc[c] = nullptr;
+      no_in.in_trc_size[c] = 0;
+    }
+    const negicc::PipelineConfig pc = make_pipeline_config(no_in, cfg.knee, cfg.shoulder);
+    std::vector<negicc::Rgb> corr((size_t)n_px), mapped((size_t)n_px);
+    for (int i = 0; i < n_px; ++i) corr[(size_t)i] = negicc::convert_pixel_corrected(pc, m, grid_rgb16 + i * 3);
+    (*cfg.gain_trc_eval)(cand.g, cand.b, corr.data(), mapped.data(), n_px);
+    for (int i = 0; i < n_px; ++i) {
+      const negicc::Rgb lin = negicc::pcs_to_linear_srgb_pre_shoulder(negicc::apply_profile(no_in, mapped[(size_t)i]));
+      const negicc::Lab lab = negicc::linear_srgb_to_lab(negicc::to_display(pc, lin));
+      lab_out[i * 3] = lab.L;
+      lab_out[i * 3 + 1] = lab.a;
+      lab_out[i * 3 + 2] = lab.b;
+    }
+    return;
+  }
   std::vector<float> trc[3];
   const negicc::PipelineConfig pc = candidate_config(cfg, merged, cand, m, trc);
   for (int i = 0; i < n_px; ++i) {
@@ -1423,35 +1443,73 @@ void intent_cells(const SolverConfig& cfg, const float* merged, const uint16_t* 
 void intent_loss(const SolverConfig& cfg, const float* merged, const uint16_t* grid_rgb16, int n_px,
                  const IntentGains* cand, int n_cand, const float* mu, const float* sigma, IntentLoss* out) {
   const negicc::PipelineConfig pc_matrix = make_pipeline_config(*cfg.prof, cfg.knee, cfg.shoulder);
-  #pragma omp parallel for schedule(dynamic)
-  for (int c = 0; c < n_cand; ++c) {
-    float m[9];
-    std::vector<float> trc[3];
-    negicc::PipelineConfig pc_curves;
-    if (cfg.gain_curves) pc_curves = candidate_config(cfg, merged, cand[c], m, trc);
-    else negicc::candidate_matrix(merged, cand[c].e, cand[c].g, cand[c].b, m);
-    const negicc::PipelineConfig& pc = cfg.gain_curves ? pc_curves : pc_matrix;
-    double sL = 0.0, sa = 0.0, sb = 0.0, clip = 0.0;
-    for (int i = 0; i < n_px; ++i) {
-      const uint16_t* px = grid_rgb16 + i * 3;
-      // Scored in linear light, as the station's pipeline (the colour pipeline part of negicc.h): the clip rule
-      // reads the pre-shoulder value and L*a*b* the displayed one (after the shoulder), the linear equivalents of the
-      // encoded ones.
-      const negicc::Rgb lin = negicc::convert_pixel_linear(pc, m, px);
-      clip += negicc::linear_channel_white_clipped(lin.r) + negicc::linear_channel_white_clipped(lin.g) +
-              negicc::linear_channel_white_clipped(lin.b);
-      const negicc::Lab lab = negicc::linear_srgb_to_lab(negicc::to_display(pc, lin));
-      const float dL = (lab.L - mu[i * 3]) / sigma[i * 3];
-      const float da = (lab.a - mu[i * 3 + 1]) / sigma[i * 3 + 1];
-      const float db = (lab.b - mu[i * 3 + 2]) / sigma[i * 3 + 2];
-      sL += dL * dL;
-      sa += da * da;
-      sb += db * db;
+  const bool fast_trc = cfg.gain_trc_eval && cfg.prof && cfg.prof->has_profile;
+  ::ProfileData no_in{};
+  negicc::PipelineConfig pc_no_in{};
+  if (fast_trc) {
+    no_in = *cfg.prof;
+    for (int c = 0; c < 3; ++c) {
+      no_in.in_trc[c] = nullptr;
+      no_in.in_trc_size[c] = 0;
     }
-    out[c].L = (float)(sL / n_px);
-    out[c].a = (float)(sa / n_px);
-    out[c].b = (float)(sb / n_px);
-    out[c].clip = (float)(clip / (3.0 * n_px) * 100.0);
+    pc_no_in = make_pipeline_config(no_in, cfg.knee, cfg.shoulder);
+  }
+  #pragma omp parallel
+  {
+    std::vector<float> trc[3];
+    std::vector<negicc::Rgb> corr, mapped;
+    if (fast_trc) {
+      corr.resize((size_t)n_px);
+      mapped.resize((size_t)n_px);
+    }
+    #pragma omp for schedule(dynamic)
+    for (int c = 0; c < n_cand; ++c) {
+      float m[9];
+      double sL = 0.0, sa = 0.0, sb = 0.0, clip = 0.0;
+      if (fast_trc) {
+        negicc::candidate_matrix(merged, cand[c].e, 1.0f, 1.0f, m);
+        for (int i = 0; i < n_px; ++i) corr[(size_t)i] = negicc::convert_pixel_corrected(pc_no_in, m, grid_rgb16 + i * 3);
+        (*cfg.gain_trc_eval)(cand[c].g, cand[c].b, corr.data(), mapped.data(), n_px);
+        for (int i = 0; i < n_px; ++i) {
+          const negicc::Rgb lin =
+              negicc::pcs_to_linear_srgb_pre_shoulder(negicc::apply_profile(no_in, mapped[(size_t)i]));
+          clip += negicc::linear_channel_white_clipped(lin.r) + negicc::linear_channel_white_clipped(lin.g) +
+                  negicc::linear_channel_white_clipped(lin.b);
+          const negicc::Lab lab = negicc::linear_srgb_to_lab(negicc::to_display(pc_no_in, lin));
+          const float dL = (lab.L - mu[i * 3]) / sigma[i * 3];
+          const float da = (lab.a - mu[i * 3 + 1]) / sigma[i * 3 + 1];
+          const float db = (lab.b - mu[i * 3 + 2]) / sigma[i * 3 + 2];
+          sL += dL * dL;
+          sa += da * da;
+          sb += db * db;
+        }
+      } else {
+        negicc::PipelineConfig pc_curves;
+        if (cfg.gain_curves) pc_curves = candidate_config(cfg, merged, cand[c], m, trc);
+        else negicc::candidate_matrix(merged, cand[c].e, cand[c].g, cand[c].b, m);
+        const negicc::PipelineConfig& pc = cfg.gain_curves ? pc_curves : pc_matrix;
+        for (int i = 0; i < n_px; ++i) {
+          const uint16_t* px = grid_rgb16 + i * 3;
+          // Scored in linear light, as the station's pipeline (the colour pipeline part of negicc.h): the clip rule
+          // reads the pre-shoulder value and L*a*b* the displayed one (after the shoulder), the linear equivalents of the
+          // encoded ones.
+          const negicc::Rgb lin = negicc::convert_pixel_linear(pc, m, px);
+          clip += negicc::linear_channel_white_clipped(lin.r) + negicc::linear_channel_white_clipped(lin.g) +
+                  negicc::linear_channel_white_clipped(lin.b);
+          const negicc::Lab lab = negicc::linear_srgb_to_lab(negicc::to_display(pc, lin));
+          const float dL = (lab.L - mu[i * 3]) / sigma[i * 3];
+          const float da = (lab.a - mu[i * 3 + 1]) / sigma[i * 3 + 1];
+          const float db = (lab.b - mu[i * 3 + 2]) / sigma[i * 3 + 2];
+          sL += dL * dL;
+          sa += da * da;
+          sb += db * db;
+        }
+      }
+      out[c].L = (float)(sL / n_px);
+      out[c].a = (float)(sa / n_px);
+      out[c].b = (float)(sb / n_px);
+      out[c].clip = (float)(clip / (3.0 * n_px) * 100.0);
+    }
   }
 }
 

@@ -210,14 +210,59 @@ double print_curve_value(const GreyBalanceCurves& g, const PrintCurves& paper, d
   return on_grid(paper[c], kPaperAlphaStart, kPaperAlphaStep, alpha);
 }
 
-// Entry i of channel c's input curve before it is held non-decreasing: the curve at x = i / (points - 1).
-double print_curve_entry(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0, double tilt,
-                         double gain, int c, int i, const PrintSceneCurve* scene) {
-  return print_curve_value(g, paper, a_mid, n0, tilt, gain, c, (double)i / (kPrintIccPoints - 1), scene);
+// Monotone ramp per index: keeps bracket_print_curves strictly increasing (1e-9 at 4096 for bit-exact ICC v2
+// compatibility, capped to 1e-7 total across larger tables such as 65536 so it stays below 0.01 u16 code).
+double print_curve_ramp(int points) { return points <= kPrintIccPoints ? 1e-9 : 1e-7 / (double)(points - 1); }
+
+// Precomputed print_unknee(i / (n - 1)) and -log10(u) for the two standard table sizes (4096 and 65536), so
+// PrintContinuum::trc_at during search_print_continuous avoids 196k log10/atanh evaluations per candidate A.
+struct PrintGridCache {
+  std::vector<double> u;
+  std::vector<double> neg_log10_u;
+};
+
+const PrintGridCache* print_grid_cache(int points) {
+  auto build = [](int n) {
+    PrintGridCache c;
+    c.u.resize((size_t)n);
+    c.neg_log10_u.resize((size_t)n);
+    for (int i = 0; i < n; ++i) {
+      const double u = print_unknee((double)i / (n - 1));
+      c.u[(size_t)i] = u;
+      c.neg_log10_u[(size_t)i] = u > 0.0 ? -std::log10(u) : INFINITY;
+    }
+    return c;
+  };
+  if (points == kPrintTrcPoints) {
+    static const PrintGridCache k65k = build(kPrintTrcPoints);
+    return &k65k;
+  }
+  if (points == kPrintIccPoints) {
+    static const PrintGridCache k4k = build(kPrintIccPoints);
+    return &k4k;
+  }
+  return nullptr;
 }
 
-// A 16-bit code of an input table, as an ICC holds it, as a float (code / 65535).
-float print_trc_code(double v) { return (float)std::lround(std::min(std::max(v, 0.0), 1.0) * 65535.0) / 65535.0f; }
+// Entry i of channel c's input curve before it is held non-decreasing: the curve at x = i / (points - 1).
+double print_curve_entry_cached(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0,
+                                double tilt, double gain, double dl_shift, double dl_max, int c, int i, int points,
+                                const PrintSceneCurve* scene, const PrintGridCache* cache) {
+  const bool has_scene = scene && scene->active() && c > 0;
+  double dl;
+  if (!has_scene && cache) {
+    dl = std::min(cache->neg_log10_u[(size_t)i] - dl_shift, dl_max);
+  } else {
+    double u = cache ? cache->u[(size_t)i] : print_unknee((double)i / (points - 1));
+    if (has_scene) u = scene->apply(c, u);
+    dl = -std::log10(std::max(u * gain, 1e-7) / n0);
+  }
+  const double alpha = (on_grid(g.apd[c], g.start, g.step, dl) - a_mid) * (1.0 + tilt);
+  return on_grid(paper[c], kPaperAlphaStart, kPaperAlphaStep, alpha);
+}
+
+// Clamps a curve value to [0, 1] in float precision (without 16-bit ICC mft2 output quantization).
+float print_trc_float(double v) { return (float)std::clamp(v, 0.0, 1.0); }
 
 }  // namespace
 
@@ -230,15 +275,22 @@ double PrintSceneCurve::apply(int c, double u) const {
 }
 
 PrintCurves bracket_print_curves(const GreyBalanceCurves& g, const PrintCurves& paper, double a_mid, double n0,
-                                 const double tilt[3], const double gains[3], const PrintSceneCurve* scene) {
-  // The 1e-9 i ramp keeps each curve strictly increasing.
+                                 const double tilt[3], const double gains[3], const PrintSceneCurve* scene,
+                                 int points) {
+  const int n = std::max(points, 2);
+  const double ramp = print_curve_ramp(n);
+  const PrintGridCache* cache = print_grid_cache(n);
+  const double dl_max = -std::log10(1e-7 / n0);
   PrintCurves out;
   for (int c = 0; c < 3; ++c) {
-    out[c].resize(kPrintIccPoints);
+    const double gain = gains ? gains[c] : 1.0;
+    const double dl_shift = std::log10(gain / n0);
+    out[c].resize((size_t)n);
     double run = -INFINITY;
-    for (int i = 0; i < kPrintIccPoints; ++i) {
-      run = std::max(run, print_curve_entry(g, paper, a_mid, n0, tilt[c], gains ? gains[c] : 1.0, c, i, scene));
-      out[c][i] = run + 1e-9 * i;
+    for (int i = 0; i < n; ++i) {
+      run = std::max(run, print_curve_entry_cached(g, paper, a_mid, n0, tilt[c], gain, dl_shift, dl_max, c, i, n,
+                                                   scene, cache));
+      out[c][(size_t)i] = run + ramp * i;
     }
   }
   return out;
@@ -777,8 +829,10 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
     return err = "the print's colours computed from the film's print matrix and the print material are not "
                  "finite", false;
   }
+  const double mid_a = bracket_mid_apd(bundle, *mid);
   const std::vector<uint8_t> base =
-      write_print_icc(bracket_print_curves(bundle.grey_balance, paper, bracket_mid_apd(bundle, *mid), n0, mid->tilt),
+      write_print_icc(bracket_print_curves(bundle.grey_balance, paper, mid_a, n0, mid->tilt, nullptr, nullptr,
+                                           kPrintIccPoints),
                       table, description, copyright, bundle_date(bundle));
   // The print is made relative to its paper's white, which divides by it: as the print's ICC, the table needs
   // one. A paper whose colour under the viewing light, adapted to D50, has an X, Y or Z at or below 0 has none.
@@ -799,13 +853,22 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
     built.continuum.a_mid.push_back(bracket_mid_apd(bundle, *b));
     built.continuum.tilt.push_back({b->tilt[0], b->tilt[1], b->tilt[2]});
   }
-  // The profile: the ICC read back as the conversion reads a chart profile, then made relative to the paper's white;
-  // the ICC an output embeds carries the same scaled table and the paper's XYZ in its wtpt (a viewer on the relative
-  // intent shows the picture; on the absolute intent it gets the paper back). negicc reads only the A2B0.
-  cmsHPROFILE h = cmsOpenProfileFromMem(base.data(), (cmsUInt32Number)base.size());
-  const bool parsed = h && parse_film_profile_pipeline(h, built.prof);
-  if (h) cmsCloseProfile(h);
-  if (!parsed) return err = "the print ICC cannot be read", false;
+  // Populate built.prof directly in float precision (kPrintTrcPoints = 65536 input table entries without 16-bit
+  // mft2 output quantization, 45^3 float cLUT scaled relative to the paper's white, and identity output curves)
+  // rather than round-tripping through the 4096-entry ICC v2 lut16Type buffer. built.icc keeps the 4096-entry
+  // lut16Type for strict ICC.1:2001-04 compatibility when embedded on -P-omitted raw exports.
+  built.prof = ParsedFilmProfile{};
+  built.prof.data.has_profile = 1;
+  for (int c = 0; c < 3; ++c) {
+    built.prof.data.clut_dim[c] = kPrintIccCube;
+    built.prof.out_trc[c] = {0.0f, 1.0f};
+    built.prof.data.out_trc_size[c] = 2;
+  }
+  built.prof.clut.resize(table.size());
+  for (size_t i = 0; i < table.size(); ++i) {
+    built.prof.clut[i] = (float)std::clamp(table[i] / negicc::kPcsScale, 0.0, 1.0);
+  }
+  built.prof.rebind_pointers();
   if (!to_paper_white(built.prof, built.paper_xyz)) {
     return err = "the print ICC has no paper white (its brightest node has an X, Y or Z of 0)", false;
   }
@@ -820,6 +883,7 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
   built.continuum.g = bundle.grey_balance;
   built.continuum.paper = paper;
   built.continuum.n0 = n0;
+  built.continuum.set_curves_at(mid_a, built.prof, nullptr);
   out = std::move(built);
   return true;
 }
@@ -849,12 +913,12 @@ bool to_paper_white(ParsedFilmProfile& p, double* paper_xyz) {
 
 void PrintContinuum::tilt_at(double a, double t[3]) const { print_tilt_at(a_mid, tilt, a, t); }
 
-PrintCurves PrintContinuum::curves_at(double a, const double gains[3]) const {
+PrintCurves PrintContinuum::curves_at(double a, const double gains[3], int points) const {
   static const double zero[3] = {0.0, 0.0, 0.0};
-  if (a_mid.empty()) return bracket_print_curves(g, paper, a, n0, zero, gains, &scene);
+  if (a_mid.empty()) return bracket_print_curves(g, paper, a, n0, zero, gains, &scene, points);
   double t[3];
   tilt_at(a, t);
-  return bracket_print_curves(g, paper, a, n0, t, gains, &scene);
+  return bracket_print_curves(g, paper, a, n0, t, gains, &scene, points);
 }
 
 double PrintContinuum::value_at(double a, const double t[3], double gain, int c, double v,
@@ -862,19 +926,37 @@ double PrintContinuum::value_at(double a, const double t[3], double gain, int c,
   return print_curve_value(g, paper, a, n0, t[c], gain, c, v, curve);
 }
 
-void PrintContinuum::trc_at(double a, const double gains[3], std::vector<float> trc[3]) const {
-  const PrintCurves cv = curves_at(a, gains);
-  for (int c = 0; c < 3; ++c) {
-    trc[c].resize(cv[c].size());
-    for (size_t i = 0; i < cv[c].size(); ++i) trc[c][i] = print_trc_code(cv[c][i]);
-  }
-}
-
-void PrintContinuum::trc_entries_at(double a, const double gains[3], const int k[3], float out[3][2]) const {
+void PrintContinuum::trc_at(double a, const double gains[3], std::vector<float> trc[3], int points) const {
+  const int n = std::max(points, 2);
+  const double ramp = print_curve_ramp(n);
+  const PrintGridCache* cache = print_grid_cache(n);
+  const double dl_max = -std::log10(1e-7 / n0);
   double t[3] = {0.0, 0.0, 0.0};
   if (!a_mid.empty()) tilt_at(a, t);
   for (int c = 0; c < 3; ++c) {
     const double gain = gains ? gains[c] : 1.0;
+    const double dl_shift = std::log10(gain / n0);
+    trc[c].resize((size_t)n);
+    double run = -INFINITY;
+    for (int i = 0; i < n; ++i) {
+      run = std::max(run, print_curve_entry_cached(g, paper, a, n0, t[c], gain, dl_shift, dl_max, c, i, n, &scene,
+                                                   cache));
+      trc[c][(size_t)i] = print_trc_float(run + ramp * i);
+    }
+  }
+}
+
+void PrintContinuum::trc_entries_at(double a, const double gains[3], const int k[3], float out[3][2],
+                                    int points) const {
+  const int n = std::max(points, 2);
+  const double ramp = print_curve_ramp(n);
+  const PrintGridCache* cache = print_grid_cache(n);
+  const double dl_max = -std::log10(1e-7 / n0);
+  double t[3] = {0.0, 0.0, 0.0};
+  if (!a_mid.empty()) tilt_at(a, t);
+  for (int c = 0; c < 3; ++c) {
+    const double gain = gains ? gains[c] : 1.0;
+    const double dl_shift = std::log10(gain / n0);
     // The curve is held non-decreasing by a running maximum from its first entry (bracket_print_curves). With the
     // grey balance curve's column rising, Paper_c falling and 1 + tilt not below 0, as every built-in bundle and
     // material has them, each entry is already its running maximum, so two entries are computed; otherwise every
@@ -888,14 +970,70 @@ void PrintContinuum::trc_entries_at(double a, const double gains[3], const int k
     for (size_t i = 1; i < pc.size() && rising; ++i) rising = pc[i] <= pc[i - 1];
     double run = -INFINITY;
     for (int i = rising ? k[c] : 0; i <= k[c] + 1; ++i) {
-      run = std::max(run, print_curve_entry(g, paper, a, n0, t[c], gain, c, i, &scene));
-      if (i >= k[c]) out[c][i - k[c]] = print_trc_code(run + 1e-9 * i);
+      run = std::max(run, print_curve_entry_cached(g, paper, a, n0, t[c], gain, dl_shift, dl_max, c, i, n, &scene,
+                                                   cache));
+      if (i >= k[c]) out[c][i - k[c]] = print_trc_float(run + ramp * i);
     }
   }
 }
 
-void PrintContinuum::set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3]) const {
-  trc_at(a, gains, prof.in_trc);
+void PrintContinuum::apply_trc_at(double a, const double gains[3], const Rgb* in, Rgb* out, int count,
+                                  int points) const {
+  if (count <= 0) return;
+  const int n = std::max(points, 2);
+  const double ramp = print_curve_ramp(n);
+  const PrintGridCache* cache = print_grid_cache(n);
+  const double dl_max = -std::log10(1e-7 / n0);
+  double t[3] = {0.0, 0.0, 0.0};
+  if (!a_mid.empty()) tilt_at(a, t);
+  const float scale_n = (float)(n - 1);
+  for (int c = 0; c < 3; ++c) {
+    const double gain = gains ? gains[c] : 1.0;
+    const double dl_shift = std::log10(gain / n0);
+    const std::vector<double>& gc = g.apd[c];
+    const std::vector<double>& pc = paper[c];
+    bool rising = 1.0 + t[c] >= 0.0 && !(c > 0 && scene.active());
+    for (size_t i = 1; i < gc.size() && rising; ++i) rising = gc[i] >= gc[i - 1];
+    for (size_t i = 1; i < pc.size() && rising; ++i) rising = pc[i] <= pc[i - 1];
+    if (rising) {
+      for (int p = 0; p < count; ++p) {
+        const float val = c == 0 ? in[p].r : (c == 1 ? in[p].g : in[p].b);
+        const float scaled = val * scale_n;
+        int k = (int)scaled;
+        k = k < 0 ? 0 : (k > n - 2 ? n - 2 : k);
+        const float delta = scaled - (float)k;
+        const float y0 = print_trc_float(
+            print_curve_entry_cached(g, paper, a, n0, t[c], gain, dl_shift, dl_max, c, k, n, &scene, cache) +
+            ramp * k);
+        const float y1 = print_trc_float(
+            print_curve_entry_cached(g, paper, a, n0, t[c], gain, dl_shift, dl_max, c, k + 1, n, &scene, cache) +
+            ramp * (k + 1));
+        const float res = y0 * (1.0f - delta) + y1 * delta;
+        if (c == 0) out[p].r = res;
+        else if (c == 1) out[p].g = res;
+        else out[p].b = res;
+      }
+    } else {
+      std::vector<float> tbl((size_t)n);
+      double run = -INFINITY;
+      for (int i = 0; i < n; ++i) {
+        run = std::max(run, print_curve_entry_cached(g, paper, a, n0, t[c], gain, dl_shift, dl_max, c, i, n, &scene,
+                                                     cache));
+        tbl[(size_t)i] = print_trc_float(run + ramp * i);
+      }
+      for (int p = 0; p < count; ++p) {
+        const float val = c == 0 ? in[p].r : (c == 1 ? in[p].g : in[p].b);
+        const float res = apply_trc(val, tbl.data(), n);
+        if (c == 0) out[p].r = res;
+        else if (c == 1) out[p].g = res;
+        else out[p].b = res;
+      }
+    }
+  }
+}
+
+void PrintContinuum::set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3], int points) const {
+  trc_at(a, gains, prof.in_trc, points);
   for (int c = 0; c < 3; ++c) prof.data.in_trc_size[c] = (int)prof.in_trc[c].size();
   prof.rebind_pointers();
 }
