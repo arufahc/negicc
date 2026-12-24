@@ -89,6 +89,7 @@ constexpr double kToneWhiteStarts[3] = {100.0, 110.0, 85.0};
 // the export converts, through the kernel: the 2 x 2 pixels at the origin of every kToneClipSampleStep x
 // kToneClipSampleStep block, so the sample covers each phase of a 2 x 2 colour mosaic the image was demosaiced from.
 constexpr double kToneClipAllowance = 0.005;
+constexpr double kToneWhiteClipAllowance = 0.001;
 constexpr double kToneClipShares[5] = {1.0, 0.75, 0.5, 0.25, 0.0};
 // The curve kept when no share holds both ends (--tone_stage auto, highlights_first, least_total). Each share's
 // candidate is the curve the check tried last at it: the whole shadow move, or the scaled one where the black end
@@ -152,23 +153,23 @@ std::vector<float> tone_table(const ToneCurve& q);
 bool tone_curve_ok(const ToneCurve& q);
 
 // The white end's rule alone, for a caller that measures white clipping only: which of kToneClipShares to keep, as an
-// index: 0 (the designed moves) when the designed curve clips no more than kToneClipAllowance beyond white_before (the
-// conversion's own white clipping); else the largest share that does not; else the share that clips least (the
+// index: 0 (the designed moves) when the designed curve clips no more than kToneWhiteClipAllowance beyond white_before
+// (the conversion's own white clipping); else the largest share that does not; else the share that clips least (the
 // larger on a tie). tone_plan_for_image checks both ends. white_after_of(k) gives the white clipping with the
 // curve planned at kToneClipShares[k]; it is called for k = 0 first and for no share after the one kept.
 int tone_pick_clip_share(double white_before, const std::function<double(int)>& white_after_of);
 
 // The clip check's sample of the unconverted image img (the 2 x 2 pixels at the origin of every kToneClipSampleStep
 // block that lie inside the inner crop, kToneClipCrop), converted through pc and matrix up to the tone curve: each
-// pixel's display value (convert_pixel_display in the colour pipeline part above). It is converted once per conversion,
-// and every curve the plan tries is applied to it (tone_clip_shares).
+// pixel's display value (or post-shoulder target linear RGB when wide is non-null). It is converted once per
+// conversion, and every curve the plan tries is applied to it (tone_clip_shares).
 std::vector<negicc::Rgb> tone_clip_sample(const negicc::PipelineConfig& pc, const float* matrix, const uint16_t* img,
-                                          int w, int h, int stride);
-// The shares of the sample that the rest of the conversion through pc (the tone curve on an sRGB export, then the
-// encoding) puts at white (a channel at the 16-bit maximum) and at black (a channel at 0): with pc as it is (q null),
-// or with curve q's table. Either output may be null.
+                                          int w, int h, int stride, const negicc::WideOutput* wide = nullptr);
+// The shares of the sample that the rest of the conversion through pc (the tone curve on an sRGB or wide-gamut export,
+// then the encoding) puts at white (a channel at the 16-bit maximum) and at black (a channel at 0): with pc as it is
+// (q null), or with curve q's table. Either output may be null.
 void tone_clip_shares(const negicc::PipelineConfig& pc, const std::vector<negicc::Rgb>& sample, const ToneCurve* q,
-                      double* white, double* black);
+                      double* white, double* black, const negicc::WideOutput* wide = nullptr);
 
 // Whether a plan's kept shares move nothing: the highlight and range moves and the shadow move all at share 0. The
 // targets are then the render's own descriptors, and the stage applies no curve: the conversion is the one without
@@ -179,16 +180,14 @@ inline bool tone_moves_nothing(double share, double shadow_share) { return share
 // The plan's curve for the image the export converts (its clip check's sample, tone_clip_sample, through pc): the
 // designed moves (designed, solved for designed_targets by tone_plan at share 1) when both ends hold against the
 // conversion's own shares (white_before, black_before: tone_clip_shares without a curve), else the moves scaled as
-// kToneClipAllowance says, and fallback when no share holds both ends. share gets the share of the highlight and
-// range moves kept, shadow_share (when given) that of the shadow move, fell_back (when given) whether no share
-// held, so that fallback chose the curve, and white_after and black_after (when given) the sample's shares at white
-// and at black with the curve kept, as the check counted them.
+// kToneWhiteClipAllowance / kToneClipAllowance say, and fallback when no share holds both ends.
 ToneCurve tone_plan_for_image(const ToneDescriptors& render, double pred_L2, double pred_L98, double pred_range,
                               const negicc::PipelineConfig& pc, const std::vector<negicc::Rgb>& sample,
                               double white_before, double black_before, const ToneCurve& designed,
                               const ToneTargets& designed_targets, ToneTargets* targets, double* share,
                               double* shadow_share = nullptr, ToneClipFallback fallback = kToneFallbackShadowsFirst,
-                              bool* fell_back = nullptr, double* white_after = nullptr, double* black_after = nullptr);
+                              bool* fell_back = nullptr, double* white_after = nullptr, double* black_after = nullptr,
+                              const negicc::WideOutput* wide = nullptr);
 
 // The tone stage's plan as the conversion solves it after the curve fit (from the fit's ToneStagePlan: the heads'
 // predictions and the final render's preview): the preview's descriptors, the targets and the curve between them.

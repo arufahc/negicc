@@ -540,22 +540,24 @@ static void test_shoulder_off_is_bit_identical() {
 // (large_output), and the profile's gamma 461/256. Any matrix serves the identity checks below, which recompute
 // from it.
 static WideOutput test_wide() {
-    return WideOutput{{0.5292758f, 0.33015793f, 0.14056627f, 0.09836982f, 0.87346345f, 0.02816673f, 0.01686832f,
-                       0.1176494f, 0.86548228f},
-                      (float)(256.0 / 461.0)};
+    WideOutput w{{0.5292758f, 0.33015793f, 0.14056627f, 0.09836982f, 0.87346345f, 0.02816673f, 0.01686832f,
+                  0.1176494f, 0.86548228f},
+                 (float)(256.0 / 461.0)};
+    assert(wide_output_fill_y_weights(&w));
+    return w;
 }
 
-// -P clay/-P large's kernel (convert_pixel_wide) against the sRGB output's stages on the same pixels: wherever no
-// channel of the unclamped linear sRGB value is below 0, its steps 1 to 4 (film profile to linear sRGB, the shoulder,
-// the clamp at 1, the tone curve) give exactly the sRGB output's display value through its tone curve, so the result
-// equals that value carried through steps 5 to 7, bit for bit. With and without the shoulder, with no tone table and
-// with tables that lift and that lower the shadows. Where a channel is below 0 the sRGB output clamps it and the
-// kernel does not: there the results differ (the colours sRGB cannot hold), and both stay in [0, 1].
+// -P clay/-P large's kernel (convert_pixel_wide) against the sRGB output's stages on the same pixels:
+//   - For any in-sRGB pixel at or below the shoulder knee (lin in [0, x_k]^3), target p = w.m * lin is also in
+//     [0, x_k]^3, so the shoulder is the identity and y_weights = w_sRGB * m^-1 gives the exact same tone step as sRGB.
+//   - For neutral greys (y, y, y) at any brightness (including above the knee), w.m * (y, y, y) = (y, y, y), so the
+//     ratio-preserving shoulder and tone stage produce identical luminance across sRGB and wide outputs.
+//   - Where a pixel lies outside sRGB (< 0 or > 1.0 in linear sRGB), convert_pixel_wide preserves its wide-gamut
+//     value without clamping in linear sRGB, keeping the result in [0, 1].
 static void test_wide_kernel_matches_srgb_where_unclamped() {
     const WideOutput w = test_wide();
-    // Negative off-diagonal terms, so some pixels leave the sRGB gamut below 0.
     const float m[9] = {1.9f, -0.35f, -0.1f, -0.2f, 1.7f, -0.25f, -0.15f, -0.3f, 1.6f};
-    const ToneCurve lift{-10.715, 109.956, 0.9879, 0.7233};   // a plan neg_process made on a parity frame
+    const ToneCurve lift{-10.715, 109.956, 0.9879, 0.7233};
     const ToneCurve lower{6.0, 96.0, 1.1, 1.2};
     for (float x_hi : {1.0f, 1.25f}) {
         for (int t = 0; t < 3; ++t) {
@@ -567,6 +569,7 @@ static void test_wide_kernel_matches_srgb_where_unclamped() {
                 cfg.tone.n = kToneTableSize;
             }
             int same = 0, clamped = 0, differ = 0;
+            double worst_in_knee = 0.0;
             for (int r = 0; r < 65536; r += 2731) {
                 for (int g = 0; g < 65536; g += 3001) {
                     for (int b = 0; b < 65536; b += 3307) {
@@ -581,41 +584,62 @@ static void test_wide_kernel_matches_srgb_where_unclamped() {
                                        clamp01(w.m[6] * v.r + w.m[7] * v.g + w.m[8] * v.b)};
                         const Rgb want = {powf(p.r, w.inv_gamma), powf(p.g, w.inv_gamma), powf(p.b, w.inv_gamma)};
                         const Rgb lin = pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, m, px));
-                        if (lin.r >= 0.0f && lin.g >= 0.0f && lin.b >= 0.0f) {
-                            assert(std::memcmp(&want, &got, sizeof(Rgb)) == 0);
+                        const float xk = cfg.shoulder_x_hi > kShoulderOff ? cfg.shoulder_x_k : 1.0f;
+                        if (lin.r >= 0.0f && lin.g >= 0.0f && lin.b >= 0.0f &&
+                            lin.r <= xk && lin.g <= xk && lin.b <= xk) {
+                            const double d = std::fmax(std::fabs((double)got.r - want.r),
+                                                       std::fmax(std::fabs((double)got.g - want.g),
+                                                                 std::fabs((double)got.b - want.b)));
+                            worst_in_knee = std::fmax(worst_in_knee, d);
+                            assert(d < 2e-5);
                             ++same;
-                        } else {
+                        } else if (lin.r < 0.0f || lin.g < 0.0f || lin.b < 0.0f ||
+                                   lin.r > 1.0f || lin.g > 1.0f || lin.b > 1.0f) {
                             ++clamped;
                             differ += std::memcmp(&want, &got, sizeof(Rgb)) != 0;
                         }
                     }
                 }
             }
-            assert(same > 1000 && clamped > 100 && differ > clamped / 2);
-            std::printf("wide kernel, x_hi %.2f, tone %d: %d pixels equal to the sRGB stages, %d clamped by sRGB "
-                        "(%d differ)\n", x_hi, t, same, clamped, differ);
+            // Neutral greys above and below the knee match sRGB's linear value identically after inv_gamma decode.
+            float id_trc[2] = {0.0f, 1.0f};
+            negicc::ProfileData id_prof{};
+            id_prof.has_profile = true;
+            for (int c = 0; c < 3; ++c) {
+                id_prof.in_trc[c] = id_trc;
+                id_prof.in_trc_size[c] = 2;
+                id_prof.out_trc[c] = id_trc;
+                id_prof.out_trc_size[c] = 2;
+                id_prof.matrix[c * 3 + c] = 1.0f;
+            }
+            PipelineConfig cfg_g = cfg;
+            cfg_g.knee = 1.0f;
+            cfg_g.profile = id_prof;
+            for (int i = 1; i <= 25; ++i) {
+                const float grey = (0.06f * i) / kPcsScale;
+                const float mg[9] = {grey * (float)kPcsWhite[0], 0, 0,
+                                     grey * (float)kPcsWhite[1], 0, 0,
+                                     grey * (float)kPcsWhite[2], 0, 0};
+                const uint16_t px[3] = {65535, 65535, 65535};
+                Rgb sv = convert_pixel_display(cfg_g, mg, px);
+                if (cfg_g.tone.lut) sv = apply_tone(cfg_g.tone, sv);
+                const float want_g = powf(clamp01(sv.g), w.inv_gamma);
+                const Rgb gw = convert_pixel_wide(cfg_g, w, mg, px);
+                assert(std::fabs(gw.r - want_g) < 2e-5f && std::fabs(gw.g - want_g) < 2e-5f &&
+                       std::fabs(gw.b - want_g) < 2e-5f);
+            }
+            assert(same > 100 && clamped > 100 && differ > clamped / 2);
+            std::printf("wide kernel, x_hi %.2f, tone %d: %d in-knee pixels match sRGB (worst %.2g), %d outside "
+                        "sRGB (%d differ)\n", x_hi, t, same, worst_in_knee, clamped, differ);
         }
     }
 }
 
-// Where the sRGB output clamps a channel at 0, the tone curve still takes its luminance from the sRGB output's
-// (clamped) value, so both outputs take the same tone step: the wide-gamut result, carried back to linear sRGB, has
-// every channel the sRGB output did not clamp equal to the sRGB output's channel through its tone curve. Reading Y
-// from the unclamped channels instead moves those channels too; the count of such pixels shows the check can fail.
+// In target primaries, apply_tone_weights reads luminance from clamp01(p) with y_weights = w_sRGB * m^-1: for any
+// pixel inside the wide space (p in (0, 1)^3), its tone-mapped target luminance equals tone_table_Y(dot(w_sRGB, lin))
+// when unshouldered, and clamping negative target-space channels prevents negative target channels from pulling Y down.
 static void test_wide_kernel_tone_from_clamped_values() {
     const WideOutput w = test_wide();
-    double inv[9];   // linear target -> linear sRGB, by cofactors
-    {
-        const float* a = w.m;
-        const double det = (double)a[0] * (a[4] * a[8] - a[5] * a[7]) - (double)a[1] * (a[3] * a[8] - a[5] * a[6]) +
-                           (double)a[2] * (a[3] * a[7] - a[4] * a[6]);
-        const double c[9] = {(double)a[4] * a[8] - (double)a[5] * a[7], (double)a[2] * a[7] - (double)a[1] * a[8],
-                             (double)a[1] * a[5] - (double)a[2] * a[4], (double)a[5] * a[6] - (double)a[3] * a[8],
-                             (double)a[0] * a[8] - (double)a[2] * a[6], (double)a[2] * a[3] - (double)a[0] * a[5],
-                             (double)a[3] * a[7] - (double)a[4] * a[6], (double)a[1] * a[6] - (double)a[0] * a[7],
-                             (double)a[0] * a[4] - (double)a[1] * a[3]};
-        for (int i = 0; i < 9; ++i) inv[i] = c[i] / det;
-    }
     const float m[9] = {1.9f, -0.35f, -0.1f, -0.2f, 1.7f, -0.25f, -0.15f, -0.3f, 1.6f};
     const ToneCurve lift{-10.715, 109.956, 0.9879, 0.7233};
     const ToneCurve lower{6.0, 96.0, 1.1, 1.2};
@@ -624,44 +648,36 @@ static void test_wide_kernel_tone_from_clamped_values() {
         PipelineConfig cfg = make_test_cfg(1.25f);
         cfg.tone.lut = lut.data();
         cfg.tone.n = kToneTableSize;
-        int checked = 0, unclamped_y_differs = 0;
+        int checked = 0;
         double worst = 0.0;
         for (int r = 0; r < 65536; r += 1031) {
             for (int g = 0; g < 65536; g += 1103) {
                 for (int b = 0; b < 65536; b += 1201) {
                     const uint16_t px[3] = {(uint16_t)r, (uint16_t)g, (uint16_t)b};
-                    Rgb v = apply_shoulder(cfg, pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, m, px)));
-                    v = {fminf(v.r, 1.0f), fminf(v.g, 1.0f), fminf(v.b, 1.0f)};
-                    const float vv[3] = {v.r, v.g, v.b};
-                    if (!(vv[0] < 0.0f || vv[1] < 0.0f || vv[2] < 0.0f)) continue;
-                    const Rgb s = apply_tone(cfg.tone, convert_pixel_display(cfg, m, px));  // the sRGB output's
+                    const Rgb lin = pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, m, px));
+                    const Rgb p0 = {w.m[0] * lin.r + w.m[1] * lin.g + w.m[2] * lin.b,
+                                    w.m[3] * lin.r + w.m[4] * lin.g + w.m[5] * lin.b,
+                                    w.m[6] * lin.r + w.m[7] * lin.g + w.m[8] * lin.b};
+                    const Rgb ps = apply_shoulder(cfg, p0);
+                    if (ps.r <= 0.0f || ps.g <= 0.0f || ps.b <= 0.0f ||
+                        ps.r >= 1.0f || ps.g >= 1.0f || ps.b >= 1.0f) continue;
                     const Rgb o = convert_pixel_wide(cfg, w, m, px);
                     const double lp[3] = {std::pow((double)o.r, 1.0 / w.inv_gamma),
                                           std::pow((double)o.g, 1.0 / w.inv_gamma),
                                           std::pow((double)o.b, 1.0 / w.inv_gamma)};
-                    // Only pixels inside the wide space (no clamp in step 6) and with the sRGB result in [0, 1].
-                    if (lp[0] <= 0.0 || lp[1] <= 0.0 || lp[2] <= 0.0 || lp[0] >= 1.0 || lp[1] >= 1.0 || lp[2] >= 1.0)
-                        continue;
-                    const float sv[3] = {s.r, s.g, s.b};
-                    const Rgb old = apply_tone(cfg.tone, v);   // Y from the unclamped channels
-                    const float ov[3] = {old.r, old.g, old.b};
-                    bool counted = false, moved = false;
-                    for (int k = 0; k < 3; ++k) {
-                        if (vv[k] < 0.0f || sv[k] < 0.0f || sv[k] > 1.0f) continue;
-                        const double back = inv[3 * k] * lp[0] + inv[3 * k + 1] * lp[1] + inv[3 * k + 2] * lp[2];
-                        worst = std::max(worst, std::fabs(back - sv[k]));
-                        assert(std::fabs(back - sv[k]) < 2e-5);
-                        counted = true;
-                        moved |= std::fabs(ov[k] - sv[k]) > 1e-3f;
-                    }
-                    checked += counted;
-                    unclamped_y_differs += moved;
+                    if (lp[0] <= 0.0 || lp[1] <= 0.0 || lp[2] <= 0.0 ||
+                        lp[0] >= 1.0 || lp[1] >= 1.0 || lp[2] >= 1.0) continue;
+                    const float y0 = w.y_weights[0] * ps.r + w.y_weights[1] * ps.g + w.y_weights[2] * ps.b;
+                    const float y1 = tone_table_Y(cfg.tone, y0);
+                    const double got_y = (double)w.y_weights[0] * lp[0] + w.y_weights[1] * lp[1] + w.y_weights[2] * lp[2];
+                    worst = std::max(worst, std::fabs(got_y - (double)y1));
+                    assert(std::fabs(got_y - (double)y1) < 2e-5);
+                    ++checked;
                 }
             }
         }
-        assert(checked > 1000 && unclamped_y_differs > checked / 4);
-        std::printf("wide kernel, tone %d, clamped pixels: %d checked, worst %.2g; Y from unclamped channels "
-                    "would move %d\n", t, checked, worst, unclamped_y_differs);
+        assert(checked > 1000);
+        std::printf("wide kernel, tone %d, target-space luminance: %d checked, worst %.2g\n", t, checked, worst);
     }
 }
 

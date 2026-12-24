@@ -91,6 +91,7 @@ using negicc::kToneRangeMove;
 using negicc::kToneShadowMove;
 using negicc::kToneTableSize;
 using negicc::kToneTopSlope;
+using negicc::kToneWhiteClipAllowance;
 using negicc::kToneWhiteStarts;
 using negicc::plan_auto_tone_stage;
 using negicc::tone_clip_sample;

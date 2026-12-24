@@ -245,16 +245,15 @@ bool clut_fit_shoulder_on(const PipelineConfig* cfg) {
   return cfg && cfg->encoding == ENCODE_SRGB && cfg->shoulder_x_hi > kShoulderOff;
 }
 
-// The value a channel shows: held at 0, through the shoulder (apply_shoulder_channel), held to [0, 1].
-double clut_fit_show(const PipelineConfig* cfg, double x) {
-  x = std::max(x, 0.0);
-  if (clut_fit_shoulder_on(cfg)) x = apply_shoulder_channel(*cfg, (float)x);
-  return std::clamp(x, 0.0, 1.0);
+// Scalar forward shoulder on peak M >= 0: identity up to shoulder_x_k, apply_shoulder_channel above, clamped to [0, 1].
+double clut_fit_show_scalar(const PipelineConfig* cfg, double m) {
+  m = std::max(m, 0.0);
+  if (clut_fit_shoulder_on(cfg)) m = apply_shoulder_channel(*cfg, (float)m);
+  return std::clamp(m, 0.0, 1.0);
 }
 
-// The value that shows y: the shoulder's inverse (the identity at and below its knee); NaN where no value shows it
-// (below 0, or at or above the shoulder's ceiling, or 1 without it).
-double clut_fit_unshow(const PipelineConfig* cfg, double y) {
+// Scalar inverse shoulder on y in [0, y_c): identity at and below shoulder_x_k; NaN below 0 or at/above ceiling.
+double clut_fit_unshow_scalar(const PipelineConfig* cfg, double y) {
   if (!(y >= 0.0)) return NAN;
   if (!clut_fit_shoulder_on(cfg)) return y < 1.0 ? y : NAN;
   const PipelineConfig& c = *cfg;
@@ -270,7 +269,17 @@ double clut_fit_unshow(const PipelineConfig* cfg, double y) {
 void ClutFit::apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* cfg,
                                 bool keeps_outside) const {
   for (int c = 0; c < 3; ++c) out[c] = in[c];
-  const double shown[3] = {clut_fit_show(cfg, in[0]), clut_fit_show(cfg, in[1]), clut_fit_show(cfg, in[2])};
+  const bool sh_on = clut_fit_shoulder_on(cfg);
+  const double pos[3] = {std::max(in[0], 0.0), std::max(in[1], 0.0), std::max(in[2], 0.0)};
+  const double M = std::max(pos[0], std::max(pos[1], pos[2]));
+  double shown[3];
+  if (sh_on) {
+    const double M0 = clut_fit_show_scalar(cfg, M);
+    const double s0 = M > 0.0 ? M0 / M : 1.0;
+    for (int c = 0; c < 3; ++c) shown[c] = std::clamp(pos[c] * s0, 0.0, 1.0);
+  } else {
+    for (int c = 0; c < 3; ++c) shown[c] = std::clamp(pos[c], 0.0, 1.0);
+  }
   double lab[3], d[2];
   clut_fit_rgb_to_lab(shown, lab);
   delta(lab[0], lab[1], lab[2], d);
@@ -279,14 +288,45 @@ void ClutFit::apply_linear_srgb(const double in[3], double out[3], const Pipelin
   double e0[3], e1[3];
   clut_fit_lab_to_rgb(lab, e0);
   clut_fit_lab_to_rgb(moved, e1);
+  if (!sh_on) {
+    for (int c = 0; c < 3; ++c) {
+      const double D = e1[c] - e0[c];
+      const bool shows = !keeps_outside || (in[c] >= 0.0 && std::isfinite(clut_fit_unshow_scalar(cfg, shown[c])));
+      const double x = shows ? clut_fit_unshow_scalar(cfg, shown[c] + D) : NAN;
+      out[c] = std::isfinite(x) ? x : in[c] + D;
+    }
+    return;
+  }
+  // Ratio-preserving 3-channel scalar inverse with a continuous C0 join at M1 = y_c:
+  // - For M < x_hi and M1 < y_c: M_out = f_shoulder^-1(M1) (exact inverse).
+  // - For M < x_hi and M1 >= y_c: M_out = x_hi + (M1 - y_c) (joins continuously at x_hi instead of dropping to in + D).
+  // - For M >= x_hi: M_out = max(M + (M1 - y_c), 0) when M1 >= y_c or keeps_outside (exact identity at D = 0, joins
+  //   continuously at M = x_hi for M1 >= y_c, and preserves headroom past x_hi for wide outputs); otherwise
+  //   f_shoulder^-1(M1) pulls inward on sRGB-clamped outputs.
+  // - Negative out-of-gamut channels (in[c] < 0) move by in[c] + D when keeps_outside is true.
+  const double x_hi = (double)cfg->shoulder_x_hi;
+  const double y_c = (double)cfg->shoulder_y_c;
+  double D[3], target[3];
   for (int c = 0; c < 3; ++c) {
-    // On an output that keeps what lies outside what the picture shows, a channel no value shows as it is (below 0,
-    // or at or above the shoulder's ceiling, or 1 without it) moves by D from where it is, whichever way D points: it
-    // is not pulled back inside.
-    const double D = e1[c] - e0[c];
-    const bool shows = !keeps_outside || (in[c] >= 0.0 && std::isfinite(clut_fit_unshow(cfg, shown[c])));
-    const double x = shows ? clut_fit_unshow(cfg, shown[c] + D) : NAN;
-    out[c] = std::isfinite(x) ? x : in[c] + D;
+    D[c] = e1[c] - e0[c];
+    target[c] = shown[c] + D[c];
+  }
+  const double M1 = std::max(target[0], std::max(target[1], target[2]));
+  double scale = 1.0;
+  if (M1 > 0.0) {
+    double M_out;
+    if (M < x_hi) {
+      M_out = M1 < y_c ? clut_fit_unshow_scalar(cfg, M1) : x_hi + (M1 - y_c);
+    } else if (M1 >= y_c || keeps_outside) {
+      M_out = std::max(M + (M1 - y_c), 0.0);
+    } else {
+      M_out = clut_fit_unshow_scalar(cfg, M1);
+    }
+    scale = M_out / M1;
+  }
+  for (int c = 0; c < 3; ++c) {
+    if (keeps_outside && in[c] < 0.0) out[c] = in[c] + D[c];
+    else out[c] = target[c] * scale;
   }
 }
 

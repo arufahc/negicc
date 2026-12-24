@@ -98,8 +98,23 @@ void check_wide_vs_lcms(const char* name, const WideOutput& w, const unsigned ch
     }
   }
 
-  // Dense 3D grid in linear target space [0.02, 0.98]^3 mapped to PCS via the profile's own colorants, including
-  // wide-gamut colours whose linear sRGB has a negative channel (where linear sRGB <= 1.0 so upper clamp does not fire).
+  // Verify y_weights = w_sRGB * m^-1: weights sum to 1 and preserve sRGB luminance under w.m.
+  {
+    const double wsum = (double)w.y_weights[0] + w.y_weights[1] + w.y_weights[2];
+    check(std::fabs(wsum - 1.0) < 1e-6, "wide y_weights sum to 1.0");
+    const double srgb_pts[3][3] = {{0.8, 0.2, 0.1}, {0.1, 0.9, 0.3}, {0.2, 0.3, 0.95}};
+    for (const auto& v : srgb_pts) {
+      const double y_srgb = 0.212671 * v[0] + 0.715160 * v[1] + 0.072169 * v[2];
+      const double p[3] = {w.m[0] * v[0] + w.m[1] * v[1] + w.m[2] * v[2],
+                           w.m[3] * v[0] + w.m[4] * v[1] + w.m[5] * v[2],
+                           w.m[6] * v[0] + w.m[7] * v[1] + w.m[8] * v[2]};
+      const double y_wide = (double)w.y_weights[0] * p[0] + w.y_weights[1] * p[1] + w.y_weights[2] * p[2];
+      check(std::fabs(y_wide - y_srgb) < 1e-5, "wide y_weights match sRGB luminance");
+    }
+  }
+
+  // Dense 3D grid in linear target space [0.02, 0.98]^3 mapped to PCS via the profile's own colorants, covering ALL
+  // 1,331 in-gamut colours including wide-gamut highlights where linear sRGB < 0 or > 1.0 (no premature clamp).
   const cmsTagSignature ctags[3] = {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag};
   double col[9];
   for (int c = 0; c < 3; ++c) {
@@ -109,8 +124,12 @@ void check_wide_vs_lcms(const char* name, const WideOutput& w, const unsigned ch
     col[6 + c] = xyz->Z;
   }
 
+  PipelineConfig cfg{};
+  cfg.encoding = negicc::ENCODE_SRGB;
+  cfg.knee = 1.0f;
+  const uint16_t full_px[3] = {65535, 65535, 65535};
   double worst = 0.0;
-  int checked = 0, outside_srgb = 0;
+  int checked = 0, outside_srgb = 0, above_one_srgb = 0;
   for (int ri = 0; ri <= 10; ++ri)
     for (int gi = 0; gi <= 10; ++gi)
       for (int bi = 0; bi <= 10; ++bi) {
@@ -119,23 +138,24 @@ void check_wide_vs_lcms(const char* name, const WideOutput& w, const unsigned ch
                                col[3] * t[0] + col[4] * t[1] + col[5] * t[2],
                                col[6] * t[0] + col[7] * t[1] + col[8] * t[2]};
         const Rgb lin_srgb = pcs_to_linear_srgb_unclamped({(float)pcs[0], (float)pcs[1], (float)pcs[2]});
-        if (lin_srgb.r > 1.0f || lin_srgb.g > 1.0f || lin_srgb.b > 1.0f) continue;
-        if (lin_srgb.r < 0.0f || lin_srgb.g < 0.0f || lin_srgb.b < 0.0f) ++outside_srgb;
-        const Rgb p = {clamp01(w.m[0] * lin_srgb.r + w.m[1] * lin_srgb.g + w.m[2] * lin_srgb.b),
-                       clamp01(w.m[3] * lin_srgb.r + w.m[4] * lin_srgb.g + w.m[5] * lin_srgb.b),
-                       clamp01(w.m[6] * lin_srgb.r + w.m[7] * lin_srgb.g + w.m[8] * lin_srgb.b)};
-        const double enc[3] = {std::pow((double)p.r, (double)w.inv_gamma),
-                               std::pow((double)p.g, (double)w.inv_gamma),
-                               std::pow((double)p.b, (double)w.inv_gamma)};
+        const bool lt0 = lin_srgb.r < 0.0f || lin_srgb.g < 0.0f || lin_srgb.b < 0.0f;
+        const bool gt1 = lin_srgb.r > 1.0f || lin_srgb.g > 1.0f || lin_srgb.b > 1.0f;
+        if (lt0 || gt1) ++outside_srgb;
+        if (gt1) ++above_one_srgb;
+        const float mat[9] = {(float)pcs[0], 0, 0, (float)pcs[1], 0, 0, (float)pcs[2], 0, 0};
+        const Rgb got = convert_pixel_wide(cfg, w, mat, full_px);
+        const double enc[3] = {got.r, got.g, got.b};
         double ref[3] = {0, 0, 0};
         cmsDoTransform(xf, pcs, ref, 1);
         for (int c = 0; c < 3; ++c) worst = std::fmax(worst, std::fabs(enc[c] - ref[c]));
         ++checked;
       }
 
-  std::printf("%s: checked %d grid colours (%d outside sRGB), max diff vs Little-CMS = %.3g (%.2f u16 codes)\n",
-              name, checked, outside_srgb, worst, worst * 65535.0);
-  check(checked > 500 && outside_srgb > 50, "tested both in-sRGB and wide-gamut colours");
+  std::printf("%s: checked %d grid colours (%d outside sRGB, %d with lin_sRGB > 1), max diff vs Little-CMS = %.3g "
+              "(%.2f u16 codes)\n",
+              name, checked, outside_srgb, above_one_srgb, worst, worst * 65535.0);
+  check(checked == 1331 && outside_srgb > 200 && above_one_srgb > 200,
+        "checked all 1331 grid colours including lin_sRGB > 1.0");
   check(worst < 2e-5, "matches Little-CMS XYZ D50 -> target ICC within 2e-5 (~1 u16 code)");
 
   cmsDeleteTransform(xf);

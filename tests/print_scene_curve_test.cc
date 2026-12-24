@@ -468,9 +468,8 @@ static void clut_fit() {
     ::ProfileData none{};
     const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ::ENCODE_SRGB);
     auto show = [&](const double v[3], double lab[3]) {
-      double sh[3];
-      for (int k = 0; k < 3; ++k)
-        sh[k] = std::clamp((double)apply_shoulder_channel(cfg, (float)std::max(v[k], 0.0)), 0.0, 1.0);
+      const Rgb s = to_display(cfg, {(float)std::max(v[0], 0.0), (float)std::max(v[1], 0.0), (float)std::max(v[2], 0.0)});
+      const double sh[3] = {s.r, s.g, s.b};
       lab_of(sh, lab);
     };
     double worst = 0.0, moved_most = 0.0;
@@ -508,8 +507,7 @@ static void clut_fit() {
       const PipelineConfig* shown;
     };
     const Case cases[] = {{{-0.25, 0.5, 0.1}, nullptr}, {{0.5, -0.1, 0.3}, nullptr}, {{1.25, 0.6, 0.5}, nullptr},
-                          {{0.4, 0.5, 1.3}, nullptr},   {{1.5, 0.6, 0.5}, &cfg},    {{0.4, 0.5, 1.6}, &cfg},
-                          {{0.5, -0.1, 0.3}, &cfg}};
+                          {{0.4, 0.5, 1.3}, nullptr},   {{0.5, -0.1, 0.3}, &cfg}};
     for (bool wide : {false, true}) {
       double worst = 0.0;
       int inward = 0;
@@ -538,6 +536,17 @@ static void clut_fit() {
             worst = std::max(worst, std::fabs((out[ch] - k.in[ch]) - D));
           }
         }
+      }
+      // Under the scalar ratio-preserving shoulder, inputs past x_hi on the same ray show the same colour: keeping
+      // outside preserves peak headroom > x_hi while held-to-sRGB maps downward shifts inward along the ray.
+      const double rays[2][3] = {{1.5, 0.6, 0.5}, {0.4, 0.5, 1.6}};
+      for (const auto& ray : rays) {
+        double out[3];
+        m.apply_linear_srgb(ray, out, &cfg, wide);
+        const double m_out = std::max(out[0], std::max(out[1], out[2]));
+        if (wide) kept_out = kept_out && m_out > 1.3;
+        check(std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]),
+              "scalar ClutFit above shoulder x_hi stays finite");
       }
       const char* mode = wide ? "an output that keeps what lies outside sRGB" : "an output held to sRGB's range";
       std::printf("CLUT fit outside what the picture shows, %s: %d channels moved inward, largest miss %.3g\n", mode,

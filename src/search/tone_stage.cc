@@ -270,7 +270,7 @@ ToneCurve tone_plan_shares(const ToneDescriptors& render, double pred_L2, double
 // 1 within their block. Each is converted once, up to the tone curve; the shares with and without a curve are counted
 // on these values.
 std::vector<negicc::Rgb> tone_clip_sample(const negicc::PipelineConfig& pc, const float* matrix, const uint16_t* img,
-                                          int w, int h, int stride) {
+                                          int w, int h, int stride, const negicc::WideOutput* wide) {
     const negicc::InnerCrop ic = negicc::compute_inner_crop(w, h, kToneClipCrop);
     std::vector<int> xs, ys;
     for (int x = ic.x0; x < ic.x0 + ic.w; ++x)
@@ -301,16 +301,29 @@ std::vector<negicc::Rgb> tone_clip_sample(const negicc::PipelineConfig& pc, cons
                 ug[k] = px[1];
                 ub[k] = px[2];
             }
-            row_convert_linear(pc, matrix, ur, ug, ub, r, g, b, len);
-            row_to_display(pc, r, g, b, len);
-            for (int k = 0; k < len; ++k) dst[x0 + (size_t)k] = {r[k], g[k], b[k]};
+            if (wide) {
+                row_convert_pcs(pc, matrix, ur, ug, ub, r, g, b, len);
+                row_pcs_to_linear_unclamped(r, g, b, len);
+                const float* wm = wide->m;
+                for (int k = 0; k < len; ++k) {
+                    const float vr = r[k], vg = g[k], vb = b[k];
+                    const Rgb p = {wm[0] * vr + wm[1] * vg + wm[2] * vb,
+                                   wm[3] * vr + wm[4] * vg + wm[5] * vb,
+                                   wm[6] * vr + wm[7] * vg + wm[8] * vb};
+                    dst[x0 + (size_t)k] = apply_shoulder(pc, p);
+                }
+            } else {
+                row_convert_linear(pc, matrix, ur, ug, ub, r, g, b, len);
+                row_to_display(pc, r, g, b, len);
+                for (int k = 0; k < len; ++k) dst[x0 + (size_t)k] = {r[k], g[k], b[k]};
+            }
         }
     }
     return sample;
 }
 
 void tone_clip_shares(const negicc::PipelineConfig& pc, const std::vector<negicc::Rgb>& sample, const ToneCurve* q,
-                      double* white, double* black) {
+                      double* white, double* black, const negicc::WideOutput* wide) {
     negicc::PipelineConfig c = pc;
     std::vector<float> lut;
     if (q) {
@@ -319,8 +332,9 @@ void tone_clip_shares(const negicc::PipelineConfig& pc, const std::vector<negicc
         c.tone.n = kToneTableSize;
     }
     const bool tone = c.encoding == negicc::ENCODE_SRGB && c.tone.lut && c.tone.n > 0;
-    const bool is_srgb = (c.encoding == negicc::ENCODE_SRGB);
+    const bool is_srgb = !wide && (c.encoding == negicc::ENCODE_SRGB);
     const SrgbCodes* srgb = is_srgb ? &srgb_codes() : nullptr;
+    const PowerCodes power = wide ? PowerCodes(wide->inv_gamma) : PowerCodes(1.0f);
     const long long n = (long long)sample.size();
     long long wc = 0, kc = 0;
     // The counts are integers, so they are the same at any thread count. Measured as tone_clip_sample, with a curve:
@@ -332,30 +346,44 @@ void tone_clip_shares(const negicc::PipelineConfig& pc, const std::vector<negicc
     // many-core and Orin Nano. It runs with the program's thread count.
 #pragma omp parallel for schedule(static) reduction(+ : wc, kc)
     for (long long i = 0; i < n; ++i) {
-        // convert_pixel (the colour pipeline part of negicc.h) after the display value: the tone curve, then the
-        // encoding.
         negicc::Rgb v = sample[(size_t)i];
-        if (tone) v = negicc::apply_tone(c.tone, v);
         bool is_w = false, is_b = false;
-        const float ch[3] = {v.r, v.g, v.b};
-        if (is_srgb) {
-            for (int k = 0; k < 3; ++k) {
-                const float x = ch[k];
-                if (x > 0.0031308f && x < 0.999f) continue;
-                if (!(x > 0.0031308f)) {
-                    if (!(x > 0.0f) || round_nonneg((x * 12.92f) * 65535.0f) == 0) is_b = true;
-                } else if (srgb->code_u16(x) == 65535) {
-                    is_w = true;
-                }
+        if (wide) {
+            if (tone) {
+                v = {v.r > 1.0f ? 1.0f : v.r, v.g > 1.0f ? 1.0f : v.g, v.b > 1.0f ? 1.0f : v.b};
+                v = negicc::apply_tone_weights(c.tone, wide->y_weights,
+                                               negicc::Rgb{clamp01(v.r), clamp01(v.g), clamp01(v.b)}, v);
             }
-        } else {
+            const float ch[3] = {clamp01(v.r), clamp01(v.g), clamp01(v.b)};
             for (int k = 0; k < 3; ++k) {
                 const float x = ch[k];
-                const float m = x > 0.0f ? x : 0.0f;
-                const float cl = m < 1.0f ? m : 1.0f;
-                const int code = round_nonneg(cl * 65535.0f);
+                if (x > 1e-4f && x < 0.999f) continue;
+                const uint16_t code = power.code_u16(x);
                 if (code == 65535) is_w = true;
                 if (code == 0) is_b = true;
+            }
+        } else {
+            if (tone) v = negicc::apply_tone(c.tone, v);
+            const float ch[3] = {v.r, v.g, v.b};
+            if (is_srgb) {
+                for (int k = 0; k < 3; ++k) {
+                    const float x = ch[k];
+                    if (x > 0.0031308f && x < 0.999f) continue;
+                    if (!(x > 0.0031308f)) {
+                        if (!(x > 0.0f) || round_nonneg((x * 12.92f) * 65535.0f) == 0) is_b = true;
+                    } else if (srgb->code_u16(x) == 65535) {
+                        is_w = true;
+                    }
+                }
+            } else {
+                for (int k = 0; k < 3; ++k) {
+                    const float x = ch[k];
+                    const float m = x > 0.0f ? x : 0.0f;
+                    const float cl = m < 1.0f ? m : 1.0f;
+                    const int code = round_nonneg(cl * 65535.0f);
+                    if (code == 65535) is_w = true;
+                    if (code == 0) is_b = true;
+                }
             }
         }
         wc += is_w;
@@ -366,16 +394,16 @@ void tone_clip_shares(const negicc::PipelineConfig& pc, const std::vector<negicc
 }
 
 int tone_pick_clip_share(double white_before, const std::function<double(int)>& white_after_of) {
-    // The designed curve, else the largest of the fixed shares within the allowance, else the least clipping of them
-    // (the larger share on a tie). Fixed shares need no monotone clipping (a bisection does) and cost at most four more
-    // curves.
+    // The designed curve, else the largest of the fixed shares within the white allowance, else the least clipping of
+    // them (the larger share on a tie). Fixed shares need no monotone clipping (a bisection does) and cost at most four
+    // more curves.
     const int n = (int)(sizeof(kToneClipShares) / sizeof(kToneClipShares[0]));
     int best = 0;
     double best_after = white_after_of(0);
-    if (best_after <= white_before + kToneClipAllowance) return 0;
+    if (best_after <= white_before + kToneWhiteClipAllowance) return 0;
     for (int k = 1; k < n; ++k) {
         const double after = white_after_of(k);
-        if (after <= white_before + kToneClipAllowance) return k;
+        if (after <= white_before + kToneWhiteClipAllowance) return k;
         if (after < best_after) {
             best = k;
             best_after = after;
@@ -389,7 +417,7 @@ ToneCurve tone_plan_for_image(const ToneDescriptors& render, double pred_L2, dou
                               double white_before, double black_before, const ToneCurve& designed,
                               const ToneTargets& designed_targets, ToneTargets* targets, double* share,
                               double* shadow_share, ToneClipFallback fallback, bool* fell_back, double* white_after,
-                              double* black_after) {
+                              double* black_after, const negicc::WideOutput* wide) {
     constexpr int n = (int)(sizeof(kToneClipShares) / sizeof(kToneClipShares[0]));
     ToneCurve curves[n];
     ToneTargets tts[n];
@@ -402,16 +430,16 @@ ToneCurve tone_plan_for_image(const ToneDescriptors& render, double pred_L2, dou
         ss[i] = 1.0;
         if (i > 0) curves[i] = tone_plan_shares(render, pred_L2, pred_L98, pred_range, hs, 1.0, &tts[i]);
         double aw = 0.0, ab = 0.0;
-        tone_clip_shares(pc, sample, &curves[i], &aw, &ab);
+        tone_clip_shares(pc, sample, &curves[i], &aw, &ab, wide);
         if (ab - black_before > kToneClipAllowance && hs != 1.0) {
             // The full shadow move clips the black end: the shadow move is scaled with the rest.
             curves[i] = tone_plan_shares(render, pred_L2, pred_L98, pred_range, hs, hs, &tts[i]);
-            tone_clip_shares(pc, sample, &curves[i], &aw, &ab);
+            tone_clip_shares(pc, sample, &curves[i], &aw, &ab, wide);
             ss[i] = hs;
         }
         aws[i] = aw;
         abs_[i] = ab;
-        if (aw - white_before <= kToneClipAllowance && ab - black_before <= kToneClipAllowance) {
+        if (aw - white_before <= kToneWhiteClipAllowance && ab - black_before <= kToneClipAllowance) {
             k = i;
             break;
         }
@@ -440,7 +468,7 @@ ToneCurve tone_plan_for_image(const ToneDescriptors& render, double pred_L2, dou
             ToneTargets t;
             const ToneCurve q = tone_plan_shares(render, pred_L2, pred_L98, pred_range, hs, s2, &t);
             double aw = 0.0, ab = 0.0;
-            tone_clip_shares(pc, sample, &q, &aw, &ab);
+            tone_clip_shares(pc, sample, &q, &aw, &ab, wide);
             const bool tie = aw + ab == best_sum;
             if (aw + ab < best_sum || (tie && (hs > kept_share || (hs == kept_share && s2 > kept_shadow)))) {
                 best_sum = aw + ab;
@@ -459,7 +487,7 @@ ToneCurve tone_plan_for_image(const ToneDescriptors& render, double pred_L2, dou
         return kept_curve;
     } else if (k < 0 && fallback == kToneFallbackHighlightsFirst) {
         for (int i = 0; i < n && k < 0; ++i)
-            if (aws[i] - white_before <= kToneClipAllowance) k = i;
+            if (aws[i] - white_before <= kToneWhiteClipAllowance) k = i;
         if (k < 0) {
             // At the last share, the shadow move scaled through the shares until the white end holds; else the least
             // white clipping of every candidate tried.
@@ -477,15 +505,15 @@ ToneCurve tone_plan_for_image(const ToneDescriptors& render, double pred_L2, dou
                 ToneTargets t;
                 const ToneCurve q = tone_plan_shares(render, pred_L2, pred_L98, pred_range, hs, s2, &t);
                 double aw = 0.0, ab = 0.0;
-                tone_clip_shares(pc, sample, &q, &aw, &ab);  // the black share only for the kept curve's record
-                if (aw - white_before <= kToneClipAllowance || aw < best_aw) {
+                tone_clip_shares(pc, sample, &q, &aw, &ab, wide);  // the black share only for the kept curve's record
+                if (aw - white_before <= kToneWhiteClipAllowance || aw < best_aw) {
                     best_aw = aw;
                     kept_curve = q;
                     kept_targets = t;
                     kept_share = hs;
                     kept_shadow = s2;
                     kept_ab = ab;
-                    if (aw - white_before <= kToneClipAllowance) break;
+                    if (aw - white_before <= kToneWhiteClipAllowance) break;
                 }
             }
             kept_shares(best_aw, kept_ab);

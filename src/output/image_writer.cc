@@ -103,6 +103,21 @@ bool wide_output_from_profile(const unsigned char* target_icc, unsigned target_l
   for (int r = 0; r < 3; ++r)
     for (int c = 0; c < 3; ++c)
       w->m[3 * r + c] = (float)(inv[3 * r] * s[c] + inv[3 * r + 1] * s[3 + c] + inv[3 * r + 2] * s[6 + c]);
+  // y_weights = w_sRGB * m^-1 = w_sRGB * (s^-1 * p) so dot(y_weights, m * lin_srgb) == dot(w_sRGB, lin_srgb).
+  const double det_s = s[0] * (s[4] * s[8] - s[5] * s[7]) - s[1] * (s[3] * s[8] - s[5] * s[6]) +
+                       s[2] * (s[3] * s[7] - s[4] * s[6]);
+  if (!(det_s != 0.0)) return false;
+  const double inv_s[9] = {(s[4] * s[8] - s[5] * s[7]) / det_s, (s[2] * s[7] - s[1] * s[8]) / det_s,
+                           (s[1] * s[5] - s[2] * s[4]) / det_s, (s[5] * s[6] - s[3] * s[8]) / det_s,
+                           (s[0] * s[8] - s[2] * s[6]) / det_s, (s[2] * s[3] - s[0] * s[5]) / det_s,
+                           (s[3] * s[7] - s[4] * s[6]) / det_s, (s[1] * s[6] - s[0] * s[7]) / det_s,
+                           (s[0] * s[4] - s[1] * s[3]) / det_s};
+  constexpr double kWsrgb[3] = {0.212671, 0.715160, 0.072169};
+  double w_pcs[3];
+  for (int k = 0; k < 3; ++k)
+    w_pcs[k] = kWsrgb[0] * inv_s[k] + kWsrgb[1] * inv_s[3 + k] + kWsrgb[2] * inv_s[6 + k];
+  for (int c = 0; c < 3; ++c)
+    w->y_weights[c] = (float)(w_pcs[0] * p[c] + w_pcs[1] * p[3 + c] + w_pcs[2] * p[6 + c]);
   w->inv_gamma = (float)(1.0 / gamma);
   return true;
 }
