@@ -750,9 +750,10 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
       if (b.name == name) return &b;
     return nullptr;
   };
-  // The table, computed here from the material; its kind says where its tables come from.
-  const std::string description = bundle.key + " printed on " + material.name + " (" + material.kind->source + ")";
-  const std::string copyright = material.kind->copyright;
+  // The table, computed here from the material; its metadata or kind says where its tables come from.
+  const std::string source = material.icc_source.empty() ? material.kind->source : material.icc_source;
+  const std::string description = bundle.key + " printed on " + material.name + " (" + source + ")";
+  const std::string copyright = material.icc_copyright.empty() ? material.kind->copyright : material.icc_copyright;
   // Built in a profile of its own and moved into out only when every step has passed: on a failure out is as it was.
   PrintProfile built;
   built.id = material.id;

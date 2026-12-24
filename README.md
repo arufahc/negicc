@@ -29,10 +29,11 @@ sidecar with everything it decided, so a conversion can be repeated or adjusted.
 *Flower fields on Kodak Portra Endura paper (left) and on Kodak Vision 2383 print film (right).*
 
 Picture outputs render the frame as a print on Kodak Portra Endura paper (`kodak_portra_endura`) by default, or on any
-material named with `--print <material>`. Eight materials from
-[spektrafilm](https://github.com/andreavolpato/spektrafilm) are built in: six darkroom papers and two print films
-(Kodak Vision 2383 and 2393), plus two SP-3000 looks. Run `--print` alone to list them and their settings. The
-spektrafilm materials are modelled from datasheets rather than compared against physical prints.
+material named with `--print <material>`. Thirteen datasheet print materials are built in: six darkroom papers and two
+print films (Kodak Vision 2383 and 2393) from [spektrafilm](https://github.com/andreavolpato/spektrafilm), plus five
+print films (Agfa Print CP30 and Fujifilm Eterna-CP 3513DI, 3514DI, 3521XD, 3523XD) from
+[Negs](https://github.com/noahhaasis/negs), alongside two SP-3000 looks. Run `--print` alone to list them and their
+settings. The datasheet materials are modelled from datasheets rather than compared against physical prints.
 
 Use `--scene` to write the scene directly through the film's profiles, with no print emulation.
 

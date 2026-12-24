@@ -13,13 +13,21 @@
 //    id with no grey balance curve, whose a_lo() reads past an empty vector. A print made first, then a failing call
 //    into it on a bundle without its brackets, and on one without a non-middle target's bracket: out equals the first
 //    print field by field.
+//
+// 3. Per-material CC BY-SA 4.0 attribution: the five Negs print films credit both Noah Haasis / Negs and Andrea
+//    Volpato / spektrafilm in their print ICC (desc, cprt) and CLF description; upstream spektrafilm materials keep
+//    kPrintIccCopyright and the upstream CLF notice unchanged; external metadata is preserved rather than credited to
+//    Andrea Volpato.
 #include "negicc.h"
 
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
+
+#include "nlohmann/json.hpp"
 
 using namespace negicc;
 
@@ -160,6 +168,113 @@ int main() {
     failure_keeps_out(first, "no bracket for the first target", no_first);
   } else {
     check(false, "the bundle has one target: the non-middle case is not run");
+  }
+
+  // 3. Per-material CC BY-SA 4.0 attribution on print ICCs (desc, cprt) and CLFs: the five Negs print films credit
+  //    both Noah Haasis / Negs and Andrea Volpato / spektrafilm, upstream spektrafilm materials keep kPrintIccCopyright
+  //    and the upstream CLF notice unchanged, and an external profile with its own metadata is not attributed to
+  //    Andrea Volpato.
+  {
+    auto icc_tag = [](const std::vector<uint8_t>& icc, const char sig[4]) -> std::string {
+      if (icc.size() < 132) return {};
+      auto u32 = [&](size_t o) {
+        return (uint32_t)icc[o] << 24 | (uint32_t)icc[o + 1] << 16 | (uint32_t)icc[o + 2] << 8 | icc[o + 3];
+      };
+      const uint32_t n = u32(128);
+      for (uint32_t i = 0; i < n && 144 + 12 * i <= icc.size(); ++i) {
+        if (std::memcmp(icc.data() + 132 + 12 * i, sig, 4) != 0) continue;
+        const uint32_t off = u32(136 + 12 * i), sz = u32(140 + 12 * i);
+        if (off + sz > icc.size() || sz < 12) return {};
+        if (std::memcmp(icc.data() + off, "text", 4) == 0) {
+          std::string s((const char*)icc.data() + off + 8, sz - 8);
+          while (!s.empty() && s.back() == '\0') s.pop_back();
+          return s;
+        }
+        if (std::memcmp(icc.data() + off, "desc", 4) == 0) {
+          const uint32_t alen = u32(off + 8);
+          if (12 + alen <= sz) return std::string((const char*)icc.data() + off + 12, alen ? alen - 1 : 0);
+        }
+      }
+      return {};
+    };
+    const char* negs_ids[] = {
+        "agfa_print_cp30",
+        "fujifilm_eterna_cp_3513di",
+        "fujifilm_eterna_cp_3514di",
+        "fujifilm_eterna_cp_3521xd",
+        "fujifilm_eterna_cp_3523xd",
+    };
+    for (const char* id : negs_ids) {
+      PrintProfile pp;
+      PrintMaterial mat;
+      std::string err;
+      check(print_profile(bundle, PrintChoice{id, {}}, pp, err), std::string(id) + ": print_profile failed: " + err);
+      check(pp.neutral && pp.neutral->not_held.empty(), std::string(id) + ": neutral greys not held");
+      const std::string desc = icc_tag(pp.icc, "desc");
+      const std::string cprt = icc_tag(pp.icc, "cprt");
+      check(desc.find("(Negs / spektrafilm)") != std::string::npos, std::string(id) + ": ICC desc missing Negs source");
+      check(cprt == kNegsPrintIccCopyright, std::string(id) + ": ICC cprt mismatch");
+      check(cprt.find("Noah Haasis") != std::string::npos &&
+                cprt.find("https://github.com/noahhaasis/negs") != std::string::npos &&
+                cprt.find("Andrea Volpato") != std::string::npos &&
+                cprt.find("https://github.com/andreavolpato/spektrafilm") != std::string::npos &&
+                cprt.find("CC BY-SA 4.0") != std::string::npos,
+            std::string(id) + ": ICC cprt missing dual CC BY-SA 4.0 attribution");
+      check(load_print_material(PrintChoice{id, {}}, bundle, mat, err),
+            std::string(id) + ": load_print_material failed: " + err);
+      const std::string clf_desc = mat.kind ? mat.kind->clf_tables(mat) : std::string();
+      check(clf_desc.find("Noah Haasis") != std::string::npos &&
+                clf_desc.find("https://github.com/noahhaasis/negs") != std::string::npos &&
+                clf_desc.find("Andrea Volpato") != std::string::npos &&
+                clf_desc.find("https://github.com/andreavolpato/spektrafilm") != std::string::npos &&
+                clf_desc.find("CC BY-SA 4.0") != std::string::npos,
+            std::string(id) + ": CLF description missing dual CC BY-SA 4.0 attribution");
+    }
+    for (const char* id : {"kodak_portra_endura", "kodak_2383"}) {
+      PrintProfile pp;
+      PrintMaterial mat;
+      std::string err;
+      check(print_profile(bundle, PrintChoice{id, {}}, pp, err), std::string(id) + ": print_profile failed: " + err);
+      const std::string desc = icc_tag(pp.icc, "desc");
+      const std::string cprt = icc_tag(pp.icc, "cprt");
+      check(desc.find("(spektrafilm)") != std::string::npos, std::string(id) + ": upstream ICC desc changed");
+      check(cprt == kPrintIccCopyright, std::string(id) + ": upstream ICC cprt changed");
+      check(load_print_material(PrintChoice{id, {}}, bundle, mat, err),
+            std::string(id) + ": load_print_material failed: " + err);
+      const std::string clf_desc = mat.kind ? mat.kind->clf_tables(mat) : std::string();
+      check(clf_desc.find("Andrea Volpato") != std::string::npos && clf_desc.find("Noah Haasis") == std::string::npos,
+            std::string(id) + ": upstream CLF description changed");
+    }
+    // External profile with third-party metadata: keeps its own copyright/license and is not credited to Andrea Volpato.
+    const std::vector<EmbeddedFile> files = print_data_files();
+    std::string raw_json;
+    for (const EmbeddedFile& f : files) {
+      if (std::string(f.name) == "3rd_party/spektrafilm/profiles/kodak_2383.json") {
+        raw_json.assign((const char*)f.data, f.size);
+        break;
+      }
+    }
+    check(!raw_json.empty(), "embedded kodak_2383.json present");
+    if (!raw_json.empty()) {
+      nlohmann::json j = nlohmann::json::parse(raw_json);
+      j["metadata"]["version"] = "custom-1";
+      j["metadata"]["copyright"] = "Copyright (c) 2026 Custom Lab";
+      j["metadata"]["license"] = "CC BY 4.0";
+      PrintMaterial ext;
+      std::string err;
+      check(load_spektrafilm_print(j.dump(), "custom_print", bundle, ext, err),
+            "external profile load failed: " + err);
+      check(ext.icc_source == "external profile", "external profile icc_source");
+      check(ext.icc_copyright.find("Custom Lab") != std::string::npos &&
+                ext.icc_copyright.find("CC BY 4.0") != std::string::npos &&
+                ext.icc_copyright.find("Andrea Volpato") == std::string::npos,
+            "external profile icc_copyright");
+      const std::string clf_desc = ext.kind ? ext.kind->clf_tables(ext) : std::string();
+      check(clf_desc.find("Custom Lab") != std::string::npos &&
+                clf_desc.find("CC BY 4.0") != std::string::npos &&
+                clf_desc.find("Andrea Volpato") == std::string::npos,
+            "external profile CLF description");
+    }
   }
   std::printf(g_fail ? "print_edge_cases_test: FAIL\n" : "print_edge_cases_test: PASS\n");
   return g_fail;

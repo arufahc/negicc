@@ -73,7 +73,9 @@ jobs:
         # The C++ unit tests (tests/), built with AddressSanitizer and UndefinedBehaviorSanitizer into bin_out/tests/
         # and linked with the ONNX Runtime above. STATIC=1 as the build, so that the build's objects are reused (another
         # STATIC rebuilds them); it changes nothing in the tests.
-        run: time make test USE_CUDA=0 STATIC=1 -j"$(nproc)"
+        run: |
+          time make test USE_CUDA=0 STATIC=1 -j"$(nproc)"
+          time ./bin_out/tests/row_kernel_test exhaustive
 
       - name: Package release archive
         run: |
@@ -162,7 +164,9 @@ jobs:
 
       - name: Unit tests
         # STATIC=1 as the build, so that the build's objects are reused; it changes nothing in the tests.
-        run: time gmake test ORT_DIR="${ORT_DIR}" STATIC=1 GIT_VERSION="${GITHUB_SHA::7}" -j"$(sysctl -n hw.ncpu)"
+        run: |
+          time gmake test ORT_DIR="${ORT_DIR}" STATIC=1 GIT_VERSION="${GITHUB_SHA::7}" -j"$(sysctl -n hw.ncpu)"
+          time ./bin_out/tests/row_kernel_test exhaustive
 
       - name: Package release archive
         # ONNX Runtime's library goes beside the binary, unchanged, under the name the binary loads it by

@@ -30,6 +30,7 @@
 3rd_party/patches	3rd_party/libraw/LICENSE.CDDL	LICENSE.libraw.CDDL
 3rd_party/picosha2	3rd_party/picosha2/LICENSE	LICENSE.picosha2
 3rd_party/spektrafilm	3rd_party/spektrafilm/SPEKTRAFILM_LICENSE.txt	LICENSE.spektrafilm
+3rd_party/spektrafilm	3rd_party/spektrafilm/NEGS_NOTICE.txt	NOTICE.negs-profiles.txt
 3rd_party/spektrafilm	COPYING	COPYING
 3rd_party/tiff.h	3rd_party/libtiff/LICENSE.md	LICENSE.libtiff.md
 3rd_party/tiff_head.h	3rd_party/libraw/COPYRIGHT	COPYRIGHT.libraw

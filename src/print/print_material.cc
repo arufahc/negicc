@@ -656,6 +656,63 @@ std::string info_string(const nlohmann::json& info, const char* key, const std::
   return info.contains(key) && info[key].is_string() ? info[key].get<std::string>() : fallback;
 }
 
+// Printable 7-bit ASCII with runs of whitespace collapsed to one space (ICC v2 textType takes 7-bit ASCII).
+std::string ascii_clean(const std::string& text) {
+  std::string out;
+  bool space = false;
+  for (unsigned char ch : text) {
+    if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+      if (!out.empty()) space = true;
+    } else if (ch >= 0x21 && ch <= 0x7e) {
+      if (space) {
+        out.push_back(' ');
+        space = false;
+      }
+      out.push_back((char)ch);
+    }
+  }
+  return out;
+}
+
+// Sets per-material ICC/CLF attribution from metadata when the profile is not an unmodified upstream spektrafilm
+// profile. Upstream spektrafilm profiles (and synthetic test profiles with no metadata) leave these empty so they keep
+// paper_print_kind()'s exact strings.
+void apply_profile_attribution(const nlohmann::json& j, PrintMaterial& m) {
+  if (!j.contains("metadata") || !j["metadata"].is_object()) return;
+  const nlohmann::json& meta = j["metadata"];
+  const std::string version = info_string(meta, "version", "");
+  const std::string copyright = info_string(meta, "copyright", "");
+  const std::string license = info_string(meta, "license", "");
+  if (version.rfind("negs-", 0) == 0 || copyright.find("Noah Haasis") != std::string::npos) {
+    m.icc_source = "Negs / spektrafilm";
+    m.icc_copyright = kNegsPrintIccCopyright;
+    m.clf_tables =
+        "The 1D and 3D tables are derived by neg_process from the print profile of this material in Negs "
+        "(Noah Haasis, https://github.com/noahhaasis/negs), prepared with the profile-creation method of spektrafilm "
+        "(Andrea Volpato, https://github.com/andreavolpato/spektrafilm): its curve per layer resampled, and its dye "
+        "spectra computed into colours. CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/ and "
+        "https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt. The matrices are computed by "
+        "neg_process and are not Negs' or spektrafilm's data. A model, not compared with a real print.";
+    return;
+  }
+  if ((!copyright.empty() || !license.empty()) && copyright.find("Andrea Volpato") == std::string::npos &&
+      license.find("andreavolpato/spektrafilm") == std::string::npos) {
+    const std::string cprt = ascii_clean(copyright);
+    const std::string lic = ascii_clean(license);
+    if (cprt.empty() && lic.empty()) return;
+    m.icc_source = "external profile";
+    m.icc_copyright = "Tables derived by negicc from this print profile";
+    if (!cprt.empty()) m.icc_copyright += " (" + cprt + ")";
+    m.icc_copyright += ", modified: its curves resampled and its dye spectra computed into colours.";
+    if (!lic.empty()) m.icc_copyright += " " + lic;
+    m.clf_tables = "The 1D and 3D tables are derived by neg_process from this print profile";
+    if (!cprt.empty()) m.clf_tables += " (" + cprt + ")";
+    m.clf_tables += ": its curve per layer resampled, and its dye spectra computed into colours.";
+    if (!lic.empty()) m.clf_tables += " " + lic;
+    m.clf_tables += " The matrices are computed by neg_process. A model, not compared with a real print.";
+  }
+}
+
 }  // namespace
 
 bool load_spektrafilm_print(const std::string& json_text, const std::string& id, const ProfileBundle& bundle,
@@ -668,6 +725,7 @@ bool load_spektrafilm_print(const std::string& json_text, const std::string& id,
   PrintMaterial m;
   m.id = info_string(info, "stock", id);
   m.name = info_string(info, "name", m.id);
+  apply_profile_attribution(j, m);
   // The viewing light: info.viewing_illuminant when the profile names one (D50, D55, D65 or K75P, the lights with a
   // table above), else D50 for a paper and D55 for a print film (info.support). The printer lamp: info.
   // reference_illuminant when named (TH-KG3), else a 3200 K blackbody. A light named with no table is refused, an
@@ -978,7 +1036,8 @@ std::vector<PrintMaterial> builtin_print_materials(const ProfileBundle* bundle, 
 namespace {
 
 // The CLF's description of a spektrafilm print material's tables.
-std::string spektrafilm_clf_tables(const PrintMaterial&) {
+std::string spektrafilm_clf_tables(const PrintMaterial& m) {
+  if (!m.clf_tables.empty()) return m.clf_tables;
   return "The 1D and 3D tables are derived by neg_process from the print profile of this material in spektrafilm "
          "(Andrea Volpato, https://github.com/andreavolpato/spektrafilm): its curve per layer resampled, and its dye "
          "spectra computed into colours. CC BY-SA 4.0, "

@@ -143,12 +143,33 @@ size_t FlatField::apply(uint16_t* rgb, int width, int height, bool half, uint16_
     if (!rgb && width > 0 && height > 0) throw std::invalid_argument("flat field: no image to apply it to");
     const FlatSampleArgs f = tables(width, height, half)->host();
     size_t clipped = 0;
-    #pragma omp parallel for reduction(+ : clipped) schedule(static)
-    for (int y = 0; y < height; ++y) {
-        uint16_t* p = rgb + (size_t)y * width * 3;
-        for (int x = 0; x < width; ++x, p += 3) {
-            clipped += (p[0] >= clip_level || p[1] >= clip_level || p[2] >= clip_level) ? 1 : 0;
-            flat_divide(f, x, y, p);
+    // Rows are independent; per-row y-interpolated grid gains match flat_divide bit for bit. Uses the program's
+    // thread count with no cap (byte-identical across 1, 2, 4 and 8 threads, clean under TSan+Archer). Measured on
+    // a 4-core x86-64 host (60 MP 9504x6336 3ch RGB): 0.733 s on 1 thread (master 1.114 s), 0.384 s on 2 (0.565 s),
+    // 0.194 s on 4 (0.291 s), 0.223 s on 8 (0.296 s). TODO(#633): measure on many-core and Jetson Orin Nano.
+    #pragma omp parallel reduction(+ : clipped)
+    {
+        std::vector<float> row((size_t)f.grid_w * 3);
+        #pragma omp for schedule(static)
+        for (int y = 0; y < height; ++y) {
+            const float ty = f.ay_t[y];
+            const float* __restrict g0 = f.gain + (size_t)f.ay_i[y] * (size_t)f.grid_w * 3;
+            const float* __restrict g1 = g0 + (size_t)f.grid_w * 3;
+            const size_t rn = row.size();
+            for (size_t k = 0; k < rn; ++k) row[k] = g0[k] + (g1[k] - g0[k]) * ty;
+            uint16_t* __restrict p = rgb + (size_t)y * (size_t)width * 3;
+            for (int x = 0; x < width; ++x, p += 3) {
+                clipped += (p[0] >= clip_level || p[1] >= clip_level || p[2] >= clip_level) ? 1 : 0;
+                const int k = f.ax_i[x] * 3;
+                const float tx = f.ax_t[x];
+                for (int c = 0; c < 3; ++c) {
+                    const float lo = row[k + c];
+                    const float hi = row[k + 3 + c];
+                    const float gain = lo + (hi - lo) * tx;
+                    const float v = std::nearbyint((float)p[c] / gain);
+                    p[c] = (uint16_t)std::min(v, 65535.0f);
+                }
+            }
         }
     }
     return clipped;
@@ -713,7 +734,7 @@ FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, in
     // Per block and channel: the trimmed mean of its half-size samples and the fraction of them clipped (a sample is
     // clipped when a photosite of its colour in its cell is).
     const size_t cells = (size_t)gh * gw;
-    std::vector<double> mean(cells * 3), clip(cells * 3), med_g(cells);
+    std::vector<double> mean(cells * 3), clip(cells * 3), med_g(cells), q10_g(cells);
     std::vector<float> s[3];
     for (int c = 0; c < 3; ++c) s[c].reserve((size_t)B * B);
     for (int by = 0; by < gh; ++by) {
@@ -751,6 +772,7 @@ FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, in
                 clip[cell * 3 + c] = (double)clipped[c] / v.size();
                 if (c == 1) med_g[cell] = quantile(v, 0.5);
                 const double q10 = quantile(v, 0.1), q90 = quantile(v, 0.9);
+                if (c == 1) q10_g[cell] = q10;
                 double acc = 0.0;
                 size_t cnt = 0;
                 for (float x : v) {
@@ -817,10 +839,38 @@ FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, in
         prof_y[by] = median(line);
     }
     std::vector<double> rev_x(prof_x.rbegin(), prof_x.rend()), rev_y(prof_y.rbegin(), prof_y.rend());
-    const auto xl = refine_side(prof_x, rx.first, rx.second, margin_blocks);
-    const auto xr = refine_side(rev_x, gw - 1 - rx.second, gw - 1 - rx.first, margin_blocks);
-    const auto yt = refine_side(prof_y, ry.first, ry.second, margin_blocks);
-    const auto yb = refine_side(rev_y, gh - 1 - ry.second, gh - 1 - ry.first, margin_blocks);
+    auto xl = refine_side(prof_x, rx.first, rx.second, margin_blocks);
+    auto xr = refine_side(rev_x, gw - 1 - rx.second, gw - 1 - rx.first, margin_blocks);
+    auto yt = refine_side(prof_y, ry.first, ry.second, margin_blocks);
+    auto yb = refine_side(rev_y, gh - 1 - ry.second, gh - 1 - ry.first, margin_blocks);
+    // A focused or lightly blurred mask sliver inside the outermost block (under half the block, so med_g stays bright
+    // and refine_side sees no rise across medians) still pulls the block's 10th-percentile green well below its median,
+    // relative to the adjacent inner block. Place the gate edge at the next block and apply the margin.
+    auto line_tail_ratio = [&](bool x_side, int line_idx) {
+        std::vector<double> ratio;
+        if (x_side) {
+            for (int by = py0; by <= py1; ++by) {
+                const size_t k = (size_t)by * gw + line_idx;
+                if (med_g[k] > 0.0) ratio.push_back(q10_g[k] / med_g[k]);
+            }
+        } else {
+            for (int bx = px0; bx <= px1; ++bx) {
+                const size_t k = (size_t)line_idx * gw + bx;
+                if (med_g[k] > 0.0) ratio.push_back(q10_g[k] / med_g[k]);
+            }
+        }
+        return ratio.empty() ? 1.0 : median(ratio);
+    };
+    auto with_cut = [&](std::pair<int, int>& side, bool x_side, int line_idx, int inner_idx) {
+        if (side.first != 0 || side.second != 0) return;
+        const double outer = line_tail_ratio(x_side, line_idx);
+        const double inner = line_tail_ratio(x_side, inner_idx);
+        if (outer < kFlatBorderCut * (inner > 0.0 ? inner : 1.0)) side = {1, 1 + margin_blocks};
+    };
+    with_cut(xl, true, 0, 1);
+    with_cut(xr, true, gw - 1, gw - 2);
+    with_cut(yt, false, 0, 1);
+    with_cut(yb, false, gh - 1, gh - 2);
     const std::pair<int, int> gx{xl.first * B, (gw - xr.first) * B};
     const std::pair<int, int> gy{yt.first * B, (gh - yb.first) * B};
     const std::pair<int, int> ix{xl.second, gw - 1 - xr.second};

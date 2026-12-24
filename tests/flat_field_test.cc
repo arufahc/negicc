@@ -1,6 +1,7 @@
 // Unit test of measure_flat_field and read_flat_field: the flat field measured from synthetic mosaics of the empty gate
 // (Bayer and X-Trans, a gate open to the sensor's edges or masked along either axis, narrower than half the sensor,
 // strong vignetting, the falloff across a mask's shadow), the images it refuses, and what read_flat_field takes.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -408,6 +409,112 @@ int main() {
         CHECK(err < 0.035);
       }
     }
+
+    // Focused or lightly blurred mask slivers inside the outermost block (e in 2..12 half-px, sigma 0..32):
+    // med_g stays bright on the border block, so the P10/median green drop must catch the sliver and inset the gate
+    // rather than refusing as a picture or darkening the border gain.
+    {
+      auto sliver_mosaic = [&](int e_l, int e_r, int e_t, int e_b, double sig) {
+        std::vector<uint16_t> img((size_t)kW * kH);
+        for (int y = 0; y < kH; ++y) {
+          const int hy = y / 2;
+          const uint8_t* pat = bay + (y % 6) * 6;
+          const double ty = (e_t > 0 ? (sig > 0 ? erf_p(hy + 0.5, (double)e_t, sig) : (hy >= e_t ? 1.0 : 0.0)) : 1.0) *
+                            (e_b > 0 ? (sig > 0 ? 1.0 - erf_p(hy + 0.5, (double)(gh * B - e_b), sig)
+                                                : (hy < gh * B - e_b ? 1.0 : 0.0))
+                                     : 1.0);
+          for (int x = 0; x < kW; ++x) {
+            const int hx = x / 2;
+            const double tx =
+                (e_l > 0 ? (sig > 0 ? erf_p(hx + 0.5, (double)e_l, sig) : (hx >= e_l ? 1.0 : 0.0)) : 1.0) *
+                (e_r > 0 ? (sig > 0 ? 1.0 - erf_p(hx + 0.5, (double)(gw * B - e_r), sig)
+                                    : (hx < gw * B - e_r ? 1.0 : 0.0))
+                         : 1.0);
+            const double s = tx * ty;
+            const int c = pat[x % 6];
+            const double v = s * kLevel[c] * (1.0 + 0.02 * (uniform() - 0.5)) + (1.0 - s) * 2.0 * uniform();
+            img[(size_t)y * kW + x] = (uint16_t)std::lround(std::min(65535.0, std::max(0.0, v)));
+          }
+        }
+        return img;
+      };
+      // Representative (e, sigma) cells covering sharp, lightly blurred, and broad penumbras across 2..12 half-px.
+      const std::pair<int, double> cells[] = {{2, 0.0}, {2, 2.0}, {2, 4.0}, {2, 8.0},   {4, 0.0},
+                                              {4, 4.0}, {6, 0.0}, {8, 0.0}, {12, 0.0},  {12, 16.0}};
+      for (const auto& [e, sig] : cells) {
+        FlatMeasurement sm;
+        const FlatFieldPtr sf = measure(sliver_mosaic(e, 0, 0, 0, sig), bay, sm);
+        CHECK(sf && sm.roughness < 0.01);
+        if (e >= 4 || sig >= 2.0) CHECK(sm.gate_x0 >= B && sm.interior_x0 >= 4 * B);
+        CHECK(sm.gate_x1 == gw * B && sm.gate_y0 == 0 && sm.gate_y1 == gh * B);
+        for (int bx = 0; bx < 4; ++bx) {
+          const double err = std::fabs(sf->gain()[((size_t)(gh / 2) * gw + bx) * 3 + 1] - 1.0f);
+          CHECK(err < 0.005);
+        }
+      }
+      // Top edge slivers (e = 5, 10) and all-four-sides 8-half-px frame sliver: all accepted cleanly.
+      for (int e : {5, 10}) {
+        FlatMeasurement sm;
+        const FlatFieldPtr sf = measure(sliver_mosaic(0, 0, e, 0, 0.0), bay, sm);
+        CHECK(sf && sm.gate_y0 == B && sm.interior_y0 == 4 * B);
+        CHECK(sm.gate_x0 == 0 && sm.gate_x1 == gw * B && sm.gate_y1 == gh * B);
+      }
+      {
+        FlatMeasurement sm;
+        const FlatFieldPtr sf = measure(sliver_mosaic(8, 8, 8, 8, 2.0), bay, sm);
+        CHECK(sf && sm.gate_x0 == B && sm.gate_x1 == (gw - 1) * B && sm.gate_y0 == B && sm.gate_y1 == (gh - 1) * B);
+        CHECK(sm.interior_x0 == 4 * B && sm.interior_x1 == (gw - 4) * B && sm.interior_y0 == 4 * B &&
+              sm.interior_y1 == (gh - 4) * B);
+        CHECK(sm.roughness < 0.01);
+      }
+      // 61 MP left-edge slivers (e = 4, sigma = 4 and e = 8, sigma = 0): border gain stays flat within 0.2%.
+      for (int by = 0; by < bgh; ++by)
+        for (int bx = 0; bx < bgw; ++bx) fill_block(bx, by, kLevel[0], kLevel[1], kLevel[2]);
+      for (const auto& [e, sig] : std::vector<std::pair<int, double>>{{4, 4.0}, {8, 0.0}}) {
+        for (int y = 0; y < kBH; ++y) {
+          uint16_t* row = big.data() + (size_t)y * kBW;
+          const uint8_t* pat = bay + (y % 6) * 6;
+          for (int x = 0; x < 128; ++x) {
+            const int hx = x / 2;
+            const double s = sig > 0 ? erf_p(hx + 0.5, (double)e, sig) : (hx >= e ? 1.0 : 0.0);
+            row[x] = (uint16_t)std::lround(s * kLevel[pat[x % 6]]);
+          }
+        }
+        flat = measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "sliver_61mp", &m);
+        CHECK(flat && m.gate_x0 == B && m.interior_x0 == 4 * B && m.gate_x1 == bgw * B);
+        for (int bx = 0; bx < 4; ++bx) {
+          const double err = std::fabs(flat->gain()[((size_t)(bgh / 2) * bgw + bx) * 3 + 1] - 1.0f);
+          CHECK(err < 0.002);
+        }
+      }
+      // Unmasked dim noisy flat (high per-sample noise, q10/med ~ 0.856) and 61 MP 3.0 EV vignetted open gate must
+      // not false-trigger the border cut: both measure to all four sensor edges.
+      {
+        std::vector<uint16_t> noisy((size_t)kW * kH);
+        for (int y = 0; y < kH; ++y) {
+          for (int x = 0; x < kW; ++x) {
+            const double v = 600.0 * (1.0 + 0.36 * (uniform() - 0.5));
+            noisy[(size_t)y * kW + x] = (uint16_t)std::lround(std::max(0.0, v));
+          }
+        }
+        FlatMeasurement nm;
+        const FlatFieldPtr nf = measure(noisy, bay, nm);
+        CHECK(nf && nm.gate_x0 == 0 && nm.gate_x1 == gw * B && nm.gate_y0 == 0 && nm.gate_y1 == gh * B);
+        CHECK(nm.interior_x0 == 0 && nm.interior_x1 == gw * B && nm.interior_y0 == 0 && nm.interior_y1 == gh * B);
+      }
+      {
+        for (int by = 0; by < bgh; ++by) {
+          for (int bx = 0; bx < bgw; ++bx) {
+            const double s = big_vig(bx, by, 3.0);
+            fill_block(bx, by, kLevel[0] * s, kLevel[1] * s, kLevel[2] * s);
+          }
+        }
+        FlatMeasurement vm;
+        const FlatFieldPtr vf = measure_flat_field(big.data(), kBW, kBW, kBH, bay, kClip, "open_3ev_61mp", &vm);
+        CHECK(vf && vm.gate_x0 == 0 && vm.gate_x1 == bgw * B && vm.gate_y0 == 0 && vm.gate_y1 == bgh * B);
+        CHECK(vm.interior_x0 == 0 && vm.interior_x1 == bgw * B && vm.interior_y0 == 0 && vm.interior_y1 == bgh * B);
+      }
+    }
   }
 
   // Refused: an image that clips, one too dark, a picture rather than the empty gate, a black frame, one too small.
@@ -432,8 +539,9 @@ int main() {
     CHECK(refusal(tiny, bay, 200, 200).find("too small") != std::string::npos);
   }
 
-  // read_flat_field: no file, a valid .npz (measured left empty), a ZIP that is no .npz flat field, and a file that
-  // is neither.
+  // read_flat_field: no file, a valid .npz (measured left empty), a ZIP that is no .npz flat field, a file that is
+  // neither, and end-to-end synthetic CFA DNGs (open Bayer, 2x2 BlackLevel Bayer, masked gate, 10-half-px border
+  // sliver, open X-Trans, picture refusal, clipped refusal).
   {
     auto npy_bytes = [](const std::string& dict, const std::vector<uint8_t>& payload) {
       std::string hdr = dict;
@@ -528,6 +636,196 @@ int main() {
     std::remove(good_npz.c_str());
     std::remove(zip.c_str());
     std::remove(txt.c_str());
+
+    // End-to-end synthetic CFA DNGs through read_flat_field (LibRaw + subtract_cfa_black_in_place +
+    // measure_flat_field).
+    auto write_cfa_dng = [](const std::string& path, int w, int h, int n, const uint8_t* cfa,
+                            const std::vector<uint32_t>& black, const std::vector<uint16_t>& px) {
+      struct Tag { uint16_t tag, type; uint32_t count; std::vector<uint8_t> val; };
+      std::vector<Tag> tags;
+      std::vector<uint8_t> extra;
+      const uint32_t base = 512;
+      auto le = [](std::vector<uint8_t>& b, uint64_t v, int sz) {
+        for (int i = 0; i < sz; ++i) b.push_back((uint8_t)(v >> (8 * i)));
+      };
+      auto add = [&](uint16_t tag, uint16_t type, uint32_t count, std::vector<uint8_t> val) {
+        if (val.size() > 4) {
+          if (val.size() % 2) val.push_back(0);
+          std::vector<uint8_t> off;
+          le(off, base + extra.size(), 4);
+          extra.insert(extra.end(), val.begin(), val.end());
+          val = off;
+        }
+        val.resize(4, 0);
+        tags.push_back({tag, type, count, val});
+      };
+      auto u32 = [&](uint32_t v) { std::vector<uint8_t> b; le(b, v, 4); return b; };
+      auto u16 = [&](uint16_t v) { std::vector<uint8_t> b; le(b, v, 2); return b; };
+      auto str = [](const std::string& s) { std::vector<uint8_t> b(s.begin(), s.end()); b.push_back(0); return b; };
+      add(254, 4, 1, u32(0));
+      add(256, 4, 1, u32(w));
+      add(257, 4, 1, u32(h));
+      add(258, 3, 1, u16(16));
+      add(259, 3, 1, u16(1));
+      add(262, 3, 1, u16(32803));
+      add(271, 2, 5, str("Sony"));
+      add(272, 2, 10, str("ILCE-7RM4"));
+      add(277, 3, 1, u16(1));
+      add(278, 4, 1, u32(h));
+      add(279, 4, 1, u32((uint32_t)(px.size() * 2)));
+      add(284, 3, 1, u16(1));
+      std::vector<uint8_t> dim;
+      le(dim, (uint64_t)n, 2);
+      le(dim, (uint64_t)n, 2);
+      add(33421, 3, 2, dim);
+      add(33422, 1, (uint32_t)(n * n), std::vector<uint8_t>(cfa, cfa + n * n));
+      add(50706, 1, 4, {1, 4, 0, 0});
+      add(50708, 2, 15, str("Sony ILCE-7RM4"));
+      if (black.size() == 4) {
+        std::vector<uint8_t> bdim, bval;
+        le(bdim, 2, 2);
+        le(bdim, 2, 2);
+        add(50713, 3, 2, bdim);
+        for (uint32_t bv : black) le(bval, bv, 4);
+        add(50714, 4, 4, bval);
+      } else {
+        add(50714, 4, 1, u32(black[0]));
+      }
+      add(50717, 4, 1, u32(16383));
+      std::vector<uint8_t> cm;
+      for (int v : {10000, 10000, 0, 10000, 0, 10000, 0, 10000, 10000, 10000, 0, 10000, 0, 10000, 0, 10000, 10000, 10000})
+        le(cm, (uint32_t)v, 4);
+      add(50721, 10, 9, cm);
+      add(273, 4, 1, u32(base + (uint32_t)extra.size()));
+      std::sort(tags.begin(), tags.end(), [](const Tag& a, const Tag& b) { return a.tag < b.tag; });
+      std::vector<uint8_t> f = {'I', 'I', 42, 0, 8, 0, 0, 0};
+      le(f, tags.size(), 2);
+      for (const Tag& g : tags) {
+        le(f, g.tag, 2);
+        le(f, g.type, 2);
+        le(f, g.count, 4);
+        f.insert(f.end(), g.val.begin(), g.val.end());
+      }
+      le(f, 0, 4);
+      CHECK(f.size() <= base);
+      f.resize(base, 0);
+      f.insert(f.end(), extra.begin(), extra.end());
+      for (uint16_t v : px) le(f, v, 2);
+      FILE* o = std::fopen(path.c_str(), "wb");
+      CHECK(o && std::fwrite(f.data(), 1, f.size(), o) == f.size());
+      std::fclose(o);
+    };
+
+    constexpr int kDW = 2400, kDH = 1600;
+    const int dgw = kDW / 2 / B, dgh = kDH / 2 / B;
+    static const uint8_t rggb[4] = {0, 1, 1, 2};
+    const double dlevel[3] = {5000.0, 9000.0, 4500.0};
+    auto dtruth = [](int c, double hx, double hy) {
+      const double cx = kDW / 4.0, cy = kDH / 4.0;
+      const double r2 = ((hx - cx) * (hx - cx) + (hy - cy) * (hy - cy)) / (cx * cx + cy * cy);
+      const double u = (hx - cx) / cx;
+      const double cast = c == 0 ? 1.0 + 0.04 * u : c == 2 ? 1.0 - 0.04 * u : 1.0;
+      return std::exp2(-0.5 * r2) * cast;
+    };
+    auto make_dng_px = [&](int n, const uint8_t* cfa, const std::vector<uint32_t>& black, int x0, int x1,
+                           bool picture, bool clip_g) {
+      std::vector<uint16_t> px((size_t)kDW * kDH);
+      for (int y = 0; y < kDH; ++y) {
+        for (int x = 0; x < kDW; ++x) {
+          const int c = cfa[(y % n) * n + x % n];
+          const uint32_t bl = black.size() == 4 ? black[(y % 2) * 2 + (x % 2)] : black[0];
+          const int hx = x / 2, hy = y / 2;
+          double v = 0.0;
+          if (hx >= x0 && hx < x1) {
+            v = dlevel[c] * dtruth(c, hx + 0.5, hy + 0.5);
+            if (picture) v *= 0.6 + 0.4 * std::sin(hx / 37.0) * std::cos(hy / 23.0);
+            if (clip_g && c == 1) v = 16383.0;
+          }
+          px[(size_t)y * kDW + x] = (uint16_t)std::lround(std::min(16383.0, std::max(0.0, (double)bl + v)));
+        }
+      }
+      return px;
+    };
+    auto check_dng_gains = [&](const FlatField& flat, int bx0, int bx1, int by0, int by1) {
+      double worst = 0.0;
+      for (int by = by0; by < by1; ++by)
+        for (int bx = bx0; bx < bx1; ++bx)
+          for (int c = 0; c < 3; ++c) {
+            const double t = dtruth(c, (bx + 0.5) * B, (by + 0.5) * B);
+            worst = std::max(worst, std::fabs(flat.gain()[((size_t)by * dgw + bx) * 3 + c] / t - 1.0));
+          }
+      CHECK(worst < 0.01);
+    };
+
+    const std::string dng_path = make_tmp("/tmp/negicc_flat_dng_XXXXXX") + ".dng";
+    // 1. Open RGGB DNG with scalar BlackLevel = 512.
+    write_cfa_dng(dng_path, kDW, kDH, 2, rggb, {512}, make_dng_px(2, rggb, {512}, 0, kDW / 2, false, false));
+    measured.reset();
+    err.clear();
+    FlatFieldPtr dflat = read_flat_field(dng_path, measured, err);
+    CHECK(dflat && err.empty() && measured);
+    CHECK(measured->gate_x0 == 0 && measured->gate_x1 == dgw * B && measured->interior_x0 == 0 &&
+          measured->interior_x1 == dgw * B);
+    CHECK(std::fabs(measured->centre_level[0] - dlevel[0]) < 0.01 * dlevel[0]);
+    CHECK(std::fabs(measured->centre_level[1] - dlevel[1]) < 0.01 * dlevel[1]);
+    CHECK(std::fabs(measured->centre_level[2] - dlevel[2]) < 0.01 * dlevel[2]);
+    CHECK(std::fabs(measured->clip_level - kSensorClip * (16383.0 - 512.0)) < 2.0);
+    check_dng_gains(*dflat, 1, dgw - 1, 1, dgh - 1);
+
+    // 2. Open RGGB DNG with 2x2 per-channel BlackLevel (exercises subtract_cfa_black_in_place pattern path).
+    const std::vector<uint32_t> bl2x2 = {500, 520, 510, 530};
+    write_cfa_dng(dng_path, kDW, kDH, 2, rggb, bl2x2, make_dng_px(2, rggb, bl2x2, 0, kDW / 2, false, false));
+    measured.reset();
+    err.clear();
+    dflat = read_flat_field(dng_path, measured, err);
+    CHECK(dflat && err.empty() && measured);
+    CHECK(std::fabs(measured->centre_level[0] - dlevel[0]) < 0.01 * dlevel[0]);
+    CHECK(std::fabs(measured->centre_level[1] - dlevel[1]) < 0.01 * dlevel[1]);
+    CHECK(std::fabs(measured->centre_level[2] - dlevel[2]) < 0.01 * dlevel[2]);
+    check_dng_gains(*dflat, 1, dgw - 1, 1, dgh - 1);
+
+    // 3. Masked RGGB DNG (gate x in [200, 1000) half-px).
+    write_cfa_dng(dng_path, kDW, kDH, 2, rggb, {512}, make_dng_px(2, rggb, {512}, 200, 1000, false, false));
+    measured.reset();
+    err.clear();
+    dflat = read_flat_field(dng_path, measured, err);
+    CHECK(dflat && err.empty() && measured);
+    CHECK(measured->gate_x0 == 6 * B && measured->gate_x1 == 31 * B);
+    CHECK(measured->interior_x0 == 9 * B && measured->interior_x1 == 28 * B);
+    check_dng_gains(*dflat, 9, 28, 1, dgh - 1);
+
+    // 4. Focused 10-half-px left border mask sliver RGGB DNG: accepted with gate at 32 and interior at 128.
+    write_cfa_dng(dng_path, kDW, kDH, 2, rggb, {512}, make_dng_px(2, rggb, {512}, 10, kDW / 2, false, false));
+    measured.reset();
+    err.clear();
+    dflat = read_flat_field(dng_path, measured, err);
+    CHECK(dflat && err.empty() && measured);
+    CHECK(measured->gate_x0 == B && measured->interior_x0 == 4 * B && measured->gate_x1 == dgw * B);
+    check_dng_gains(*dflat, 1, dgw - 1, 1, dgh - 1);
+
+    // 5. Open X-Trans (6x6) DNG through read_flat_field.
+    write_cfa_dng(dng_path, kDW, kDH, 6, xt, {512}, make_dng_px(6, xt, {512}, 0, kDW / 2, false, false));
+    measured.reset();
+    err.clear();
+    dflat = read_flat_field(dng_path, measured, err);
+    CHECK(dflat && err.empty() && measured);
+    CHECK(measured->gate_x0 == 0 && measured->gate_x1 == dgw * B && measured->gate_y0 == 0 &&
+          measured->gate_y1 == dgh * B);
+    check_dng_gains(*dflat, 1, dgw - 1, 1, dgh - 1);
+
+    // 6. Picture DNG refused; clipped green DNG refused.
+    write_cfa_dng(dng_path, kDW, kDH, 2, rggb, {512}, make_dng_px(2, rggb, {512}, 0, kDW / 2, true, false));
+    err.clear();
+    CHECK(!read_flat_field(dng_path, measured, err));
+    CHECK(err.find("not of the empty gate") != std::string::npos && !measured);
+
+    write_cfa_dng(dng_path, kDW, kDH, 2, rggb, {512}, make_dng_px(2, rggb, {512}, 0, kDW / 2, false, true));
+    err.clear();
+    CHECK(!read_flat_field(dng_path, measured, err));
+    CHECK(err.find("clips") != std::string::npos && !measured);
+
+    std::remove(dng_path.c_str());
+    std::remove(dng_path.substr(0, dng_path.size() - 4).c_str());
   }
 
   printf("all assertions passed\n");
