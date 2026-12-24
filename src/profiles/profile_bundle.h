@@ -311,6 +311,11 @@ struct ProfileBundle {
   FilmModel film_model;                           // not present in a bundle from before the field
   std::string light_source_json;      // the "light_source" object, compact; empty when the bundle has none
   std::string density_fit_json;       // "density_matrices" without the matrices (the dye spectra and the fit's record)
+  // Whether the bundle carries measured scene ICC profiles (Target_<n>.icc) and standard density matrices (Status M,
+  // RP 180, SMPTE ST 2065-2 APD). Both are true for profiled bundles and false for datasheet-only film stocks built
+  // from a spektrafilm JSON profile at runtime (print/film_stock.h), which support print emulation only.
+  bool has_scene_profiles = true;
+  bool has_standard_density = true;
   // A white-light bundle's look print matrices (table_print_matrices): a constant of the bundle, filled on first need
   // from its film model and density matrices. It assumes the bundle is not edited in place once they are computed (a
   // load fills a new bundle); a copy has a slot of its own, filled from the copy's on its first need.

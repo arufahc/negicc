@@ -494,6 +494,42 @@ static PreviewRenderer* search_renderer(const Options& o, const Setup& s) {
 // density output, the print, the crosstalk, the search's plan, a replay's records, the search's networks and its
 // renderer.
 
+// Loads a datasheet colour negative film stock (built-in id or external spektrafilm JSON path) synthesised for the
+// scanning light's reference bundle (tri or d65). Returns false with the reason in err.
+static bool load_datasheet_film_stock(const std::string& stock_arg, const std::string& light, ProfileBundle& bundle,
+                                      std::string& err) {
+  std::string ref_err;
+  const std::string ref_key = embedded_bundle_key("portra400", light, ref_err);
+  if (ref_key.empty()) {
+    err = ref_err;
+    return false;
+  }
+  ProfileBundle ref_bundle;
+  try {
+    if (!load_embedded_bundle(ref_key, ref_bundle)) {
+      err = "cannot load reference scanning light bundle " + ref_key;
+      return false;
+    }
+  } catch (const std::exception& e) {
+    err = e.what();
+    return false;
+  }
+  std::string json_text, id, source_path;
+  if (negicc::is_film_stock_file(stock_arg)) {
+    if (!negicc::read_film_stock_file(stock_arg, json_text, id, err)) return false;
+    source_path = stock_arg;
+  } else {
+    const EmbeddedFile* ef = negicc::find_builtin_film_stock(stock_arg, &id);
+    if (!ef) {
+      err = "unknown film stock '" + control_escaped(stock_arg) + "'";
+      return false;
+    }
+    json_text.assign(reinterpret_cast<const char*>(ef->data), ef->size);
+    source_path = std::string("[built-in] ") + ef->name;
+  }
+  return negicc::load_spektrafilm_film(json_text, id, source_path, ref_bundle, bundle, err);
+}
+
 // The film profile: a profile bundle (-p, or the built-in one of --film_stock and --light_source) or an ICC profile;
 // a --target bracket. Sets bundle, is_bundle, film_prof_arg, has_profile and manual_target_idx.
 static int prepare_profile(const Options& o, Setup& s) {
@@ -532,26 +568,66 @@ static int prepare_profile(const Options& o, Setup& s) {
     }
     const std::string light = !o.light_source.empty() ? o.light_source : std::string(o.implied_light);
     if (o.light_source.empty()) log_info("Light source: %s, from the input\n", light.c_str());
-    std::string error;
-    const std::string key = embedded_bundle_key(o.film_stock, light, error);
-    if (key.empty()) {
-      log_error("%s (--list_profiles lists them)\n", error.c_str());
-      return 1;
-    }
-    try {
-      if (!load_embedded_bundle(key, bundle)) {
-        log_error("Cannot load built-in profile bundle %s\n", key.c_str());
+    if (negicc::is_film_stock_file(o.film_stock)) {
+      std::string err;
+      if (!load_datasheet_film_stock(o.film_stock, light, bundle, err)) {
+        log_error("--film_stock %s: %s\n", control_escaped(o.film_stock).c_str(), control_escaped(err).c_str());
         return 1;
       }
-    } catch (const std::exception& e) {
-      log_error("%s\n", control_escaped(e.what()).c_str());
-      return 1;
+      s.is_bundle = true;
+    } else {
+      std::string error;
+      const std::string key = embedded_bundle_key(o.film_stock, light, error);
+      if (!key.empty()) {
+        try {
+          if (!load_embedded_bundle(key, bundle)) {
+            log_error("Cannot load built-in profile bundle %s\n", key.c_str());
+            return 1;
+          }
+        } catch (const std::exception& e) {
+          log_error("%s\n", control_escaped(e.what()).c_str());
+          return 1;
+        }
+        s.is_bundle = true;
+      } else if (negicc::find_builtin_film_stock(o.film_stock)) {
+        std::string err;
+        if (!load_datasheet_film_stock(o.film_stock, light, bundle, err)) {
+          log_error("--film_stock %s: %s\n", control_escaped(o.film_stock).c_str(), control_escaped(err).c_str());
+          return 1;
+        }
+        s.is_bundle = true;
+      } else {
+        log_error("%s (--list_profiles lists them)\n", error.c_str());
+        return 1;
+      }
     }
-    s.is_bundle = true;
   }
   if (s.is_bundle) {
-    log_info("Profile bundle: %s (%s, %zu brackets)\n", control_escaped(bundle.key).c_str(),
-             control_escaped(bundle.path).c_str(), bundle.targets.size());
+    if (bundle.has_scene_profiles) {
+      log_info("Profile bundle: %s (%s, %zu brackets)\n", control_escaped(bundle.key).c_str(),
+               control_escaped(bundle.path).c_str(), bundle.targets.size());
+    } else {
+      log_info("Film stock (datasheet): %s (%s, print emulation only — no profiled scene ICC)\n",
+               control_escaped(bundle.key).c_str(), control_escaped(bundle.path).c_str());
+    }
+  }
+  if (s.is_bundle && !bundle.has_scene_profiles) {
+    if (o.scene) {
+      log_error("--scene requires a profiled film bundle with scene ICC profiles: film stock '%s' is a datasheet "
+                "model for print emulation only\n", control_escaped(o.film_stock).c_str());
+      return 1;
+    }
+    if (o.target_given) {
+      log_error("--target requires a profiled film bundle with exposure brackets: film stock '%s' is a datasheet "
+                "model for print emulation only\n", control_escaped(o.film_stock).c_str());
+      return 1;
+    }
+    if (o.colorspace.empty()) {
+      log_error("Film stock '%s' is a datasheet model with no scene ICC profile to attach: give -P srgb (or clay, "
+                "large, srgb-g10, or an output ICC profile) for a print\n",
+                control_escaped(o.film_stock).c_str());
+      return 1;
+    }
   }
   s.has_profile = s.is_bundle || !s.film_prof_arg.empty();
   if (o.knobs_given && !s.has_profile) {
@@ -659,6 +735,11 @@ static int prepare_density(const Options& o, Setup& s) {
                 "matrices are the bundle's\n", o.colorspace.c_str());
       return 1;
     }
+    if (!bundle.has_standard_density) {
+      log_error("-P %s requires a profiled bundle with standard density matrices: film stock '%s' is a datasheet "
+                "model for print emulation only\n", o.colorspace.c_str(), control_escaped(bundle.key).c_str());
+      return 1;
+    }
     if (!bundle.density_matrix[o.density_measure].present) {
       log_error("The profile bundle %s has no density_matrices.%s: rebuild the bundle with the companion application, "
                 "which fits the matrix from the light's spectrum\n",
@@ -734,7 +815,8 @@ static int prepare_print(const Options& o, Setup& s) {
     }
   }
   // The default print of a picture output (no --print, no --scene): kDefaultPrintMaterial, as --print gives it, where
-  // the profile can print; else the scene picture, said once, and recorded (Setup::print_not_made).
+  // the profile can print; else the scene picture, said once, and recorded (Setup::print_not_made). A datasheet film
+  // stock has no scene ICCs to fall back to, so a failure there is an error.
   if (o.print_default) {
     std::string why;
     if (!s.is_bundle) {
@@ -744,6 +826,11 @@ static int prepare_print(const Options& o, Setup& s) {
       s.print = PrintProfile();
     }
     if (!why.empty()) {
+      if (s.is_bundle && !bundle.has_scene_profiles) {
+        log_error("Film stock '%s' cannot print on %s: %s (no profiled scene ICC to fall back to)\n",
+                  control_escaped(bundle.key).c_str(), kDefaultPrintMaterial, why.c_str());
+        return 1;
+      }
       log_warn("this profile cannot print on %s, the default print with -P %s: %s. The scene picture is written; "
                "--scene states that choice\n", kDefaultPrintMaterial, control_escaped(o.colorspace).c_str(),
                why.c_str());
@@ -5156,6 +5243,12 @@ int run_virtual(const Options& o) {
   std::string err;
   const std::string key = negicc::embedded_bundle_key(o.film_stock, "tri", err);
   if (key.empty()) {
+    if (negicc::is_film_stock_file(o.film_stock) || negicc::find_builtin_film_stock(o.film_stock)) {
+      log_error("--material virtual with --film_stock %s: datasheet film stocks have no layer_response table "
+                "(requires a profiled bundle: portra400, portra160 or ektar100)\n",
+                control_escaped(o.film_stock).c_str());
+      return 1;
+    }
     log_error("%s (--list_profiles lists them)\n", err.c_str());
     return 1;
   }

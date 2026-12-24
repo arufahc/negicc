@@ -918,7 +918,17 @@ Settings use `--print <material>,<key>=<value>,...`:
   (`0` to `170` Kodak CC units).
 - SP-3000 looks accept `pre_flash`, `saturation`, and `vividness` (section 6).
 
-Code: `src/print/print_material.cc`, `src/print/sp3000_looks.cc`.
+Beyond the three camera-profiled film bundles (`portra400`, `portra160`, `ektar100`), thirteen datasheet colour
+negative film profiles from spektrafilm (`3rd_party/spektrafilm/films/`) are built in for print emulation, and
+`--film_stock <file.json>` accepts any external spektrafilm colour negative JSON (`stage: "filming"`,
+`type: "negative"`, `channel_model: "color"`). At runtime (`src/print/film_stock.cc`), negicc resamples the stock's
+dye and base spectra onto the 1 nm grid, fits `light_to_film` against the scanning light's response (the TriLED
+reference bundle's measured LED spectra or linear Rec.2020 under D65), normalises neutral slopes so greys map to equal
+channel contrast while preserving true printing density on colours, and constructs strictly rising grey balance curves
+from the datasheet neutral scale. Because datasheet stocks have no measured scene ICC brackets or standard density
+calibrations, `--scene`, `--target`, and `-P statusm`/`rp180`/`apd` require a profiled bundle.
+
+Code: `src/print/print_material.cc`, `src/print/film_stock.cc`, `src/print/sp3000_looks.cc`.
 
 ## 5.4 The print ICC and neutral greys
 

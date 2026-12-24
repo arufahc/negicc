@@ -466,6 +466,22 @@ bool film_to_print_density(const FilmModel& film, const std::vector<double> resp
   return true;
 }
 
+void d65_rec2020_response(std::vector<double> out[3]) {
+  // CIE XYZ (D65) to linear ITU-R BT.2020 RGB (from the BT.2020 primaries and D65 white point).
+  static constexpr double kXyzToRec2020[9] = {
+      1.7166511880, -0.3556707838, -0.2533662814,
+      -0.6666843518, 1.6164812366, 0.0157685458,
+      0.0176398574, -0.0427706133, 0.9421031212,
+  };
+  for (int c = 0; c < 3; ++c) {
+    out[c].resize(kCieSamples);
+    const double* row = &kXyzToRec2020[c * 3];
+    for (int w = 0; w < kCieSamples; ++w) {
+      out[c][w] = kCieD65[w] * (row[0] * kCieXBar[w] + row[1] * kCieYBar[w] + row[2] * kCieZBar[w]);
+    }
+  }
+}
+
 namespace {
 
 // The print matrix of one measure for the film: Q inv(F), with any light_density_factors of the measure undone on the

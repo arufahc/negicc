@@ -473,6 +473,8 @@ static ordered_json option_files_json(int argc, char** argv, const std::vector<s
       PrintChoice choice;
       std::string err;
       if (split_print_value(a, choice, err) && is_print_file(choice.material)) consider(choice.material);
+    } else if (flag == "--film_stock") {
+      if (negicc::is_film_stock_file(a)) consider(a);
     } else if (flag == "--dino") {
       // Each entry: the path after a head's colon, else the whole entry (the intent adapter), as --dino reads it.
       size_t from = 0;
@@ -1986,8 +1988,10 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
     if (s.cached_sidecar.print_exposure &&
         !bracket_profile_at(s.bundle, s.cached_sidecar.print_exposure->t, at_t))
       return why = "its profile between the brackets cannot be made", false;
-    if (recorded_curve_off_shape(c, s.cached_sidecar.print_exposure ? at_t.data
-                                                                    : s.bundle.targets[tgt_idx].film_prof.data) >= 0) {
+    const ProfileData& curve_prof = !s.print_id.empty()               ? s.print.prof.data
+                                    : s.cached_sidecar.print_exposure ? at_t.data
+                                                                      : s.bundle.targets[tgt_idx].film_prof.data;
+    if (recorded_curve_off_shape(c, curve_prof) >= 0) {
       return why = "its input curves are held above ref, are not monotonic, or depart too far from the bracket's "
                    "input TRC", false;
     }
