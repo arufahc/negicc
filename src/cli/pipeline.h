@@ -198,6 +198,8 @@ struct Setup {
   // when it is applied.
   std::string crosstalk_off;
   negicc::FlatFieldPtr flat_field;
+  // What was found in --flat's image of the empty gate when the flat field was measured from one (read_flat_field).
+  std::optional<negicc::FlatMeasurement> flat_measured;
   DinoV3Engine engine;
   std::string dino_path;                 // the backbone that runs ([built-in] ...)
   std::string neutral_head;              // the neutral-patch head that runs ([built-in] ...), empty when none

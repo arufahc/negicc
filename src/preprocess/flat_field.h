@@ -180,6 +180,64 @@ size_t count_clipped(const uint16_t* rgb, size_t pixels, uint16_t clip_level);
 // Loads a flat-field .npz file saved by scan_flat_field.py (containing gain.npy float32 [gh, gw, 3] and info.npy JSON).
 FlatFieldPtr load_flat_field_file(const std::string& path);
 
+// Measuring a flat field from an image of the empty gate, as the companion application's scan_flat_field.build_flat
+// does from its bare-light frames, extended to a gate that is masked at the top or bottom, or not at all.
+constexpr int kFlatBlock = 32;               // block size in half-size pixels (64 sensor pixels)
+constexpr int kFlatEdgeMargin = 96;          // half-size px next to a carrier mask whose blocks see the mask's shadow
+constexpr double kFlatSmoothBlocks = 1.0;    // Gaussian smoothing of the block grid (sigma, in blocks)
+constexpr double kFlatClipRefuse = 0.01;     // a measured block with more of a channel's samples clipped refuses the image
+constexpr double kFlatMinLevel = 1.0 / 64;   // a channel's centre below this fraction of the clip refuses the image
+constexpr double kFlatMaskLevel = 0.1;      // a block whose median green is below this fraction of the bright level (the
+                                             // 16th-brightest block) is under the carrier mask: 3.3 stops, below any
+                                             // lens's vignetting and above an opaque mask's level
+constexpr double kFlatPenumbraSlope = 6.0;   // EV per half-axis: a steeper inward rise near a sensor edge marks a
+                                             // defocused holder/carrier penumbra (smooth 3 EV vignetting is ~4.2)
+constexpr double kFlatPenumbraTail = 4.5;    // EV per half-axis: past a detected mask or penumbra edge, skip leading
+                                             // blocks still rising more steeply than this (above 3 EV vignetting)
+constexpr double kFlatBorderCut = 0.9;       // a sensor-edge line whose blocks' median (P10 / median) green drops
+                                             // below this fraction of the adjacent inner line's holds a mask edge
+                                             // inside the outermost block
+constexpr double kFlatRoughRefuse = 0.03;    // a P99 departure of the blocks from the smoothed grid above this refuses
+                                             // the image (measured: flats 0.3-0.4%, film scans 30-55%)
+
+// What measure_flat_field found in the image. Half-size sensor pixels; [x0, x1) x [y0, y1).
+struct FlatMeasurement {
+    int gate_x0 = 0, gate_x1 = 0, gate_y0 = 0, gate_y1 = 0;          // the open gate (outside it, the carrier mask)
+    int interior_x0 = 0, interior_x1 = 0, interior_y0 = 0, interior_y1 = 0;  // the blocks measured; the rest are
+                                                                             // extrapolated from them
+    double clipped_fraction = 0.0;   // the largest fraction of a channel's samples clipped in a measured block
+    double centre_level[3] = {0.0, 0.0, 0.0};   // the centre reference (black subtracted, DN)
+    double clip_level = 0.0;                    // samples at or above it were clipped (black subtracted, DN)
+    double vignetting_ev = 0.0;      // the measured blocks' range of green gain (P0.5 to P99.5), in stops
+    double roughness = 0.0;          // P99 over the measured blocks and channels of |block / smoothed grid - 1|
+};
+
+// The flat field of a black-subtracted full-size CFA mosaic of the empty gate, taken by the camera that takes the
+// scans (sensor coordinates, as the scans are decoded). pattern and pitch as apply_cfa's. Every 2x2 photosite cell is
+// a half-size sample of each colour it holds (the mean of that colour's photosites in it: a Bayer cell's two greens
+// are averaged); each kFlatBlock-square block of samples gives a channel the mean of its samples between their 10th
+// and 90th percentiles (dust and scratches rejected). A block is open when its median green is above kFlatMaskLevel of
+// the 16th-brightest block (valid even for a gate under 1% of the sensor). A rough gate is the longest run of block
+// columns holding at least half the median open-block count of lines with at least 4 open blocks (so thin border leaks
+// on either axis do not collapse the count), then of block rows within them, then columns refined within those rows.
+// Each edge of that rough gate is then refined from the middle half of the cross-axis: an opaque mask edge goes to the
+// steepest linear rise (the 50% penumbra crossing), while a sensor edge rising from the border faster than
+// kFlatPenumbraSlope within the outer 6 blocks marks a defocused holder/carrier penumbra and places the edge at its
+// steepest linear rise. Where a sensor edge shows no inter-block rise but the outermost line's blocks drop in P10 /
+// median green below kFlatBorderCut of the adjacent inner line's (a focused mask sliver covering part of the outermost
+// block), the edge is placed at the next block. Blocks within kFlatEdgeMargin of a detected mask or penumbra edge (and
+// any leading block still rising above kFlatPenumbraTail) are not measured: they, and the mask, take the nearest
+// measured block carried along the measured blocks' smooth trend (a quadratic surface in log gain, at most a stop
+// either way). The grid is smoothed by kFlatSmoothBlocks and normalised to 1 at the median of the central 10% of blocks
+// (or of the measured interior's centre when an off-centre gate leaves sensor centre outside it). Samples at or above
+// clip_level are clipped. Throws std::invalid_argument for an image too small for a 4x4 grid, with no open gate, that
+// clips in more than kFlatClipRefuse of a measured block's samples, whose centre is below kFlatMinLevel of clip_level
+// in a channel (a frame with no light, or too little to measure), whose measured blocks depart from the smoothed grid by
+// more than kFlatRoughRefuse at the 99th percentile (a picture, not the empty gate), or whose gains do not fit
+// FlatField's range.
+FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, int height, const uint8_t pattern[36],
+                                float clip_level, std::string id, FlatMeasurement* found = nullptr);
+
 }  // namespace negicc
 
 #endif  // NEGICC_FLAT_FIELD_H

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -511,6 +512,471 @@ FlatFieldPtr load_flat_field_file(const std::string& path) {
         }
     }
     return std::make_shared<const FlatField>(std::move(gain), gh, gw, block, half_w, half_h, fid);
+}
+
+namespace {
+
+// v with prec digits after the point.
+std::string fixed(double v, int prec) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.*f", prec, v);
+    return buf;
+}
+
+// numpy.quantile's default (linear) of v at q, v partly reordered.
+double quantile(std::vector<float>& v, double q) {
+    const double pos = (v.size() - 1) * q;
+    const size_t lo = (size_t)pos;
+    std::nth_element(v.begin(), v.begin() + lo, v.end());
+    const double a = v[lo];
+    if (lo + 1 >= v.size()) return a;
+    const double b = *std::min_element(v.begin() + lo + 1, v.end());
+    const double t = pos - lo;
+    return t < 0.5 ? a + (b - a) * t : b - (b - a) * (1.0 - t);
+}
+
+// The median of v (the mean of the middle two of an even count), as numpy.median; v reordered.
+double median(std::vector<double> v) {
+    const size_t n = v.size(), m = n / 2;
+    std::nth_element(v.begin(), v.begin() + m, v.end());
+    if (n % 2) return v[m];
+    return 0.5 * (v[m] + *std::max_element(v.begin(), v.begin() + m));
+}
+
+// [first, last] of the longest run of open entries (the first such run of equal length); {0, -1} (empty) for none.
+std::pair<int, int> longest_open_run(const std::vector<bool>& open) {
+    std::pair<int, int> best{0, -1};
+    int best_len = -1, start = -1;
+    for (int j = 0; j <= (int)open.size(); ++j) {
+        const bool o = j < (int)open.size() && open[j];
+        if (o && start < 0) start = j;
+        if (!o && start >= 0) {
+            if (j - start > best_len) {
+                best_len = j - start;
+                best = {start, j - 1};
+            }
+            start = -1;
+        }
+    }
+    return best;
+}
+
+// The rough gate along one axis of the grid: count[k] is the number of open blocks in line k (of those looked at). A
+// line is open when it holds at least half the median open-block count of lines with at least 4 open blocks (the
+// minimum valid interior), so thin border light leaks on either axis cannot collapse ref_count. Returns [first, last]
+// block indices; first > last when no line is open.
+std::pair<int, int> gate_along(const std::vector<int>& count) {
+    std::vector<double> usable;
+    usable.reserve(count.size());
+    for (int c : count)
+        if (c >= 4) usable.push_back((double)c);
+    if (usable.empty()) return {0, -1};
+    const double ref_count = median(usable);
+    std::vector<bool> open(count.size());
+    for (size_t k = 0; k < count.size(); ++k) open[k] = 2.0 * count[k] >= ref_count;
+    return longest_open_run(open);
+}
+
+// Solves the n x n system a x = b (a row-major, both overwritten) by Gaussian elimination with partial pivoting.
+// False for a singular system.
+bool solve_linear(std::vector<double>& a, std::vector<double>& b, int n) {
+    for (int i = 0; i < n; ++i) {
+        int p = i;
+        for (int r = i + 1; r < n; ++r)
+            if (std::fabs(a[(size_t)r * n + i]) > std::fabs(a[(size_t)p * n + i])) p = r;
+        if (!(std::fabs(a[(size_t)p * n + i]) > 1e-12)) return false;
+        if (p != i) {
+            for (int c = 0; c < n; ++c) std::swap(a[(size_t)i * n + c], a[(size_t)p * n + c]);
+            std::swap(b[i], b[p]);
+        }
+        for (int r = i + 1; r < n; ++r) {
+            const double f = a[(size_t)r * n + i] / a[(size_t)i * n + i];
+            for (int c = i; c < n; ++c) a[(size_t)r * n + c] -= f * a[(size_t)i * n + c];
+            b[r] -= f * b[i];
+        }
+    }
+    for (int i = n - 1; i >= 0; --i) {
+        double v = b[i];
+        for (int c = i + 1; c < n; ++c) v -= a[(size_t)i * n + c] * b[c];
+        b[i] = v / a[(size_t)i * n + i];
+    }
+    return true;
+}
+
+// The quadratic surface in log gain, 1, u, v, u^2, uv, v^2 of a block's centre (u, v: block indices centred on and
+// scaled by the measured blocks' extent), fitted by least squares to the log of the measured blocks' values.
+struct LogQuadratic {
+    double c[6] = {0, 0, 0, 0, 0, 0};
+    double u0 = 0, us = 1, v0 = 0, vs = 1;
+    double at(double bx, double by) const {
+        const double u = (bx - u0) / us, v = (by - v0) / vs;
+        return c[0] + c[1] * u + c[2] * v + c[3] * u * u + c[4] * u * v + c[5] * v * v;
+    }
+};
+
+// Fits a LogQuadratic to channel ch of the blocks [ix0, ix1] x [iy0, iy1] of mean (gw blocks a row, 3 channels).
+// False when it cannot be fitted (a value not positive, or a singular system).
+bool fit_log_quadratic(const std::vector<double>& mean, int gw, int ch, int ix0, int ix1, int iy0, int iy1,
+                       LogQuadratic& q) {
+    q.u0 = 0.5 * (ix0 + ix1);
+    q.us = std::max(1.0, 0.5 * (ix1 - ix0));
+    q.v0 = 0.5 * (iy0 + iy1);
+    q.vs = std::max(1.0, 0.5 * (iy1 - iy0));
+    std::vector<double> a(36, 0.0), b(6, 0.0);
+    for (int by = iy0; by <= iy1; ++by) {
+        for (int bx = ix0; bx <= ix1; ++bx) {
+            const double m = mean[((size_t)by * gw + bx) * 3 + ch];
+            if (!(m > 0) || !std::isfinite(m)) return false;
+            const double u = (bx - q.u0) / q.us, v = (by - q.v0) / q.vs;
+            const double t[6] = {1.0, u, v, u * u, u * v, v * v}, y = std::log(m);
+            for (int i = 0; i < 6; ++i) {
+                b[i] += t[i] * y;
+                for (int j = 0; j < 6; ++j) a[i * 6 + j] += t[i] * t[j];
+            }
+        }
+    }
+    if (!solve_linear(a, b, 6)) return false;
+    for (int i = 0; i < 6; ++i) q.c[i] = b[i];
+    return true;
+}
+
+// Refines the left edge of a rough gate [r0, r1] on a 1D cross-axis median-green profile arr (length n, oriented so r0
+// is the outer side). Returns {gate_block, interior_block}. When r0 == 0 (no opaque mask below kFlatMaskLevel), an
+// inward rise steeper than kFlatPenumbraSlope EV/half-axis within the outer 6 blocks (rising from the border rather
+// than flat across a dark surround before stepping up) marks a defocused holder/carrier penumbra and places the edge
+// at its steepest linear rise (the 50% crossing); otherwise the edge stays at 0 with zero margin. When r0 > 0, the gate
+// edge goes to the steepest linear rise. Past any detected mask or penumbra edge, the interior starts at least
+// margin_blocks inward and skips any leading blocks still rising steeper than kFlatPenumbraTail EV/half-axis.
+std::pair<int, int> refine_side(const std::vector<double>& arr, int r0, int r1, int margin_blocks) {
+    const int n = (int)arr.size();
+    if (n <= 0 || r0 < 0 || r1 >= n || r0 > r1) return {0, n};
+    const double half_n = 0.5 * n;
+    const int span = r1 - r0 + 1;
+    const int max_k = std::min(r1 - 1, r0 + std::max(4, span / 3));
+    int g = 0;
+    if (r0 == 0) {
+        const int edge_end = std::min(max_k, 6);
+        double best_snorm = 0.0;
+        for (int k = 0; k < edge_end; ++k) {
+            if (arr[k] > 0.0 && arr[k + 1] > 0.0) {
+                const double sn = std::log2(arr[k + 1] / arr[k]) * half_n;
+                if (sn > best_snorm) best_snorm = sn;
+            }
+        }
+        if (best_snorm <= kFlatPenumbraSlope) return {0, 0};
+        double best_ds = 0.0;
+        int best_lk = 0;
+        for (int k = 0; k < edge_end; ++k) {
+            const double ds = arr[k + 1] - arr[k];
+            if (ds > best_ds) {
+                best_ds = ds;
+                best_lk = k;
+            }
+        }
+        if (best_lk > 0 && !(arr[best_lk + 1] > arr[0] && arr[1] > arr[0] * 1.005)) return {0, 0};
+        g = best_lk + 1;
+    } else {
+        double best_ds = 0.0;
+        int best_lk = std::max(0, r0 - 1);
+        const int limit = std::min(r1, std::max(r0 + 2, (r0 + r1) / 2));
+        for (int k = std::max(0, r0 - 1); k < limit; ++k) {
+            const double ds = arr[k + 1] - arr[k];
+            if (ds > best_ds) {
+                best_ds = ds;
+                best_lk = k;
+            }
+        }
+        g = std::max(r0, best_lk + 1);
+    }
+    int i = g + margin_blocks;
+    while (i < max_k && arr[i] > 0.0 && arr[i + 1] > 0.0 &&
+           std::log2(arr[i + 1] / arr[i]) * half_n > kFlatPenumbraTail) {
+        ++i;
+    }
+    return {g, i};
+}
+
+// scipy.ndimage.gaussian_filter1d(mode="nearest", truncate=4.0) along one axis of an [h, w] plane.
+void gaussian_nearest(std::vector<double>& plane, int h, int w, double sigma, bool along_rows) {
+    const int radius = (int)(4.0 * sigma + 0.5);
+    std::vector<double> k(2 * radius + 1);
+    double sum = 0.0;
+    for (int i = -radius; i <= radius; ++i) sum += k[i + radius] = std::exp(-0.5 * i * i / (sigma * sigma));
+    for (double& v : k) v /= sum;
+    const int n = along_rows ? h : w, lines = along_rows ? w : h;
+    std::vector<double> line(n);
+    for (int l = 0; l < lines; ++l) {
+        auto at = [&](int i) -> double& { return along_rows ? plane[(size_t)i * w + l] : plane[(size_t)l * w + i]; };
+        for (int i = 0; i < n; ++i) line[i] = at(i);
+        for (int i = 0; i < n; ++i) {
+            double acc = 0.0;
+            for (int j = -radius; j <= radius; ++j) acc += k[j + radius] * line[std::min(std::max(i + j, 0), n - 1)];
+            at(i) = acc;
+        }
+    }
+}
+
+}  // namespace
+
+FlatFieldPtr measure_flat_field(const uint16_t* cfa, size_t pitch, int width, int height, const uint8_t pattern[36],
+                                float clip_level, std::string id, FlatMeasurement* found) {
+    const int B = kFlatBlock;
+    const int half_w = width / 2, half_h = height / 2, gw = half_w / B, gh = half_h / B;
+    if (gw < 4 || gh < 4)
+        throw std::invalid_argument("flat field: the image is " + std::to_string(width) + "x" +
+                                    std::to_string(height) + ", too small for a grid of " + std::to_string(2 * B) +
+                                    "-pixel blocks");
+    if (!cfa || !pattern) throw std::invalid_argument("flat field: no mosaic or no CFA pattern to measure");
+    if (pitch < (size_t)width) throw std::invalid_argument("flat field: the mosaic's pitch is shorter than its width");
+    for (int k = 0; k < 36; ++k)
+        if (pattern[k] > 2) throw std::invalid_argument("flat field: CFA colour index must be 0, 1 or 2");
+
+    // Per block and channel: the trimmed mean of its half-size samples and the fraction of them clipped (a sample is
+    // clipped when a photosite of its colour in its cell is).
+    const size_t cells = (size_t)gh * gw;
+    std::vector<double> mean(cells * 3), clip(cells * 3), med_g(cells), q10_g(cells);
+    std::vector<float> s[3];
+    for (int c = 0; c < 3; ++c) s[c].reserve((size_t)B * B);
+    for (int by = 0; by < gh; ++by) {
+        for (int bx = 0; bx < gw; ++bx) {
+            int clipped[3] = {0, 0, 0};
+            for (int c = 0; c < 3; ++c) s[c].clear();
+            for (int qy = by * B; qy < (by + 1) * B; ++qy) {
+                for (int qx = bx * B; qx < (bx + 1) * B; ++qx) {
+                    unsigned sum[3] = {0, 0, 0}, n[3] = {0, 0, 0};
+                    bool hit[3] = {false, false, false};
+                    for (int dy = 0; dy < 2; ++dy) {
+                        const int y = 2 * qy + dy;
+                        const uint16_t* row = cfa + (size_t)y * pitch;
+                        const uint8_t* pat = pattern + (y % 6) * 6;
+                        for (int dx = 0; dx < 2; ++dx) {
+                            const int x = 2 * qx + dx, c = pat[x % 6];
+                            sum[c] += row[x];
+                            ++n[c];
+                            hit[c] = hit[c] || row[x] >= clip_level;
+                        }
+                    }
+                    for (int c = 0; c < 3; ++c) {
+                        if (!n[c]) continue;
+                        s[c].push_back((float)sum[c] / (float)n[c]);
+                        clipped[c] += hit[c];
+                    }
+                }
+            }
+            const size_t cell = (size_t)by * gw + bx;
+            for (int c = 0; c < 3; ++c) {
+                std::vector<float>& v = s[c];
+                if (v.empty())
+                    throw std::invalid_argument("flat field: a block holds no sample of a colour (the CFA pattern "
+                                                "is not a 3-colour pattern)");
+                clip[cell * 3 + c] = (double)clipped[c] / v.size();
+                if (c == 1) med_g[cell] = quantile(v, 0.5);
+                const double q10 = quantile(v, 0.1), q90 = quantile(v, 0.9);
+                if (c == 1) q10_g[cell] = q10;
+                double acc = 0.0;
+                size_t cnt = 0;
+                for (float x : v) {
+                    if (x >= q10 && x <= q90) {
+                        acc += x;
+                        ++cnt;
+                    }
+                }
+                mean[cell * 3 + c] = cnt ? acc / cnt : 0.0;
+            }
+        }
+    }
+
+    // The open gate. First find a rough gate in 2D: a block is open when its median green is above kFlatMaskLevel of
+    // the 16th-brightest block (a valid 4x4 interior has at least 16 open blocks even when under 1% of a 100 MP sensor).
+    // Rough columns and rows use the median open-block count of non-empty lines so 1-2 border leak lines cannot kill
+    // a narrower gate. Then refine all four edges on the middle half of the cross-axis to locate opaque masks' 50%
+    // crossings and catch defocused holder/carrier penumbras before applying kFlatEdgeMargin.
+    std::vector<double> line;
+    std::vector<float> greens(cells);
+    for (size_t k = 0; k < cells; ++k) greens[k] = (float)med_g[k];
+    const size_t k_bright = cells - std::min<size_t>(16, cells);
+    std::nth_element(greens.begin(), greens.begin() + k_bright, greens.end());
+    const double bright = greens[k_bright];
+    if (!(bright > 0) || !std::isfinite(bright))
+        throw std::invalid_argument("flat field: no open gate found in the image (the image is black: is the light "
+                                    "off?)");
+    std::vector<bool> open_block(cells);
+    for (size_t k = 0; k < cells; ++k) open_block[k] = med_g[k] > kFlatMaskLevel * bright;
+    std::vector<int> col(gw, 0), row(gh, 0);
+    for (int by = 0; by < gh; ++by)
+        for (int bx = 0; bx < gw; ++bx) col[bx] += open_block[(size_t)by * gw + bx];
+    const auto rx0 = gate_along(col);
+    if (rx0.second < rx0.first)
+        throw std::invalid_argument("flat field: no open gate found in the image (is the carrier mask covering the "
+                                    "sensor, or the light off?)");
+    for (int by = 0; by < gh; ++by)
+        for (int bx = rx0.first; bx <= rx0.second; ++bx) row[by] += open_block[(size_t)by * gw + bx];
+    const auto ry = gate_along(row);
+    if (ry.second < ry.first)
+        throw std::invalid_argument("flat field: no open gate found in the image (is the carrier mask covering the "
+                                    "sensor, or the light off?)");
+    std::fill(col.begin(), col.end(), 0);
+    for (int by = ry.first; by <= ry.second; ++by)
+        for (int bx = 0; bx < gw; ++bx) col[bx] += open_block[(size_t)by * gw + bx];
+    const auto rx = gate_along(col);
+    if (rx.second < rx.first)
+        throw std::invalid_argument("flat field: no open gate found in the image (is the carrier mask covering the "
+                                    "sensor, or the light off?)");
+
+    const int margin_blocks = (kFlatEdgeMargin + B - 1) / B;
+    const int rh = ry.second - ry.first + 1, rw = rx.second - rx.first + 1;
+    const int py0 = rh >= 8 ? ry.first + rh / 4 : ry.first, py1 = rh >= 8 ? ry.second - rh / 4 : ry.second;
+    const int px0 = rw >= 8 ? rx.first + rw / 4 : rx.first, px1 = rw >= 8 ? rx.second - rw / 4 : rx.second;
+    std::vector<double> prof_x(gw), prof_y(gh);
+    for (int bx = 0; bx < gw; ++bx) {
+        line.clear();
+        for (int by = py0; by <= py1; ++by) line.push_back(med_g[(size_t)by * gw + bx]);
+        prof_x[bx] = median(line);
+    }
+    for (int by = 0; by < gh; ++by) {
+        line.clear();
+        for (int bx = px0; bx <= px1; ++bx) line.push_back(med_g[(size_t)by * gw + bx]);
+        prof_y[by] = median(line);
+    }
+    std::vector<double> rev_x(prof_x.rbegin(), prof_x.rend()), rev_y(prof_y.rbegin(), prof_y.rend());
+    auto xl = refine_side(prof_x, rx.first, rx.second, margin_blocks);
+    auto xr = refine_side(rev_x, gw - 1 - rx.second, gw - 1 - rx.first, margin_blocks);
+    auto yt = refine_side(prof_y, ry.first, ry.second, margin_blocks);
+    auto yb = refine_side(rev_y, gh - 1 - ry.second, gh - 1 - ry.first, margin_blocks);
+    // A focused or lightly blurred mask sliver inside the outermost block (under half the block, so med_g stays bright
+    // and refine_side sees no rise across medians) still pulls the block's 10th-percentile green well below its median,
+    // relative to the adjacent inner block. Place the gate edge at the next block and apply the margin.
+    auto line_tail_ratio = [&](bool x_side, int line_idx) {
+        std::vector<double> ratio;
+        if (x_side) {
+            for (int by = py0; by <= py1; ++by) {
+                const size_t k = (size_t)by * gw + line_idx;
+                if (med_g[k] > 0.0) ratio.push_back(q10_g[k] / med_g[k]);
+            }
+        } else {
+            for (int bx = px0; bx <= px1; ++bx) {
+                const size_t k = (size_t)line_idx * gw + bx;
+                if (med_g[k] > 0.0) ratio.push_back(q10_g[k] / med_g[k]);
+            }
+        }
+        return ratio.empty() ? 1.0 : median(ratio);
+    };
+    auto with_cut = [&](std::pair<int, int>& side, bool x_side, int line_idx, int inner_idx) {
+        if (side.first != 0 || side.second != 0) return;
+        const double outer = line_tail_ratio(x_side, line_idx);
+        const double inner = line_tail_ratio(x_side, inner_idx);
+        if (outer < kFlatBorderCut * (inner > 0.0 ? inner : 1.0)) side = {1, 1 + margin_blocks};
+    };
+    with_cut(xl, true, 0, 1);
+    with_cut(xr, true, gw - 1, gw - 2);
+    with_cut(yt, false, 0, 1);
+    with_cut(yb, false, gh - 1, gh - 2);
+    const std::pair<int, int> gx{xl.first * B, (gw - xr.first) * B};
+    const std::pair<int, int> gy{yt.first * B, (gh - yb.first) * B};
+    const std::pair<int, int> ix{xl.second, gw - 1 - xr.second};
+    const std::pair<int, int> iy{yt.second, gh - 1 - yb.second};
+    if (ix.second - ix.first + 1 < 4 || iy.second - iy.first + 1 < 4)
+        throw std::invalid_argument("flat field: no open gate found in the image (is the carrier mask covering the "
+                                    "sensor, or the light off?)");
+
+    double worst_clip = 0.0;
+    for (int by = iy.first; by <= iy.second; ++by)
+        for (int bx = ix.first; bx <= ix.second; ++bx)
+            for (int c = 0; c < 3; ++c) worst_clip = std::max(worst_clip, clip[((size_t)by * gw + bx) * 3 + c]);
+    if (worst_clip > kFlatClipRefuse)
+        throw std::invalid_argument("flat field: the image clips (" + fixed(100.0 * worst_clip, 1) +
+                                    "% of a block's samples in a channel): expose it darker");
+
+    // Outside the measured blocks, per channel: the nearest measured block carried along the measured blocks' smooth
+    // trend (a quadratic surface in log gain, at most a stop either way), so across the mask's shadow the falloff and
+    // the colour's gradient go on to the edge of the frame instead of stopping at the margin (over the mask itself,
+    // where no film is, it only keeps the smoothing at the gate's edge from being pulled). Then smoothed.
+    std::vector<double> plane((size_t)gh * gw);
+    std::vector<float> gain(cells * 3);
+    std::vector<float> rough;   // |block / smoothed - 1| of the measured blocks
+    double ref[3];
+    for (int c = 0; c < 3; ++c) {
+        LogQuadratic q;
+        const bool trend = fit_log_quadratic(mean, gw, c, ix.first, ix.second, iy.first, iy.second, q);
+        for (int by = 0; by < gh; ++by) {
+            const int sy = std::min(std::max(by, iy.first), iy.second);
+            for (int bx = 0; bx < gw; ++bx) {
+                const int sx = std::min(std::max(bx, ix.first), ix.second);
+                double v = mean[((size_t)sy * gw + sx) * 3 + c];
+                if (trend && (bx != sx || by != sy)) {
+                    // At most a stop of trend beyond the nearest measured block.
+                    constexpr double kLn2 = 0.69314718055994531;
+                    const double d = std::min(std::max(q.at(bx, by) - q.at(sx, sy), -kLn2), kLn2);
+                    v *= std::exp(d);
+                }
+                plane[(size_t)by * gw + bx] = v;
+            }
+        }
+        if (kFlatSmoothBlocks > 0) {
+            gaussian_nearest(plane, gh, gw, kFlatSmoothBlocks, true);
+            gaussian_nearest(plane, gh, gw, kFlatSmoothBlocks, false);
+        }
+        for (int by = iy.first; by <= iy.second; ++by) {
+            for (int bx = ix.first; bx <= ix.second; ++bx) {
+                const double sm = plane[(size_t)by * gw + bx];
+                rough.push_back(sm > 0 ? (float)std::fabs(mean[((size_t)by * gw + bx) * 3 + c] / sm - 1.0) : 1.0f);
+            }
+        }
+        const int cy0 = gh / 2, cx0 = gw / 2, half_y = std::max(1, gh / 20), half_x = std::max(1, gw / 20);
+        const int c_y0 = std::max(0, cy0 - half_y), c_y1 = std::min(gh - 1, cy0 + half_y);
+        const int c_x0 = std::max(0, cx0 - half_x), c_x1 = std::min(gw - 1, cx0 + half_x);
+        const bool centered = c_y0 >= iy.first && c_y1 <= iy.second && c_x0 >= ix.first && c_x1 <= ix.second;
+        const int cy = centered ? cy0 : (iy.first + iy.second) / 2;
+        const int cx = centered ? cx0 : (ix.first + ix.second) / 2;
+        const int r_y0 = centered ? c_y0 : std::max(iy.first, cy - half_y);
+        const int r_y1 = centered ? c_y1 : std::min(iy.second, cy + half_y);
+        const int r_x0 = centered ? c_x0 : std::max(ix.first, cx - half_x);
+        const int r_x1 = centered ? c_x1 : std::min(ix.second, cx + half_x);
+        line.clear();
+        for (int by = r_y0; by <= r_y1; ++by)
+            for (int bx = r_x0; bx <= r_x1; ++bx) line.push_back(plane[(size_t)by * gw + bx]);
+        ref[c] = median(line);
+        if (!(std::isfinite(ref[c]) && ref[c] >= kFlatMinLevel * clip_level))
+            throw std::invalid_argument(
+                "flat field: the image's centre is " + fixed(ref[c], 1) + " in the " +
+                std::string(c == 0 ? "red" : c == 1 ? "green" : "blue") + " channel, below 1/" +
+                std::to_string((int)std::lround(1.0 / kFlatMinLevel)) + " of the clip (" + fixed(clip_level, 0) +
+                "): is the gate lit? Expose the brightest channel at about 2/3 of white");
+        for (size_t k = 0; k < cells; ++k) {
+            const double g = plane[k] / ref[c];
+            if (!(g >= kFlatGainMin && g <= kFlatGainMax))
+                throw std::invalid_argument("flat field: the image is lit " + fixed(g, 4) +
+                                            " times its centre at a block (beyond the 1/64 to 64 a flat field may "
+                                            "correct)");
+            gain[k * 3 + c] = (float)g;
+        }
+    }
+
+    const double roughness = quantile(rough, 0.99);
+    if (roughness > kFlatRoughRefuse)
+        throw std::invalid_argument("flat field: the image is not of the empty gate: its blocks depart from a smooth "
+                                    "field by " + fixed(100.0 * roughness, 1) + "% (99th percentile; an image of the "
+                                    "lit gate departs by well under " + fixed(100.0 * kFlatRoughRefuse, 0) + "%)");
+    if (found) {
+        *found = FlatMeasurement{};
+        found->roughness = roughness;
+        found->gate_x0 = gx.first;
+        found->gate_x1 = gx.second;
+        found->gate_y0 = gy.first;
+        found->gate_y1 = gy.second;
+        found->interior_x0 = ix.first * B;
+        found->interior_x1 = (ix.second + 1) * B;
+        found->interior_y0 = iy.first * B;
+        found->interior_y1 = (iy.second + 1) * B;
+        found->clipped_fraction = worst_clip;
+        for (int c = 0; c < 3; ++c) found->centre_level[c] = ref[c];
+        found->clip_level = clip_level;
+        std::vector<float> g;
+        for (int by = iy.first; by <= iy.second; ++by)
+            for (int bx = ix.first; bx <= ix.second; ++bx) g.push_back(gain[((size_t)by * gw + bx) * 3 + 1]);
+        found->vignetting_ev = std::log2(quantile(g, 0.995) / quantile(g, 0.005));
+    }
+    return std::make_shared<const FlatField>(std::move(gain), gh, gw, B, half_w, half_h, std::move(id));
 }
 
 }  // namespace negicc

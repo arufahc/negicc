@@ -648,10 +648,10 @@ static const std::vector<OptionSpec>& option_specs() {
           "without it the brightest smooth stretch of film on the capture is found. Needs a bundle: a TriLED bundle "
           "takes a Sony CFA RAW; a white-light bundle any RAW, read before and after its colour balance as the scan's "
           "base is, which must record its shutter speed and ISO."),
-      // TODO: --flat from an image file (a RAW of the empty gate, as the companion application's flat-field capture
-      // takes), not only a flat field .npz measured from one.
       string_option({"--flat"},
-          "Scan flat-field .npz file (measured on the empty gate), applied in sensor coordinates."),
+          "The flat field, applied in sensor coordinates: a RAW of the empty gate, taken by the scans' camera at "
+          "their size and light (it is measured as the companion application measures its flat-field capture), or "
+          "a flat field .npz (gain.npy and info.npy, as that application saves it)."),
   };
   return specs;
 }

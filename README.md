@@ -218,7 +218,7 @@ bin_out/neg_process --list_profiles
 bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 35mm -P srgb -o out.tif scan.RAW
 
 # Narrow-band RGB LED, with an unexposed film base capture and a flat field.
-bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW --flat flat.npz -P srgb -o out.tif scan.ARW
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW --flat flat.ARW -P srgb -o out.tif scan.ARW
 
 # Sony 4-shot pixel shift: pass all four RAWs.
 bin_out/neg_process --film_stock ektar100 --light_source tri -P srgb -o out.tif ps1.ARW ps2.ARW ps3.ARW ps4.ARW
@@ -258,7 +258,7 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 | `--roi auto [h\|v]` or `--roi x y w h [rot [hflip [vflip]]]` | Frame crop: automatic or manual in sensor pixels. |
 | `--film_format 35mm\|645\|6x6\|6x7\|6x9\|auto` | Film format for `--roi auto` (default `35mm`). |
 | `--film_base auto\|scan\|<file>[:x,y,w,h]` | Film base: automatic, from the scan, or from an unexposed frame capture. |
-| `--flat` | Flat-field calibration file (`.npz`). |
+| `--flat <file>` | Flat-field calibration: a RAW of the empty gate or a `.npz` ([Flat field](#flat-field)). |
 | `--target N`, `-E`, `--gain_g`, `--gain_b` | With `--scene`: fix bracket, exposure or channel gains; unset values stay automatic. |
 | `--brightness`, `--tint`, `--warmth` | Adjust exposure, green/magenta and blue/yellow balance after the search. |
 | `--fit_curves auto\|off\|on` | White-light curve fit (default `auto`: on for white light). |
@@ -270,6 +270,22 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 | `-r`, `-g`, `-b` | Rows of the 3×3 crosstalk correction matrix (default: profile set's matrix). |
 | `--dino <head>:<file>,...` | Custom models for the `intent`, `neutral`, `tone` or `skin` head. |
 | `--dino_backend auto\|cpu\|gpu` | Execution backend for the vision model and search. |
+
+### Flat field
+
+`--flat` corrects light and lens unevenness across the frame in sensor coordinates (single RAW or pixel shift). Pass either:
+
+- **A RAW of the empty gate** taken with the same camera, lens, light and sensor size (no film in the carrier; expose
+  the brightest channel near two thirds of white, slower than 1/60 s to average out LED flicker). Clipped, dark,
+  closed-gate or textured (non-empty-gate) frames are refused; see [DESIGN.md](DESIGN.md) for the measurement method.
+  Measurements are recorded in `used.flat_field.measured`.
+- **A `.npz` flat field** containing `gain.npy` (float32 `[grid_h, grid_w, 3]`, normalised to 1 at the centre) and
+  `info.npy` (JSON with `block`, `shape: [half_h, half_w]` and optional `id`):
+
+  ```python
+  np.savez_compressed("flat.npz", gain=gain.astype(np.float32),
+                      info=json.dumps({"block": 32, "shape": [half_h, half_w], "id": "flat_20261219"}))
+  ```
 
 ## How it works
 

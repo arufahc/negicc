@@ -25,6 +25,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -1546,6 +1548,66 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
     }
   }
   return true;
+}
+
+// ====================================================================================================================
+// The flat field --flat gives (read_flat_field).
+// ====================================================================================================================
+
+FlatFieldPtr read_flat_field(const std::string& path, std::optional<FlatMeasurement>& measured, std::string& err) {
+  measured.reset();
+  if (!is_regular_file(path)) {
+    err = "flat field " + control_escaped(path) + " is not a file";
+    return nullptr;
+  }
+  // A ZIP archive (its first local file header's signature, "PK\3\4") is a flat field .npz.
+  char magic[4] = {0, 0, 0, 0};
+  {
+    std::ifstream f(path, std::ios::binary);
+    f.read(magic, 4);
+  }
+  if (std::memcmp(magic, "PK\3\4", 4) == 0) {
+    try {
+      return load_flat_field_file(path);
+    } catch (const std::exception& e) {
+      err = e.what();
+      return nullptr;
+    }
+  }
+  std::unique_ptr<LibRaw> raw(new LibRaw());
+  const int ret = open_and_unpack_raw_file(raw.get(), path);
+  if (ret != LIBRAW_SUCCESS) {
+    err = "flat field " + control_escaped(path) + " is neither a flat field .npz nor a RAW image of the empty gate (" +
+          libraw_strerror(ret) + ")";
+    return nullptr;
+  }
+  const auto& S = raw->imgdata.sizes;
+  const unsigned filters = raw->imgdata.idata.filters;
+  if (!raw->imgdata.rawdata.raw_image || (filters <= 1000 && filters != 9) ||
+      raw->imgdata.idata.colors != 3) {
+    err = "flat field image " + control_escaped(path) + " is not a RAW with a 3-colour Bayer or X-Trans mosaic";
+    return nullptr;
+  }
+  float white_level = 65535.0f;
+  if (!subtract_cfa_black_in_place(raw.get(), white_level)) {
+    err = "invalid CFA mosaic geometry in flat field image " + control_escaped(path);
+    return nullptr;
+  }
+  const size_t pitch = S.raw_pitch / 2;
+  const uint16_t* origin = raw->imgdata.rawdata.raw_image + (size_t)S.top_margin * pitch + S.left_margin;
+  const std::string name = std::filesystem::path(path).filename().string();
+  FlatMeasurement found;
+  try {
+    FlatFieldPtr flat = measure_flat_field(origin, pitch, S.width, S.height, col3_of(*raw).data(),
+                                                           kSensorClip * white_level, name, &found);
+    measured = found;
+    return flat;
+  } catch (const std::exception& e) {
+    std::string why = e.what();
+    if (why.rfind("flat field: ", 0) == 0) why.erase(0, 12);
+    err = "flat field image " + control_escaped(path) + ": " + why;
+    return nullptr;
+  }
 }
 
 }  // namespace negicc
