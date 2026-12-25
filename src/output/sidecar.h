@@ -259,7 +259,10 @@ struct Sidecar {
   bool print_a0_at_end = false;
   float print_last_move[3] = {0, 0, 0};
   std::string print_stopped_by;
-  bool print_gains_held = false;      // the search held g and b at 1 (PrintMaterial::gains_held)
+  bool print_gains_held = false;         // the search held g and b at 1 (PrintMaterial::gains_held)
+  std::string donor_bundle_key;          // reference camera/light bundle for unprofiled stocks; empty when profiled
+  bool print_a_is_apd = true;            // false when A is on a synthetic neutral density scale rather than SMPTE APD
+  bool grey_balance_synthesized = false; // true when grey_balance_curves were synthesised from film_model at runtime
 };
 
 // Writes <output_path>.json: what neg_process read and did (schema negicc.neg_process.sidecar/1).

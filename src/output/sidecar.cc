@@ -438,11 +438,12 @@ static bool value_is_one_file(const std::vector<std::string>& args, size_t i);
 // The files the options name, as the sidecar records them (inputs.option_files): each value an option reads as a file
 // (the arguments as result_args gives them, so "--flag=value" as "--flag value"): --film_profile's, --flat's and -P's
 // by value_is_one_file's rule, --film_base's (with or without its region :x,y,w,h), each path in --dino's entries
-// (after a head's colon) and --print's by the file split_print_value reads it as, if any; each when it names a regular
-// file other than the inputs and the output, in result_args' order, with its size and CRC-32. The values of other
-// options (--film_stock, -P srgb, the knobs ...) name no file, whatever file in the folder is named like them. A later
-// run reuses the sidecar only when its own option files are these, unchanged: a bundle, flat field, output profile,
-// print or head edited in place gives another size or CRC-32.
+// (after a head's colon), --print's by the file split_print_value reads it as, if any, and --film_stock's when it
+// names a spektrafilm JSON file (is_film_stock_file); each when it names a regular file other than the inputs and the
+// output, in result_args' order, with its size and CRC-32. The values of other options (built-in --film_stock ids,
+// -P srgb, the knobs ...) name no file, whatever file in the folder is named like them. A later run reuses the sidecar
+// only when its own option files are these, unchanged: a bundle, flat field, output profile, film stock file, print or
+// head edited in place gives another size or CRC-32.
 // bundle_files: the files a bundle given as a file reads besides itself (its brackets' and prints' ICC profiles,
 // bundle_side_files), which no argument names.
 static ordered_json option_files_json(int argc, char** argv, const std::vector<std::string>& inputs,
@@ -473,6 +474,8 @@ static ordered_json option_files_json(int argc, char** argv, const std::vector<s
       PrintChoice choice;
       std::string err;
       if (split_print_value(a, choice, err) && is_print_file(choice.material)) consider(choice.material);
+    } else if (flag == "--film_stock") {
+      if (negicc::is_film_stock_file(a)) consider(a);
     } else if (flag == "--dino") {
       // Each entry: the path after a head's colon, else the whole entry (the intent adapter), as --dino reads it.
       size_t from = 0;
@@ -711,6 +714,10 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
   }
 
   ordered_json bracket = nullptr, print = nullptr;
+  if (s.is_bundle && !bundle.donor_bundle_key.empty()) {
+    u["donor_bundle"] = bundle.donor_bundle_key;
+    log_info("  Donor bundle: %s (camera/light setup)\n", control_escaped(bundle.donor_bundle_key).c_str());
+  }
   const bool has_target = s.is_bundle && c.bundle_target_idx >= 0 && c.bundle_target_idx < (int)bundle.targets.size();
   if (!s.has_profile) {
     log_info("  Profile: none\n");
@@ -737,6 +744,8 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
       log_info("  Bracket: %s (the print's; its chart ICC %s is not used)\n", control_escaped(t.name).c_str(),
                control_escaped(file).c_str());
     }
+  } else if (!s.print_id.empty()) {
+    log_info("  Bracket: none (unprofiled print-only stock; zero tilt)\n");
   }
   if (!s.print_id.empty() && !s.density) {
     // The print ICC is computed here from the material given as a file, else from the built-in file its kind names
@@ -911,14 +920,23 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
   if (sc.profile_path.empty()) {
     j["profile"] = nullptr;
   } else if (sc.is_bundle) {
-    j["profile"] = {{"path", sc.profile_path}, {"type", "bundle"}, {"bundle_target", sc.bundle_target_name},
+    j["profile"] = {{"path", sc.profile_path},
+                    {"type", "bundle"},
+                    {"bundle_target", sc.bundle_target_name.empty() ? ordered_json(nullptr) : ordered_json(sc.bundle_target_name)},
                     {"input_space", to_string(sc.input_space)}};
+    if (!sc.donor_bundle_key.empty()) j["profile"]["donor_bundle"] = sc.donor_bundle_key;
     // --print: the brackets were rendered through a print material's print ICC (the print part of negicc.h), not the
     // chart's.
     if (!sc.print_id.empty()) {
-      j["profile"]["print"] = {{"id", sc.print_id}, {"name", sc.print_name},
-                               {"curves", "computed at the print's mid grey A (a) from the bundle's "
-                                          "grey_balance_curves, with the gains g and b after the knee"}};
+      j["profile"]["print"] = {
+          {"id", sc.print_id},
+          {"name", sc.print_name},
+          {"curves", sc.grey_balance_synthesized
+                         ? "computed at the print's mid grey A (a) from film_model-synthesised grey_balance_curves, "
+                           "with the gains g and b after the knee"
+                         : "computed at the print's mid grey A (a) from the bundle's grey_balance_curves, with the "
+                           "gains g and b after the knee"}};
+      if (sc.grey_balance_synthesized) j["profile"]["print"]["grey_balance_source"] = "film_model";
       // A spektrafilm print profile given by its path: which file, and its content, so the replay can be checked
       // against it.
       if (!sc.print_file.empty()) {
@@ -932,6 +950,7 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
                                                   num(sc.print_paper_xyz[1], "%.6g"),
                                                   num(sc.print_paper_xyz[2], "%.6g")};
       j["profile"]["print"]["a"] = num(sc.print_a, "%.17g");
+      if (!sc.print_a_is_apd) j["profile"]["print"]["a_unit"] = "synthetic_neutral_density";
       // Its settings: every key of its kind, defaults included (print_settings_record).
       j["profile"]["print"]["settings"] = ordered_json::parse(sc.print_settings, nullptr, false);
       // The correction that holds the print's greys neutral (print_neutral): in effect, or why not; none on a table
@@ -1892,11 +1911,17 @@ bool read_print_exposure(const nlohmann::ordered_json& p, int n_brackets, PrintE
 // tone curve. False with why when one of them does not serve.
 static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, Setup& s, std::string& why) {
   const auto& a = j["auto"];
+  const bool bracketless_print = !s.print_id.empty() && s.bundle.targets.empty();
   if (!a.contains("target_idx") || !a["target_idx"].is_number_integer()) return false;
   const int tgt_idx = a["target_idx"].get<int>();
-  if (tgt_idx < 0 || tgt_idx >= (int)s.bundle.targets.size()) return false;
-  if (s.manual_target_idx >= 0 && s.manual_target_idx != tgt_idx) return false;
-  if (a.value("target", "") != s.bundle.targets[tgt_idx].name) return false;
+  if (bracketless_print) {
+    if (tgt_idx != -1 || s.manual_target_idx >= 0) return false;
+    if (a.contains("target") && a["target"].is_string() && !a["target"].get<std::string>().empty()) return false;
+  } else {
+    if (tgt_idx < 0 || tgt_idx >= (int)s.bundle.targets.size()) return false;
+    if (s.manual_target_idx >= 0 && s.manual_target_idx != tgt_idx) return false;
+    if (a.value("target", "") != s.bundle.targets[tgt_idx].name) return false;
+  }
   if (!a.contains("e") || !a["e"].is_number() || !a.contains("g") || !a["g"].is_number() || !a.contains("b") ||
       !a["b"].is_number()) {
     return false;
@@ -1925,7 +1950,7 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
   s.cached_sidecar.print_exposure = px;
   read_cached_print(j, s.cached_sidecar);
   s.cached_sidecar.target_idx = tgt_idx;
-  s.cached_sidecar.target_name = s.bundle.targets[tgt_idx].name;
+  s.cached_sidecar.target_name = bracketless_print ? std::string() : s.bundle.targets[tgt_idx].name;
   s.cached_sidecar.base_e = base_e;
   s.cached_sidecar.base_g = base_g;
   s.cached_sidecar.base_b = base_b;
@@ -1963,7 +1988,9 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
   if (j.contains("input_curves") && j["input_curves"].is_object() && !no_curves) {
     const auto& ic = j["input_curves"];
     negicc::InputCurves c;
-    bool ok = ic.contains("channels") && ic["channels"].is_object() && ic.value("target_idx", -1) == tgt_idx;
+    const int ic_tgt =
+        (ic.contains("target_idx") && ic["target_idx"].is_number_integer()) ? ic["target_idx"].get<int>() : -1;
+    bool ok = ic.contains("channels") && ic["channels"].is_object() && ic_tgt == tgt_idx;
     const char* names[2] = {"G", "B"};
     for (int i = 0; ok && i < 2; ++i) {
       const auto& ch = ic["channels"].value(names[i], nlohmann::ordered_json());
@@ -1986,8 +2013,10 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
     if (s.cached_sidecar.print_exposure &&
         !bracket_profile_at(s.bundle, s.cached_sidecar.print_exposure->t, at_t))
       return why = "its profile between the brackets cannot be made", false;
-    if (recorded_curve_off_shape(c, s.cached_sidecar.print_exposure ? at_t.data
-                                                                    : s.bundle.targets[tgt_idx].film_prof.data) >= 0) {
+    const ProfileData& curve_prof = !s.print_id.empty()               ? s.print.prof.data
+                                    : s.cached_sidecar.print_exposure ? at_t.data
+                                                                      : s.bundle.targets[tgt_idx].film_prof.data;
+    if (recorded_curve_off_shape(c, curve_prof) >= 0) {
       return why = "its input curves are held above ref, are not monotonic, or depart too far from the bracket's "
                    "input TRC", false;
     }
