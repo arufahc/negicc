@@ -883,9 +883,10 @@ static bool analyse_at_half_size(LibRaw* proc, int w, int h, float white, InputM
 }
 
 LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bool camera_rgb, int qual,
-                              bool crop, const int* roi,
-                              const HalfSizeAnalysis& analyse, FrameDetection* frame_det,
-                              const FrameDetectionParams& det_params, std::string& source) {
+                       bool crop, const int* roi,
+                       const HalfSizeAnalysis& analyse, FrameDetection* frame_det,
+                       const FrameDetectionParams& det_params, std::string& source,
+                       FrameDetection* base_det, const FrameDetectionParams* base_det_params) {
   int w = 0, h = 0;
   float white = 65535.0f;     // the image's clipping level, for the frame detector
   std::vector<uint16_t> half_planes[3];  // three captures: each channel's half-size image, for the analysis
@@ -905,6 +906,11 @@ LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bo
   }
   int region[4] = {0, 0, w, h};
   if (!frame_region(proc, w, h, white, roi, inset, frame_det, det_params, region)) return delete proc, nullptr;
+  if (mode == InputMode::kRgbFile && base_det) {
+    const FilmImage fi = film_image_from_interleaved(&proc->imgdata.image[0][0], w, h, 4, 0, white);
+    const FrameDetectionParams params = base_det_params ? *base_det_params : FrameDetectionParams{};
+    detect_film_frame(fi, params, *base_det);
+  }
   // As load_raw: the analysis sees the whole image at half size (the film base's statistics read the rebate and the
   // gaps around the frame, not only the picture), and places the frame in it (--roi halved, --roi auto's detected
   // crop, or the inset crop halved); the frame is cut from the full image after it.

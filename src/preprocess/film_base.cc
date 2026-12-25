@@ -1030,4 +1030,43 @@ bool film_base_over_tiles(const RgbView& view, const RgbView& raw_view, float wh
   return true;
 }
 
+bool rgb_rebate_detection_trusted(const FrameDetection& det) {
+  return det.ok && det.has_base && det.has_hard_bound && det.primary.complete && det.conf >= kBaseMinFrameConf &&
+         det.reason.find("weak_transverse_edges") == std::string::npos;
+}
+
+UncalibratedRgbInfo classify_uncalibrated_rgb(const std::string& input_source, const FilmBaseDetection& film_base,
+                                              const int bundle_film_base_rgb[3]) {
+  UncalibratedRgbInfo u;
+  if (!film_base.found || !bundle_film_base_rgb) return u;
+  if (!(bundle_film_base_rgb[0] > 0 && bundle_film_base_rgb[1] > 0 && bundle_film_base_rgb[2] > 0)) return u;
+  const double bundle_rg = static_cast<double>(bundle_film_base_rgb[0]) / static_cast<double>(bundle_film_base_rgb[1]);
+  const double bundle_bg = static_cast<double>(bundle_film_base_rgb[2]) / static_cast<double>(bundle_film_base_rgb[1]);
+  const double bundle_rb = static_cast<double>(bundle_film_base_rgb[0]) / static_cast<double>(bundle_film_base_rgb[2]);
+  // Built-in D65 C-41 orange-mask bundles have R/B in 2.73..3.36; skip neutral/B&W bundles.
+  if (!(bundle_rb > 2.0)) return u;
+  const double* fb = film_base.rgb;
+  if (!(fb[0] > 0.0 && fb[1] > 0.0 && fb[2] > 0.0)) return u;
+  const double base_rg = fb[0] / fb[1];
+  const double base_bg = fb[2] / fb[1];
+  const double base_rb = fb[0] / fb[2];
+  // Geometric midpoint between neutral (1.0) and the lowest built-in D65 orange mask (2.73) is ~1.65;
+  // 1.6 catches pre-neutralized 1.0..1.3 bases while staying well below physical orange masks.
+  constexpr double kPreNeutralizedMaxRB = 1.6;
+  const bool untagged = (input_source == "tiff:linear");
+  const bool pre_neut = (base_rb < kPreNeutralizedMaxRB);
+  if (!untagged && !pre_neut) return u;
+  u.active = true;
+  u.untagged_linear = untagged;
+  u.pre_neutralized = pre_neut;
+  u.no_rebate = (film_base.source != kFilmBaseSourceRebate);
+  u.base_rg = base_rg;
+  u.base_bg = base_bg;
+  u.base_rb = base_rb;
+  u.bundle_rg = bundle_rg;
+  u.bundle_bg = bundle_bg;
+  u.bundle_rb = bundle_rb;
+  return u;
+}
+
 }  // namespace negicc

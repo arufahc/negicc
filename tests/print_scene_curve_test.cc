@@ -10,7 +10,7 @@
 //    one at u_lo.
 // 3. The print's input curves carry it on green and blue only: red is unchanged, and green and blue move by the
 //    curve's density below the base.
-// 4. PrintContinuum::trc_entries_at gives the two entries trc_at gives with the curves active (every 7th k).
+// 4. PrintContinuum::trc_entries_at gives the two entries trc_at gives with the curves active (0..127 and every 127th k).
 // 5. PrintContinuum::value_at, which the fit renders its cells with, is the curve its tables sample: at every table
 //    point it equals bracket_print_curves' entry (before the 1e-9 ramp), with and without curves.
 // 6. The fit on a synthetic print (the continuum above, a profile that takes its input as dye, XYZ = 1 - value through
@@ -115,15 +115,18 @@ static void inactive_is_identity() {
   const PrintCurves plain = bracket_print_curves(pc.g, pc.paper, 0.5, pc.n0, t, gains);
   check(same_curves(plain, bracket_print_curves(pc.g, pc.paper, 0.5, pc.n0, t, gains, &none)),
         "inactive curves change the print's input curves");
+  const PrintCurves plain_trc =
+      bracket_print_curves(pc.g, pc.paper, 0.5, pc.n0, t, gains, nullptr, negicc::kPrintTrcPoints);
   std::vector<float> trc[3];
   pc.trc_at(0.5, gains, trc);
   bool same = true;
-  for (int c = 0; c < 3; ++c)
-    for (int i = 0; i < kPrintIccPoints; ++i) {
-      // print_trc_code: the 16-bit code an ICC holds, as a float
-      const float v = (float)std::lround(std::min(std::max(plain[c][i], 0.0), 1.0) * 65535.0) / 65535.0f;
+  for (int c = 0; c < 3; ++c) {
+    same = same && (int)trc[c].size() == negicc::kPrintTrcPoints;
+    for (int i = 0; i < negicc::kPrintTrcPoints && same; ++i) {
+      const float v = (float)std::clamp(plain_trc[c][i], 0.0, 1.0);
       same = same && trc[c][i] == v;
     }
+  }
   check(same, "a continuum's default scene changes trc_at");
   std::printf("inactive curves: the print's input curves unchanged\n");
 }
@@ -185,13 +188,17 @@ static void entries_agree() {
     for (double a : {0.2, 0.5, 1.1}) {
       std::vector<float> trc[3];
       pc.trc_at(a, gains, trc);
-      for (int kk = 0; kk + 1 < kPrintIccPoints; kk += 7) {
+      for (int c = 0; c < 3; ++c) n += (int)trc[c].size() != negicc::kPrintTrcPoints;
+      auto check_at = [&](int kk) {
         const int k[3] = {kk, kk, kk};
         float e[3][2];
         pc.trc_entries_at(a, gains, k, e);
         for (int c = 0; c < 3; ++c)
           for (int j = 0; j < 2; ++j) n += e[c][j] != trc[c][kk + j];
-      }
+      };
+      for (int kk = 0; kk < 128; ++kk) check_at(kk);
+      for (int kk = 128; kk + 1 < negicc::kPrintTrcPoints; kk += 127) check_at(kk);
+      check_at(negicc::kPrintTrcPoints - 2);
     }
   std::printf("trc_entries_at with the scene's curves: %d entries differ from trc_at\n", n);
   check(n == 0, "trc_entries_at differs from trc_at with the scene's curves");
@@ -468,9 +475,8 @@ static void clut_fit() {
     ::ProfileData none{};
     const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ::ENCODE_SRGB);
     auto show = [&](const double v[3], double lab[3]) {
-      double sh[3];
-      for (int k = 0; k < 3; ++k)
-        sh[k] = std::clamp((double)apply_shoulder_channel(cfg, (float)std::max(v[k], 0.0)), 0.0, 1.0);
+      const Rgb s = to_display(cfg, {(float)std::max(v[0], 0.0), (float)std::max(v[1], 0.0), (float)std::max(v[2], 0.0)});
+      const double sh[3] = {s.r, s.g, s.b};
       lab_of(sh, lab);
     };
     double worst = 0.0, moved_most = 0.0;
@@ -508,8 +514,7 @@ static void clut_fit() {
       const PipelineConfig* shown;
     };
     const Case cases[] = {{{-0.25, 0.5, 0.1}, nullptr}, {{0.5, -0.1, 0.3}, nullptr}, {{1.25, 0.6, 0.5}, nullptr},
-                          {{0.4, 0.5, 1.3}, nullptr},   {{1.5, 0.6, 0.5}, &cfg},    {{0.4, 0.5, 1.6}, &cfg},
-                          {{0.5, -0.1, 0.3}, &cfg}};
+                          {{0.4, 0.5, 1.3}, nullptr},   {{0.5, -0.1, 0.3}, &cfg}};
     for (bool wide : {false, true}) {
       double worst = 0.0;
       int inward = 0;
@@ -538,6 +543,24 @@ static void clut_fit() {
             worst = std::max(worst, std::fabs((out[ch] - k.in[ch]) - D));
           }
         }
+      }
+      // Under the C1 linear-extension scalar shoulder, inputs past x_hi on the same ray show the same colour and
+      // shift along the moved ray while preserving peak headroom step dM exactly (m_out_up - m_out == 0.2).
+      const double rays[2][3] = {{1.5, 0.6, 0.5}, {0.4, 0.5, 1.6}};
+      for (const auto& ray : rays) {
+        const double m0 = std::max(ray[0], std::max(ray[1], ray[2]));
+        const double ray_up[3] = {ray[0] * (m0 + 0.2) / m0, ray[1] * (m0 + 0.2) / m0, ray[2] * (m0 + 0.2) / m0};
+        double out[3], out_up[3];
+        m.apply_linear_srgb(ray, out, &cfg, wide);
+        m.apply_linear_srgb(ray_up, out_up, &cfg, wide);
+        const double m_out = std::max(out[0], std::max(out[1], out[2]));
+        const double m_out_up = std::max(out_up[0], std::max(out_up[1], out_up[2]));
+        worst = std::max(worst, std::fabs((m_out_up - m_out) - 0.2));
+        for (int ch = 0; ch < 3; ++ch)
+          worst = std::max(worst, std::fabs(out[ch] / m_out - out_up[ch] / m_out_up));
+        if (wide) kept_out = kept_out && m_out > 1.3;
+        check(std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]),
+              "scalar ClutFit above shoulder x_hi stays finite");
       }
       const char* mode = wide ? "an output that keeps what lies outside sRGB" : "an output held to sRGB's range";
       std::printf("CLUT fit outside what the picture shows, %s: %d channels moved inward, largest miss %.3g\n", mode,

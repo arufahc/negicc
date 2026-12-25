@@ -23,13 +23,13 @@ barely visible).
 
 | Bracket | Profile | Fitted: mean | Fitted: median | Held out: mean | Held out: median |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| −3 EV | `Target_1.icc` | 1.32 | 0.63 | 2.45 | 1.61 |
-| −2 EV | `Target_2.icc` | 1.10 | 0.52 | 2.10 | 1.44 |
-| −1 EV | `Target_3.icc` | 0.81 | 0.54 | 1.91 | 1.47 |
-| 0 EV | `Target_4.icc` | 0.69 | 0.55 | 1.84 | 1.44 |
-| +1 EV | `Target_5.icc` | 0.75 | 0.48 | 1.77 | 1.40 |
-| +2 EV | `Target_6.icc` | 0.77 | 0.60 | 1.96 | 1.52 |
-| +3 EV | `Target_7.icc` | 0.80 | 0.65 | 2.25 | 1.65 |
+| −3 EV | `Target_1.icc` | 1.30 | 0.60 | 2.43 | 1.59 |
+| −2 EV | `Target_2.icc` | 1.09 | 0.51 | 2.10 | 1.44 |
+| −1 EV | `Target_3.icc` | 0.81 | 0.53 | 1.90 | 1.49 |
+| 0 EV | `Target_4.icc` | 0.69 | 0.55 | 1.85 | 1.45 |
+| +1 EV | `Target_5.icc` | 0.72 | 0.49 | 1.78 | 1.43 |
+| +2 EV | `Target_6.icc` | 0.74 | 0.57 | 2.04 | 1.56 |
+| +3 EV | `Target_7.icc` | 0.77 | 0.62 | 2.19 | 1.69 |
 
 **Fitted** is ArgyllCMS `profcheck` on all 288 chart patches the profile was built from (the output is stored in
 `bundle.json`). It shows how well the profile fits its own data, so it flatters the profile. **Held out** is the error

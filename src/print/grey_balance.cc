@@ -138,7 +138,7 @@ bool resample_film_column(const nlohmann::json& rows, int column, const std::vec
   for (size_t i = 0; i < w.size(); ++i) {
     const nlohmann::json* cell = &rows[i];
     if (column >= 0) {
-      if (!cell->is_array() || (size_t)column >= cell->size()) return false;
+      if (!cell->is_array() || cell->size() != 3 || (size_t)column >= cell->size()) return false;
       cell = &(*cell)[(size_t)column];
     }
     if (cell->is_null()) continue;

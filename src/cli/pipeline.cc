@@ -1633,16 +1633,16 @@ static const char* triled_base_remedy(const Options& o) {
 }
 
 // The same on white light: a capture (--film_base) on a single CFA RAW, or the rebate the frame detector finds on the
-// whole scan (whatever --roi crops), which it looks for on a single RAW or linear DNG only (read_base).
+// whole scan (whatever --roi crops), which it looks for on a single RAW, linear DNG or RGB file (read_base).
 static const char* white_base_remedy(const Options& o) {
   if (o.input_mode == InputMode::kRaw)
     return "give --film_base <capture of this roll's unexposed film>, or scan with unexposed film (the rebate) in view "
            "beside the frame";
-  if (o.files.size() == 1 && o.input_mode == InputMode::kLinearDng)
+  if (o.files.size() == 1 && (o.input_mode == InputMode::kLinearDng || o.input_mode == InputMode::kRgbFile))
     return "scan with unexposed film (the rebate) in view beside the frame (a capture of unexposed film, --film_base, "
            "needs the frame as a single CFA RAW)";
   return "a capture of unexposed film (--film_base) needs the frame as a single CFA RAW, and a base read from the "
-         "rebate a single RAW or linear DNG with unexposed film in view beside the frame";
+         "rebate a single RAW, linear DNG or RGB image with unexposed film in view beside the frame";
 }
 
 // Why the scan's rebate gave no base, as the frame detector says it: " (the detector: <reason>)", or nothing.
@@ -1892,10 +1892,11 @@ static void warn_base_from_clipped_light(const Options& o, const Scan& scan) {
 }
 
 // The film base read from the scan for a bundle conversion (the film base detector part of negicc.h): from the
-// whole half-size image (flat field applied) and the frame detector's base patch on the mosaic, as the companion
+// whole half-size image (flat field applied) and the frame detector's base patch on the full image, as the companion
 // application's Auto reads it. On the zero-copy CFA path (Sony RAWs, pixel shift) that is the station's reading; the
-// white-light decode runs the detector on the mosaic before decoding it (find_frame), as the station's does; RGB files
-// have no mosaic for the detector, so the base comes from the statistics.
+// white-light decode runs the detector on the mosaic before decoding it (find_frame), as the station's does;
+// white-light RGB files run it on the full RGB image and accept the rebate only when physical film bounds are found
+// (rgb_rebate_detection_trusted), while TriLED RGB files and three captures stay on the statistics.
 // A film base given in its place (--film_base's capture, or a previous run's: Scan::has_given_base) is taken as it
 // is.
 // |white|: the clipping level of half's samples before its flat field (the film base detector part of negicc.h).
@@ -2043,6 +2044,12 @@ static bool curve_fit_rolloff_stands(const Scan& scan) {
 
 static bool scene_clut_fit_done(const Options& o, const negicc::ClutFitResult& m);
 
+// Curve-fit options for this scan: default options for every calibrated camera RAW, linear DNG and ICC-tagged
+// orange-mask scan (bit-exact unchanged), and guarded options for uncalibrated white-light C-41 RGB files.
+static negicc::CurveFitOptions curve_fit_options_for(const Scan& scan) {
+  return scan.uncalibrated_rgb.active ? negicc::uncalibrated_rgb_curve_fit_options() : negicc::CurveFitOptions{};
+}
+
 // --brightness on a scene held at the print's exposure whose picture has a curve fit or a CLUT fit
 // (solve_knobs_and_rolloff): those fits made again on again, the balance searched at the knob's E (its slot holds the
 // profile at t, nothing composed), as stages_after_search makes them after the search, without the tone stage's plan,
@@ -2065,7 +2072,7 @@ static bool refit_after_balance(const Options& o, Setup& s, Scan& scan, const ne
     scan.cand.curves_base_prof = bundle.targets[again.target_idx].film_prof;
     set_fit_frame(o, s, scan, opts);
     CurveFitResult fit;
-    if (!run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, again, negicc::CurveFitOptions(),
+    if (!run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, again, curve_fit_options_for(scan),
                        encoding, nullptr, fit, s.fit_clut_active ? &clut : nullptr, keeps_outside_srgb(o, s))) {
       log_error("Fitting the input curves again at the exposure --brightness gives failed\n");
       return false;
@@ -2365,8 +2372,8 @@ static void log_print_fit(const ContinuousPrintResult& cr) {
 // picture conversion would (DensityRecord::print_search). The scene's search before it gives the file's suggested
 // balance; on white light the print fits its own curves as the picture's print does (print_fit_curves), and its CLF
 // carries them.
-static bool search_density_print(const Options& o, Setup& s, const negicc::RgbView& frame, double scan_shutter_s,
-                                 double scan_iso, const ParamSearchOptions& opts) {
+static bool search_density_print(const Options& o, Setup& s, const Scan& scan, const negicc::RgbView& frame,
+                                 double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
   ProfileBundle& bundle = s.bundle;
   const std::string& id = o.print.material;
   // A bundle without the film's grey balance curve has no print search: its CLF takes the scene search's bracket
@@ -2387,6 +2394,7 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
   const PrintContinuum& pc = prints.continuum;
   ContinuousPrint in = continuous_print(pc, prints.gains_held);
   in.fit_curves = s.print_fit_curves;
+  in.curve_fit_options = curve_fit_options_for(scan);
   in.fit_clut = s.fit_clut_active;
   in.fit_clut_required = !fit_clut_skips_no_cell(o.fit_clut);
   ParamSearchResult res;
@@ -2472,6 +2480,7 @@ static bool search_scene_at_default_print(Setup& s, Scan& scan, const negicc::Rg
   const double t0 = omp_get_wtime();
   ContinuousPrint in = continuous_print(s.scene_print.continuum, s.scene_print.gains_held);
   in.fit_curves = s.fit_curves_active;
+  in.curve_fit_options = curve_fit_options_for(scan);
   in.fit_clut = false;
   ParamSearchOptions popts = opts;
   popts.film_base_rgb_d = scan.has_scene_print_base ? scan.scene_print_base : nullptr;
@@ -2511,6 +2520,7 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
     return search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res);
   }
   s.print_in.fit_curves = s.print_fit_curves;
+  s.print_in.curve_fit_options = curve_fit_options_for(scan);
   s.print_in.fit_clut = s.fit_clut_active;
   s.print_in.fit_clut_required = !fit_clut_skips_no_cell(o.fit_clut);
   const PrintMaterialSearch print_search{&s.print.prof, &s.print_in, &scan.cand.auto_res, &s.print_res};
@@ -2746,19 +2756,31 @@ static negicc::RgbView read_base(const Options& o, Setup& s, Scan& scan, DecodeS
   negicc::RgbView half_view = negicc::RgbView::from_interleaved_rgb(
       &raw.imgdata.image[0][0], half_w, half_h, 4, (ptrdiff_t)half_w * 4,
       half_flat ? half_flat->host() : negicc::FlatSampleArgs{}, half_flat);
-  // The detector's boxes are in the mosaic's pixels: give its size, not the decode's (the half-size decode's
+  // The detector's boxes are in the full image's pixels: give its size, not the decode's (the half-size decode's
   // own size put the base patch off the image, so neg_process fell back to the statistics).
-  // A single RAW's or linear DNG's detection (--roi auto's, or base_det with a given frame or a given axis) ran on its
-  // raw data (a RAW's mosaic, a linear DNG's RGB) at the sensor's size, on either light, and runs for a given --roi
-  // too, so the replay reads the same base. An RGB file and three captures detect only for --roi auto's crop, on the assembled
-  // image: their base comes from the statistics, with no detection recorded for it.
-  const bool raw_det = o.files.size() == 1 &&
-                       (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng);
+  // A single RAW's, linear DNG's, or white-light RGB file's detection (--roi auto's, or base_det with a given frame or
+  // axis) ran on its full image (a RAW's mosaic, a linear DNG's or white-light RGB file's RGB), and runs for a given
+  // --roi too so the replay reads the same base. TriLED RGB files and three captures stay on the statistics, with no
+  // detection recorded for the base.
+  const bool det_eligible = o.files.size() == 1 &&
+                            (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng ||
+                             (o.input_mode == InputMode::kRgbFile && s.white_light));
   // The half-size image is black-subtracted (LibRaw's raw2image_ex, or the reader's for an RGB file or three
   // captures), and its clip is imgdata.color.maximum; a flat field, where given, divided the mosaic before it.
-  const FrameDetection* det = !raw_det ? nullptr : has_base_det ? &base_det : o.roi_auto ? &scan.frame_det : nullptr;
+  const FrameDetection* det =
+      !det_eligible ? nullptr : has_base_det ? &base_det : o.roi_auto ? &scan.frame_det : nullptr;
+  // On a white-light RGB file (which may already be cropped with no film border), require physical non-picture strip
+  // bounds and a complete frame (rgb_rebate_detection_trusted) before sampling a rebate patch.
+  FrameDetection rgb_det;
+  if (o.input_mode == InputMode::kRgbFile && det && det->has_base && !negicc::rgb_rebate_detection_trusted(*det)) {
+    rgb_det = *det;
+    rgb_det.has_base = false;
+    if (!rgb_det.reason.empty()) rgb_det.reason += ',';
+    rgb_det.reason += det->has_hard_bound ? "rgb_rebate_untrusted" : "no_hard_bound";
+    det = &rgb_det;
+  }
   detect_base(o, s, scan, half_view, det,
-              raw_det ? det_sensor_w : 0, raw_det ? det_sensor_h : 0, (float)raw.imgdata.color.maximum);
+              det_eligible ? det_sensor_w : 0, det_eligible ? det_sensor_h : 0, (float)raw.imgdata.color.maximum);
   return half_view;
 }
 
@@ -2829,7 +2851,7 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
     // The curves on the bracket the search chose, then E re-metered on its combined profile to Auto's median
     // L* (the station's Fit curves toggle); the conversion takes those (Scan::params). Auto: the same on every
     // white-light bundle search.
-    negicc::CurveFitOptions fit_opts;  // the defaults (negicc.h); the sidecar records them
+    const negicc::CurveFitOptions fit_opts = curve_fit_options_for(scan);  // the defaults on calibrated RAWs
     // The fit and the re-meter render the grid as the export will: -P's encoding (srgb or srgb-g10, prepare).
     const int export_encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
     scan.cand.curves_base_idx = scan.cand.auto_res.target_idx;  // the fit composes the curves into it in place
@@ -2975,7 +2997,7 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
     if (!stages_and_shadow(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
     // A density output's print: its own search, and its own curve fit on white light.
     if (s.density && !o.print.material.empty() &&
-        !search_density_print(o, s, frame, scan_shutter_s, scan_iso, opts)) {
+        !search_density_print(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) {
       return false;
     }
     scan.t_auto_ms = (omp_get_wtime() - t_auto_0) * 1000.0;
@@ -2985,6 +3007,35 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
   if (!solve_knobs_and_rolloff(o, s, scan, frame, scan_shutter_s, scan_iso)) return false;
   scan.t_analysis_ms += (omp_get_wtime() - t_analysis_0) * 1000.0;
   return true;
+}
+
+// Classifies an uncalibrated white-light C-41 RGB file (untagged 16-bit linear TIFF decoded as "tiff:linear", or an
+// RGB file with a pre-neutralized / missing physical orange mask) so curve-fit safety guards are enabled and the user
+// is warned. Calibrated camera RAWs, linear DNGs, TriLED inputs, and ICC-tagged or sRGB orange-mask scans stay off.
+static void classify_uncalibrated_rgb(const Options& o, const Setup& s, Scan& scan) {
+  scan.uncalibrated_rgb = negicc::UncalibratedRgbInfo{};
+  if (o.input_mode != InputMode::kRgbFile || !s.is_bundle || !s.white_light || scan.has_given_base ||
+      !s.bundle.has_film_base_colour()) {
+    return;
+  }
+  const negicc::UncalibratedRgbInfo u =
+      negicc::classify_uncalibrated_rgb(scan.input_source, scan.film_base, s.bundle.profile_film_base_rgb);
+  if (!u.active) return;
+  scan.uncalibrated_rgb = u;
+  std::string reasons;
+  if (u.untagged_linear) reasons += "no embedded ICC profile (assumed linear Rec.2020)";
+  if (u.pre_neutralized) {
+    if (!reasons.empty()) reasons += "; ";
+    reasons += "pre-neutralized or missing orange mask";
+  }
+  if (u.no_rebate) {
+    if (!reasons.empty()) reasons += "; ";
+    reasons += "no bare film rebate detected (statistical base)";
+  }
+  log_warn("uncalibrated white-light RGB file (%s): detected base R/G=%.2f B/G=%.2f R/B=%.2f vs bundle "
+           "R/G=%.2f B/G=%.2f R/B=%.2f; enabling curve-fit safety guards (for full colour accuracy, scan as a "
+           "camera RAW or an ICC-tagged linear TIFF with visible film rebate)\n",
+           reasons.c_str(), u.base_rg, u.base_bg, u.base_rb, u.bundle_rg, u.bundle_bg, u.bundle_rb);
 }
 
 // The scan's own light (tri,...) on the LibRaw, TIFF and three-capture paths: the half-size image the analysis reads
@@ -3060,14 +3111,25 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   }
   scan.frame_is_whole = bbox[0] == 0 && bbox[1] == 0 && bbox[2] == half_w && bbox[3] == half_h;
   // Step 3 & Step 4: zero-copy RgbView over the half-size image, cropped and oriented in place.
+  if (o.input_mode == InputMode::kRgbFile && det_sensor_w == 0) {
+    det_sensor_w = raw.imgdata.rawdata.sizes.width;
+    det_sensor_h = raw.imgdata.rawdata.sizes.height;
+  }
   negicc::RgbView half_view = read_base(o, s, scan, d, raw);
   warn_base_from_clipped_light(o, scan);
+  classify_uncalibrated_rgb(o, s, scan);
   negicc::RgbView frame =
       half_view.crop_and_orient(bbox[0], bbox[1], bbox[2], bbox[3], scan.rot_cw, scan.hflip, scan.vflip);
-  // A single RAW's or linear DNG's base detection (find_frame, below) serves the floor as on the CFA path; TIFF,
-  // JPEG and three captures have no detection without --roi auto, so their floor reads the whole scan.
-  return analyse_frame(o, s, scan, d, frame, half_view, has_base_det ? &base_det : nullptr, det_sensor_w,
-                       det_sensor_h, scan_shutter_s, scan_iso);
+  // A single RAW's, linear DNG's, or white-light RGB file's base detection serves the floor as on the CFA path; on an
+  // RGB file require physical film bounds (rgb_rebate_detection_trusted) so a cropped image does not crop the floor to
+  // a false positive.
+  const FrameDetection* floor_det =
+      has_base_det && (o.input_mode != InputMode::kRgbFile ||
+                       (s.white_light && negicc::rgb_rebate_detection_trusted(base_det)))
+          ? &base_det
+          : nullptr;
+  return analyse_frame(o, s, scan, d, frame, half_view, floor_det, det_sensor_w, det_sensor_h, scan_shutter_s,
+                       scan_iso);
 }
 
 // The frame detection of --roi auto, given the capture's base in the detector's units (sample / white of the mosaic it
@@ -3607,10 +3669,33 @@ static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared&
   }
   bool analysis_failed = false;
   note_analysis_failure(analyse, analysis_failed);
+  // Mirror decode_raw's film-base frame detection on white-light RGB files (TIFF/JPEG): with --roi auto without an
+  // axis hint, frame_det itself serves as the base detection; with a given --roi, no --roi, or an axis hint, run a
+  // dedicated detection without the axis hint so replays with the explicit --roi read the same rebate patch.
+  // TriLED RGB files stay untouched (no rebate detection, matching master).
+  FrameDetection* base_det = nullptr;
+  FrameDetectionParams base_det_params;
+  if (o.input_mode == InputMode::kRgbFile && s.is_bundle && s.white_light) {
+    if (o.roi_auto) {
+      scan.base_det_format = d.det_params.format;
+      if (d.det_params.axis_hint) {
+        base_det_params.format = d.det_params.format;
+        base_det = &d.base_det;
+        d.has_base_det = true;
+        scan.base_det_format = base_det_params.format;
+      }
+    } else {
+      if (o.film_format_given) base_det_params.format = o.film_format;
+      base_det = &d.base_det;
+      d.has_base_det = true;
+      scan.base_det_format = base_det_params.format;
+    }
+  }
   proc = load_rgb_input(o.files, o.input_mode, s.camera_rgb_input, o.quality,
                         !o.no_crop && !scan.has_roi && !o.roi_auto,
                         (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr, analyse,
-                        o.roi_auto ? &scan.frame_det : nullptr, d.det_params, scan.input_source);
+                        o.roi_auto ? &scan.frame_det : nullptr, d.det_params, scan.input_source,
+                        base_det, base_det ? &base_det_params : nullptr);
   if (!proc) {
     if (!analysis_failed) log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
     return 1;
@@ -3760,7 +3845,7 @@ int begin_conversion(const Options& o, const Setup& s, Conversion& c) {
   // The sidecar records the bundle's film base. The film base scale of the input matrix is 1: a bundle conversion's
   // film base (the scan's, else the bundle's) is in the station's merged matrix (solve).
   c.sidecar_profile_film_base_rgb = {1, 1, 1};
-  if (s.is_bundle && s.bundle.has_film_base) {
+  if (s.is_bundle && s.bundle.has_film_base_colour()) {
     c.sidecar_profile_film_base_rgb = {s.bundle.profile_film_base_rgb[0], s.bundle.profile_film_base_rgb[1],
                                        s.bundle.profile_film_base_rgb[2]};
   }
@@ -4138,7 +4223,7 @@ static bool apply_print_conversion(Setup& s, Conversion& c, const float station_
   const double gains[3] = {1.0, (double)(*c.station_params)[1], (double)(*c.station_params)[2]};
   negicc::candidate_matrix(station_base, (*c.station_params)[0], 1.0f, 1.0f, c.merged_matrix);
   s.print.continuum.set_curves_at(s.print_a, c.film_prof, gains);
-  set_print_icc_curves(c.embedded_icc, s.print.continuum.curves_at(s.print_a, gains));
+  set_print_icc_curves(c.embedded_icc, s.print.continuum.curves_at(s.print_a, gains, kPrintIccPoints));
   return true;
 }
 
@@ -4968,6 +5053,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.print_floor_frame_conf = scan.print_floor_frame_conf;
   for (int k = 0; k < 3; ++k) sc.print_floor_found_rgb[k] = scan.print_floor_found_rgb[k];
   sc.film_base_detection = s.is_bundle ? &scan.film_base : nullptr;
+  sc.uncalibrated_rgb = scan.uncalibrated_rgb.active ? &scan.uncalibrated_rgb : nullptr;
   sc.film_base_capture_json = scan.base_capture_json;
   sc.density_json = density_json;
   // As the sidecar's writer writes it: a byte that is not UTF-8 as U+FFFD.

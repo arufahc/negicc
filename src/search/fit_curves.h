@@ -69,6 +69,10 @@ struct InputCurves {
 
 // f(u) = u s(u), held below u_hold at f(u_hold) + (u - u_hold) (u_hold = -inf: not held).
 inline float curve_stops(float u, float u_med, float a, float k, float u_hold = -INFINITY) {
+  if (k == 0.0f) {
+    if (u < u_hold) return u_hold * (1.0f + a) + (u - u_hold);
+    return u * (1.0f + a);
+  }
   if (u < u_hold) return u_hold * (1.0f + a + k * std::tanh(u_hold - u_med)) + (u - u_hold);
   return u * (1.0f + a + k * std::tanh(u - u_med));
 }
@@ -180,6 +184,50 @@ inline bool curve_shape_ok(float a, float k, float u_med, float ref, int table_n
   // A curve is numbers: a, k, its median and its reference finite, the reference above 0 (the film base's level).
   if (!(std::isfinite(a) && std::isfinite(k) && std::isfinite(u_med) && std::isfinite(ref) && ref > 0.0f)) return false;
   if (table_n < 2) return true;
+  // Fast O(1) path for the piecewise-linear k == 0 case (used by the joint fit): f(u) = (1 + a) u for u >= u_hold and
+  // u + a * u_hold for u < u_hold, so |f(u) - u| = |a| * min(-u, -u_hold) is non-increasing in i and strict float
+  // monotonicity holds everywhere when 1 + a >= 0.05 and the critical indices (i_top, u_hold boundary, i = 1, i = 0)
+  // pass. Near-zero slopes (1 + a < 0.05) or borderline max_dev fall through to the exact table walk.
+  if (k == 0.0f && table_n > 64) {
+    const float slope = 1.0f + a;
+    const float denom = static_cast<float>(table_n - 1);
+    int i_top = static_cast<int>(std::clamp(std::floor(ref * denom), 0.0f, denom));
+    while (i_top < table_n - 1 && static_cast<float>(i_top + 1) / denom < ref) ++i_top;
+    while (i_top >= 1 && !(static_cast<float>(i_top) / denom < ref)) --i_top;
+    if (i_top < 1) {
+      return !(ref > 1e-12f) || curve_stops(std::log2(1e-12f / ref), u_med, a, 0.0f, u_hold) < 0.0f;
+    }
+    auto u_at = [&](int i) { return std::log2((static_cast<float>(i) / denom) / ref); };
+    if (slope <= 0.0f) {
+      // Only reject immediately when the top entry lies above u_hold (where f = slope * u >= 0 violates f < 0).
+      // When u_at(i_top) <= u_hold, every entry <= i_top lies in the held region (slope +1); fall through to walk.
+      if (u_at(i_top) > u_hold) return false;
+    } else {
+      const float u1 = u_at(1);
+      const float f1 = curve_stops(u1, u_med, a, 0.0f, u_hold);
+      const float dev1 = std::fabs(f1 - u1);
+      if (dev1 > max_dev) return false;
+      if (slope >= 0.05f && dev1 <= max_dev - 1e-3f) {
+        auto f_at = [&](int i) { return curve_stops(u_at(i), u_med, a, 0.0f, u_hold); };
+        const float f_top = f_at(i_top);
+        if (!(f_top < 0.0f)) return false;
+        if (i_top >= 2 && !(f_at(i_top - 1) < f_top)) return false;
+        if (std::isfinite(u_hold)) {
+          const float v_hold = ref * std::exp2(u_hold);
+          const int ih = std::clamp(static_cast<int>(std::clamp(std::floor(v_hold * denom), 0.0f, denom)), 1, i_top);
+          const int lo = std::max(1, ih - 2), hi = std::min(i_top, ih + 2);
+          float p_val = hi == i_top ? 0.0f : f_at(hi + 1);
+          for (int i = hi; i >= lo; --i) {
+            const float u = u_at(i), f = curve_stops(u, u_med, a, 0.0f, u_hold);
+            if (!(f < p_val) || std::fabs(f - u) > max_dev) return false;
+            p_val = f;
+          }
+        }
+        if (i_top >= 2 && !(f1 < f_at(2))) return false;
+        return !(ref > 1e-12f) || curve_stops(std::log2(1e-12f / ref), u_med, a, 0.0f, u_hold) < f1;
+      }
+    }
+  }
   // f at the entry above; the table is walked from ref down, from f = 0 there (the identity at and above ref), so the
   // curve stays below ref as it leaves it.
   float prev = 0.0f;
@@ -254,7 +302,26 @@ struct CurveFitOptions {
   // either unchanged or moved by up to the tolerance, so the derivative through E would be noise. 2e-5 is a few float
   // steps of L* near 50.
   float e_tol_L = 2e-5f;
+  // Opt-in safety guards for uncalibrated white-light RGB inputs (0 = disabled, preserving bit-exact behaviour on
+  // calibrated camera RAWs and linear DNGs):
+  // - red_guard_tol_ab: maximum redward (+a*) ceiling max(auto_a, 0) + red_guard_tol_ab on the guard's two means.
+  //   Clamping the baseline at 0 lets the fit remove strong green casts (auto_a < 0 -> 0) unimpeded while stopping it
+  //   from pushing already-neutral or reddish renders further red.
+  // - max_fit_loss: fall back to Auto ("loss") if the joint fit's post-fit data loss exceeds this threshold and fails
+  //   to improve by at least 20% over Auto (loss_after >= 0.8 * loss_before).
+  // - max_loss_ab_increase: fall back to Auto ("intent_ab") if export intent colour loss exceeds Auto's by more than
+  //   this amount.
+  // - max_clip_increase: fall back to Auto ("clip_guard") if the share (0..1) of grid cells with any channel
+  //   white-clipped or any channel black-clipped increases by more than this amount over Auto.
+  float red_guard_tol_ab = 0.0f;
+  float max_fit_loss = 0.0f;
+  float max_loss_ab_increase = 0.0f;
+  float max_clip_increase = 0.0f;
 };
+
+// Shared guarded CurveFitOptions for uncalibrated white-light C-41 RGB files (used by neg_process and available to
+// downstream callers such as negicc-station so both fit uncalibrated RGB inputs identically).
+CurveFitOptions uncalibrated_rgb_curve_fit_options();
 
 // ---- The joint fit (its model and solver are in fit_curves.cc) ------------------------------------------------------
 struct NeutralStats {
@@ -263,8 +330,8 @@ struct NeutralStats {
   float k_a = 0.0f, k_b = 0.0f;
 };
 
-// The joint fit's never-greener guard (fit_input_curves_joint): the grid's mean a* at Auto and at the fit's result,
-// over all cells and weighted by the neutral head's p^2, for the sidecar.
+// The joint fit's never-greener (and optional red-shift) guard (fit_input_curves_joint): the grid's mean a* at Auto
+// and at the fit's result, over all cells and weighted by the neutral head's p^2, for the sidecar.
 struct GreenGuard {
   bool counted[2] = {false, false};  // [all cells, p^2-weighted]: the term had enough cells / evidence to count
   float auto_a[2] = {0.0f, 0.0f};    // Auto's mean a* (g0, b0, no curves, E solved)
@@ -274,6 +341,9 @@ struct GreenGuard {
   // free_fit_a: the unguarded result's two means (equal to fit_a when it was kept).
   bool refit = false;
   float free_fit_a[2] = {0.0f, 0.0f};
+  // Optional redward (+a*) guard: active only when red_tol > 0 (CurveFitOptions::red_guard_tol_ab).
+  float red_tol = 0.0f;
+  bool red_binding = false;
 };
 
 struct JointCurveFit {

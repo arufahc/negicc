@@ -43,6 +43,8 @@
 //   search/scene_search.h         the conversion parameter search, and the entries of the curve fit and the CLUT fit
 //   print/print_material.h        the print materials
 //   print/light_adapt.h           a TriLED scan under another RGB light than the profile's
+//   print/grey_balance.h          generic grey-balance curve and density-matrix synthesis for unprofiled stocks
+//   print/film_stock.h            built-in datasheet colour negative film stocks (3rd_party/spektrafilm/films/)
 //   print/print_icc.h             the print ICC
 //   print/density.h               the density output's encoding and record
 //   print/print_clf.h             a frame's print and its CLF

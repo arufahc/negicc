@@ -172,14 +172,40 @@ void thinnest_white_light_capture_film_base(const RgbView& half, const RgbView& 
                                             bool* at_clip = nullptr);
 
 // The film base of the scan whose half-size decode (flat field applied) is |half|. |det| is the frame detector's
-// result on the RAW's mosaic of sensor_w x sensor_h photosites (the CFA path's, or the white-light decode's run before
-// it decodes, or a linear DNG's; null when there is none: an RGB file, three captures); its patch is used only when the
+// result on the full image of sensor_w x sensor_h pixels (a single RAW's mosaic, a linear DNG's RGB, or a white-light
+// RGB file's RGB; null when there is none: TriLED RGB files, three captures); its patch is used only when the
 // detection succeeded with confidence at least kBaseMinFrameConf. |crosstalk| the 3x3 row-major crosstalk matrix (null
 // for none: a white-light decode). |white| is the clipping level of half's samples before its flat field (black
 // subtracted, in their units; unused on a white-light decode). False (out.found false) when neither step gives a
 // positive, finite base; out still carries the detector's record. False with nothing read when half is not valid().
 bool detect_film_base(const RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
                       const double* crosstalk, float white, FilmBaseDetection& out);
+
+// Whether a frame detection on an RGB file (TIFF/JPEG, which may already be cropped with no film border) has enough
+// physical strip evidence to trust its rebate patch and print-floor crop: requires a complete frame, physical
+// non-picture film bounds (holder, bare light, strip end, or sprockets: det.has_hard_bound), confidence at least
+// kBaseMinFrameConf, and no weak_transverse_edges doubt. Prevents cropped pictures with smooth edge bands (dusk sky,
+// studio backdrop, dark wall) from being sampled as film rebate.
+bool rgb_rebate_detection_trusted(const FrameDetection& det);
+
+// Diagnostic metadata for an uncalibrated white-light C-41 RGB file (an untagged 16-bit linear TIFF decoded as
+// "tiff:linear", or an RGB file whose film base has a pre-neutralized / missing physical orange mask).
+struct UncalibratedRgbInfo {
+  bool active = false;
+  bool untagged_linear = false;
+  bool pre_neutralized = false;
+  bool no_rebate = false;
+  double base_rg = 0.0, base_bg = 0.0, base_rb = 0.0;
+  double bundle_rg = 0.0, bundle_bg = 0.0, bundle_rb = 0.0;
+};
+
+// Classifies a white-light RGB file against a bundle's physical film base. Built-in D65 C-41 orange-mask bundles have
+// base R/B in 2.73..3.36 (threshold bundle_rb > 2.0 excludes neutral/B&W bundles). An RGB file is marked active when
+// it is an untagged 16-bit linear TIFF (input_source == "tiff:linear", where to_linear_rec2020 must assume linear
+// Rec.2020; 8-bit untagged TIFF/JPEG decode as standard sRGB and only trigger if pre-neutralized) or its detected base
+// has R/B < 1.6 (below the geometric midpoint between neutral 1.0 and 2.73, catching pre-neutralized 1.0..1.3 masks).
+UncalibratedRgbInfo classify_uncalibrated_rgb(const std::string& input_source, const FilmBaseDetection& film_base,
+                                              const int bundle_film_base_rgb[3]);
 
 // The film base of a capture of unexposed film (above) on its half-size view: |view| with the flat field, which the
 // levels are read from, and |raw_view| the same mosaic without it, which the clipping is counted on; src_w x src_h the

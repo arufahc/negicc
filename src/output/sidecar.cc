@@ -301,8 +301,9 @@ static ordered_json input_curves_json(const Sidecar& sc) {
     ch[names[i]] = {{"a", n9(c.a[i])}, {"k", n9(c.k[i])}, {"ref", n9(c.ref[i])}, {"u_med", n9(c.u_med[i])}};
     if (u_lo_known) ch[names[i]]["u_lo"] = n9(c.u_lo[i]);
   }
-  // Whether the export renders through curves. Not when the fit fell back (fallback: clip, shape or intent_lightness,
-  // as remeter.fallback): the bracket's own tables, so no channels and no hold.
+  // Whether the export renders through curves. Not when the fit fell back (fallback: cells, start, clip, shape,
+  // intent_lightness, clip_guard, loss or intent_ab, as remeter.fallback): the bracket's own tables, so no channels
+  // and no hold.
   const bool applied = c.active();
   const CurveFitResult* fr = sc.curve_fit;
   j["applied"] = applied;
@@ -314,11 +315,16 @@ static ordered_json input_curves_json(const Sidecar& sc) {
     // The options the fit ran with, all of them.
     const negicc::CurveFitOptions& op = f->options;
     j["bound"] = n9(op.curve_bound);
-    j["options"] = {{"curve_bound", n9(op.curve_bound)}, {"max_dev_stops", n9(op.max_dev_stops)},
-                    {"g_bound_stops", n9(op.g_bound_stops)}, {"b_bound_stops", n9(op.b_bound_stops)},
-                    {"joint_lambda", n9(op.joint_lambda)},
-                    {"hold_slope", op.hold_slope},
-                    {"solve_e", op.solve_e}, {"e_tol_L", n9(op.e_tol_L)}};
+    ordered_json fit_opt_j = {{"curve_bound", n9(op.curve_bound)}, {"max_dev_stops", n9(op.max_dev_stops)},
+                              {"g_bound_stops", n9(op.g_bound_stops)}, {"b_bound_stops", n9(op.b_bound_stops)},
+                              {"joint_lambda", n9(op.joint_lambda)},
+                              {"hold_slope", op.hold_slope},
+                              {"solve_e", op.solve_e}, {"e_tol_L", n9(op.e_tol_L)}};
+    if (op.red_guard_tol_ab > 0.0f) fit_opt_j["red_guard_tol_ab"] = n9(op.red_guard_tol_ab);
+    if (op.max_fit_loss > 0.0f) fit_opt_j["max_fit_loss"] = n9(op.max_fit_loss);
+    if (op.max_loss_ab_increase > 0.0f) fit_opt_j["max_loss_ab_increase"] = n9(op.max_loss_ab_increase);
+    if (op.max_clip_increase > 0.0f) fit_opt_j["max_clip_increase"] = n9(op.max_clip_increase);
+    j["options"] = std::move(fit_opt_j);
     j["fit"] = {{"loss_before", n9(f->fit.loss_before)}, {"loss_after", n9(f->fit.loss_after)},
                 // The fifth residual, in a*: the intent field's standard error, and its mean a* residual less
                 // the lever share and the lean, at Auto and at the result (zero when there was no fit).
@@ -380,16 +386,21 @@ static ordered_json input_curves_json(const Sidecar& sc) {
                     // and weighted by p^2, whether each counted, and whether the guard pulled the fit.
                     {"guard", [&] {
                        const negicc::GreenGuard& gd = f->fit.guard;
-                       return ordered_json{{"tol", n9(negicc::kGreenGuardTolAb)},
-                                           {"counted", {gd.counted[0], gd.counted[1]}},
-                                           {"auto_a", {n9(gd.auto_a[0]), n9(gd.auto_a[1])}},
-                                           {"fit_a", {n9(gd.fit_a[0]), n9(gd.fit_a[1])}},
-                                           {"binding", gd.binding},
-                                           // The fit ran first without the guard; refit: that result broke
-                                           // the bound and this is the guarded re-run.
-                                           {"refit", gd.refit},
-                                           {"free_fit_a", {n9(gd.free_fit_a[0]), n9(gd.free_fit_a[1])}},
-                                           {"p_source", f->guard_p_source}};
+                       ordered_json gj = {{"tol", n9(negicc::kGreenGuardTolAb)},
+                                          {"counted", {gd.counted[0], gd.counted[1]}},
+                                          {"auto_a", {n9(gd.auto_a[0]), n9(gd.auto_a[1])}},
+                                          {"fit_a", {n9(gd.fit_a[0]), n9(gd.fit_a[1])}},
+                                          {"binding", gd.binding},
+                                          // The fit ran first without the guard; refit: that result broke
+                                          // the bound and this is the guarded re-run.
+                                          {"refit", gd.refit},
+                                          {"free_fit_a", {n9(gd.free_fit_a[0]), n9(gd.free_fit_a[1])}},
+                                          {"p_source", f->guard_p_source}};
+                       if (gd.red_tol > 0.0f) {
+                         gj["red_tol"] = n9(gd.red_tol);
+                         gj["red_binding"] = gd.red_binding;
+                       }
+                       return gj;
                      }()},
                     {"time_ms", num(f->time_ms, "%.1f")},
                     {"loss", n9(f->loss_export)}};
@@ -912,6 +923,18 @@ static void put_film_base(ordered_json& j, const Sidecar& sc) {
   const float* k = sc.balance_gains;
   fb["balance_gains"] =
       k ? ordered_json{num(k[0], "%.9g"), num(k[1], "%.9g"), num(k[2], "%.9g")} : ordered_json(nullptr);
+  if (sc.uncalibrated_rgb && sc.uncalibrated_rgb->active) {
+    const negicc::UncalibratedRgbInfo& u = *sc.uncalibrated_rgb;
+    fb["uncalibrated_rgb"] = {{"untagged_linear", u.untagged_linear},
+                              {"pre_neutralized", u.pre_neutralized},
+                              {"no_rebate", u.no_rebate},
+                              {"base_ratios", {{"r_over_g", num(u.base_rg, "%.4g")},
+                                               {"b_over_g", num(u.base_bg, "%.4g")},
+                                               {"r_over_b", num(u.base_rb, "%.4g")}}},
+                              {"bundle_ratios", {{"r_over_g", num(u.bundle_rg, "%.4g")},
+                                                 {"b_over_g", num(u.bundle_bg, "%.4g")},
+                                                 {"r_over_b", num(u.bundle_rb, "%.4g")}}}};
+  }
   j["film_base"] = fb;
 }
 
