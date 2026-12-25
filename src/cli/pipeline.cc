@@ -3749,7 +3749,7 @@ int begin_conversion(const Options& o, const Setup& s, Conversion& c) {
   // The sidecar records the bundle's film base. The film base scale of the input matrix is 1: a bundle conversion's
   // film base (the scan's, else the bundle's) is in the station's merged matrix (solve).
   c.sidecar_profile_film_base_rgb = {1, 1, 1};
-  if (s.is_bundle && s.bundle.has_film_base) {
+  if (s.is_bundle && s.bundle.has_film_base_colour()) {
     c.sidecar_profile_film_base_rgb = {s.bundle.profile_film_base_rgb[0], s.bundle.profile_film_base_rgb[1],
                                        s.bundle.profile_film_base_rgb[2]};
   }

@@ -922,7 +922,7 @@ print chain at runtime from the film's datasheet spectral model (`base`, three `
 5. **No-JSON fallback and curve fit:** when no datasheet JSON exists for a stock, `--film_stock c41` synthesises a
    generic C-41 baseline from the donor's spectral model. Under white light, `--fit_curves` (on by default) fits
    per-frame green and blue density slopes on top of the synthesised curves to absorb batch, lab, camera, or cross-stock
-   mismatch; under narrow-band RGB LED, `--fit_curves on` can also be enabled when needed.
+   mismatch; under narrow-band RGB LED, `--fit_curves` is white-light only and refused when forced on.
 
 Code: `src/print/density.cc`, `src/print/grey_balance.cc`; measured matrices and curves live in `bundle.json`.
 
