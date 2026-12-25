@@ -472,7 +472,7 @@ bool fit_print_at_kept(PrintSearchState& ps) {
   ps.cr.fit = std::make_shared<CurveFitResult>();
   double a = v.a;
   float g = v.p.g, b = v.p.b;
-  if (!fit_print_curves(d, negicc::CurveFitOptions(), *ps.cr.fit, ps.cr.curve, a, g, b)) return false;
+  if (!fit_print_curves(d, in.curve_fit_options, *ps.cr.fit, ps.cr.curve, a, g, b)) return false;
   if (ps.cr.curve.active()) {
     ps.fitted_print = *in.continuum;
     ps.fitted_print.scene = ps.cr.curve;
