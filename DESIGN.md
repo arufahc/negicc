@@ -78,7 +78,7 @@ flowchart TB
     k1 --> c1["Input curves<br/>per-channel table, 4096"]
     c1 --> t1["Colour table<br/>3D LUT, 45³"]
     t1 --> s1["To linear sRGB<br/>3×3 matrix"]
-    s1 --> sh["Shoulder<br/>formula, per channel<br/>sRGB, ClayRGB, LargeRGB"]
+    s1 --> sh["Shoulder<br/>formula, ratio-preserving<br/>sRGB, ClayRGB, LargeRGB"]
     sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ClayRGB, LargeRGB"]
     tone --> o1["Output curve<br/>formula"]
     o1 --> f1[("Picture")]
@@ -166,9 +166,10 @@ balance → flat field (on the mosaic) → film-base balance → demosaic with c
 In the CLF, three of the four matrices carry offsets (the scale matrix before the colour 3D LUT does not); the first
 four nodes are emitted only when the print search ran, and the range and neutral-greys nodes are omitted for SP-3000
 looks. For other scene outputs (`--scene`): `-P clay` (ClayRGB, D65, gamma 2.1992) and `-P large`
-(LargeRGB / ROMM RGB, D50, gamma 1.8008) retain negative linear sRGB values (keeping the upper clamp
-after the shoulder), convert via the embedded profiles' 3×3 matrix `p⁻¹ s` to target linear RGB with exact white-point
-adaptation, and encode with the profile's gamma; `-P srgb-g10` (`srgb-linear`)
+(LargeRGB / ROMM RGB, D50, gamma 1.8008) keep linear sRGB unclamped (both below 0 and above 1) through the
+ratio-preserving shoulder and tone curve—whose luminance step is read from `[0, 1]`-clamped linear sRGB so every
+in-sRGB colour matches `-P srgb`—then convert via the embedded profiles' 3×3 matrix `p⁻¹ s` to target linear RGB with
+exact white-point adaptation, clamp to `[0, 1]` in the target space, and encode with the profile's gamma; `-P srgb-g10` (`srgb-linear`)
 writes linear sRGB without shoulder, tone curve, or output curve; an ICC output goes from PCS directly through
 Little-CMS without curve fit (on a fresh run), shoulder, or tone curve; omitting `-P` writes post-knee RGB with the
 chart profile embedded.
@@ -517,7 +518,7 @@ flowchart TB
   knee --> curves["Input curves<br/>per-channel table, 4096"]
   curves --> table["Colour table<br/>3D LUT, 45³"]
   table --> srgb["To linear sRGB<br/>3×3 matrix"]
-  srgb --> sh["Highlight shoulder<br/>formula, per channel<br/>sRGB, ClayRGB, LargeRGB"]
+  srgb --> sh["Highlight shoulder<br/>formula, ratio-preserving<br/>sRGB, ClayRGB, LargeRGB"]
   sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ClayRGB, LargeRGB"]
   tone --> enc["Output curve<br/>formula"]
   enc --> file[("Picture file")]
@@ -542,10 +543,11 @@ flowchart TB
 on luminance and carries colour difference forward (4.5).*
 
 The highlight shoulder and tone curve act in linear sRGB. Chart profiles place chart white at linear sRGB `1.0` while
-retaining headroom above it (`0.75` of the input curve range). The **highlight shoulder** rolls each channel smoothly
-toward a ceiling just below white so the brightest `0.5 %` of pixels land near sRGB 242 (disabled when they are already
-at or below 242). It is always measured at the final settings after curve and CLUT fits. Prints omit the shoulder because
-the paper curve rolls off highlights naturally.
+retaining headroom above it (`0.75` of the input curve range). The **highlight shoulder** rolls the peak channel
+`M = max(R, G, B)` smoothly toward a ceiling just below white and scales all three channels by `f(M) / M`—preserving
+linear channel ratios and chromaticity—so the brightest `0.5 %` of pixels land near sRGB 242 (disabled when they are
+already at or below 242). It is always measured at the final settings after curve and CLUT fits. Prints omit the
+shoulder because the paper curve rolls off highlights naturally.
 
 Output encoding rules for `-P clay`, `-P large`, `srgb-g10` / `srgb-linear`, custom ICC profiles, and omitted `-P` are
 summarised in section 1.
@@ -692,9 +694,11 @@ Cells are weighted by `1 / sigma²` and smoothed in two stages: a local-linear c
 kernel over `(L*, a*, b*)`. Each part is shrunk toward zero where support is sparse by `n / (n + prior)` (prior `4`
 cells normally, or `0.25` for the colour part on white-light scenes held at the print's exposure).
 
-The resulting shift is baked into the 3D LUT by passing each node through the pre-fit shoulder, shifting in Lab, and
-inverting back (falling back to a direct delta past the shoulder ceiling). Prints, ICC profiles, and CLFs therefore all
-carry it. The final shoulder is then re-measured on the moved picture without rebuilding the table.
+The resulting shift is baked into the 3D LUT by passing each node through the pre-fit ratio-preserving shoulder,
+shifting in Lab, and inverting the peak through a C¹ bijection that matches the shoulder up to slope `0.20` and
+transitions smoothly to unit slope above it (avoiding both a cliff at the ceiling and ceiling blow-up). Prints, ICC
+profiles, and CLFs therefore all carry it. The final shoulder is then re-measured on the moved picture without
+rebuilding the table.
 
 **Activation:** `--fit_clut auto` (default) enables it on all white-light pictures (scenes, papers, and SP-3000 looks)
 and leaves it off on RGB LED. `--fit_clut on` forces it on either light (refused for density files without `--print`);

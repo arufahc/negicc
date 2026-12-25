@@ -98,21 +98,6 @@ void check_wide_vs_lcms(const char* name, const WideOutput& w, const unsigned ch
     }
   }
 
-  // Verify y_weights = w_sRGB * m^-1: weights sum to 1 and preserve sRGB luminance under w.m.
-  {
-    const double wsum = (double)w.y_weights[0] + w.y_weights[1] + w.y_weights[2];
-    check(std::fabs(wsum - 1.0) < 1e-6, "wide y_weights sum to 1.0");
-    const double srgb_pts[3][3] = {{0.8, 0.2, 0.1}, {0.1, 0.9, 0.3}, {0.2, 0.3, 0.95}};
-    for (const auto& v : srgb_pts) {
-      const double y_srgb = 0.212671 * v[0] + 0.715160 * v[1] + 0.072169 * v[2];
-      const double p[3] = {w.m[0] * v[0] + w.m[1] * v[1] + w.m[2] * v[2],
-                           w.m[3] * v[0] + w.m[4] * v[1] + w.m[5] * v[2],
-                           w.m[6] * v[0] + w.m[7] * v[1] + w.m[8] * v[2]};
-      const double y_wide = (double)w.y_weights[0] * p[0] + w.y_weights[1] * p[1] + w.y_weights[2] * p[2];
-      check(std::fabs(y_wide - y_srgb) < 1e-5, "wide y_weights match sRGB luminance");
-    }
-  }
-
   // Dense 3D grid in linear target space [0.02, 0.98]^3 mapped to PCS via the profile's own colorants, covering ALL
   // 1,331 in-gamut colours including wide-gamut highlights where linear sRGB < 0 or > 1.0 (no premature clamp).
   const cmsTagSignature ctags[3] = {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag};

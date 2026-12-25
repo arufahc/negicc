@@ -583,7 +583,6 @@ void test_primitives_and_tables_sample() {
             WideOutput wide{};
             std::memcpy(wide.m, wm, sizeof(wm));
             wide.inv_gamma = we.inv_gamma;
-            assert(wide_output_fill_y_weights(&wide));
 
             for (int mode = 0; mode < 4; ++mode) {
                 PipelineConfig cfg{};
@@ -1151,7 +1150,6 @@ void test_time() {
                          0.016879f, 0.117663f, 0.865457f};
     std::memcpy(wide.m, wm, sizeof(wm));
     wide.inv_gamma = (float)(256.0 / 461.0);
-    assert(wide_output_fill_y_weights(&wide));
     measure("ref_wide u16:", [&] {
         for (size_t i = 0; i < N; ++i) {
             const Rgb v = convert_pixel_wide(cfg, wide, m, in.data() + i * 3);

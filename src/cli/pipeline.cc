@@ -4363,7 +4363,6 @@ static void convert_through_tone_stage(const Options& o, Scan& scan, const Conve
     scan.tone_shadow_share = 1.0;
     scan.tone_fell_back = false;
     const double t_tone_0 = omp_get_wtime();
-    const negicc::WideOutput* wide = is_wide_encoding(out.encoding) ? &out.wide : nullptr;
     if (scan.tone_check.valid && !scan.tone_check.without_knobs) {
       // solve made this check already, on the same sample, choosing between the result and its shadow alternative.
       scan.tone_clip.white_before = scan.tone_check.white_before;
@@ -4394,26 +4393,8 @@ static void convert_through_tone_stage(const Options& o, Scan& scan, const Conve
                                               export_pc, sample, scan.tone_clip.white_before,
                                               scan.tone_clip.black_before, scan.cand.tone_plan.curve,
                                               scan.cand.tone_plan.targets, &scan.tone_targets, &scan.tone_share,
-                                              &scan.tone_shadow_share, o.tone_fallback, &scan.tone_fell_back);
-      }
-    }
-    if (wide) {
-      // Measure before-stage clipping in the exported wide primaries and guard target white clipping without changing
-      // the sRGB-planned mid-tone contrast when target highlights already hold within kToneWhiteClipAllowance.
-      const std::vector<negicc::Rgb> w_sample = tone_clip_sample(export_pc, c.merged_matrix, rgb, iw, ih, stride, wide);
-      tone_clip_shares(export_pc, w_sample, nullptr, &scan.tone_clip.white_before, &scan.tone_clip.black_before, wide);
-      if (tone_plan_here && !tone_moves_nothing(scan.tone_share, scan.tone_shadow_share)) {
-        double wa_w = 0.0;
-        tone_clip_shares(export_pc, w_sample, &scan.tone_curve, &wa_w, nullptr, wide);
-        if (wa_w - scan.tone_clip.white_before > kToneWhiteClipAllowance) {
-          scan.tone_curve = tone_plan_for_image(scan.cand.tone_plan.render, plan.pred_mean[ToneHead::kL2],
-                                                plan.pred_mean[ToneHead::kL98], plan.pred_mean[ToneHead::kR9010],
-                                                export_pc, w_sample, scan.tone_clip.white_before,
-                                                scan.tone_clip.black_before, scan.cand.tone_plan.curve,
-                                                scan.cand.tone_plan.targets, &scan.tone_targets, &scan.tone_share,
-                                                &scan.tone_shadow_share, o.tone_fallback, &scan.tone_fell_back, nullptr,
-                                                nullptr, wide);
-        }
+                                              &scan.tone_shadow_share,
+                                              o.tone_fallback, &scan.tone_fell_back);
       }
     }
     const double t_tone_1 = omp_get_wtime();

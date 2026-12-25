@@ -245,11 +245,19 @@ bool clut_fit_shoulder_on(const PipelineConfig* cfg) {
   return cfg && cfg->encoding == ENCODE_SRGB && cfg->shoulder_x_hi > kShoulderOff;
 }
 
-// Scalar forward shoulder on peak M >= 0: identity up to shoulder_x_k, apply_shoulder_channel above, clamped to [0, 1].
+// Double-precision forward shoulder on peak m >= 0: identity up to shoulder_x_k, C1 power roll-off to y_c at x_hi.
 double clut_fit_show_scalar(const PipelineConfig* cfg, double m) {
   m = std::max(m, 0.0);
-  if (clut_fit_shoulder_on(cfg)) m = apply_shoulder_channel(*cfg, (float)m);
-  return std::clamp(m, 0.0, 1.0);
+  if (!clut_fit_shoulder_on(cfg)) return std::clamp(m, 0.0, 1.0);
+  const PipelineConfig& c = *cfg;
+  if (m <= c.shoulder_x_k) return std::clamp(m, 0.0, 1.0);
+  if (m >= c.shoulder_x_hi) return std::clamp((double)c.shoulder_y_c, 0.0, 1.0);
+  const double t = std::log2(m);
+  if (t >= c.shoulder_t_hi) return std::clamp((double)c.shoulder_y_c, 0.0, 1.0);
+  const double u = 1.0 - (t - c.shoulder_t_k) / ((double)c.shoulder_t_hi - c.shoulder_t_k);
+  const double up = (c.shoulder_n == 2.0f) ? u * u : std::pow(u, (double)c.shoulder_n);
+  const double y = srgb_decode((double)c.shoulder_c - ((double)c.shoulder_c - c.shoulder_s_k) * up);
+  return std::clamp(y, 0.0, 1.0);
 }
 
 // Scalar inverse shoulder on y in [0, y_c): identity at and below shoulder_x_k; NaN below 0 or at/above ceiling.
@@ -264,6 +272,56 @@ double clut_fit_unshow_scalar(const PipelineConfig* cfg, double y) {
   return std::exp2(c.shoulder_t_k + (1.0 - u) * ((double)c.shoulder_t_hi - c.shoulder_t_k));
 }
 
+// C1 asymptotic-unit-slope bijection g: [0, inf) -> [0, inf) matching f_shoulder up to x_b (where f'(x_b) =
+// kClutFitMinSlope) and transitioning smoothly to asymptotic slope 1 above x_b:
+//   g^-1(y_b + t) = x_b + t + k * w * (1 - exp(-t / w)),  k = 1 / kClutFitMinSlope - 1.
+// Bounding the excess inverse stretch by k * w = 0.04 avoids both the discontinuous cliff at y_c and ceiling blow-up
+// (neutral 1.0 stays ~1.30 instead of 1.55, and a 1.33 frame stays ~1.47-1.50 instead of hitting kShoulderXHiLimit),
+// while remaining exact for M, M1 <= y_b and C1 globally across x_k, x_b, and x_hi for positive and negative shifts.
+constexpr double kClutFitMinSlope = 0.20;
+constexpr double kClutFitExtWidth = 0.01;
+
+struct ClutShoulderExt {
+  double x_b = 1.0;
+  double y_b = 1.0;
+};
+
+ClutShoulderExt clut_shoulder_ext(const PipelineConfig& c) {
+  struct Cache {
+    bool valid = false;
+    float x_k = 0.0f, x_hi = 0.0f, sc = 0.0f, n = 0.0f;
+    ClutShoulderExt ext;
+  };
+  thread_local Cache cache;
+  if (cache.valid && cache.x_k == c.shoulder_x_k && cache.x_hi == c.shoulder_x_hi &&
+      cache.sc == c.shoulder_c && cache.n == c.shoulder_n) {
+    return cache.ext;
+  }
+  const double tk = c.shoulder_t_k, thi = c.shoulder_t_hi;
+  const double span = thi - tk;
+  const double sk = c.shoulder_s_k, sc = c.shoulder_c, n = c.shoulder_n;
+  const double ln2 = std::log(2.0);
+  auto slope_at_u = [&](double u) {
+    const double t = tk + (1.0 - u) * span;
+    const double x = std::exp2(t);
+    const double s = sc - (sc - sk) * std::pow(u, n);
+    const double sdec_p = s <= 0.04045 ? (1.0 / 12.92) : (2.4 / 1.055) * std::pow((s + 0.055) / 1.055, 1.4);
+    const double ds_dx = n * (sc - sk) * std::pow(u, n - 1.0) / (x * ln2 * span);
+    return sdec_p * ds_dx;
+  };
+  double lo = 0.0, hi = 1.0;
+  for (int it = 0; it < 36; ++it) {
+    const double mid = 0.5 * (lo + hi);
+    if (slope_at_u(mid) < kClutFitMinSlope) lo = mid;
+    else hi = mid;
+  }
+  const double ub = 0.5 * (lo + hi);
+  const double xb = std::exp2(tk + (1.0 - ub) * span);
+  const double yb = srgb_decode(sc - (sc - sk) * std::pow(ub, n));
+  cache = {true, c.shoulder_x_k, c.shoulder_x_hi, c.shoulder_c, c.shoulder_n, {xb, yb}};
+  return cache.ext;
+}
+
 }  // namespace
 
 void ClutFit::apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* cfg,
@@ -273,9 +331,10 @@ void ClutFit::apply_linear_srgb(const double in[3], double out[3], const Pipelin
   const double pos[3] = {std::max(in[0], 0.0), std::max(in[1], 0.0), std::max(in[2], 0.0)};
   const double M = std::max(pos[0], std::max(pos[1], pos[2]));
   double shown[3];
+  double M0 = 0.0, s0 = 1.0;
   if (sh_on) {
-    const double M0 = clut_fit_show_scalar(cfg, M);
-    const double s0 = M > 0.0 ? M0 / M : 1.0;
+    M0 = clut_fit_show_scalar(cfg, M);
+    s0 = M > 0.0 ? M0 / M : 1.0;
     for (int c = 0; c < 3; ++c) shown[c] = std::clamp(pos[c] * s0, 0.0, 1.0);
   } else {
     for (int c = 0; c < 3; ++c) shown[c] = std::clamp(pos[c], 0.0, 1.0);
@@ -297,15 +356,31 @@ void ClutFit::apply_linear_srgb(const double in[3], double out[3], const Pipelin
     }
     return;
   }
-  // Ratio-preserving 3-channel scalar inverse with a continuous C0 join at M1 = y_c:
-  // - For M < x_hi and M1 < y_c: M_out = f_shoulder^-1(M1) (exact inverse).
-  // - For M < x_hi and M1 >= y_c: M_out = x_hi + (M1 - y_c) (joins continuously at x_hi instead of dropping to in + D).
-  // - For M >= x_hi: M_out = max(M + (M1 - y_c), 0) when M1 >= y_c or keeps_outside (exact identity at D = 0, joins
-  //   continuously at M = x_hi for M1 >= y_c, and preserves headroom past x_hi for wide outputs); otherwise
-  //   f_shoulder^-1(M1) pulls inward on sRGB-clamped outputs.
-  // - Negative out-of-gamut channels (in[c] < 0) move by in[c] + D when keeps_outside is true.
-  const double x_hi = (double)cfg->shoulder_x_hi;
-  const double y_c = (double)cfg->shoulder_y_c;
+  const ClutShoulderExt ext = clut_shoulder_ext(*cfg);
+  constexpr double kK = 1.0 / kClutFitMinSlope - 1.0;
+  constexpr double kW = kClutFitExtWidth;
+  auto g_inv = [&](double y) {
+    if (y <= 0.0) return 0.0;
+    if (y <= ext.y_b) return clut_fit_unshow_scalar(cfg, y);
+    const double t = y - ext.y_b;
+    return ext.x_b + t + kK * kW * (1.0 - std::exp(-t / kW));
+  };
+  auto g_fwd = [&](double x) {
+    if (x <= ext.x_b) return clut_fit_show_scalar(cfg, x);
+    // Invert h(t) = t + kK * kW * (1 - exp(-t / kW)) = x - ext.x_b (strictly increasing, concave -> Newton converges
+    // monotonically to machine precision in <= 8 steps).
+    const double rhs = x - ext.x_b;
+    double t = std::max(rhs - kK * kW, rhs / (1.0 + kK));
+    for (int it = 0; it < 12; ++it) {
+      const double e = std::exp(-t / kW);
+      const double f = t + kK * kW * (1.0 - e) - rhs;
+      const double fp = 1.0 + kK * e;
+      const double dt = f / fp;
+      t = std::max(0.0, t - dt);
+      if (std::fabs(dt) <= 1e-14 * (1.0 + t)) break;
+    }
+    return ext.y_b + t;
+  };
   double D[3], target[3];
   for (int c = 0; c < 3; ++c) {
     D[c] = e1[c] - e0[c];
@@ -314,19 +389,20 @@ void ClutFit::apply_linear_srgb(const double in[3], double out[3], const Pipelin
   const double M1 = std::max(target[0], std::max(target[1], target[2]));
   double scale = 1.0;
   if (M1 > 0.0) {
-    double M_out;
-    if (M < x_hi) {
-      M_out = M1 < y_c ? clut_fit_unshow_scalar(cfg, M1) : x_hi + (M1 - y_c);
-    } else if (M1 >= y_c || keeps_outside) {
-      M_out = std::max(M + (M1 - y_c), 0.0);
-    } else {
-      M_out = clut_fit_unshow_scalar(cfg, M1);
-    }
+    const double y_tgt = g_fwd(M) + (M1 - M0);
+    const double M_out = g_inv(y_tgt);
     scale = M_out / M1;
   }
   for (int c = 0; c < 3; ++c) {
-    if (keeps_outside && in[c] < 0.0) out[c] = in[c] + D[c];
-    else out[c] = target[c] * scale;
+    if (keeps_outside && in[c] < 0.0) {
+      // Continuous at in[c] == 0 (both sides -> D[c] * scale) and exact identity when D == 0 (s0 * M / M0 == 1).
+      out[c] = (in[c] * s0 + D[c]) * scale;
+    } else if (!keeps_outside && in[c] < 0.0 && target[c] < 0.0) {
+      // Matches shoulder-off contract for negative channels moving further outward on sRGB-held output.
+      out[c] = in[c] + D[c];
+    } else {
+      out[c] = target[c] * scale;
+    }
   }
 }
 
