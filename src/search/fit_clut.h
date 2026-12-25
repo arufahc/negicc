@@ -89,14 +89,14 @@ class ClutFit {
   // The move in a* and b* at a colour (L*, a*, b*).
   void delta(double L, double a, double b, double d[2]) const;
   // A linear sRGB colour (unclamped, as a table gives it) moved as the picture shows it: the CLUT fit reads the colour
-  // the picture shows, each channel held to [0, 1] after the highlight shoulder of shown (null: no shoulder), and
-  // moves that shown colour by D = lin(Lab + delta) - lin(Lab). Each channel becomes the value that shows the moved
-  // one (through the shoulder's inverse); where the moved value lies beyond what any value shows (below 0, at or above
-  // the shoulder's ceiling, or 1 without a shoulder), the channel moves by D from where it is. keeps_outside: the
-  // output keeps what lies outside that range (-P clay, -P large, an ICC profile, a print's CLF), so a channel that itself
-  // lies outside it also moves by D from where it is, whichever way D points, and is not pulled back inside; without
-  // it (an sRGB output, which holds each channel to [0, 1]) such a channel shows the shown colour moved. A colour the
-  // CLUT fit does not move is returned as it is.
+  // the picture shows (through the ratio-preserving scalar shoulder when shown has one, else each channel held to
+  // [0, 1]) and moves that shown colour by D = lin(Lab + delta) - lin(Lab). Without a shoulder, each channel becomes
+  // shown[c] + D[c] (falling back to in[c] + D[c] outside [0, 1], or whenever keeps_outside is set and in[c] lies
+  // outside [0, 1]). With a shoulder on, the peak M moves through a C1 bijection g that matches f_shoulder up to slope
+  // 0.20 and transitions smoothly to asymptotic slope 1 above it (M_out = g^-1(g(M) + M1 - M0)), scaling the moved
+  // channels by M_out / M1 (for keeps_outside, negative channels use (in[c] * s0 + D[c]) * scale for continuity at 0;
+  // for sRGB-held output, negative channels moving outward stay at in[c] + D[c]). A colour the CLUT fit does not move
+  // is returned as it is.
   void apply_linear_srgb(const double in[3], double out[3], const PipelineConfig* shown = nullptr,
                          bool keeps_outside = false) const;
   // What the record shows: the cells used, s as used, rbar and the sum of q.

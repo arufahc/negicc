@@ -542,6 +542,7 @@ struct JointFitGuard {
   std::vector<double> pw, auto_a, auto_L;  // p^2; Auto's a* (a cell a candidate renders non-finite counts at it) and L*
   double ref[2] = {0.0, 0.0};
   bool counted[2] = {false, false};
+  double red_tol = 0.0;  // > 0: optional upper bound on redward (+a*) shift above Auto
 
   // lab_auto(i): cell i's Lab on Auto's render; neutral_p: the head's p per cell, or null.
   template <typename AutoLab>
@@ -589,6 +590,13 @@ struct JointFitGuard {
     return counted[k] ? (double)kGreenGuardWeight * std::max(0.0, ref[k] - kGreenGuardTolAb - v[k]) : 0.0;
   }
   bool binds(int k, const double v[2]) const { return counted[k] && ref[k] - kGreenGuardTolAb - v[k] > 0.0; }
+  double red_ceiling(int k) const { return std::max(ref[k], 0.0) + red_tol; }
+  double red_hinge(int k, const double v[2]) const {
+    return counted[k] && red_tol > 0.0 ? (double)kGreenGuardWeight * std::max(0.0, v[k] - red_ceiling(k)) : 0.0;
+  }
+  bool red_binds(int k, const double v[2]) const {
+    return counted[k] && red_tol > 0.0 && v[k] - red_ceiling(k) > 0.0;
+  }
 };
 
 // The fifth residual's two stated constants (not derived, not tuned). kHeadSystematicSd: each head's frame-level
@@ -863,6 +871,8 @@ static JointCurveFit joint_fit_on(JointCurveModel& model, const CurveFrame& f, c
   }
 
   JointFitGuard guard;
+  guard.red_tol = o.red_guard_tol_ab > 0.0f ? (double)o.red_guard_tol_ab : 0.0;
+  out.guard.red_tol = (float)guard.red_tol;
   auto guard_means = [&](const float* p, float e, double v[2]) {
     const InputCurves c = model.anchored(lm.shape_of(p), e, p[0], p[1]);
     guard.means([&](int i) { return (double)model.cell_lab(i, e, p[0], p[1], c).a; }, v);
@@ -967,8 +977,8 @@ static JointCurveFit joint_fit_on(JointCurveModel& model, const CurveFrame& f, c
     if (guard_path) {
       double v[2];
       guard.means([&](int i) { return (double)labs[i].a; }, v);
-      r[5] = guard.hinge(0, v);
-      r[6] = guard.hinge(1, v);
+      r[5] = guard.hinge(0, v) + guard.red_hinge(0, v);
+      r[6] = guard.hinge(1, v) + guard.red_hinge(1, v);
     }
     r[7] = sqrt_lambda * q[2];
     r[8] = sqrt_lambda * q[3];
@@ -997,7 +1007,7 @@ static JointCurveFit joint_fit_on(JointCurveModel& model, const CurveFrame& f, c
     guard_means(p, e, v);
     out.guard.free_fit_a[0] = (float)v[0];
     out.guard.free_fit_a[1] = (float)v[1];
-    if (guard.binds(0, v) || guard.binds(1, v)) {
+    if (guard.binds(0, v) || guard.binds(1, v) || guard.red_binds(0, v) || guard.red_binds(1, v)) {
       guard_path = true;
       std::copy(p0, p0 + 4, p);
       e = eA;
@@ -1012,6 +1022,7 @@ static JointCurveFit joint_fit_on(JointCurveModel& model, const CurveFrame& f, c
     for (int k = 0; k < 2; ++k) {
       out.guard.fit_a[k] = (float)v[k];
       if (guard.binds(k, v)) out.guard.binding = true;
+      if (guard.red_binds(k, v)) out.guard.red_binding = true;
     }
   }
   guard_path = false;
@@ -1050,6 +1061,31 @@ inline float grid_median_L(const PipelineConfig& cfg, const float* merged, float
   for (int i = 0; i < n; ++i) L[i] = linear_srgb_to_lab(to_display(cfg, convert_pixel_linear(cfg, m, grid + 3 * i))).L;
   std::nth_element(L.begin(), L.begin() + n / 2, L.end());
   return L[n / 2];
+}
+
+// The shares (0..1) of the grid's cells with any display channel white-clipped or black-clipped through cfg at
+// (e, g, b), using the shared linear clipping thresholds (color_chain.h).
+inline void grid_clip_shares(const PipelineConfig& cfg, const float* merged, float e, float g, float b,
+                             const uint16_t* grid, int n, float& white_share, float& black_share) {
+  white_share = 0.0f;
+  black_share = 0.0f;
+  if (n <= 0) return;
+  float m[9];
+  candidate_matrix(merged, e, g, b, m);
+  int wc = 0, bc = 0;
+  for (int i = 0; i < n; ++i) {
+    const Rgb disp = to_display(cfg, convert_pixel_linear(cfg, m, grid + 3 * i));
+    if (linear_channel_white_clipped(disp.r) || linear_channel_white_clipped(disp.g) ||
+        linear_channel_white_clipped(disp.b)) {
+      ++wc;
+    }
+    if (linear_channel_black_clipped(disp.r) || linear_channel_black_clipped(disp.g) ||
+        linear_channel_black_clipped(disp.b)) {
+      ++bc;
+    }
+  }
+  white_share = static_cast<float>(wc) / static_cast<float>(n);
+  black_share = static_cast<float>(bc) / static_cast<float>(n);
 }
 
 // E re-metered so the grid's median L* through the combined profile at the fitted g, b equals target_L (Auto's): a
@@ -1133,6 +1169,7 @@ class SceneCurveFitCore {
     if (!prepare()) return false;
     fit_and_remeter();
     compose_curves();
+    check_guards();
     record();
     return true;
   }
@@ -1290,6 +1327,7 @@ class SceneCurveFitCore {
       out_.fit.curves.a[ch] = out_.fit.curves.k[ch] = 0.0f;
       out_.shape_scale_ch[ch] = 0.0f;
     }
+    out_.shape_scale = 0.0f;
     out_.fit.g = d_.g;
     out_.fit.b = d_.b;
     e_new_ = e_start_;
@@ -1443,6 +1481,37 @@ class SceneCurveFitCore {
     out_.x_hi = x_;  // measured on this profile at these parameters (step 2), or Auto's on the fallback
     out_.x_hi_q995 = q995_;
     out_.rolloff_measured = d_.encoding == ::ENCODE_SRGB;
+  }
+
+  // ---- 3b. Opt-in post-fit safety guards (uncalibrated white-light RGB inputs; all default to 0 = disabled) ----
+  void check_guards() {
+    if (out_.fallback || !out_.fit.curves.active()) return;
+    if (!(fit_opts_.max_clip_increase > 0.0f || fit_opts_.max_fit_loss > 0.0f ||
+          fit_opts_.max_loss_ab_increase > 0.0f)) {
+      return;
+    }
+    negicc::PipelineConfig cfg_comb = make_pipeline_config(base_, AUTO_KNEE, out_.x_hi, d_.encoding);
+    cfg_comb.profile = comb_final_.data;
+    const char* why = nullptr;
+    if (fit_opts_.max_clip_increase > 0.0f) {
+      float w0 = 0.0f, b0 = 0.0f, w1 = 0.0f, b1 = 0.0f;
+      negicc::grid_clip_shares(cfg_auto_, d_.merged, e_start_, d_.g, d_.b, fit_grid_, (int)nf_, w0, b0);
+      negicc::grid_clip_shares(cfg_comb, d_.merged, e_new_, out_.fit.g, out_.fit.b, fit_grid_, (int)nf_, w1, b1);
+      if ((w1 - w0) > fit_opts_.max_clip_increase || (b1 - b0) > fit_opts_.max_clip_increase) why = "clip_guard";
+    }
+    if (!why && fit_opts_.max_fit_loss > 0.0f && out_.fit.loss_after > (double)fit_opts_.max_fit_loss &&
+        out_.fit.loss_after >= 0.8 * out_.fit.loss_before) {
+      why = "loss";
+    }
+    if (!why && fit_opts_.max_loss_ab_increase > 0.0f) {
+      const negicc::LossParts parts = negicc::grid_intent_loss_parts(
+          cfg_comb, d_.merged, e_new_, out_.fit.g, out_.fit.b, fit_grid_, (int)nf_, mu_.data(), sigma_.data());
+      if (parts.ab > out_.parts_auto.ab + (double)fit_opts_.max_loss_ab_increase) why = "intent_ab";
+    }
+    if (why) {
+      fall_back(why);
+      compose_curves();
+    }
   }
 
   // ---- 4. Record: the export's parameters, lightness, losses and neutral statistics ----
@@ -1791,6 +1860,20 @@ float print_grid_median_L(const PrintContinuum& pc, const ::ProfileData& prof, c
   return PrintGridMedianEval(pc, prof, f, g, b).eval(a);
 }
 
+void print_grid_clip_shares(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, double a,
+                            float g, float b, float& white_share, float& black_share) {
+  std::vector<float> trc[3];
+  const double gains[3] = {1.0, g, b};
+  pc.trc_at(a, gains, trc);
+  ::ProfileData p = prof;
+  for (int c = 0; c < 3; ++c) {
+    p.in_trc[c] = trc[c].data();
+    p.in_trc_size[c] = (int)trc[c].size();
+  }
+  grid_clip_shares(make_pipeline_config(p, AUTO_KNEE, 1.0f), f.merged, 1.0f, 1.0f, 1.0f, f.grid, f.n,
+                   white_share, black_share);
+}
+
 }  // namespace
 
 bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, CurveFitResult& out,
@@ -1878,9 +1961,10 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
 
   // 2. A re-metered on the print's real tables with the curves: the grid's median L* back at the step kept's, on the
   // same tables (bisection in A over its range; L* falls as A rises).
-  PrintContinuum pc = *d.continuum;
-  pc.scene = PrintSceneCurve{};
-  const float target_real = PrintGridMedianEval(pc, *d.prof, cf, g0, b0).eval(a0);
+  PrintContinuum pc0 = *d.continuum;
+  pc0.scene = PrintSceneCurve{};
+  PrintContinuum pc = pc0;
+  const float target_real = print_grid_median_L(pc0, *d.prof, cf, a0, g0, b0);
   double a_new = a0;
   out.remeter_passes = 1;
   out.remeter_converged = false;
@@ -1903,6 +1987,25 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
       }
       a_new = 0.5 * (lo + hi);
       out.remeter_converged = true;
+    }
+  }
+
+  // 2b. Opt-in post-fit safety guards (uncalibrated white-light RGB inputs; all default to 0 = disabled).
+  if (!why && fitted.active() &&
+      (o.max_clip_increase > 0.0f || o.max_fit_loss > 0.0f || o.max_loss_ab_increase > 0.0f)) {
+    if (o.max_clip_increase > 0.0f) {
+      float w0 = 0.0f, b0_s = 0.0f, w1 = 0.0f, b1_s = 0.0f;
+      print_grid_clip_shares(pc0, *d.prof, cf, a0, g0, b0, w0, b0_s);
+      print_grid_clip_shares(pc, *d.prof, cf, a_new, gf, bf, w1, b1_s);
+      if ((w1 - w0) > o.max_clip_increase || (b1_s - b0_s) > o.max_clip_increase) why = "clip_guard";
+    }
+    if (!why && o.max_fit_loss > 0.0f && out.fit.loss_after > (double)o.max_fit_loss &&
+        out.fit.loss_after >= 0.8 * out.fit.loss_before) {
+      why = "loss";
+    }
+    if (!why && o.max_loss_ab_increase > 0.0f) {
+      const LossParts parts = model.loss_parts_model((float)std::pow(10.0, a_new), gf, bf, fitted, mu.data(), sigma.data());
+      if (parts.ab > out.parts_auto.ab + (double)o.max_loss_ab_increase) why = "intent_ab";
     }
   }
 
@@ -1944,5 +2047,19 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   return true;
 }
 
+CurveFitOptions uncalibrated_rgb_curve_fit_options() {
+  CurveFitOptions o;
+  // Ceiling max(auto_a, 0) + 4.0: allows full green-cast removal (auto_a < 0 -> 0) and moderate warming while
+  // bounding excess redward blowups on uncalibrated C-41 RGB files.
+  o.red_guard_tol_ab = 4.0f;
+  // Reject stalled high-loss fits (loss_after > 25 and < 20% reduction over Auto).
+  o.max_fit_loss = 25.0f;
+  // Reject fits that worsen the intent field's colour loss by more than 4 units.
+  o.max_loss_ab_increase = 4.0f;
+  // Reject fits that increase single-channel white or black clipping by more than 2 percentage points on the fit grid
+  // (keeps mild ~1.3 pp pre-CLUT shifts on dominant-hue scenes while blocking >= 3 pp single-channel clip blowups).
+  o.max_clip_increase = 0.02f;
+  return o;
+}
 
 }  // namespace negicc

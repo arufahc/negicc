@@ -1114,11 +1114,16 @@ void PrintContinuum::trc_entries_at_u_max(double a, const double gains[3], const
     trc_entries_at(a, gains, k, out, points);
     return;
   }
+  const PrintGridCache* cache = print_grid_cache(n);
+  const double dl_max = -std::log10(1e-7 / n0);
   for (int c = 0; c < 3; ++c) {
     const double gain = gains ? gains[c] : 1.0;
+    const double dl_shift = std::log10(gain / n0);
+    const bool use_cache = cache && (c == 0 || !scene.active());
     const int kc = std::clamp(k[c], 0, n - 2);
     for (int s = 0; s < 2; ++s) {
-      const double dl = -std::log10(std::max(u_max[c][s] * gain, 1e-7) / n0);
+      const double dl = use_cache ? std::min(cache->neg_log10_u[(size_t)(kc + s)] - dl_shift, dl_max)
+                                  : -std::log10(std::max(u_max[c][s] * gain, 1e-7) / n0);
       const double alpha = (on_grid(g.apd[c], g.start, g.step, dl) - a) * (1.0 + t[c]);
       const double val = on_grid(paper[c], kPaperAlphaStart, kPaperAlphaStep, alpha);
       out[c][s] = print_trc_float(val + ramp * (kc + s));

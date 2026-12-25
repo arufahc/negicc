@@ -566,10 +566,10 @@ static void test_wide_kernel_matches_srgb_where_unclamped() {
                 cfg.tone.lut = lut.data();
                 cfg.tone.n = kToneTableSize;
             }
-            int same = 0, clamped = 0, differ = 0;
-            for (int r = 0; r < 65536; r += 2731) {
-                for (int g = 0; g < 65536; g += 3001) {
-                    for (int b = 0; b < 65536; b += 3307) {
+            int same = 0, clamped = 0, differ = 0, hi_clamped = 0, hi_differ = 0;
+            for (int r = 0; r < 65536; r += 1733) {
+                for (int g = 0; g < 65536; g += 1901) {
+                    for (int b = 0; b < 65536; b += 2111) {
                         const uint16_t px[3] = {(uint16_t)r, (uint16_t)g, (uint16_t)b};
                         const Rgb got = convert_pixel_wide(cfg, w, m, px);
                         assert(got.r >= 0.0f && got.r <= 1.0f && got.g >= 0.0f && got.g <= 1.0f && got.b >= 0.0f &&
@@ -581,19 +581,26 @@ static void test_wide_kernel_matches_srgb_where_unclamped() {
                                        clamp01(w.m[6] * v.r + w.m[7] * v.g + w.m[8] * v.b)};
                         const Rgb want = {powf(p.r, w.inv_gamma), powf(p.g, w.inv_gamma), powf(p.b, w.inv_gamma)};
                         const Rgb lin = pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, m, px));
-                        if (lin.r >= 0.0f && lin.g >= 0.0f && lin.b >= 0.0f) {
+                        const bool has_neg = lin.r < 0.0f || lin.g < 0.0f || lin.b < 0.0f;
+                        const bool has_hi = x_hi <= 1.0f && (lin.r > 1.0f || lin.g > 1.0f || lin.b > 1.0f);
+                        if (!has_neg && !has_hi) {
                             assert(std::memcmp(&want, &got, sizeof(Rgb)) == 0);
                             ++same;
-                        } else {
+                        } else if (has_neg) {
                             ++clamped;
                             differ += std::memcmp(&want, &got, sizeof(Rgb)) != 0;
+                        } else {
+                            ++hi_clamped;
+                            hi_differ += std::memcmp(&want, &got, sizeof(Rgb)) != 0;
                         }
                     }
                 }
             }
             assert(same > 1000 && clamped > 100 && differ > clamped / 2);
-            std::printf("wide kernel, x_hi %.2f, tone %d: %d pixels equal to the sRGB stages, %d clamped by sRGB "
-                        "(%d differ)\n", x_hi, t, same, clamped, differ);
+            if (x_hi <= 1.0f) assert(hi_clamped > 100 && hi_differ > hi_clamped / 2);
+            std::printf("wide kernel, x_hi %.2f, tone %d: %d pixels equal to the sRGB stages, %d neg-clamped "
+                        "(%d differ), %d >1-clamped (%d differ)\n", x_hi, t, same, clamped, differ, hi_clamped,
+                        hi_differ);
         }
     }
 }

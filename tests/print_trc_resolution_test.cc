@@ -408,7 +408,7 @@ int main() {
           std::string(label) + ": solve_print_knobs succeeds");
     // Independently verify solved (a, g, b) through full set_curves_at on the reference grey.
     ParsedFilmProfile prof0 = pp.prof, prof1 = pp.prof;
-    const double g_init[3] = {1.0, 1.05, 0.95};
+    const double g_init[3] = {1.0, (double)1.05f, (double)0.95f};
     const double g_sol[3] = {1.0, pk.g, pk.b};
     pp.continuum.set_curves_at(a0, prof0, g_init);
     pp.continuum.set_curves_at(pk.a, prof1, g_sol);
@@ -457,9 +457,9 @@ int main() {
     };
     int mismatches = 0;
     for (int tn : {kPrintIccPoints, negicc::kPrintTrcPoints})
-      for (float a : {-1.1f, -0.98f, -0.5f, -0.2f, -0.05f, 0.0f, 0.05f, 0.15f, 0.4f, 0.8f})
-        for (float ref : {0.0001f, 0.25f, 0.65f, 0.95f})
-          for (float u_hold : {-INFINITY, -6.0f, -2.5f, -0.5f, 0.1f})
+      for (float a : {-1.1f, -1.0f, -0.98f, -0.5f, -0.2f, -0.05f, 0.0f, 0.05f, 0.15f, 0.4f, 0.8f})
+        for (float ref : {0.0001f, 0.25f, 0.65f, 0.95f, 1e6f})
+          for (float u_hold : {-INFINITY, -6.0f, -2.5f, -0.5f, -1e-6f, 0.0f, 0.1f})
             for (float max_dev : {0.5f, 1.5f, 3.0f}) {
               const bool fast = negicc::curve_shape_ok(a, 0.0f, -2.0f, ref, tn, max_dev, u_hold);
               const bool ref_b = brute_ok(a, -2.0f, ref, tn, max_dev, u_hold);
