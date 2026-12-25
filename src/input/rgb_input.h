@@ -91,11 +91,15 @@ bool is_linear_dng(const std::string& path);
 // the first capture's exposure when all three record theirs. Returns a LibRaw holding the image as load_raw returns a
 // decoded RAW: |analyse| runs on the whole image at half size (three RAW captures: their own half-size readouts), as
 // load_raw does, and the image is then cropped to |roi|, with |frame_det| to the frame the detector finds on the
-// image (as --roi auto), or with |crop| to the first RAW capture's inset crop.
+// image (as --roi auto), or with |crop| to the first RAW capture's inset crop. For InputMode::kRgbFile, when
+// |base_det| is given, runs detect_film_frame on the full RGB image with |base_det_params| (or defaults) before
+// |analyse|, so uncropped RGB scans with a visible rebate border can read their film base from the rebate patch.
 LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bool camera_rgb, int qual,
-                              bool crop, const int* roi,
-                              const HalfSizeAnalysis& analyse, FrameDetection* frame_det,
-                              const FrameDetectionParams& det_params, std::string& source);
+                       bool crop, const int* roi,
+                       const HalfSizeAnalysis& analyse, FrameDetection* frame_det,
+                       const FrameDetectionParams& det_params, std::string& source,
+                       FrameDetection* base_det = nullptr,
+                       const FrameDetectionParams* base_det_params = nullptr);
 
 }  // namespace negicc
 

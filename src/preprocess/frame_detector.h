@@ -167,6 +167,9 @@ struct FrameDetection {
   float base_rgb[3] = {0.0f, 0.0f, 0.0f};
   float base_std_d = 0.0f;
   bool light_clipped = false;         // bare light around the film is clipped
+  // True when physical non-picture bounds of the film were detected (holder/carrier edge, bare light or strip end,
+  // hard frame end, or 35mm perforations), as opposed to relying solely on a bright band reaching the image border.
+  bool has_hard_bound = false;
   // 1: the frame is complete, bounded on both ends, with strong transverse edges and the film's bounds (holder,
   // light, strip end, strip edge, perforations or film base) seen; lower per doubt, each named in reason.
   float conf = 0.0f;

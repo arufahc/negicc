@@ -274,16 +274,21 @@ available source:
 
 1. **Unexposed film capture** (`--film_base <file>[:x,y,w,h]`), scaled by the shutter × ISO ratio (single CFA RAW or
    4-shot pixel shift). Most reliable source.
-2. **Frame rebate**, detected automatically on single CFA RAWs, pixel-shift captures, and linear DNGs. Rejected if
-   thinner film elsewhere in the scan is over half a stop brighter or (under RGB LED) clipped.
+2. **Frame rebate**, detected automatically on single CFA RAWs, pixel-shift captures, linear DNGs, and white-light RGB
+   files (TIFF/JPEG) whose frame detection finds physical non-picture strip bounds (film holder/carrier edge, bare
+   light/strip end, hard frame end, or 35mm perforations, with a complete frame and strong transverse edges; cropped
+   RGB pictures without physical bounds stay on thinnest-film statistics). Rejected if thinner film elsewhere in the
+   scan is over half a stop brighter or (under RGB LED) clipped.
 3. **Thinnest film in the scan** (brightest 0.5 %), excluding bare light and the film holder. Bare light is detected by
    clipping and border/sprocket geometry under RGB LED, or by being bluer than the orange mask under white light.
 4. **Stored profile-set base**, scaled by exposure.
 
 Channels are scaled so the base reads `55000 / 65535` (about `0.839`). On white-light RAWs and linear DNGs, the base is
 also used before demosaic as per-channel mosaic gains matching the profile set's base colour, preventing dense regions
-from clipping negative through the camera matrix when the lamp colour differs. The JSON sidecar records the base and its
-source so later runs can reuse a captured base.
+from clipping negative through the camera matrix when the lamp colour differs. On white-light C-41 bundles (`R/B > 2.0`),
+an RGB file without an embedded ICC profile decoded as 16-bit linear (`tiff:linear`) or with a pre-neutralized base
+(`R/B < 1.6`) is logged with a warning and recorded under `film_base.uncalibrated_rgb` in the sidecar. The JSON sidecar
+records the base and its source so later runs can reuse a captured base.
 
 Code: `src/preprocess/film_base.cc`, `src/preprocess/frame_detector.cc`, `src/cli/pipeline.cc`,
 `src/profiles/profile_bundle.cc`.
@@ -668,7 +673,15 @@ pulling neutral anchors toward grey by `evidence / (evidence + 12)`. The search'
 check on overall green–magenta balance with a slight lean toward magenta. A guard avoids ending more than `0.5` `a*`
 units greener than the search result (except in deep shadows, where magenta casts can still shift greener).
 
-**Limitations:** the prior (`12`), magenta lean, and guard threshold are empirical constants, and deep shadows often
+When a white-light C-41 RGB file is classified as uncalibrated (`film_base.uncalibrated_rgb`: untagged 16-bit
+`tiff:linear` or pre-neutralized base `R/B < 1.6`), `uncalibrated_rgb_curve_fit_options()` enables opt-in safety guards
+on both scene and print curve fits (default `0` = off on all calibrated RAWs, linear DNGs, and ICC-tagged orange-mask
+scans): a redward hinge bounding the guard's means at `max(auto_a, 0) + 4.0` (so strong green casts can still neutralize
+unimpeded while excess redward blowups are capped), and post-fit fallbacks to Auto's gains with no curves if
+single-channel white or black grid clipping rises by more than `2%` (`clip_guard`), post-fit data loss remains above `25`
+with less than 20% reduction (`loss`), or export intent colour loss worsens by more than `4` (`intent_ab`).
+
+**Limitations:** the prior (`12`), magenta lean, and guard thresholds are empirical constants, and deep shadows often
 lack neutral cells.
 
 Code: `src/search/fit_curves.cc`, `src/search/fit_curves.h`.

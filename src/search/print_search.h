@@ -76,6 +76,7 @@ struct ContinuousPrint {
   // The print's own curve fit after the search (white light, not on a material whose gains are held; fit_print_curves),
   // with the scene fit's objective and options.
   bool fit_curves = false;
+  CurveFitOptions curve_fit_options;
   // The CLUT fit after it (--fit_clut; fit_clut.h ClutFit), composed into the print's table.
   bool fit_clut = false;
   // Given as --fit_clut on: a frame with no usable cell is an error (auto: the print without the CLUT fit, a warning).
@@ -169,10 +170,11 @@ struct PrintCurveFitData {
 //      fit's (DESIGN.md 4.3): the neutral head's cells grey at every lightness, the intent field a second opinion on
 //      the overall magenta-green balance, shrunk by the evidence;
 //   2. A re-metered on the print's real tables so the grid's median L* is the step kept's again;
-//   3. a fit that found too few cells or no feasible point, failed the curves' shape or whose A would leave
-//      [a_lo, a_hi] falls back: out.fallback says why ("cells", "start", "shape" or "clip"), curve is inactive and a,
-//      g and b are the step kept's. A fit whose solver stops without settling is kept, as the scene's fit keeps it,
-//      and out.fit.converged is false.
+//   3. a fit that found too few cells or no feasible point, failed the curves' shape, whose A would leave
+//      [a_lo, a_hi], or tripped an opt-in uncalibrated-RGB safety guard falls back: out.fallback says why ("cells",
+//      "start", "shape", "clip", "clip_guard", "loss" or "intent_ab"), curve is inactive and a, g and b are the step
+//      kept's. A fit whose solver stops without settling is kept, as the scene's fit keeps it, and out.fit.converged
+//      is false.
 // out records it in the scene fit's form: its E slots hold the print's E, 1; A is the print's own record. curve: the
 // curves anchored at E 1 and the result's g and b, k = (1, g, b). a, g, b: in the step kept's, out the result's.
 bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, CurveFitResult& out,

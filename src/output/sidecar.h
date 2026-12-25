@@ -116,6 +116,7 @@ struct Sidecar {
   std::string print_floor_frame;
   float print_floor_frame_conf = -1.0f;
   const negicc::FilmBaseDetection* film_base_detection = nullptr;
+  const negicc::UncalibratedRgbInfo* uncalibrated_rgb = nullptr;
   // The white-light decode's gains on the camera channels before the camera matrix; null: not a white-light decode.
   const float* balance_gains = nullptr;
   std::string profile_path;              // empty: no profile

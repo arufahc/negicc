@@ -455,6 +455,7 @@ struct Scan {
   // The film base read from the scan (the film base detector part of negicc.h) for a bundle conversion, as
   // the companion application's Auto reads it when no film base is given; not found: the bundle's.
   negicc::FilmBaseDetection film_base;
+  negicc::UncalibratedRgbInfo uncalibrated_rgb;
   const double* film_base_rgb() const { return film_base.found ? film_base.rgb : nullptr; }
   // The film base given in place of the scan's own (--film_base): read from a capture of unexposed film
   // (the film base part of negicc.h; film_base.source "capture"), or, with --film_base auto, the base a previous run

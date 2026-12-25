@@ -2965,6 +2965,7 @@ void StripRead::strip_confidence(FormatResult& res_out) {
     conf *= 0.4f;
     reasons.push_back("no_film_base");
   }
+  out.has_hard_bound = has_hard_bound;
   out.conf = conf;
   out.reason = join(reasons);
   res_out.strip_edges_seen = (int)edge0 + (int)edge1;
