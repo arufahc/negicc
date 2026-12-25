@@ -391,9 +391,11 @@ static const std::vector<OptionSpec>& option_specs() {
       // as the companion application's Auto does, or from a capture of unexposed film (--film_base, below; the film
       // base part of negicc.h).
       string_option({"--film_stock"},
-          "Film stock of the built-in profile bundle and intent adapter: ektar100, portra160 or portra400. Without it "
-          "(-p with an ICC profile or a bundle whose name names no stock with an adapter), the parameter search falls "
-          "back to the portra400 intent adapter."),
+          "Film stock: a profiled built-in bundle (ektar100, portra160 or portra400), a spektrafilm colour negative "
+          "JSON file path, or c41 (generic_c41) for the no-JSON generic C-41 baseline. JSON files and c41 synthesise "
+          "grey-balance curves from the spectral film model at runtime for print emulation only (--scene, --target, "
+          "and standard density exports are refused). Without --film_stock (-p with an ICC profile or a bundle whose "
+          "name names no stock with an adapter), the parameter search falls back to the portra400 intent adapter."),
       string_option({"--material"}, "c41",
           "What the input is: c41 (default), a scan of a colour negative developed in C-41, read above its film base "
           "and converted through the profile bundle of --film_stock; or virtual, a photograph of a scene (one camera "
@@ -734,6 +736,10 @@ static int run_listing_options(int ac, char* av[]) {
         log_info("--film_stock %s --light_source %s  (%s)\n", stock.c_str(),
                light == "TriLED" ? "tri" : light == "D65" ? "d65" : light.c_str(), key.c_str());
       }
+      log_info("--film_stock c41 --light_source d65  (Generic C-41 baseline, print emulation only; donor: "
+               "Portra400-A7R4-D65)\n");
+      log_info("--film_stock c41 --light_source tri  (Generic C-41 baseline, print emulation only; donor: "
+               "Portra400-A7R4-TriLED)\n");
       return -1;
     }
   }
@@ -1396,11 +1402,18 @@ static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
       {"--fit_curves with recorded curves", o.input_curves_given},
       {"--tone_stage", tone_set},
   };
+  const bool unprofiled_stock =
+      negicc::is_film_stock_file(o.film_stock) || negicc::is_generic_c41_stock(o.film_stock);
   for (const auto& r : scene_only) {
     if (r.used) {
-      log_error("%s applies to the scene picture: give --scene (without it -P %s prints on %s, the default; --print "
-                "names another material)\n",
-                r.flag, control_escaped(o.colorspace).c_str(), kDefaultPrintMaterial);
+      if (unprofiled_stock) {
+        log_error("%s applies to scene conversions of profiled film stocks, not print-only film stock '%s'\n", r.flag,
+                  control_escaped(o.film_stock).c_str());
+      } else {
+        log_error("%s applies to the scene picture: give --scene (without it -P %s prints on %s, the default; --print "
+                  "names another material)\n",
+                  r.flag, control_escaped(o.colorspace).c_str(), kDefaultPrintMaterial);
+      }
       return false;
     }
   }
@@ -1421,7 +1434,7 @@ static bool same_file(const std::string& a, const std::string& b) {
 // The output is no file this run reads. The picture, its sidecar (<output>.json) and a density print's CLF
 // (<output>.clf) are written over whatever has their names, so -o naming the scan replaced the scan with its own
 // conversion, with exit 0. Refused: an input, the film base capture, the flat field, the profile, the output profile,
-// the print file, a model and the mask given back, under any of the three names.
+// the print file, the film stock file, a model and the mask given back, under any of the three names.
 static bool validate_output_file(const Options& o) {
   std::vector<std::pair<std::string, std::string>> read;
   for (const std::string& f : o.files) read.emplace_back(f, "an input");
@@ -1433,6 +1446,7 @@ static bool validate_output_file(const Options& o) {
   add(o.film_profile, "the profile (-p)");
   add(o.colorspace, "the output profile (-P)");
   if (is_print_file(o.print.material)) add(o.print.material, "the print file (--print)");
+  if (negicc::is_film_stock_file(o.film_stock)) add(o.film_stock, "the film stock file (--film_stock)");
   add(o.dino_adapter, "a model (--dino)");
   add(o.neutral_head_file, "a model (--dino)");
   add(o.tone_head_file, "a model (--dino)");

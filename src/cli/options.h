@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "preprocess/frame_detector.h"
+#include "print/grey_balance.h"
 #include "print/light_adapt.h"
 #include "print/print_material.h"
 #include "profiles/profile_bundle.h"

@@ -245,7 +245,7 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 
 | Option | Meaning |
 | :--- | :--- |
-| `--film_stock`, `--light_source tri\|d65` | Built-in profile set (`--list_profiles`). |
+| `--film_stock`, `--light_source tri\|d65` | Built-in profile set (`--list_profiles`), `c41` (generic C-41 print fallback), or a spektrafilm colour-negative `.json` file (print emulation only). |
 | `--material c41\|virtual` | `c41` (default) for a negative scan; `virtual` to expose a scene RAW onto a virtual negative ([below](#a-photograph-on-a-virtual-negative---material-virtual)). |
 | `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops). |
 | `--light_source tri,<key>=<value>,...` | Specify another RGB scanning light (`light=scanlight`, or `r_nm=`, `g_nm=`, `b_nm=`, `r_width=`, `g_width=`, `b_width=`; [below](#another-rgb-light---light_source-tri)). |
@@ -405,6 +405,12 @@ oiiotool scan_apd.tif --ociofiletransform scan_apd.tif.clf -o print_2383_clf.tif
 # Built-in SP-3000 look with saturation (-9..9) and vividness (-50..50).
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
     --print sp3000_nega_soft,saturation=4,vividness=20 -P srgb -o sp3000.tif scan.ARW
+
+# Print an unprofiled film stock from a spektrafilm colour-negative JSON file, or with the generic C-41 fallback.
+bin_out/neg_process --film_stock path/to/stock.json --light_source d65 --roi auto --film_format 35mm \
+    -P srgb -o print.tif scan.RAW
+bin_out/neg_process --film_stock c41 --light_source d65 --roi auto --film_format 35mm \
+    -P srgb -o print.tif scan.RAW
 ```
 
 ### White light (`--light_source d65`) print emulation with tint and warmth

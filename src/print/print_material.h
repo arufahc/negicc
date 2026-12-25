@@ -284,6 +284,9 @@ bool invert3(const double m[9], double out[9]);
 // of the response as reader and its number.
 bool film_to_print_density(const FilmModel& film, const std::vector<double> response[3], double q[9],
                            std::string& why, const char* reader = "the print's layer");
+// Linear Rec.2020 spectral responses under CIE D65 (380-780 nm at 1 nm, kSpectralSamples each):
+// M_XYZ_to_Rec2020 * [D65 * x_bar, D65 * y_bar, D65 * z_bar], the white-light scanning response (DESIGN.md 5.10).
+void d65_rec2020_response(std::vector<double> out[3]);
 void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3]);
 
 }  // namespace negicc

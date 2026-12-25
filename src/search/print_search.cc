@@ -764,13 +764,21 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   const FrameStats& st = fr.stats();
   const bool white_light = ps.white_light;
   const float E = ps.E;
-  const int nearest = nearest_bracket(in.a_mid, best_a);
-  if (nearest < 0 || (size_t)nearest >= bundle.targets.size()) {
-    std::cerr << "ERROR! The print's bracket midpoints are not the bundle's brackets" << std::endl;
-    return false;
+  if (!bundle.targets.empty() && !in.a_mid.empty()) {
+    const int nearest = nearest_bracket(in.a_mid, best_a);
+    if (nearest < 0 || (size_t)nearest >= bundle.targets.size()) {
+      std::cerr << "ERROR! The print's bracket midpoints are not the bundle's brackets" << std::endl;
+      return false;
+    }
+    out.target_idx = nearest;
+    out.target_name = bundle.targets[nearest].name;
+  } else if (!bundle.targets.empty()) {
+    out.target_idx = 0;
+    out.target_name = bundle.targets[0].name;
+  } else {
+    out.target_idx = -1;
+    out.target_name.clear();
   }
-  out.target_idx = nearest;
-  out.target_name = bundle.targets[nearest].name;
   out.params = {frame_scaled(white_light ? E : E / e_norm, "the result's E"), best.g, best.b,
                 best.shoulder};   // as search_conversion_params
   out.residual = best_err;
@@ -794,7 +802,7 @@ bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSea
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
   const Clock::time_point t0 = Clock::now();
   const PrintMaterialSearch& p = print;
-  if (bundle.targets.empty() || !p.print_base || !p.in || !p.out || !p.res || !p.print_base->data.has_profile ||
+  if (!p.print_base || !p.in || !p.out || !p.res || !p.print_base->data.has_profile ||
       !p.in->trc_at || !std::isfinite(p.in->a_lo) || !std::isfinite(p.in->a_hi) || !(p.in->a_hi > p.in->a_lo)) {
     std::cerr << "ERROR! The continuous print search needs a bundle's print (its grey balance curve)" << std::endl;
     return false;

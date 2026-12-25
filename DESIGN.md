@@ -917,13 +917,44 @@ Density is `-log10` transmittance relative to unexposed film base. negicc distin
 Each profile set fits a 3×3 matrix from light density to film dye amounts (scanner-dependent) and 3×3 matrices from dye
 amounts to each standard measure (scanner-independent), using the stock's datasheet dye spectra.
 
-- **Grey balance curve:** fitted smoothly through the chart's 24 grey steps across all seven brackets (168 points),
-  mapping each channel's light density to the APD of the neutral grey having that density.
+- **Grey balance curve:** on IT8-profiled stocks, fitted smoothly through the chart's 24 grey steps across all seven
+  brackets (168 points), mapping each channel's light density to the APD of the neutral grey having that density.
 - **Mid grey and tilt:** each bracket's 18 % grey step defines its mid grey in APD (`A_mid`). The slope of its grey
   steps against the overall grey balance curve is `1 + tilt`, capturing how a film's channel contrast drifts with
   exposure.
 
-Code: `src/print/density.cc`; matrices and curves live in `bundle.json`.
+### Unprofiled stocks and synthesised grey-balance curves
+
+When a film stock has no IT8 chart measurements—either a `-p <bundle>` whose `bundle.json` carries a `film_model`
+without measured `grey_balance_curves`, an external spektrafilm-format colour negative JSON passed to
+`--film_stock <file.json>`, or the no-JSON generic C-41 fallback `--film_stock c41` (`generic_c41`)—negicc derives the
+print chain at runtime from the film's datasheet spectral model (`base`, three `dye` spectra, `log_exposure`, and
+`neutral` characteristic curves):
+
+1. **Synthesised density matrix:** combines the scanning light spectrum (donor bundle's RGB LEDs under `--light_source
+   tri`, or D65 × linear Rec.2020 observer under `--light_source d65`, treating wavelengths past `measured_to_nm` as
+   opaque) with the film's three dye spectra on a 27-point `(c, m, y)` grid, fitting `light_to_film` and a synthetic
+   neutral-density `film_to_measure` scaled to match the neutral scale of SMPTE APD. Because this scale is derived from
+   datasheet dye amounts rather than calibrated SMPTE APD, logs and sidecars mark it as `synthetic_neutral_density` and
+   `-P statusm`, `-P rp180`, and `-P apd` density outputs are refused.
+2. **Synthesised grey-balance curve:** traces the film's neutral exposure series through the same spectral integration
+   to obtain light densities `D_L(e)` and synthetic print densities `A(e)` (with flat toes and shoulder rollovers
+   removed), then resamples `D_L(A)` onto the standard `[-0.50, +4.50]` (step `0.01`, 501-point) grid with linear
+   extrapolation from the end slopes so every channel is strictly increasing.
+3. **Bracketless printing:** unprofiled stocks have no IT8 scene brackets (`targets` empty) and therefore print with
+   zero tilt and a synthetic mid-grey anchor (`A_mid` evaluated at `log_exposure = 0`). Scene-only output (`--scene`,
+   `--target`, `-E`, `--gain_g`, `--gain_b`, `--tone_stage on`) is refused.
+4. **Donor camera/light bundle and film base:** an unprofiled stock borrows the scanning camera/light setup (crosstalk
+   matrix, input space, LED spectrum, intent adapter) from the Portra 400 donor bundle for the selected light source
+   (recorded in `profile.donor_bundle`). Its unexposed film-base colour is scaled from the donor's measured base by the
+   integrated spectral transmittance ratio `T_film / T_donor` so white-light `ChannelBalance` and estimated-base
+   conversions start close to the stock's actual orange mask.
+5. **No-JSON fallback and curve fit:** when no datasheet JSON exists for a stock, `--film_stock c41` synthesises a
+   generic C-41 baseline from the donor's spectral model. Under white light, `--fit_curves` (on by default) fits
+   per-frame green and blue density slopes on top of the synthesised curves to absorb batch, lab, camera, or cross-stock
+   mismatch; under narrow-band RGB LED, `--fit_curves` is white-light only and refused when forced on.
+
+Code: `src/print/density.cc`, `src/print/grey_balance.cc`; measured matrices and curves live in `bundle.json`.
 
 ## 5.3 Print materials and settings
 
