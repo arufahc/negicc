@@ -321,12 +321,13 @@ NEGICC_HD T srgb_decode(T c) {
 }
 
 // ---- Stage: highlight shoulder -----------------------------------------------------------------------------
-// Per channel, in stops t = log2(x) of the pre-shoulder value: the identity up to the knee t_k, then
-// s = C - (C - s_k) (1 - (t - t_k) / (t_hi - t_k))^n in encoded sRGB, reaching the ceiling C at x_hi and staying there.
-// The knee joins the identity with a continuous first derivative: t_hi - t_k = n (C - s(t_k)) / m(t_k).
+// Ratio-preserving (chromaticity-preserving) highlight roll-off on the scalar peak channel M = max(v.r, v.g, v.b):
+// the identity up to the knee x_k, then M' = f_shoulder(M) (C1-continuous at x_k in stops t = log2(M), monotone to
+// ceiling C reached at x_hi) and v' = v * (M' / M), keeping linear channel ratios and CIE chromaticity constant.
 // Only for ENCODE_SRGB; the host solves the knee once in set_shoulder().
 NEGICC_HD float apply_shoulder_channel(const PipelineConfig& cfg, float x) {
     if (!(x > cfg.shoulder_x_k)) return x;
+    if (x >= cfg.shoulder_x_hi) return cfg.shoulder_y_c;
     const float t = log2f(x);
     if (t >= cfg.shoulder_t_hi) return cfg.shoulder_y_c;
     const float u = 1.0f - (t - cfg.shoulder_t_k) / (cfg.shoulder_t_hi - cfg.shoulder_t_k);
@@ -336,7 +337,14 @@ NEGICC_HD float apply_shoulder_channel(const PipelineConfig& cfg, float x) {
 
 NEGICC_HD Rgb apply_shoulder(const PipelineConfig& cfg, Rgb v) {
     if (cfg.encoding != ENCODE_SRGB || !(cfg.shoulder_x_hi > kShoulderOff)) return v;
-    return { apply_shoulder_channel(cfg, v.r), apply_shoulder_channel(cfg, v.g), apply_shoulder_channel(cfg, v.b) };
+    const float m = fmaxf(v.r, fmaxf(v.g, v.b));
+    if (!(m > cfg.shoulder_x_k)) return v;
+    if (!(m - m == 0.0f)) {
+        return { apply_shoulder_channel(cfg, v.r), apply_shoulder_channel(cfg, v.g),
+                 apply_shoulder_channel(cfg, v.b) };
+    }
+    const float s = apply_shoulder_channel(cfg, m) / m;
+    return { v.r * s, v.g * s, v.b * s };
 }
 
 // ---- Whole pipeline ----------------------------------------------------------------------------------------
@@ -391,15 +399,14 @@ NEGICC_HD float tone_table_Y(const ToneTable& tt, float Y) {
 }
 
 // The tone curve on one display linear sRGB pixel v: its luminance Y moves to Y' on the white point's neutral, and its
-// colour difference from that neutral, v - Y (white 1, 1, 1), is added back scaled by f'(Y) / f'(Y') (at most 8), which
-// holds its a* and b* to first order: out = Y' + (v - Y) f'(Y) / f'(Y'). No Lab conversion of the pixel.
-// Y is the luminance of the displayed linear sRGB against its own white, independent of the PCS conversion: the Y row
-// of OpenCV's cvtColor RGB -> XYZ matrix, the row linear_srgb_to_lab and the tone stage's descriptors read.
-// The three-argument form reads Y, Y' and the scale at the pixel `at` and moves v by them: out = Y'(at) + s(at) (v -
-// Y(at)). -P clay and -P large pass the sRGB output's clamped display value as `at` and its unclamped value as v, so
-// both outputs take the same tone step and differ only by the colour sRGB cannot hold.
+// colour difference from that neutral, v - Y (white 1, 1, 1), is added back scaled by f'(Y) / f'(Y') (at most 8),
+// holding a* and b* to first order: out = Y' + (v - Y) f'(Y) / f'(Y'). Y is the luminance of the displayed linear sRGB
+// against its own white, independent of the PCS conversion: the Y row of OpenCV's cvtColor RGB -> XYZ matrix, the row
+// linear_srgb_to_lab and the tone stage's descriptors read. The two-argument overload reads Y, Y' and the scale from at
+// and applies them to v, so a wide-gamut output takes the same tone step as the sRGB output where sRGB clamps a
+// channel (out = Y'(at) + s(at) (v - Y(at))).
 NEGICC_HD Rgb apply_tone(const ToneTable& tt, Rgb at, Rgb v) {
-    const float y0 = 0.212671f * at.r + 0.715160f * at.g + 0.072169f * at.b;   // as tone_stage.cc's planner reads Y
+    const float y0 = 0.212671f * at.r + 0.715160f * at.g + 0.072169f * at.b;
     const float y1 = tone_table_Y(tt, y0);
     const float sc = fminf(tone_lab_fprime(fmaxf(y0, 0.0f)) / tone_lab_fprime(fmaxf(y1, 1e-9f)), 8.0f);
     return { y1 + sc * (v.r - y0), y1 + sc * (v.g - y0), y1 + sc * (v.b - y0) };
@@ -426,26 +433,25 @@ struct WideOutput {
 };
 
 // The wide-gamut output's code in [0, 1] for one camera-linear pixel: the sRGB output's stages, with every decision as
-// the sRGB render made it (cfg is that render's: ENCODE_SRGB, its shoulder and its tone table), but without the
-// clamp at 0, which only the sRGB gamut needs. In order:
+// the sRGB render made it (cfg is that render's: ENCODE_SRGB, its shoulder and its tone table), without premature
+// linear-sRGB clamping at 0 or 1 so wide-gamut colours outside [0, 1]^3 survive into the target primaries. In order:
 //   1. film profile -> PCS -> linear sRGB, unclamped;
-//   2. the shoulder (apply_shoulder), per channel: the identity at or below its knee, so negative values pass;
-//   3. the clamp at 1 only (to_display clamps 0..1); a NaN passes to step 6;
-//   4. the tone curve (apply_tone) with cfg's table, its luminance Y, Y' and scale read from c, the value the sRGB
-//      output has here (these channels clamped at 0), and applied to the unclamped v: out = Y'(c) + s(c) (v - Y(c)).
-//      Both outputs take the same tone step; a clamped channel differs from the sRGB one by s(c) times its value
-//      below 0, the colour sRGB cannot hold;
-//   5. linear sRGB -> target linear RGB (w.m = p^-1 s), preserving white (1, 1, 1) and the profile's white point
+//   2. ratio-preserving highlight shoulder (apply_shoulder) on peak linear-sRGB channel M = max(v.r, v.g, v.b):
+//      identity when off or M <= x_k; scales all three channels (including negatives) by M' / M so chromaticity ratios
+//      stay constant and every in-sRGB colour matches -P srgb bit-for-bit across all three output spaces;
+//   3. optional tone curve (apply_tone) with cfg's table, its luminance Y, Y' and scale read from clamp01(v) (the value
+//      the sRGB output has here) and applied to unclamped v: out = Y'(c) + s(c) (v - Y(c));
+//   4. linear sRGB -> target linear RGB (w.m = p^-1 s), preserving white (1, 1, 1) and the profile's white point
 //      adaptation (D65 for ClayRGB, D50 for LargeRGB);
-//   6. the clamp 0..1 in the target space (clamp01; a NaN becomes 0): only colours outside the target gamut reach it;
-//   7. the profile's curve, x^(1 / gamma).
-// At a pixel where no channel after step 3 is below 0, c = v and steps 1 to 4 give the sRGB output's values exactly.
+//   5. the clamp 0..1 in the target space (clamp01; a NaN becomes 0): only colours outside the target gamut reach it;
+//   6. the profile's curve, x^(1 / gamma).
+// At any pixel inside [0, 1]^3 after step 2 (every in-sRGB colour, and all non-negative colours when the shoulder is
+// on), c = v and steps 1 to 3 give the sRGB output's values bit for bit.
 NEGICC_HD Rgb convert_pixel_wide(const PipelineConfig& cfg, const WideOutput& w, const float* matrix,
                                  const uint16_t* px) {
     Rgb v = apply_shoulder(cfg, pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, matrix, px)));
-    v = { v.r > 1.0f ? 1.0f : v.r, v.g > 1.0f ? 1.0f : v.g, v.b > 1.0f ? 1.0f : v.b };
     if (cfg.encoding == ENCODE_SRGB && cfg.tone.lut && cfg.tone.n > 0)
-        v = apply_tone(cfg.tone, Rgb{ fmaxf(v.r, 0.0f), fmaxf(v.g, 0.0f), fmaxf(v.b, 0.0f) }, v);
+        v = apply_tone(cfg.tone, Rgb{ clamp01(v.r), clamp01(v.g), clamp01(v.b) }, v);
     const Rgb p = { clamp01(w.m[0] * v.r + w.m[1] * v.g + w.m[2] * v.b),
                     clamp01(w.m[3] * v.r + w.m[4] * v.g + w.m[5] * v.b),
                     clamp01(w.m[6] * v.r + w.m[7] * v.g + w.m[8] * v.b) };

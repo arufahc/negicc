@@ -468,9 +468,8 @@ static void clut_fit() {
     ::ProfileData none{};
     const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ::ENCODE_SRGB);
     auto show = [&](const double v[3], double lab[3]) {
-      double sh[3];
-      for (int k = 0; k < 3; ++k)
-        sh[k] = std::clamp((double)apply_shoulder_channel(cfg, (float)std::max(v[k], 0.0)), 0.0, 1.0);
+      const Rgb s = to_display(cfg, {(float)std::max(v[0], 0.0), (float)std::max(v[1], 0.0), (float)std::max(v[2], 0.0)});
+      const double sh[3] = {s.r, s.g, s.b};
       lab_of(sh, lab);
     };
     double worst = 0.0, moved_most = 0.0;
@@ -508,8 +507,7 @@ static void clut_fit() {
       const PipelineConfig* shown;
     };
     const Case cases[] = {{{-0.25, 0.5, 0.1}, nullptr}, {{0.5, -0.1, 0.3}, nullptr}, {{1.25, 0.6, 0.5}, nullptr},
-                          {{0.4, 0.5, 1.3}, nullptr},   {{1.5, 0.6, 0.5}, &cfg},    {{0.4, 0.5, 1.6}, &cfg},
-                          {{0.5, -0.1, 0.3}, &cfg}};
+                          {{0.4, 0.5, 1.3}, nullptr},   {{0.5, -0.1, 0.3}, &cfg}};
     for (bool wide : {false, true}) {
       double worst = 0.0;
       int inward = 0;
@@ -538,6 +536,24 @@ static void clut_fit() {
             worst = std::max(worst, std::fabs((out[ch] - k.in[ch]) - D));
           }
         }
+      }
+      // Under the C1 linear-extension scalar shoulder, inputs past x_hi on the same ray show the same colour and
+      // shift along the moved ray while preserving peak headroom step dM exactly (m_out_up - m_out == 0.2).
+      const double rays[2][3] = {{1.5, 0.6, 0.5}, {0.4, 0.5, 1.6}};
+      for (const auto& ray : rays) {
+        const double m0 = std::max(ray[0], std::max(ray[1], ray[2]));
+        const double ray_up[3] = {ray[0] * (m0 + 0.2) / m0, ray[1] * (m0 + 0.2) / m0, ray[2] * (m0 + 0.2) / m0};
+        double out[3], out_up[3];
+        m.apply_linear_srgb(ray, out, &cfg, wide);
+        m.apply_linear_srgb(ray_up, out_up, &cfg, wide);
+        const double m_out = std::max(out[0], std::max(out[1], out[2]));
+        const double m_out_up = std::max(out_up[0], std::max(out_up[1], out_up[2]));
+        worst = std::max(worst, std::fabs((m_out_up - m_out) - 0.2));
+        for (int ch = 0; ch < 3; ++ch)
+          worst = std::max(worst, std::fabs(out[ch] / m_out - out_up[ch] / m_out_up));
+        if (wide) kept_out = kept_out && m_out > 1.3;
+        check(std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]),
+              "scalar ClutFit above shoulder x_hi stays finite");
       }
       const char* mode = wide ? "an output that keeps what lies outside sRGB" : "an output held to sRGB's range";
       std::printf("CLUT fit outside what the picture shows, %s: %d channels moved inward, largest miss %.3g\n", mode,
