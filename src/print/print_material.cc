@@ -997,8 +997,11 @@ LastPrintFile last_print_file;
 }  // namespace
 
 bool is_print_file(const std::string& name) {
-  return name.find_first_of("/\\") != std::string::npos ||
-         (name.size() > 5 && name.substr(name.size() - 5) == ".json");
+  if (name.find_first_of("/\\") != std::string::npos) return true;
+  if (name.size() <= 5) return false;
+  const char* s = name.c_str() + name.size() - 5;
+  return s[0] == '.' && (s[1] == 'j' || s[1] == 'J') && (s[2] == 's' || s[2] == 'S') &&
+         (s[3] == 'o' || s[3] == 'O') && (s[4] == 'n' || s[4] == 'N');
 }
 
 namespace {

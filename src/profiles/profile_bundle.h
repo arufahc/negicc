@@ -252,6 +252,7 @@ struct FilmModel {
 // channel c, rising. From the chart's grey steps of every bracket, computed by the profiling tool.
 struct GreyBalanceCurves {
   bool present = false;
+  bool synthesized = false;  // true when derived at runtime from film_model rather than measured IT8 charts
   double start = 0.0, step = 0.01;
   std::vector<double> apd[3];
 };
@@ -312,10 +313,18 @@ struct ProfileBundle {
   std::string light_source_json;      // the "light_source" object, compact; empty when the bundle has none
   std::string density_fit_json;       // "density_matrices" without the matrices (the dye spectra and the fit's record)
   // Whether the bundle carries measured scene ICC profiles (Target_<n>.icc) and standard density matrices (Status M,
-  // RP 180, SMPTE ST 2065-2 APD). Both are true for profiled bundles and false for datasheet-only film stocks built
-  // from a spektrafilm JSON profile at runtime (print/film_stock.h), which support print emulation only.
+  // RP 180, SMPTE ST 2065-2 APD). Both are true for profiled bundles and false for unprofiled / datasheet film stocks
+  // built at runtime (print/grey_balance.h), which support print emulation only.
   bool has_scene_profiles = true;
   bool has_standard_density = true;
+  // Key of the reference bundle that donated camera/light metadata (crosstalk matrix, camera_models, LED spectra,
+  // and reference film-base scale) when synthesising an unprofiled film stock; empty for profiled bundles.
+  std::string donor_bundle_key;
+  // Whether the bundle carries a bare-base RGB colour ratio (measured from unexposed film when has_film_base is true,
+  // or derived from film_model.base_density under the scanning light for unprofiled stocks).
+  bool has_film_base_colour() const {
+    return has_film_base || (film_base_avg_d[0] > 0.0 && film_base_avg_d[1] > 0.0 && film_base_avg_d[2] > 0.0);
+  }
   // A white-light bundle's look print matrices (table_print_matrices): a constant of the bundle, filled on first need
   // from its film model and density matrices. It assumes the bundle is not edited in place once they are computed (a
   // load fills a new bundle); a copy has a slot of its own, filled from the copy's on its first need.

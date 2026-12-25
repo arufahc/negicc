@@ -245,15 +245,15 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 
 | Option | Meaning |
 | :--- | :--- |
-| `--film_stock`, `--light_source tri\|d65` | Profiled bundle (`portra400`, `portra160`, `ektar100`), built-in datasheet film stock (`--list_profiles`), or path to a spektrafilm colour negative `.json` file (datasheet stocks support print emulation only). |
+| `--film_stock`, `--light_source tri\|d65` | Built-in profile set or datasheet film stock (`--list_profiles`), `c41` (generic C-41 print fallback), or a spektrafilm colour-negative `.json` file (datasheet stocks, JSON files, and `c41` are print emulation only). |
 | `--material c41\|virtual` | `c41` (default) for a negative scan; `virtual` to expose a scene RAW onto a virtual negative ([below](#a-photograph-on-a-virtual-negative---material-virtual)). |
 | `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops). |
 | `--light_source tri,<key>=<value>,...` | Specify another RGB scanning light (`light=scanlight`, or `r_nm=`, `g_nm=`, `b_nm=`, `r_width=`, `g_width=`, `b_width=`; [below](#another-rgb-light---light_source-tri)). |
 | `-p`, `--film_profile` | Path to a profile set JSON/directory, or a single ICC profile. |
 | `-P srgb\|clay\|large\|srgb-g10\|<icc>` | Output picture colour space (printed on Kodak Portra Endura unless `--print` or `--scene` is given). |
-| `-P statusm\|rp180\|apd` | Write negative density above film base instead of a picture (requires a profiled bundle). |
+| `-P statusm\|rp180\|apd` | Write negative density above film base instead of a picture. |
 | `--print <material>[,<key>=<value>...]` | Print material and settings (default `kodak_portra_endura`); `--print` alone lists all materials. |
-| `--scene` | Output the scene directly, with no print emulation (requires a profiled bundle with scene ICCs). |
+| `--scene` | Output the scene directly, with no print emulation. |
 | `-o`, `--output` | Output file path (`<output>.json` is written beside it unless `--no-metadata`). |
 | `--roi auto [h\|v]` or `--roi x y w h [rot [hflip [vflip]]]` | Frame crop: automatic or manual in sensor pixels. |
 | `--film_format 35mm\|645\|6x6\|6x7\|6x9\|auto` | Film format for `--roi auto` (default `35mm`). |
@@ -405,6 +405,14 @@ oiiotool scan_apd.tif --ociofiletransform scan_apd.tif.clf -o print_2383_clf.tif
 # Built-in SP-3000 look with saturation (-9..9) and vividness (-50..50).
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
     --print sp3000_nega_soft,saturation=4,vividness=20 -P srgb -o sp3000.tif scan.ARW
+
+# Print a built-in datasheet film stock, an external spektrafilm colour-negative JSON file, or the generic C-41 fallback.
+bin_out/neg_process --film_stock kodak_portra_800 --light_source d65 --roi auto --film_format 35mm \
+    -P srgb -o print.tif scan.RAW
+bin_out/neg_process --film_stock path/to/stock.json --light_source d65 --roi auto --film_format 35mm \
+    -P srgb -o print.tif scan.RAW
+bin_out/neg_process --film_stock c41 --light_source d65 --roi auto --film_format 35mm \
+    -P srgb -o print.tif scan.RAW
 ```
 
 ### White light (`--light_source d65`) print emulation with tint and warmth

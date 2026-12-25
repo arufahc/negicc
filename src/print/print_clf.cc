@@ -27,6 +27,7 @@
 
 #include "common.h"
 #include "nlohmann/json.hpp"
+#include "print/grey_balance.h"
 #include "print/print_icc.h"
 #include "search/fit_clut.h"
 
@@ -126,7 +127,11 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
     const std::string& why = material.no_print_matrix[(int)rec.measure];
     return err = why.empty() ? "no print matrix for this measure and this film" : why, false;
   }
-  if (bundle.targets.empty()) return err = "the bundle has no brackets", false;
+  const bool bracketless = bundle.targets.empty() || !bundle.has_scene_profiles;
+  if (!bracketless && bundle.targets.empty()) return err = "the bundle has no brackets", false;
+  if (bracketless && (!bundle.grey_balance.present || !bundle.density_matrix[kDensityApd].present)) {
+    return err = "a bracketless bundle needs grey_balance_curves and an APD density matrix to print a CLF", false;
+  }
   FramePrint p;
   p.id = material.id;
   p.name = material.name;
@@ -138,7 +143,8 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
   // The frame's bracket and exposure: the search's, else the middle bracket at its own exposure. A material with its
   // own print search (a density run with --print, on either light) takes that search's A, E and gains (below).
   p.searched = rec.has_balance && rec.balance_e > 0.0;
-  p.bracket = p.searched ? rec.balance_target : bundle.targets[bundle.targets.size() / 2].name;
+  p.bracket = p.searched ? rec.balance_target
+                         : (bundle.targets.empty() ? std::string() : bundle.targets[bundle.targets.size() / 2].name);
   p.exposure = p.searched ? rec.balance_e : 1.0;
   const std::optional<DensityRecord::PrintSearch>& own = rec.print_search;
   const bool by_print = own.has_value() && bundle.grey_balance.present && bundle.density_matrix[kDensityApd].present;
@@ -175,9 +181,9 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
   }
   const DensityBracket* bracket = nullptr;
   for (const DensityBracket& b : bundle.density_brackets) {
-    if (b.name == p.bracket) bracket = &b;
+    if (!p.bracket.empty() && b.name == p.bracket) bracket = &b;
   }
-  if (!bracket) {
+  if (!bracket && !bracketless) {
     return err = "the bundle has no density_matrices.brackets entry for " + control_escaped(p.bracket) +
                  ": rebuild it with the profile-building tools", false;
   }
@@ -187,15 +193,17 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
   // print ICC.
   const double* m = rec.matrix->m;
   const double shift = std::log10(p.exposure);
-  double light[3] = {bracket->grey_light[0], bracket->grey_light[1], bracket->grey_light[2]};
-  for (int c = 0; c < 3; ++c) p.slopes[c] = bracket->slopes[c];
+  double light[3] = {bracket ? bracket->grey_light[0] : 0.0, bracket ? bracket->grey_light[1] : 0.0,
+                     bracket ? bracket->grey_light[2] : 0.0};
+  for (int c = 0; c < 3; ++c) p.slopes[c] = bracket ? bracket->slopes[c] : 1.0;
   if (by_print) {
     // The print at its own search's mid grey A, as the picture conversion renders it: the curve's grey and tangent at
-    // A, and the brackets' tilt at A (print_tilt_at: linear in A between the two brackets around it).
+    // A, and the brackets' tilt at A (print_tilt_at: linear in A between the two brackets around it, zero when
+    // bracketless).
     curve_grey_at(bundle, p.a, light);
     curve_slopes_at(bundle, p.a, p.slopes);
-    double t[3];
-    print_tilt_at(bundle, p.a, t);
+    double t[3] = {0.0, 0.0, 0.0};
+    if (!bracketless) print_tilt_at(bundle, p.a, t);
     for (int c = 0; c < 3; ++c) p.slopes[c] *= 1.0 + t[c];
     p.from_curve = true;
     // The CLF's grey balance curve node prints through the material's APD matrix, as the picture does.
@@ -203,13 +211,19 @@ bool frame_print(const DensityRecord& rec, const PrintMaterial& material, FrameP
     if (!apd) return err = "no print matrix for APD and this film", false;
     for (int k = 0; k < 9; ++k) p.to_print_apd[k] = apd->m[k];
   } else if (bundle.grey_balance.present && bundle.density_matrix[kDensityApd].present) {
-    curve_grey(bundle, *bracket, light);
-    curve_slopes(bundle, *bracket, p.slopes);
-    // The bracket's tilt relative to the curve, as its print ICC's curves take it: (G_c - A_mid)(1 + t_c) has the
-    // slope (1 + t_c) times the curve's at the mid grey.
-    for (int c = 0; c < 3; ++c) p.slopes[c] *= 1.0 + bracket->tilt[c];
+    if (bracket && !bracketless) {
+      curve_grey(bundle, *bracket, light);
+      curve_slopes(bundle, *bracket, p.slopes);
+      // The bracket's tilt relative to the curve, as its print ICC's curves take it: (G_c - A_mid)(1 + t_c) has the
+      // slope (1 + t_c) times the curve's at the mid grey.
+      for (int c = 0; c < 3; ++c) p.slopes[c] *= 1.0 + bracket->tilt[c];
+    } else {
+      const double a_mid = synthetic_mid_apd(bundle);
+      curve_grey_at(bundle, a_mid, light);
+      curve_slopes_at(bundle, a_mid, p.slopes);
+    }
     p.from_curve = true;
-  } else if (!bracket->has_slopes) {
+  } else if (!bracket || !bracket->has_slopes) {
     return err = "the bundle has neither grey_balance_curves nor slopes for " + control_escaped(p.bracket) +
                  ": rebuild it with the profile-building tools", false;
   }

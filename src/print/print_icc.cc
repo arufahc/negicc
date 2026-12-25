@@ -30,6 +30,7 @@
 
 #include "common.h"
 #include "nlohmann/json.hpp"
+#include "print/grey_balance.h"
 
 namespace negicc {
 
@@ -769,16 +770,24 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
   } else {
     built.computed_from = "[built-in] " + material.kind->built_in_file(material.id);
   }
-  const DensityBracket* mid =
-      bracket_of(bundle.targets.empty() ? "" : bundle.targets[bundle.targets.size() / 2].name);
-  if (!mid) return err = "the profile bundle has no density_matrices.brackets entry for its middle bracket", false;
+  const bool bracketless = bundle.targets.empty() || !bundle.has_scene_profiles;
+  double base_a_mid = 0.0;
+  double base_tilt[3] = {0.0, 0.0, 0.0};
+  if (bracketless) {
+    base_a_mid = synthetic_mid_apd(bundle);
+  } else {
+    const DensityBracket* mid = bracket_of(bundle.targets[bundle.targets.size() / 2].name);
+    if (!mid) return err = "the profile bundle has no density_matrices.brackets entry for its middle bracket", false;
+    base_a_mid = bracket_mid_apd(bundle, *mid);
+    for (int c = 0; c < 3; ++c) base_tilt[c] = mid->tilt[c];
+  }
   const std::vector<double> table = print_table(material, p, m_apd, paper, neutral.get());
   if (table.empty()) {
     return err = "the print's colours computed from the film's print matrix and the print material are not "
                  "finite", false;
   }
   const std::vector<uint8_t> base =
-      write_print_icc(bracket_print_curves(bundle.grey_balance, paper, bracket_mid_apd(bundle, *mid), n0, mid->tilt),
+      write_print_icc(bracket_print_curves(bundle.grey_balance, paper, base_a_mid, n0, base_tilt),
                       table, description, copyright, bundle_date(bundle));
   // The print is made relative to its paper's white, which divides by it: as the print's ICC, the table needs
   // one. A paper whose colour under the viewing light, adapted to D50, has an X, Y or Z at or below 0 has none.
@@ -792,12 +801,14 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
                  std::string(xyz) + ", has an X, Y or Z the ICC holds at 0 (the paper under " +
                  material.viewing_illuminant + ")", false;
   }
-  for (const BundleTarget& t : bundle.targets) {
-    const DensityBracket* b = bracket_of(t.name);
-    if (!b)
-      return err = "the profile bundle has no density_matrices.brackets entry for " + control_escaped(t.name), false;
-    built.continuum.a_mid.push_back(bracket_mid_apd(bundle, *b));
-    built.continuum.tilt.push_back({b->tilt[0], b->tilt[1], b->tilt[2]});
+  if (!bracketless) {
+    for (const BundleTarget& t : bundle.targets) {
+      const DensityBracket* b = bracket_of(t.name);
+      if (!b)
+        return err = "the profile bundle has no density_matrices.brackets entry for " + control_escaped(t.name), false;
+      built.continuum.a_mid.push_back(bracket_mid_apd(bundle, *b));
+      built.continuum.tilt.push_back({b->tilt[0], b->tilt[1], b->tilt[2]});
+    }
   }
   // The profile: the ICC read back as the conversion reads a chart profile, then made relative to the paper's white;
   // the ICC an output embeds carries the same scaled table and the paper's XYZ in its wtpt (a viewer on the relative

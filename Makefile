@@ -403,8 +403,8 @@ CORE_HDRS = $(GPU_PASSES_HDRS) src/convert/row_kernel.h src/search/fit_curves.h 
 NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
               src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
               src/search/search_common.h src/search/scene_search.h src/search/print_search.h src/print/density.h \
-              src/print/print_material.h src/print/film_stock.h src/print/print_clf.h src/print/print_icc.h \
-              src/print/light_adapt.h src/convert/skin_stage.h \
+              src/print/print_material.h src/print/grey_balance.h src/print/film_stock.h src/print/print_clf.h \
+              src/print/print_icc.h src/print/light_adapt.h src/convert/skin_stage.h \
               src/input/virtual_negative.h
 
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
@@ -414,8 +414,8 @@ DINOV3_OBJS = bin_out/dinov3_engine.o bin_out/flat_field.o bin_out/rgb_view.o bi
               bin_out/preview_renderer.o bin_out/frame_detector.o \
               bin_out/film_base.o bin_out/tone_stage.o bin_out/skin_stage.o bin_out/profile_bundle.o \
               bin_out/search_common.o bin_out/scene_search.o bin_out/fit_curves.o bin_out/fit_clut.o \
-              bin_out/print_search.o bin_out/density.o bin_out/print_material.o bin_out/film_stock.o \
-              bin_out/print_icc.o bin_out/print_clf.o \
+              bin_out/print_search.o bin_out/density.o bin_out/print_material.o bin_out/grey_balance.o \
+              bin_out/film_stock.o bin_out/print_icc.o bin_out/print_clf.o \
               bin_out/light_adapt.o bin_out/sp3000_looks.o bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
@@ -503,7 +503,12 @@ bin_out/print_material.o: src/print/print_material.cc src/print/cie_tables.h $(N
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DPRINT_EMBED_TABLE=$(PRINT_EMBED_TABLE) \
 	    -DPRINT_EMBED_COUNT=$(PRINT_EMBED_COUNT) -c src/print/print_material.cc -o $@
 
-# Datasheet colour negative film stocks (3rd_party/spektrafilm/films/ and runtime JSON files).
+# Generic grey-balance curve and print-balance density matrix synthesis from film_model / spektrafilm JSON.
+bin_out/grey_balance.o: src/print/grey_balance.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/print/grey_balance.cc -o $@
+
+# Built-in datasheet colour negative film stock discovery (3rd_party/spektrafilm/films/).
 bin_out/film_stock.o: src/print/film_stock.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c src/print/film_stock.cc -o $@

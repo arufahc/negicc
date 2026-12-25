@@ -16,3 +16,15 @@ Every film_model block states its source, licence and modification as follows (t
 
 The licence covers the film_model block only, not the rest of the bundle. Its full text is in LICENSE.spektrafilm
 (3rd_party/spektrafilm/SPEKTRAFILM_LICENSE.txt in the source).
+
+In addition, neg_process builds in thirteen unmodified datasheet colour negative film profiles from spektrafilm
+(Andrea Volpato, https://github.com/andreavolpato/spektrafilm, commit 3bb2c2d2801ff68b92019cf1dbcbb133d60832bc,
+src/spektrafilm/data/profiles/) under 3rd_party/spektrafilm/films/, licensed under CC BY-SA 4.0 (LICENSE.spektrafilm):
+
+  fujifilm_c200, fujifilm_pro_400h, fujifilm_xtra_400, kodak_gold_200,
+  kodak_portra_800, kodak_portra_800_push1, kodak_portra_800_push2,
+  kodak_ultramax_400, kodak_verita_200d, kodak_vision3_50d,
+  kodak_vision3_200t, kodak_vision3_250d, kodak_vision3_500t
+
+These profiles are used at runtime to synthesise print-only density matrices and grey-balance curves for print
+emulation. The licence covers the profile data and derived print tables, not negicc's code or converted pictures.

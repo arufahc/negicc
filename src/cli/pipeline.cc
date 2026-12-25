@@ -494,42 +494,6 @@ static PreviewRenderer* search_renderer(const Options& o, const Setup& s) {
 // density output, the print, the crosstalk, the search's plan, a replay's records, the search's networks and its
 // renderer.
 
-// Loads a datasheet colour negative film stock (built-in id or external spektrafilm JSON path) synthesised for the
-// scanning light's reference bundle (tri or d65). Returns false with the reason in err.
-static bool load_datasheet_film_stock(const std::string& stock_arg, const std::string& light, ProfileBundle& bundle,
-                                      std::string& err) {
-  std::string ref_err;
-  const std::string ref_key = embedded_bundle_key("portra400", light, ref_err);
-  if (ref_key.empty()) {
-    err = ref_err;
-    return false;
-  }
-  ProfileBundle ref_bundle;
-  try {
-    if (!load_embedded_bundle(ref_key, ref_bundle)) {
-      err = "cannot load reference scanning light bundle " + ref_key;
-      return false;
-    }
-  } catch (const std::exception& e) {
-    err = e.what();
-    return false;
-  }
-  std::string json_text, id, source_path;
-  if (negicc::is_film_stock_file(stock_arg)) {
-    if (!negicc::read_film_stock_file(stock_arg, json_text, id, err)) return false;
-    source_path = stock_arg;
-  } else {
-    const EmbeddedFile* ef = negicc::find_builtin_film_stock(stock_arg, &id);
-    if (!ef) {
-      err = "unknown film stock '" + control_escaped(stock_arg) + "'";
-      return false;
-    }
-    json_text.assign(reinterpret_cast<const char*>(ef->data), ef->size);
-    source_path = std::string("[built-in] ") + ef->name;
-  }
-  return negicc::load_spektrafilm_film(json_text, id, source_path, ref_bundle, bundle, err);
-}
-
 // The film profile: a profile bundle (-p, or the built-in one of --film_stock and --light_source) or an ICC profile;
 // a --target bracket. Sets bundle, is_bundle, film_prof_arg, has_profile and manual_target_idx.
 static int prepare_profile(const Options& o, Setup& s) {
@@ -568,64 +532,106 @@ static int prepare_profile(const Options& o, Setup& s) {
     }
     const std::string light = !o.light_source.empty() ? o.light_source : std::string(o.implied_light);
     if (o.light_source.empty()) log_info("Light source: %s, from the input\n", light.c_str());
+    const std::string stock_label = control_escaped(o.film_stock);
+    auto load_donor = [&](ProfileBundle& donor) -> bool {
+      std::string donor_err;
+      const std::string donor_key = embedded_bundle_key("portra400", light, donor_err);
+      if (donor_key.empty()) {
+        log_error("%s\n", donor_err.c_str());
+        return false;
+      }
+      try {
+        if (!load_embedded_bundle(donor_key, donor)) {
+          log_error("Cannot load reference profile bundle %s\n", donor_key.c_str());
+          return false;
+        }
+      } catch (const std::exception& e) {
+        log_error("%s\n", control_escaped(e.what()).c_str());
+        return false;
+      }
+      return true;
+    };
     if (negicc::is_film_stock_file(o.film_stock)) {
+      std::string json_text, stem, err;
+      if (!negicc::read_film_stock_file(o.film_stock, json_text, stem, err)) {
+        log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
+        return 1;
+      }
+      ProfileBundle donor;
+      if (!load_donor(donor)) return 1;
+      if (!negicc::load_spektrafilm_film(json_text, stem, o.film_stock, donor, bundle, err)) {
+        log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
+        return 1;
+      }
+      s.is_bundle = true;
+    } else if (negicc::is_generic_c41_stock(o.film_stock)) {
+      ProfileBundle donor;
+      if (!load_donor(donor)) return 1;
       std::string err;
-      if (!load_datasheet_film_stock(o.film_stock, light, bundle, err)) {
-        log_error("--film_stock %s: %s\n", control_escaped(o.film_stock).c_str(), control_escaped(err).c_str());
+      if (!negicc::make_generic_c41_bundle(donor, bundle, err)) {
+        log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
+        return 1;
+      }
+      s.is_bundle = true;
+    } else if (std::string canon_id; const EmbeddedFile* ef = negicc::find_builtin_film_stock(o.film_stock, &canon_id)) {
+      ProfileBundle donor;
+      if (!load_donor(donor)) return 1;
+      const std::string text(reinterpret_cast<const char*>(ef->data), ef->size);
+      const std::string src = std::string("[built-in] ") + ef->name;
+      std::string err;
+      if (!negicc::load_spektrafilm_film(text, canon_id, src, donor, bundle, err)) {
+        log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
         return 1;
       }
       s.is_bundle = true;
     } else {
       std::string error;
       const std::string key = embedded_bundle_key(o.film_stock, light, error);
-      if (!key.empty()) {
-        try {
-          if (!load_embedded_bundle(key, bundle)) {
-            log_error("Cannot load built-in profile bundle %s\n", key.c_str());
-            return 1;
-          }
-        } catch (const std::exception& e) {
-          log_error("%s\n", control_escaped(e.what()).c_str());
-          return 1;
-        }
-        s.is_bundle = true;
-      } else if (negicc::find_builtin_film_stock(o.film_stock)) {
-        std::string err;
-        if (!load_datasheet_film_stock(o.film_stock, light, bundle, err)) {
-          log_error("--film_stock %s: %s\n", control_escaped(o.film_stock).c_str(), control_escaped(err).c_str());
-          return 1;
-        }
-        s.is_bundle = true;
-      } else {
+      if (key.empty()) {
         log_error("%s (--list_profiles lists them)\n", error.c_str());
         return 1;
       }
+      try {
+        if (!load_embedded_bundle(key, bundle)) {
+          log_error("Cannot load built-in profile bundle %s\n", key.c_str());
+          return 1;
+        }
+      } catch (const std::exception& e) {
+        log_error("%s\n", control_escaped(e.what()).c_str());
+        return 1;
+      }
+      s.is_bundle = true;
     }
   }
+  const std::string stock_ref = !o.film_stock.empty() ? o.film_stock : bundle.key;
   if (s.is_bundle) {
-    if (bundle.has_scene_profiles) {
+    if (!bundle.has_scene_profiles) {
+      log_info("Profile bundle: %s (%s, print-only, bracketless; camera/light donor: %s; grey balance synthesised "
+               "from film_model)\n",
+               control_escaped(bundle.key).c_str(), control_escaped(bundle.path).c_str(),
+               control_escaped(bundle.donor_bundle_key.empty() ? "none" : bundle.donor_bundle_key).c_str());
+    } else {
       log_info("Profile bundle: %s (%s, %zu brackets)\n", control_escaped(bundle.key).c_str(),
                control_escaped(bundle.path).c_str(), bundle.targets.size());
-    } else {
-      log_info("Film stock (datasheet): %s (%s, print emulation only — no profiled scene ICC)\n",
-               control_escaped(bundle.key).c_str(), control_escaped(bundle.path).c_str());
     }
   }
   if (s.is_bundle && !bundle.has_scene_profiles) {
     if (o.scene) {
-      log_error("--scene requires a profiled film bundle with scene ICC profiles: film stock '%s' is a datasheet "
-                "model for print emulation only\n", control_escaped(o.film_stock).c_str());
+      log_error("--scene requires a profiled film stock with measured scene ICCs: film stock '%s' is a datasheet "
+                "model for print emulation only\n",
+                control_escaped(stock_ref).c_str());
       return 1;
     }
     if (o.target_given) {
-      log_error("--target requires a profiled film bundle with exposure brackets: film stock '%s' is a datasheet "
-                "model for print emulation only\n", control_escaped(o.film_stock).c_str());
+      log_error("--target requires a profiled film stock with measured scene brackets: film stock '%s' is a datasheet "
+                "model for print emulation only\n",
+                control_escaped(stock_ref).c_str());
       return 1;
     }
     if (o.colorspace.empty()) {
       log_error("Film stock '%s' is a datasheet model with no scene ICC profile to attach: give -P srgb (or clay, "
                 "large, srgb-g10, or an output ICC profile) for a print\n",
-                control_escaped(o.film_stock).c_str());
+                control_escaped(stock_ref).c_str());
       return 1;
     }
   }
@@ -736,8 +742,9 @@ static int prepare_density(const Options& o, Setup& s) {
       return 1;
     }
     if (!bundle.has_standard_density) {
+      const std::string stock_ref = !o.film_stock.empty() ? o.film_stock : bundle.key;
       log_error("-P %s requires a profiled bundle with standard density matrices: film stock '%s' is a datasheet "
-                "model for print emulation only\n", o.colorspace.c_str(), control_escaped(bundle.key).c_str());
+                "model for print emulation only\n", o.colorspace.c_str(), control_escaped(stock_ref).c_str());
       return 1;
     }
     if (!bundle.density_matrix[o.density_measure].present) {
@@ -779,6 +786,17 @@ static void set_picture_print(Setup& s) {
 // white, and the print's continuum.
 static int prepare_print(const Options& o, Setup& s) {
   ProfileBundle& bundle = s.bundle;
+  const bool want_print = !o.print.material.empty() || o.print_default;
+  if (want_print && s.is_bundle && !bundle.grey_balance.present && bundle.film_model.present) {
+    std::string synth_err;
+    if (negicc::synthesize_bundle_grey_balance(bundle, synth_err)) {
+      log_info("Grey balance curves: synthesised from film_model (bundle %s has no measured grey_balance_curves)\n",
+               control_escaped(bundle.key).c_str());
+    } else {
+      log_warn("Could not synthesise grey_balance_curves from film_model of %s: %s\n",
+               control_escaped(bundle.key).c_str(), synth_err.c_str());
+    }
+  }
   // --print. With a picture output the print's own search (A, g, b) runs on the print profile, with no chart profile,
   // and the conversion renders that profile at the search's A: the print ICC computed for the bundle (the print part
   // of negicc.h, print_profile) and made relative to the paper's white. A density output writes the print's
@@ -815,7 +833,7 @@ static int prepare_print(const Options& o, Setup& s) {
     }
   }
   // The default print of a picture output (no --print, no --scene): kDefaultPrintMaterial, as --print gives it, where
-  // the profile can print; else the scene picture, said once, and recorded (Setup::print_not_made). A datasheet film
+  // the profile can print; else the scene picture, said once, and recorded (Setup::print_not_made). An unprofiled film
   // stock has no scene ICCs to fall back to, so a failure there is an error.
   if (o.print_default) {
     std::string why;
@@ -827,8 +845,9 @@ static int prepare_print(const Options& o, Setup& s) {
     }
     if (!why.empty()) {
       if (s.is_bundle && !bundle.has_scene_profiles) {
+        const std::string stock_ref = !o.film_stock.empty() ? o.film_stock : bundle.key;
         log_error("Film stock '%s' cannot print on %s: %s (no profiled scene ICC to fall back to)\n",
-                  control_escaped(bundle.key).c_str(), kDefaultPrintMaterial, why.c_str());
+                  control_escaped(stock_ref).c_str(), kDefaultPrintMaterial, why.c_str());
         return 1;
       }
       log_warn("this profile cannot print on %s, the default print with -P %s: %s. The scene picture is written; "
@@ -1228,10 +1247,14 @@ static int load_search_networks(const Options& o, Setup& s) {
   // Not with --probe_intent, which needs the search to run.
   if ((o.knobs_given || o.skin) && s.use_dino && o.probe_intent.empty() && !brightness_searches_balance(o, s) &&
       try_load_cached_sidecar(o, s)) {
-    log_info("Reusing cached metadata from %s (base E %.4f g %.4f b %.4f%s%s%s)\n",
+    const std::string target_note = !s.is_bundle ? std::string()
+                                    : s.cached_sidecar.target_name.empty()
+                                        ? std::string(", bracketless")
+                                        : ", target " + control_escaped(s.cached_sidecar.target_name);
+    log_info("Reusing cached metadata from %s (base E %.4f g %.4f b %.4f%s%s)\n",
              control_escaped(o.output + ".json").c_str(),
              s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b,
-             s.is_bundle ? ", target " : "", s.is_bundle ? control_escaped(s.cached_sidecar.target_name).c_str() : "",
+             target_note.c_str(),
              s.cached_sidecar.has_curves ? ", fitted curves replayed" : "");
     // A scene held at the print's exposure: its bracket's slot holds the scene's profile at its t (with the shade's
     // grey), as its search left it, before its curves and its CLUT fit are composed into it again.
@@ -1344,15 +1367,22 @@ static int load_search_networks(const Options& o, Setup& s) {
         s.head_fp[0].ok = file_fingerprint(s.head_path[0], s.head_fp[0].size, s.head_fp[0].crc);
       } else {
         std::string adapter_dir;
-        const std::string profile_name = !o.film_stock.empty() ? o.film_stock
-                                         : s.is_bundle ? bundle.key : s.film_prof_arg;
+        const bool using_donor = s.is_bundle && !bundle.donor_bundle_key.empty();
+        const std::string profile_name = using_donor          ? bundle.donor_bundle_key
+                                         : !o.film_stock.empty() ? o.film_stock
+                                         : s.is_bundle        ? bundle.key
+                                                              : s.film_prof_arg;
         bool fell_back = false;
         const EmbeddedFile* a = find_embedded_adapter(profile_name, adapter_dir, &fell_back);
         if (!a) {
           log_error("No intent adapter for profile '%s'\n", control_escaped(profile_name).c_str());
           return 1;
         }
-        if (fell_back) {
+        if (using_donor) {
+          log_info("Intent adapter: using donor %s's adapter (%s) for unprofiled stock %s\n",
+                   control_escaped(bundle.donor_bundle_key).c_str(), adapter_dir.c_str(),
+                   control_escaped(bundle.key).c_str());
+        } else if (fell_back) {
           log_warn("no intent adapter matches profile '%s'; using %s (--dino gives another)\n",
                    control_escaped(profile_name).c_str(), adapter_dir.c_str());
         }
@@ -2090,8 +2120,8 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
   // On a print the knobs act on the print's own A, g and b, solved on its profile; E held.
   // A density output's knobs move its print CLFs (search_density_print), not its suggested balance.
   const bool knobs_here = o.knobs_given && !s.density;
-  if (knobs_here && !s.print_id.empty() && std::isfinite(s.print_a) && target_idx >= 0 &&
-      target_idx < (int)bundle.targets.size()) {
+  if (knobs_here && !s.print_id.empty() && std::isfinite(s.print_a) &&
+      (bundle.targets.empty() || (target_idx >= 0 && target_idx < (int)bundle.targets.size()))) {
     scan.cand.knob_base[0] = base_e;
     scan.cand.knob_base[1] = base_g;
     scan.cand.knob_base[2] = base_b;
@@ -2418,15 +2448,19 @@ static bool search_density_print(const Options& o, Setup& s, const negicc::RgbVi
     ps.b = pk.b;
     // The bracket is the one nearest the moved A, as the search names the one nearest its own (the CLF is computed
     // at A from the curve; the bracket only names it).
-    ps.bracket = bundle.targets[nearest_bracket(pc.a_mid, ps.a)].name;
+    ps.bracket = (!pc.a_mid.empty() && !bundle.targets.empty())
+                     ? bundle.targets[nearest_bracket(pc.a_mid, ps.a)].name
+                     : std::string();
     log_info("Knobs on %s's CLF: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f; the grey L* %.3f a* %.3f "
              "b* %.3f%s\n",
              control_escaped(prints.id).c_str(), ps.knob_base_a, ps.a, ps.knob_base_g, ps.g, ps.knob_base_b, ps.b,
              pk.grey_lab[0], pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
   }
   s.density_print_search = ps;
-  log_info("Print for %s's CLF: A %.4f (nearest %s), g %.4f, b %.4f%s\n", control_escaped(prints.id).c_str(), ps.a,
-           control_escaped(ps.bracket).c_str(), ps.g, ps.b, ps.knobs ? ", the search's moved by the knobs" : "");
+  const std::string bracket_note =
+      ps.bracket.empty() ? std::string("bracketless") : "nearest " + control_escaped(ps.bracket);
+  log_info("Print for %s's CLF: A %.4f (%s), g %.4f, b %.4f%s\n", control_escaped(prints.id).c_str(), ps.a,
+           bracket_note.c_str(), ps.g, ps.b, ps.knobs ? ", the search's moved by the knobs" : "");
   return true;
 }
 
@@ -2560,9 +2594,12 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
       }
     }
   }
-  log_info("Print search: A0 %.4f -> A %.4f (nearest %s), g %.4f, b %.4f, %d steps%s; lightness target L* %.2f; "
+  const std::string bracket_note = scan.cand.auto_res.target_name.empty()
+                                       ? std::string("bracketless")
+                                       : "nearest " + control_escaped(scan.cand.auto_res.target_name);
+  log_info("Print search: A0 %.4f -> A %.4f (%s), g %.4f, b %.4f, %d steps%s; lightness target L* %.2f; "
            "%.2f %% of the crop above the knee at E = 1\n", s.print_res.a0, s.print_res.a,
-           control_escaped(scan.cand.auto_res.target_name).c_str(), scan.cand.auto_res.params.g,
+           bracket_note.c_str(), scan.cand.auto_res.params.g,
            scan.cand.auto_res.params.b, s.print_res.steps, s.print_res.converged ? "" : ", not converged",
            s.print_res.target_mean_l, 100.0 * s.print_res.above_knee);
   log_print_fit(s.print_res);
@@ -3592,7 +3629,7 @@ static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared&
 static int decode_raw(const Options& o, Setup& s, Scan& scan, DecodeShared& d, LibRaw* unpacked_probe,
                       LibRaw*& proc) {
   ChannelBalance balance;
-  if (s.white_light && s.bundle.has_film_base) {
+  if (s.white_light && s.bundle.has_film_base_colour()) {
     balance = [&](const LibRaw& raw, float k[3]) { ::balance(o, s, scan, d, raw, k); };
   }
   HalfSizeAnalysis analyse;
@@ -3866,7 +3903,9 @@ static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& 
   const ParamSearchResult& res = scan.cand.auto_res;
   c.bundle_target_idx = res.target_idx;
   c.bundle_target_name = res.target_name;
-  c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
+  if (c.bundle_target_idx >= 0 && (size_t)c.bundle_target_idx < bundle.targets.size()) {
+    c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
+  }
   // The search's E, g and b (after the curve fit's re-meter where the fit runs), moved by the knobs when
   // given, converted as the station converts them (the sidecar's cli_equivalent reproduces it).
   const ConversionParams& p = scan.cand.params();
@@ -3875,8 +3914,9 @@ static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& 
   const float fb = scan.cand.has_knob_res ? scan.cand.knob_res.b : p.b;
   apply_station(c, station_base, row_scale, fe, fg, fb);
   if (!quiet && !(s.has_cached_sidecar && s.cached_sidecar.is_auto)) {
+    const std::string auto_label = res.target_name.empty() ? std::string("print") : control_escaped(res.target_name);
     log_info("Auto: %s E %.4f g %.4f b %.4f (resid %.4f, %s), %d inferences\n",
-             control_escaped(res.target_name).c_str(), res.params.e, res.params.g, res.params.b, res.residual,
+             auto_label.c_str(), res.params.e, res.params.g, res.params.b, res.residual,
              to_string(res.status), res.inferences);
     auto ms = [](std::chrono::steady_clock::duration d) {
       return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
@@ -3898,8 +3938,13 @@ static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& 
     if (!s.print_id.empty()) {
       // A print is made by its own search, which takes no -E, gains or --target: its A, g and b.
       // The bracket nearest the print's final A (after the knobs, their moved A), as the sidecar records it.
-      log_info("Print: A %.6g g %.9g b %.9g (E held; nearest %s)%s\n\n", s.print_a, fg, fb,
-               control_escaped(bundle.targets[nearest_bracket(s.print.continuum.a_mid, s.print_a)].name).c_str(),
+      const bool has_brackets = !s.print.continuum.a_mid.empty() && !bundle.targets.empty();
+      const std::string loc =
+          has_brackets
+              ? "nearest " + control_escaped(bundle.targets[nearest_bracket(s.print.continuum.a_mid, s.print_a)].name)
+              : std::string("bracketless, zero tilt");
+      const char* unit_note = bundle.has_standard_density ? "" : " [synthetic neutral scale, not APD]";
+      log_info("Print: A %.6g%s g %.9g b %.9g (E held; %s)%s\n\n", s.print_a, unit_note, fg, fb, loc.c_str(),
                scan.cand.has_knob_res ? ", moved by the knobs" : "");
     } else {
       log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g --target %d\n\n", fe, fg, fb, c.bundle_target_idx);
@@ -4139,12 +4184,12 @@ static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool
     if (!solve_given_knobs(o, s, scan, c)) return 1;
   }
 
-  if (s.is_bundle && c.bundle_target_idx >= 0) {
+  if (s.is_bundle && c.bundle_target_idx >= 0 && (size_t)c.bundle_target_idx < bundle.targets.size()) {
     c.embedded_icc = bundle.targets[c.bundle_target_idx].icc_bytes;
   }
   // A print: the conversion renders the print profile at the print's mid grey A (its search's or a reused run's).
   // Given values do not apply with --print (parse_options), so every print has its search's A, g and b.
-  if (s.is_bundle && c.bundle_target_idx >= 0 && !s.print_id.empty()) {
+  if (s.is_bundle && !s.print_id.empty() && (c.bundle_target_idx >= 0 || bundle.targets.empty())) {
     if (!apply_print_conversion(s, c, station_base)) return 1;
   }
   // A print keeps no highlight shoulder: the paper's own shoulder rolls the highlights off to its white.
@@ -4976,13 +5021,17 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   std::string print_bracket_name;   // a picture print's bracket as recorded: nearest its final A
   if (!s.print_id.empty()) {
     sc.print_a = s.print_a;
+    sc.print_a_is_apd = s.bundle.has_standard_density;
+    sc.grey_balance_synthesized = s.bundle.grey_balance.synthesized;
     for (int c = 0; c < 3; ++c) sc.print_paper_xyz[c] = s.print.paper_xyz[c];
     // The recorded bracket and its A_mid: the one nearest the final A (after the knobs, their moved A), as the search
     // names the one nearest its own. The picture renders through the search's bracket's print ICC either way.
-    if (c.bundle_target_idx >= 0 && !s.print.continuum.a_mid.empty()) {
+    if (c.bundle_target_idx >= 0 && !s.print.continuum.a_mid.empty() && !s.bundle.targets.empty()) {
       const int nearest = nearest_bracket(s.print.continuum.a_mid, s.print_a);
-      sc.print_bracket_a_mid = s.print.continuum.a_mid[nearest];
-      print_bracket_name = s.bundle.targets[nearest].name;
+      if (nearest >= 0 && (size_t)nearest < s.bundle.targets.size()) {
+        sc.print_bracket_a_mid = s.print.continuum.a_mid[nearest];
+        print_bracket_name = s.bundle.targets[nearest].name;
+      }
     }
     print_tilt_at(s.bundle, s.print_a, sc.print_tilt);   // a picture print always has its search's A (solve)
     if (s.print_searched) {
@@ -5005,6 +5054,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.balance_gains = s.white_light ? scan.balance_gains : nullptr;
   sc.profile_path = s.is_bundle ? s.bundle.path : s.film_prof_arg;
   sc.is_bundle = s.is_bundle;
+  if (s.is_bundle) sc.donor_bundle_key = s.bundle.donor_bundle_key;
   sc.bundle_target_name = print_bracket_name.empty() ? c.bundle_target_name : print_bracket_name;
   sc.bundle_target_idx = c.bundle_target_idx;
   sc.input_space = s.bundle.input_space;
@@ -5243,9 +5293,10 @@ int run_virtual(const Options& o) {
   std::string err;
   const std::string key = negicc::embedded_bundle_key(o.film_stock, "tri", err);
   if (key.empty()) {
-    if (negicc::is_film_stock_file(o.film_stock) || negicc::find_builtin_film_stock(o.film_stock)) {
-      log_error("--material virtual with --film_stock %s: datasheet film stocks have no layer_response table "
-                "(requires a profiled bundle: portra400, portra160 or ektar100)\n",
+    if (negicc::is_film_stock_file(o.film_stock) || negicc::is_generic_c41_stock(o.film_stock) ||
+        negicc::find_builtin_film_stock(o.film_stock) != nullptr) {
+      log_error("--material virtual with --film_stock '%s': unprofiled / datasheet film stocks have no layer_response "
+                "table (requires a profiled bundle: portra400, portra160 or ektar100)\n",
                 control_escaped(o.film_stock).c_str());
       return 1;
     }

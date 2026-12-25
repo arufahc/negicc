@@ -1,4 +1,10 @@
-# spektrafilm print profiles
+# spektrafilm profiles
+
+This directory holds unmodified datasheet print material profiles (`profiles/`) and colour negative film profiles
+(`films/`) from [spektrafilm](https://github.com/andreavolpato/spektrafilm) and
+[Negs](https://github.com/noahhaasis/negs), plus spektrafilm's Schott KG3 heat-filter table (`kg3.h`).
+
+## Print material profiles (`profiles/`)
 
 The first eight print profiles below are from [spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea
 Volpato, unmodified, from commit `3bb2c2d2801ff68b92019cf1dbcbb133d60832bc` (`src/spektrafilm/data/profiles/`). The

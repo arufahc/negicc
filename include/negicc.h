@@ -112,6 +112,7 @@
 #include "search/scene_search.h"
 #include "print/print_material.h"
 #include "print/light_adapt.h"
+#include "print/grey_balance.h"
 #include "print/film_stock.h"
 #include "print/print_icc.h"
 #include "print/density.h"

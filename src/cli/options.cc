@@ -391,11 +391,12 @@ static const std::vector<OptionSpec>& option_specs() {
       // as the companion application's Auto does, or from a capture of unexposed film (--film_base, below; the film
       // base part of negicc.h).
       string_option({"--film_stock"},
-          "Film stock: a profiled bundle (ektar100, portra160 or portra400), a built-in datasheet film stock for "
-          "print emulation (--list_profiles lists all of them), or the path of a spektrafilm colour negative film "
-          "profile (.json file) computed at runtime for print emulation. Datasheet stocks have no profiled scene ICC "
-          "profiles, so --scene requires a profiled bundle. Without an intent adapter for the stock, the parameter "
-          "search falls back to the portra400 intent adapter."),
+          "Film stock: a profiled built-in bundle (ektar100, portra160 or portra400), a built-in datasheet colour "
+          "negative stock (--list_profiles lists them), a spektrafilm colour negative JSON file path, or c41 "
+          "(generic_c41) for the no-JSON generic C-41 baseline. Datasheet stocks, JSON files, and c41 synthesise "
+          "grey-balance curves from the spectral film model at runtime for print emulation only (--scene, --target, "
+          "and standard density exports are refused). Without --film_stock (-p with an ICC profile or a bundle whose "
+          "name names no stock with an adapter), the parameter search falls back to the portra400 intent adapter."),
       string_option({"--material"}, "c41",
           "What the input is: c41 (default), a scan of a colour negative developed in C-41, read above its film base "
           "and converted through the profile bundle of --film_stock; or virtual, a photograph of a scene (one camera "
@@ -736,35 +737,30 @@ static int run_listing_options(int ac, char* av[]) {
         log_info("--film_stock %s --light_source %s  (%s)\n", stock.c_str(),
                light == "TriLED" ? "tri" : light == "D65" ? "d65" : light.c_str(), key.c_str());
       }
-      const std::vector<negicc::BuiltinFilmStock> films = negicc::builtin_film_stocks();
-      if (!films.empty()) {
-        ProfileBundle ref_tri, ref_d65;
-        std::string err;
-        const std::string tri_key = embedded_bundle_key("portra400", "tri", err);
-        const std::string d65_key = embedded_bundle_key("portra400", "d65", err);
-        if (tri_key.empty() || d65_key.empty() || !load_embedded_bundle(tri_key, ref_tri) ||
-            !load_embedded_bundle(d65_key, ref_d65)) {
-          log_error("Cannot load reference scanning light bundles for built-in film stocks\n");
+      for (const negicc::BuiltinFilmStock& fs : negicc::builtin_film_stocks()) {
+        // Validate every built-in datasheet film stock on parse so a broken JSON fails the build without paying for
+        // 26 full spectral matrix fits on every --list_profiles invocation (film_stock_test covers full synthesis).
+        const EmbeddedFile* ef = negicc::find_builtin_film_stock(fs.id);
+        if (!ef) {
+          log_error("Built-in film stock %s is missing from embedded data\n", fs.id.c_str());
           return 1;
         }
-        for (const negicc::BuiltinFilmStock& fs : films) {
-          const EmbeddedFile* ef = negicc::find_builtin_film_stock(fs.id);
-          if (!ef) {
-            log_error("Built-in film stock %s cannot be found\n", fs.id.c_str());
-            return 1;
-          }
-          const std::string json_text(reinterpret_cast<const char*>(ef->data), ef->size);
-          const std::string path = std::string("[built-in] ") + ef->name;
-          ProfileBundle b_tri, b_d65;
-          if (!negicc::load_spektrafilm_film(json_text, fs.id, path, ref_tri, b_tri, err) ||
-              !negicc::load_spektrafilm_film(json_text, fs.id, path, ref_d65, b_d65, err)) {
-            log_error("Built-in film stock %s cannot be read: %s\n", fs.id.c_str(), err.c_str());
-            return 1;
-          }
-          log_info("--film_stock %s --light_source tri|d65  (%s; datasheet model, print emulation only)\n",
-                   fs.id.c_str(), fs.name.c_str());
+        const std::string text(reinterpret_cast<const char*>(ef->data), ef->size);
+        FilmModel fm;
+        std::string err;
+        if (!negicc::parse_spektrafilm_film_model(text, fs.id, fm, err)) {
+          log_error("Built-in film stock %s cannot be read: %s\n", fs.id.c_str(), err.c_str());
+          return 1;
         }
+        log_info("--film_stock %s --light_source d65  (%s, datasheet, print emulation only; donor: Portra400-A7R4-D65)\n",
+                 fs.id.c_str(), control_escaped(fs.name).c_str());
+        log_info("--film_stock %s --light_source tri  (%s, datasheet, print emulation only; donor: Portra400-A7R4-TriLED)\n",
+                 fs.id.c_str(), control_escaped(fs.name).c_str());
       }
+      log_info("--film_stock c41 --light_source d65  (Generic C-41 baseline, print emulation only; donor: "
+               "Portra400-A7R4-D65)\n");
+      log_info("--film_stock c41 --light_source tri  (Generic C-41 baseline, print emulation only; donor: "
+               "Portra400-A7R4-TriLED)\n");
       return -1;
     }
   }
@@ -1427,11 +1423,19 @@ static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
       {"--fit_curves with recorded curves", o.input_curves_given},
       {"--tone_stage", tone_set},
   };
+  const bool unprofiled_stock = negicc::is_film_stock_file(o.film_stock) ||
+                                negicc::is_generic_c41_stock(o.film_stock) ||
+                                negicc::find_builtin_film_stock(o.film_stock) != nullptr;
   for (const auto& r : scene_only) {
     if (r.used) {
-      log_error("%s applies to the scene picture: give --scene (without it -P %s prints on %s, the default; --print "
-                "names another material)\n",
-                r.flag, control_escaped(o.colorspace).c_str(), kDefaultPrintMaterial);
+      if (unprofiled_stock) {
+        log_error("%s applies to scene conversions of profiled film stocks, not print-only film stock '%s'\n", r.flag,
+                  control_escaped(o.film_stock).c_str());
+      } else {
+        log_error("%s applies to the scene picture: give --scene (without it -P %s prints on %s, the default; --print "
+                  "names another material)\n",
+                  r.flag, control_escaped(o.colorspace).c_str(), kDefaultPrintMaterial);
+      }
       return false;
     }
   }
@@ -1452,7 +1456,7 @@ static bool same_file(const std::string& a, const std::string& b) {
 // The output is no file this run reads. The picture, its sidecar (<output>.json) and a density print's CLF
 // (<output>.clf) are written over whatever has their names, so -o naming the scan replaced the scan with its own
 // conversion, with exit 0. Refused: an input, the film base capture, the flat field, the profile, the output profile,
-// the print file, a model and the mask given back, under any of the three names.
+// the print file, the film stock file, a model and the mask given back, under any of the three names.
 static bool validate_output_file(const Options& o) {
   std::vector<std::pair<std::string, std::string>> read;
   for (const std::string& f : o.files) read.emplace_back(f, "an input");
@@ -1462,9 +1466,9 @@ static bool validate_output_file(const Options& o) {
   add(o.film_base_file, "the film base capture (--film_base)");
   add(o.flat, "the flat field (--flat)");
   add(o.film_profile, "the profile (-p)");
-  if (negicc::is_film_stock_file(o.film_stock)) add(o.film_stock, "the film stock file (--film_stock)");
   add(o.colorspace, "the output profile (-P)");
   if (is_print_file(o.print.material)) add(o.print.material, "the print file (--print)");
+  if (negicc::is_film_stock_file(o.film_stock)) add(o.film_stock, "the film stock file (--film_stock)");
   add(o.dino_adapter, "a model (--dino)");
   add(o.neutral_head_file, "a model (--dino)");
   add(o.tone_head_file, "a model (--dino)");
