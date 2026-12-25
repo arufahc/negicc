@@ -1811,19 +1811,53 @@ class PrintCellModel : public JointCurveModel {
   std::vector<float> x_;
 };
 
-// The grid's median L* (nearest rank) through the print's real tables at A, the gains (1, g, b) and its curves
-// (pc.scene), the matrix at E = 1: what the conversion renders.
+// Evaluates the grid's median L* (nearest rank) through the print's real 65536-entry tables at A, gains (1, g, b),
+// and pc.scene, with the matrix at E = 1: bit-identical to building trc_at(a, gains) per call, without rebuilding
+// 3 x 65536 tables on every iteration of fit_print_curves's A bisection.
+class PrintGridMedianEval {
+ public:
+  PrintGridMedianEval(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, float g, float b)
+      : prof_(prof), n_cells_(f.n) {
+    const double gains[3] = {1.0, g, b};
+    eval_ = std::make_unique<PrintTrcEvaluator>(pc, gains, kPrintTrcPoints);
+    for (int c = 0; c < 3; ++c) {
+      prof_.in_trc[c] = nullptr;
+      prof_.in_trc_size[c] = 0;
+    }
+    cfg_ = make_pipeline_config(prof_, AUTO_KNEE, 1.0f);
+    if (n_cells_ <= 0) return;
+    float m[9];
+    candidate_matrix(f.merged, 1.0f, 1.0f, 1.0f, m);
+    corr_.resize((size_t)n_cells_);
+    trc_out_.resize((size_t)n_cells_);
+    for (int i = 0; i < n_cells_; ++i) corr_[(size_t)i] = convert_pixel_corrected(cfg_, m, f.grid + 3 * i);
+  }
+
+  float eval(double a) const {
+    if (n_cells_ <= 0) return 0.0f;
+    eval_->apply(a, corr_.data(), trc_out_.data(), n_cells_);
+    std::vector<float> L((size_t)n_cells_);
+    for (int i = 0; i < n_cells_; ++i) {
+      const Rgb pcs = apply_profile(prof_, trc_out_[(size_t)i]);
+      L[(size_t)i] = linear_srgb_to_lab(to_display(cfg_, pcs_to_linear_srgb_pre_shoulder(pcs))).L;
+    }
+    std::nth_element(L.begin(), L.begin() + n_cells_ / 2, L.end());
+    return L[(size_t)(n_cells_ / 2)];
+  }
+
+ private:
+  std::unique_ptr<PrintTrcEvaluator> eval_;
+  ::ProfileData prof_;
+  PipelineConfig cfg_;
+  int n_cells_ = 0;
+  std::vector<Rgb> corr_;
+  mutable std::vector<Rgb> trc_out_;
+};
+
+// Convenience wrapper matching the single-shot signature for callers evaluating one A.
 float print_grid_median_L(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, double a,
                           float g, float b) {
-  std::vector<float> trc[3];
-  const double gains[3] = {1.0, g, b};
-  pc.trc_at(a, gains, trc);
-  ::ProfileData p = prof;
-  for (int c = 0; c < 3; ++c) {
-    p.in_trc[c] = trc[c].data();
-    p.in_trc_size[c] = (int)trc[c].size();
-  }
-  return grid_median_L(make_pipeline_config(p, AUTO_KNEE, 1.0f), f.merged, 1.0f, 1.0f, 1.0f, f.grid, f.n);
+  return PrintGridMedianEval(pc, prof, f, g, b).eval(a);
 }
 
 void print_grid_clip_shares(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, double a,
@@ -1904,7 +1938,8 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   out.neutral_auto = model.neutral_stats_model(e0, g0, b0, none);
   out.neutral_anchors = model.has_anchors();
   out.e_lo = out.e_hi = 1.0f;   // E is held at 1; A moves in [a_lo, a_hi]
-  const int table_n[2] = {kPrintIccPoints, kPrintIccPoints};
+  const int table_n[2] = {d.prof->in_trc_size[1] > 0 ? d.prof->in_trc_size[1] : kPrintTrcPoints,
+                          d.prof->in_trc_size[2] > 0 ? d.prof->in_trc_size[2] : kPrintTrcPoints};
 
   // 1. The fit, each candidate at the A that keeps target_L.
   out.fit_passes = 1;
@@ -1933,19 +1968,21 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   double a_new = a0;
   out.remeter_passes = 1;
   out.remeter_converged = false;
+  std::unique_ptr<PrintGridMedianEval> fitted_median;
   if (!why) {
     pc.scene.curves = fitted;
     pc.scene.k[1] = gf;
     pc.scene.k[2] = bf;
+    fitted_median = std::make_unique<PrintGridMedianEval>(pc, *d.prof, cf, gf, bf);
     double lo = d.a_lo, hi = d.a_hi;
-    const float L_lo = print_grid_median_L(pc, *d.prof, cf, lo, gf, bf);
-    const float L_hi = print_grid_median_L(pc, *d.prof, cf, hi, gf, bf);
+    const float L_lo = fitted_median->eval(lo);
+    const float L_hi = fitted_median->eval(hi);
     if (L_lo < target_real || L_hi > target_real) {
       why = "clip";
     } else {
       for (int it = 0; it < 48 && hi - lo > 1e-9; ++it) {
         const double mid = 0.5 * (lo + hi);
-        if (print_grid_median_L(pc, *d.prof, cf, mid, gf, bf) > target_real) lo = mid;
+        if (fitted_median->eval(mid) > target_real) lo = mid;
         else hi = mid;
       }
       a_new = 0.5 * (lo + hi);
@@ -1989,7 +2026,7 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
     b = bf;
     curve = pc.scene;
     out.params = {1.0f, g, b, 1.0f};
-    out.median_L = print_grid_median_L(pc, *d.prof, cf, a, g, b);
+    out.median_L = fitted_median->eval(a);
     const float e_new = (float)std::pow(10.0, a);
     out.parts_export = model.loss_parts_model(e_new, g, b, fitted, mu.data(), sigma.data());
     out.neutral_export = model.neutral_stats_model(e_new, g, b, fitted);

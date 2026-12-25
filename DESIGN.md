@@ -93,7 +93,7 @@ flowchart TB
   subgraph print ["Print"]
     direction TB
     m2["Input matrix (E = 1)<br/>3×3 matrix"] --> k2["Soft knee<br/>formula"]
-    k2 --> c2["Print curves<br/>per-channel table, 4096"]
+    k2 --> c2["Print curves<br/>per-channel table, 65536"]
     c2 --> t2["Print table<br/>3D LUT, 45³"]
     t2 --> s2["To linear sRGB<br/>3×3 matrix"]
     s2 --> o2["Output curve<br/>formula"]
@@ -135,8 +135,9 @@ curve shown is sRGB.*
 | 3D LUT | thick | Interpolated 3D colour cube indexed by all three channels. |
 | formula / gain per channel | dotted | Closed-form per-pixel function or channel multiplier. |
 
-Chart-profile table sizes (4096-entry curves, 45³ LUT) come from the ICC files; print profiles use the same sizes as
-code constants. On CUDA builds, search previews and clip checks run on the GPU; full-resolution debayer/pixel-shift merge
+Chart-profile table sizes (4096-entry curves, 45³ LUT) come from the ICC files; rendered print profiles use 65536-entry
+float input curves with the same 45³ LUT (embedded print ICCs keep 4096-entry curves for ICC v2 `mft2` compatibility).
+On CUDA builds, search previews and clip checks run on the GPU; full-resolution debayer/pixel-shift merge
 and conversion also run on the GPU for Sony RGGB RGB-LED scans written as sRGB, ClayRGB, LargeRGB, or linear sRGB. All other
 inputs and outputs convert on the CPU.
 
@@ -159,7 +160,7 @@ balance → flat field (on the mosaic) → film-base balance → demosaic with c
 | Output | Chain |
 |---|---|
 | Scene picture (`--scene -P srgb`) | formula (debayer) → gain grid → 3×3 matrix → formula (knee) → 1D tables (4096) → 3D LUT (45³) → 3×3 matrix → formula (shoulder) → luminance table (8193) → formula (sRGB curve) |
-| Print (`-P srgb`) | formula (debayer) → gain grid → 3×3 matrix → formula (knee) → 1D tables (4096) → 3D LUT (45³) → 3×3 matrix → formula (sRGB curve) |
+| Print (`-P srgb`) | formula (debayer) → gain grid → 3×3 matrix → formula (knee) → 1D tables (65536) → 3D LUT (45³) → 3×3 matrix → formula (sRGB curve) |
 | Density file | formula (debayer) → gain grid → 3×3 matrix → formula (log) → 3×3 matrix → formula (code) |
 | Density file's CLF | 3×3 matrix → 1D tables (4096) → formula (range) → 3D LUT (45³, neutral greys) → 3×3 matrix → 3×3 matrix → formula (range) → 1D tables (4096) → 3×3 matrix (scale) → 3D LUT (45³) → formula (sRGB curve) |
 
@@ -853,15 +854,16 @@ encoded in the generated ICC profile.*
 
 ### How it is computed
 
-Rather than running spectral math per pixel, negicc compiles the chain into a single ICC profile shaped like a chart
-profile: three 4096-entry input curves and one `45³` 3D LUT.
+Rather than running spectral math per pixel, negicc compiles the chain into a profile shaped like a chart profile:
+three 65536-entry float input curves and one `45³` 3D LUT for rendered conversions (the embedded ICC written on raw
+exports without `-P` keeps 4096-entry `mft2` input curves for ICC v2 compatibility).
 
 ```mermaid
 flowchart TB
   e(["E"]) -.-> scan
   scan["Input matrix<br/>3×3 matrix"] --> knee["Soft knee<br/>formula"]
   knee --> curves
-  subgraph curves ["Input curves: table, 4096"]
+  subgraph curves ["Input curves: table, 65536"]
     direction LR
     c1["Film density"] --> c2["Grey balance"] --> c3["Paper's curve"]
   end
@@ -884,13 +886,24 @@ flowchart TB
   class knee,out fx
 ```
 
-*The compiled print chain (borders match the overview legend). The steep S-shaped paper curve lives in the 4096-entry
-input tables; the smooth colour conversion lives in the fixed `45³` LUT.*
+*The compiled print chain (borders match the overview legend). The steep S-shaped paper curve lives in the 65536-entry
+float input tables; the smooth colour conversion lives in the fixed `45³` LUT.*
 
 This split is fast and accurate: the `45³` table depends only on the film stock and material and is built once, while
-trying a new print exposure `A` or balance `g`, `b` only regenerates the three 1D curves. Inside the curves, each
-channel's density maps through the **grey balance curve** (5.2), subtracts `A`, scales by the bracket's `1 + tilt`, and
-passes through the rescaled paper curve.
+trying a new print exposure `A` or balance `g`, `b` only changes the three 1D curves. Inside the curves, each channel's
+density maps through the **grey balance curve** (5.2), subtracts `A`, scales by the bracket's `1 + tilt`, and passes
+through the rescaled paper curve. Using one float knot per 16-bit negative code eliminates the chord-interpolation cast
+and highlight stepping of a 4096-entry table at dense film codes (where `-log10` is steepest).
+
+During print search (`intent_loss`, `A0` bisection, and the golden-section `A` line search) and `fit_print_curves`'s
+`A` re-metering bisection, negicc does not rebuild `3 × 65536` tables on every candidate or bisection step: because the
+built-in grey-balance and paper curves are monotone, `PrintContinuum::apply_trc_at` evaluates only the two bracketing
+65536-grid knots per sample (using cached `atanh`/`log10` grid values), matching the full 65536-entry tables
+bit-for-bit while avoiding repeated table builds and allocations. In `fit_print_curves`, the joint curve fit
+(`PrintCellModel`) already evaluates the analytical curve directly per cell, and `PrintTrcEvaluator` precomputes an
+`A`-independent prefix minimum once when white-light print curves are active so every `A`-bisection step also evaluates
+only the grid samples' bracketing knots; full `3 × 65536` float tables are materialized only for outer preview/clip
+passes and the final full-resolution render.
 
 Code: `src/print/print_material.cc`, `src/print/print_icc.cc`.
 
@@ -1097,7 +1110,7 @@ flowchart TB
   end
   subgraph run ["At conversion"]
     direction LR
-    in["Input matrix, knee<br/>3×3 matrix, formula"] --> pc["Print curves<br/>per-channel table, 4096"]
+    in["Input matrix, knee<br/>3×3 matrix, formula"] --> pc["Print curves<br/>per-channel table, 65536"]
     pc --> pt["Print table<br/>3D LUT, 45³"]
     pt --> out["Output<br/>3×3 matrix, formula"]
   end
