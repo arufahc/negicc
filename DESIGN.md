@@ -925,11 +925,12 @@ amounts to each standard measure (scanner-independent), using the stock's datash
 
 ### Unprofiled stocks and synthesised grey-balance curves
 
-When a film stock has no IT8 chart measurements—either a `-p <bundle>` whose `bundle.json` carries a `film_model`
-without measured `grey_balance_curves`, an external spektrafilm-format colour negative JSON passed to
-`--film_stock <file.json>`, or the no-JSON generic C-41 fallback `--film_stock c41` (`generic_c41`)—negicc derives the
-print chain at runtime from the film's datasheet spectral model (`base`, three `dye` spectra, `log_exposure`, and
-`neutral` characteristic curves):
+When a film stock has no IT8 chart measurements—either one of the thirteen built-in spektrafilm colour negative profiles
+under `3rd_party/spektrafilm/films/` (`--film_stock <id>`, `--list_profiles` lists them), a `-p <bundle>` whose
+`bundle.json` carries a `film_model` without measured `grey_balance_curves`, an external spektrafilm-format colour
+negative JSON passed to `--film_stock <file.json>`, or the no-JSON generic C-41 fallback `--film_stock c41`
+(`generic_c41`)—negicc derives the print chain at runtime from the film's datasheet spectral model (`base`, three `dye`
+spectra, `log_exposure`, and `neutral` characteristic curves):
 
 1. **Synthesised density matrix:** combines the scanning light spectrum (donor bundle's RGB LEDs under `--light_source
    tri`, or D65 × linear Rec.2020 observer under `--light_source d65`, treating wavelengths past `measured_to_nm` as
@@ -954,7 +955,8 @@ print chain at runtime from the film's datasheet spectral model (`base`, three `
    per-frame green and blue density slopes on top of the synthesised curves to absorb batch, lab, camera, or cross-stock
    mismatch; under narrow-band RGB LED, `--fit_curves` is white-light only and refused when forced on.
 
-Code: `src/print/density.cc`, `src/print/grey_balance.cc`; measured matrices and curves live in `bundle.json`.
+Code: `src/print/density.cc`, `src/print/grey_balance.cc`, `src/print/film_stock.cc`; measured matrices and curves live
+in `bundle.json`.
 
 ## 5.3 Print materials and settings
 

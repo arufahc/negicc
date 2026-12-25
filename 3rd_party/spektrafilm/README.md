@@ -1,4 +1,10 @@
-# spektrafilm print profiles
+# spektrafilm profiles
+
+This directory holds unmodified datasheet print material profiles (`profiles/`) and colour negative film profiles
+(`films/`) from [spektrafilm](https://github.com/andreavolpato/spektrafilm) and
+[Negs](https://github.com/noahhaasis/negs), plus spektrafilm's Schott KG3 heat-filter table (`kg3.h`).
+
+## Print material profiles (`profiles/`)
 
 The first eight print profiles below are from [spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea
 Volpato, unmodified, from commit `3bb2c2d2801ff68b92019cf1dbcbb133d60832bc` (`src/spektrafilm/data/profiles/`). The
@@ -46,9 +52,35 @@ this licence as `LICENSE.spektrafilm`.
 
 The profiles are models built from datasheets and have not been compared with real prints.
 
+## Colour negative film profiles (`films/`)
+
+Thirteen colour negative film profiles from [spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea
+Volpato, unmodified, from commit `3bb2c2d2801ff68b92019cf1dbcbb133d60832bc` (`src/spektrafilm/data/profiles/`),
+under CC BY-SA 4.0 (`SPEKTRAFILM_LICENSE.txt`). `neg_process` builds them in for print emulation (`--film_stock <id>`
+or `--film_stock <path.json>`, `--list_profiles` lists them); because they have no measured scene ICC brackets,
+`--scene` requires a profiled bundle.
+
+| File | Film stock |
+|---|---|
+| `films/fujifilm_c200.json` | Fujifilm C200 |
+| `films/fujifilm_pro_400h.json` | Fujifilm Pro 400H |
+| `films/fujifilm_xtra_400.json` | Fujifilm X-Tra 400 |
+| `films/kodak_gold_200.json` | Kodak Gold 200 |
+| `films/kodak_portra_800.json` | Kodak Portra 800 |
+| `films/kodak_portra_800_push1.json` | Kodak Portra 800 (Push 1) |
+| `films/kodak_portra_800_push2.json` | Kodak Portra 800 (Push 2) |
+| `films/kodak_ultramax_400.json` | Kodak Ultramax 400 |
+| `films/kodak_verita_200d.json` | Kodak Verita 200D |
+| `films/kodak_vision3_50d.json` | Kodak Vision3 50D |
+| `films/kodak_vision3_200t.json` | Kodak Vision3 200T |
+| `films/kodak_vision3_250d.json` | Kodak Vision3 250D |
+| `films/kodak_vision3_500t.json` | Kodak Vision3 500T |
+
 `kg3.h` is spektrafilm's Schott KG3 heat filter transmission
 (`src/spektrafilm/data/filters/heat_absorbing/schott/KG3.csv` at the same commit, row for row, under spektrafilm's
 GPL-3.0), the filter of the TH-KG3 printer lamp the profiles name; `print_material.cc` reads it as spektrafilm does.
 The header says how it was exported.
 
 To add a print material, copy its spektrafilm profile into `profiles/`, add its hash to `SHA256SUMS`, and rebuild.
+To add a datasheet colour negative film stock, copy its spektrafilm profile into `films/`, add its hash to
+`SHA256SUMS`, and rebuild.

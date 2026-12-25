@@ -573,6 +573,17 @@ static int prepare_profile(const Options& o, Setup& s) {
         return 1;
       }
       s.is_bundle = true;
+    } else if (std::string canon_id; const EmbeddedFile* ef = negicc::find_builtin_film_stock(o.film_stock, &canon_id)) {
+      ProfileBundle donor;
+      if (!load_donor(donor)) return 1;
+      const std::string text(reinterpret_cast<const char*>(ef->data), ef->size);
+      const std::string src = std::string("[built-in] ") + ef->name;
+      std::string err;
+      if (!negicc::load_spektrafilm_film(text, canon_id, src, donor, bundle, err)) {
+        log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
+        return 1;
+      }
+      s.is_bundle = true;
     } else {
       std::string error;
       const std::string key = embedded_bundle_key(o.film_stock, light, error);
@@ -5368,7 +5379,8 @@ int run_virtual(const Options& o) {
   std::string err;
   const std::string key = negicc::embedded_bundle_key(o.film_stock, "tri", err);
   if (key.empty()) {
-    if (negicc::is_film_stock_file(o.film_stock) || negicc::is_generic_c41_stock(o.film_stock)) {
+    if (negicc::is_film_stock_file(o.film_stock) || negicc::is_generic_c41_stock(o.film_stock) ||
+        negicc::find_builtin_film_stock(o.film_stock) != nullptr) {
       log_error("--material virtual with --film_stock '%s': unprofiled / datasheet film stocks have no layer_response "
                 "table (requires a profiled bundle: portra400, portra160 or ektar100)\n",
                 control_escaped(o.film_stock).c_str());
