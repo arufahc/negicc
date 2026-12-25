@@ -419,9 +419,10 @@ struct CurveFitResult {
   // Why the fit fell back to Auto's result with no curves, or null when it did not: "cells" (fewer than 8 grid cells in
   // range, so no fit ran), "start" (Auto's start could not keep target_L within the E bounds, so no fit ran; the
   // re-meter still runs on Auto's values), "shape" (still past the shape after three rounds of scaling), "clip" (E
-  // would leave [e_lo, e_hi] to keep Auto's median L*), or "intent_lightness" (Auto's grid median L* outside
+  // would leave [e_lo, e_hi] to keep Auto's median L*), "intent_lightness" (Auto's grid median L* outside
   // [kIntentMinL, kIntentMaxL]: the intent failed, and E is re-metered so the grid's median L* is the nearer end of
-  // that range instead of kept at Auto's).
+  // that range instead of kept at Auto's), or an opt-in uncalibrated-RGB safety guard ("clip_guard", "loss", or
+  // "intent_ab").
   const char* fallback = nullptr;
   bool intent_lightness_failed = false;
   // On "intent_lightness": the L* E was re-metered to, whether the re-meter stopped at a bound of E before reaching

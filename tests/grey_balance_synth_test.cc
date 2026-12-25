@@ -510,6 +510,9 @@ int main() {
       Setup s_begin;
       s_begin.is_bundle = true;
       s_begin.bundle = syn_file;
+      s_begin.r_coeff = {1.0f, 0.0f, 0.0f};
+      s_begin.g_coeff = {0.0f, 1.0f, 0.0f};
+      s_begin.b_coeff = {0.0f, 0.0f, 1.0f};
       Conversion c_begin;
       check(begin_conversion(o_base, s_begin, c_begin) == 0, "begin_conversion succeeds for synthesized film base");
       const std::vector<int> expect_fb = {syn_file.profile_film_base_rgb[0], syn_file.profile_film_base_rgb[1],

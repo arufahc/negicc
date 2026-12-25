@@ -63,12 +63,16 @@ struct IntentLoss {
 // The input curves of a profile with the gains g and b in them, after the knee (the print, print_icc.cc
 // PrintContinuum): three tables of trc_size entries each, as ParsedFilmProfile::in_trc holds them.
 using GainCurves = std::function<void(float g, float b, std::vector<float> trc[3])>;
+// Pixel-batch evaluator matching apply_trc on GainCurves's tables bit for bit, so intent_loss and intent_cells
+// evaluate small grids without building 3 x 65536 input tables per candidate.
+using GainTrcEval = std::function<void(float g, float b, const negicc::Rgb* in, negicc::Rgb* out, int n)>;
 
 struct SolverConfig {
   const ::ProfileData* prof = nullptr;
   // When set, a candidate's g and b go into prof's input curves, after the knee, and its matrix carries E alone, as
   // the print's conversion renders it; intent_cells and intent_loss (the search's optimiser) read it.
   const GainCurves* gain_curves = nullptr;
+  const GainTrcEval* gain_trc_eval = nullptr;
   float knee = 0.95f;
   // Highlight shoulder x_hi (negicc.h set_shoulder); 1.0 is off.
   float shoulder = 1.0f;
@@ -274,7 +278,7 @@ struct PrintKnobResult {
 using PrintTableEntries = std::function<void(double a, double g, double b, const int k[3], float out[3][2])>;
 // The knobs on a print, solved on the print's own profile (search_common.cc).
 // print_at(a, g, b, prof) builds the print profile at mid grey a with gains g, b in its curves, its input tables of
-// kPrintIccPoints entries; entries_at gives two entries of each of those tables, the only ones the solve's grey reads
+// kPrintTrcPoints entries; entries_at gives two entries of each of those tables, the only ones the solve's grey reads
 // once it is found. A stays within [a_lo, a_hi], the range the print's curves are defined on (PrintContinuum::a_lo,
 // a_hi). gains_held: g and b change no colour on this print (ContinuousPrint::gains_held): brightness moves A alone,
 // and tint or warmth leave it limited. A PrintProfile's knobs: the form in the print part below.
@@ -477,7 +481,10 @@ class SearchFrame {
   // fixed_point() measures. The screening passes carry 1.
   // The print's gains in its curves (SolverConfig::gain_curves) for every render and optimiser pass; null: in the
   // matrix. The callee outlives the frame.
-  void set_gain_curves(const GainCurves* gc) { gain_curves_ = gc; }
+  void set_gain_curves(const GainCurves* gc, const GainTrcEval* ge = nullptr) {
+    gain_curves_ = gc;
+    gain_trc_eval_ = ge;
+  }
   void set_shoulder(float x_hi, bool automatic);
   float shoulder_of(const ConversionParams& p) const;
   // The parameters every search() holds (ParamSearchOptions::pin_mask), E in the search's units.
@@ -605,6 +612,7 @@ class SearchFrame {
   float e_norm_ = 1.0f;
   PreviewRenderer* renderer_ = nullptr;   // ParamSearchOptions::renderer: null for the CPU's passes
   const GainCurves* gain_curves_ = nullptr;   // set_gain_curves
+  const GainTrcEval* gain_trc_eval_ = nullptr;
   float shoulder_fixed_ = 1.0f;
   unsigned pin_mask_ = 0;
   float pin_e_ = 1.0f, pin_g_ = 1.0f, pin_b_ = 1.0f;

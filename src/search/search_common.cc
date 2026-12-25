@@ -595,6 +595,7 @@ std::vector<float> SearchFrame::optimiser_lab(int target_idx, const ConversionPa
   cfg.knee = AUTO_KNEE;
   cfg.shoulder = cp.shoulder;
   cfg.gain_curves = gain_curves_;
+  cfg.gain_trc_eval = gain_trc_eval_;
   const int n = stats_.grid_w * stats_.grid_h;
   std::vector<float> lab((size_t)n * 3);
   intent_cells(cfg, input_matrix_, stats_.grid.data(), n, {cp.e, cp.g, cp.b}, lab.data());
@@ -615,6 +616,7 @@ void SearchFrame::update_correction(int target_idx, const ConversionParams& para
   cfg.knee = AUTO_KNEE;
   cfg.shoulder = params.shoulder;
   cfg.gain_curves = gain_curves_;
+  cfg.gain_trc_eval = gain_trc_eval_;
   intent_cells(cfg, input_matrix_, stats_.grid.data(), n, {params.e, params.g, params.b}, optimiser.data());
   std::vector<float>& c = correction_[target_idx];
   c.resize(picture.size());
@@ -794,6 +796,7 @@ float SearchFrame::search(int target_idx, const std::vector<float>& mu, const st
   cfg.knee = AUTO_KNEE;
   cfg.shoulder = initial ? shoulder_of(*initial) : shoulder_fixed_;
   cfg.gain_curves = gain_curves_;
+  cfg.gain_trc_eval = gain_trc_eval_;
   if (pullback_search) {
     Enclosure enc;
     const float g_scale = bundle_.has_crosstalk ? 1.0f : e_norm_;
@@ -1271,8 +1274,8 @@ bool solve_print_knobs(const std::function<void(double a, double g, double b, Pa
   const negicc::Rgb grey_in = GreyPoint(prof.data).grey_corrected(log_t0, one, one);
   const float grey_in_c[3] = {grey_in.r, grey_in.g, grey_in.b};
   for (int c = 0; c < 3; ++c) {
-    if (prof.data.in_trc_size[c] != kPrintIccPoints) return false;   // not a print profile's tables
     const int n = prof.data.in_trc_size[c];
+    if (n != kPrintTrcPoints || (int)prof.in_trc[c].size() != n) return false;   // not a print profile's tables
     k[c] = (int)(grey_in_c[c] * (n - 1));   // as apply_trc indexes the table
     k[c] = k[c] < 0 ? 0 : (k[c] > n - 2 ? n - 2 : k[c]);
   }

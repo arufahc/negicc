@@ -78,7 +78,7 @@ flowchart TB
     k1 --> c1["Input curves<br/>per-channel table, 4096"]
     c1 --> t1["Colour table<br/>3D LUT, 45³"]
     t1 --> s1["To linear sRGB<br/>3×3 matrix"]
-    s1 --> sh["Shoulder<br/>formula, per channel<br/>sRGB, ClayRGB, LargeRGB"]
+    s1 --> sh["Shoulder<br/>formula, ratio-preserving<br/>sRGB, ClayRGB, LargeRGB"]
     sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ClayRGB, LargeRGB"]
     tone --> o1["Output curve<br/>formula"]
     o1 --> f1[("Picture")]
@@ -93,7 +93,7 @@ flowchart TB
   subgraph print ["Print"]
     direction TB
     m2["Input matrix (E = 1)<br/>3×3 matrix"] --> k2["Soft knee<br/>formula"]
-    k2 --> c2["Print curves<br/>per-channel table, 4096"]
+    k2 --> c2["Print curves<br/>per-channel table, 65536"]
     c2 --> t2["Print table<br/>3D LUT, 45³"]
     t2 --> s2["To linear sRGB<br/>3×3 matrix"]
     s2 --> o2["Output curve<br/>formula"]
@@ -135,8 +135,9 @@ curve shown is sRGB.*
 | 3D LUT | thick | Interpolated 3D colour cube indexed by all three channels. |
 | formula / gain per channel | dotted | Closed-form per-pixel function or channel multiplier. |
 
-Chart-profile table sizes (4096-entry curves, 45³ LUT) come from the ICC files; print profiles use the same sizes as
-code constants. On CUDA builds, search previews and clip checks run on the GPU; full-resolution debayer/pixel-shift merge
+Chart-profile table sizes (4096-entry curves, 45³ LUT) come from the ICC files; rendered print profiles use 65536-entry
+float input curves with the same 45³ LUT (embedded print ICCs keep 4096-entry curves for ICC v2 `mft2` compatibility).
+On CUDA builds, search previews and clip checks run on the GPU; full-resolution debayer/pixel-shift merge
 and conversion also run on the GPU for Sony RGGB RGB-LED scans written as sRGB, ClayRGB, LargeRGB, or linear sRGB. All other
 inputs and outputs convert on the CPU.
 
@@ -159,16 +160,17 @@ balance → flat field (on the mosaic) → film-base balance → demosaic with c
 | Output | Chain |
 |---|---|
 | Scene picture (`--scene -P srgb`) | formula (debayer) → gain grid → 3×3 matrix → formula (knee) → 1D tables (4096) → 3D LUT (45³) → 3×3 matrix → formula (shoulder) → luminance table (8193) → formula (sRGB curve) |
-| Print (`-P srgb`) | formula (debayer) → gain grid → 3×3 matrix → formula (knee) → 1D tables (4096) → 3D LUT (45³) → 3×3 matrix → formula (sRGB curve) |
+| Print (`-P srgb`) | formula (debayer) → gain grid → 3×3 matrix → formula (knee) → 1D tables (65536) → 3D LUT (45³) → 3×3 matrix → formula (sRGB curve) |
 | Density file | formula (debayer) → gain grid → 3×3 matrix → formula (log) → 3×3 matrix → formula (code) |
 | Density file's CLF | 3×3 matrix → 1D tables (4096) → formula (range) → 3D LUT (45³, neutral greys) → 3×3 matrix → 3×3 matrix → formula (range) → 1D tables (4096) → 3×3 matrix (scale) → 3D LUT (45³) → formula (sRGB curve) |
 
 In the CLF, three of the four matrices carry offsets (the scale matrix before the colour 3D LUT does not); the first
 four nodes are emitted only when the print search ran, and the range and neutral-greys nodes are omitted for SP-3000
 looks. For other scene outputs (`--scene`): `-P clay` (ClayRGB, D65, gamma 2.1992) and `-P large`
-(LargeRGB / ROMM RGB, D50, gamma 1.8008) retain negative linear sRGB values (keeping the upper clamp
-after the shoulder), convert via the embedded profiles' 3×3 matrix `p⁻¹ s` to target linear RGB with exact white-point
-adaptation, and encode with the profile's gamma; `-P srgb-g10` (`srgb-linear`)
+(LargeRGB / ROMM RGB, D50, gamma 1.8008) keep linear sRGB unclamped (both below 0 and above 1) through the
+ratio-preserving shoulder and tone curve—whose luminance step is read from `[0, 1]`-clamped linear sRGB so every
+in-sRGB colour matches `-P srgb`—then convert via the embedded profiles' 3×3 matrix `p⁻¹ s` to target linear RGB with
+exact white-point adaptation, clamp to `[0, 1]` in the target space, and encode with the profile's gamma; `-P srgb-g10` (`srgb-linear`)
 writes linear sRGB without shoulder, tone curve, or output curve; an ICC output goes from PCS directly through
 Little-CMS without curve fit (on a fresh run), shoulder, or tone curve; omitting `-P` writes post-knee RGB with the
 chart profile embedded.
@@ -274,16 +276,21 @@ available source:
 
 1. **Unexposed film capture** (`--film_base <file>[:x,y,w,h]`), scaled by the shutter × ISO ratio (single CFA RAW or
    4-shot pixel shift). Most reliable source.
-2. **Frame rebate**, detected automatically on single CFA RAWs, pixel-shift captures, and linear DNGs. Rejected if
-   thinner film elsewhere in the scan is over half a stop brighter or (under RGB LED) clipped.
+2. **Frame rebate**, detected automatically on single CFA RAWs, pixel-shift captures, linear DNGs, and white-light RGB
+   files (TIFF/JPEG) whose frame detection finds physical non-picture strip bounds (film holder/carrier edge, bare
+   light/strip end, hard frame end, or 35mm perforations, with a complete frame and strong transverse edges; cropped
+   RGB pictures without physical bounds stay on thinnest-film statistics). Rejected if thinner film elsewhere in the
+   scan is over half a stop brighter or (under RGB LED) clipped.
 3. **Thinnest film in the scan** (brightest 0.5 %), excluding bare light and the film holder. Bare light is detected by
    clipping and border/sprocket geometry under RGB LED, or by being bluer than the orange mask under white light.
 4. **Stored profile-set base**, scaled by exposure.
 
 Channels are scaled so the base reads `55000 / 65535` (about `0.839`). On white-light RAWs and linear DNGs, the base is
 also used before demosaic as per-channel mosaic gains matching the profile set's base colour, preventing dense regions
-from clipping negative through the camera matrix when the lamp colour differs. The JSON sidecar records the base and its
-source so later runs can reuse a captured base.
+from clipping negative through the camera matrix when the lamp colour differs. On white-light C-41 bundles (`R/B > 2.0`),
+an RGB file without an embedded ICC profile decoded as 16-bit linear (`tiff:linear`) or with a pre-neutralized base
+(`R/B < 1.6`) is logged with a warning and recorded under `film_base.uncalibrated_rgb` in the sidecar. The JSON sidecar
+records the base and its source so later runs can reuse a captured base.
 
 Code: `src/preprocess/film_base.cc`, `src/preprocess/frame_detector.cc`, `src/cli/pipeline.cc`,
 `src/profiles/profile_bundle.cc`.
@@ -517,7 +524,7 @@ flowchart TB
   knee --> curves["Input curves<br/>per-channel table, 4096"]
   curves --> table["Colour table<br/>3D LUT, 45³"]
   table --> srgb["To linear sRGB<br/>3×3 matrix"]
-  srgb --> sh["Highlight shoulder<br/>formula, per channel<br/>sRGB, ClayRGB, LargeRGB"]
+  srgb --> sh["Highlight shoulder<br/>formula, ratio-preserving<br/>sRGB, ClayRGB, LargeRGB"]
   sh --> tone["Tone curve<br/>one table, 8193<br/>sRGB, ClayRGB, LargeRGB"]
   tone --> enc["Output curve<br/>formula"]
   enc --> file[("Picture file")]
@@ -542,10 +549,11 @@ flowchart TB
 on luminance and carries colour difference forward (4.5).*
 
 The highlight shoulder and tone curve act in linear sRGB. Chart profiles place chart white at linear sRGB `1.0` while
-retaining headroom above it (`0.75` of the input curve range). The **highlight shoulder** rolls each channel smoothly
-toward a ceiling just below white so the brightest `0.5 %` of pixels land near sRGB 242 (disabled when they are already
-at or below 242). It is always measured at the final settings after curve and CLUT fits. Prints omit the shoulder because
-the paper curve rolls off highlights naturally.
+retaining headroom above it (`0.75` of the input curve range). The **highlight shoulder** rolls the peak channel
+`M = max(R, G, B)` smoothly toward a ceiling just below white and scales all three channels by `f(M) / M`—preserving
+linear channel ratios and chromaticity—so the brightest `0.5 %` of pixels land near sRGB 242 (disabled when they are
+already at or below 242). It is always measured at the final settings after curve and CLUT fits. Prints omit the
+shoulder because the paper curve rolls off highlights naturally.
 
 Output encoding rules for `-P clay`, `-P large`, `srgb-g10` / `srgb-linear`, custom ICC profiles, and omitted `-P` are
 summarised in section 1.
@@ -668,7 +676,15 @@ pulling neutral anchors toward grey by `evidence / (evidence + 12)`. The search'
 check on overall green–magenta balance with a slight lean toward magenta. A guard avoids ending more than `0.5` `a*`
 units greener than the search result (except in deep shadows, where magenta casts can still shift greener).
 
-**Limitations:** the prior (`12`), magenta lean, and guard threshold are empirical constants, and deep shadows often
+When a white-light C-41 RGB file is classified as uncalibrated (`film_base.uncalibrated_rgb`: untagged 16-bit
+`tiff:linear` or pre-neutralized base `R/B < 1.6`), `uncalibrated_rgb_curve_fit_options()` enables opt-in safety guards
+on both scene and print curve fits (default `0` = off on all calibrated RAWs, linear DNGs, and ICC-tagged orange-mask
+scans): a redward hinge bounding the guard's means at `max(auto_a, 0) + 4.0` (so strong green casts can still neutralize
+unimpeded while excess redward blowups are capped), and post-fit fallbacks to Auto's gains with no curves if
+single-channel white or black grid clipping rises by more than `2%` (`clip_guard`), post-fit data loss remains above `25`
+with less than 20% reduction (`loss`), or export intent colour loss worsens by more than `4` (`intent_ab`).
+
+**Limitations:** the prior (`12`), magenta lean, and guard thresholds are empirical constants, and deep shadows often
 lack neutral cells.
 
 Code: `src/search/fit_curves.cc`, `src/search/fit_curves.h`.
@@ -692,9 +708,11 @@ Cells are weighted by `1 / sigma²` and smoothed in two stages: a local-linear c
 kernel over `(L*, a*, b*)`. Each part is shrunk toward zero where support is sparse by `n / (n + prior)` (prior `4`
 cells normally, or `0.25` for the colour part on white-light scenes held at the print's exposure).
 
-The resulting shift is baked into the 3D LUT by passing each node through the pre-fit shoulder, shifting in Lab, and
-inverting back (falling back to a direct delta past the shoulder ceiling). Prints, ICC profiles, and CLFs therefore all
-carry it. The final shoulder is then re-measured on the moved picture without rebuilding the table.
+The resulting shift is baked into the 3D LUT by passing each node through the pre-fit ratio-preserving shoulder,
+shifting in Lab, and inverting the peak through a C¹ bijection that matches the shoulder up to slope `0.20` and
+transitions smoothly to unit slope above it (avoiding both a cliff at the ceiling and ceiling blow-up). Prints, ICC
+profiles, and CLFs therefore all carry it. The final shoulder is then re-measured on the moved picture without
+rebuilding the table.
 
 **Activation:** `--fit_clut auto` (default) enables it on all white-light pictures (scenes, papers, and SP-3000 looks)
 and leaves it off on RGB LED. `--fit_clut on` forces it on either light (refused for density files without `--print`);
@@ -836,15 +854,16 @@ encoded in the generated ICC profile.*
 
 ### How it is computed
 
-Rather than running spectral math per pixel, negicc compiles the chain into a single ICC profile shaped like a chart
-profile: three 4096-entry input curves and one `45³` 3D LUT.
+Rather than running spectral math per pixel, negicc compiles the chain into a profile shaped like a chart profile:
+three 65536-entry float input curves and one `45³` 3D LUT for rendered conversions (the embedded ICC written on raw
+exports without `-P` keeps 4096-entry `mft2` input curves for ICC v2 compatibility).
 
 ```mermaid
 flowchart TB
   e(["E"]) -.-> scan
   scan["Input matrix<br/>3×3 matrix"] --> knee["Soft knee<br/>formula"]
   knee --> curves
-  subgraph curves ["Input curves: table, 4096"]
+  subgraph curves ["Input curves: table, 65536"]
     direction LR
     c1["Film density"] --> c2["Grey balance"] --> c3["Paper's curve"]
   end
@@ -867,13 +886,24 @@ flowchart TB
   class knee,out fx
 ```
 
-*The compiled print chain (borders match the overview legend). The steep S-shaped paper curve lives in the 4096-entry
-input tables; the smooth colour conversion lives in the fixed `45³` LUT.*
+*The compiled print chain (borders match the overview legend). The steep S-shaped paper curve lives in the 65536-entry
+float input tables; the smooth colour conversion lives in the fixed `45³` LUT.*
 
 This split is fast and accurate: the `45³` table depends only on the film stock and material and is built once, while
-trying a new print exposure `A` or balance `g`, `b` only regenerates the three 1D curves. Inside the curves, each
-channel's density maps through the **grey balance curve** (5.2), subtracts `A`, scales by the bracket's `1 + tilt`, and
-passes through the rescaled paper curve.
+trying a new print exposure `A` or balance `g`, `b` only changes the three 1D curves. Inside the curves, each channel's
+density maps through the **grey balance curve** (5.2), subtracts `A`, scales by the bracket's `1 + tilt`, and passes
+through the rescaled paper curve. Using one float knot per 16-bit negative code eliminates the chord-interpolation cast
+and highlight stepping of a 4096-entry table at dense film codes (where `-log10` is steepest).
+
+During print search (`intent_loss`, `A0` bisection, and the golden-section `A` line search) and `fit_print_curves`'s
+`A` re-metering bisection, negicc does not rebuild `3 × 65536` tables on every candidate or bisection step: because the
+built-in grey-balance and paper curves are monotone, `PrintContinuum::apply_trc_at` evaluates only the two bracketing
+65536-grid knots per sample (using cached `atanh`/`log10` grid values), matching the full 65536-entry tables
+bit-for-bit while avoiding repeated table builds and allocations. In `fit_print_curves`, the joint curve fit
+(`PrintCellModel`) already evaluates the analytical curve directly per cell, and `PrintTrcEvaluator` precomputes an
+`A`-independent prefix minimum once when white-light print curves are active so every `A`-bisection step also evaluates
+only the grid samples' bracketing knots; full `3 × 65536` float tables are materialized only for outer preview/clip
+passes and the final full-resolution render.
 
 Code: `src/print/print_material.cc`, `src/print/print_icc.cc`.
 
@@ -1111,7 +1141,7 @@ flowchart TB
   end
   subgraph run ["At conversion"]
     direction LR
-    in["Input matrix, knee<br/>3×3 matrix, formula"] --> pc["Print curves<br/>per-channel table, 4096"]
+    in["Input matrix, knee<br/>3×3 matrix, formula"] --> pc["Print curves<br/>per-channel table, 65536"]
     pc --> pt["Print table<br/>3D LUT, 45³"]
     pt --> out["Output<br/>3×3 matrix, formula"]
   end
