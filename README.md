@@ -22,6 +22,53 @@ Give `neg_process` the RAW file and the film stock. It reads the film base from 
 balance and contrast automatically; with `--roi auto` it also finds the frame. Next to the picture it writes a small JSON
 sidecar with everything it decided, so a conversion can be repeated or adjusted.
 
+Every picture conversion—scene mode, datasheet print emulation and SP-3000 looks—runs each pixel once through the same
+core structure after the shared scan front end (flat field, crosstalk removal or linear Rec.2020 decode, film-base
+scaling, 3×3 input matrix and soft knee): **per-channel 1D tone-response curves (TRC)** followed by a **`45 × 45 × 45`
+3D colour lookup table (cLUT)** into PCS XYZ and the output colour space. The difference between modes is how those
+tables are obtained: **scene mode** uses TRCs (4096 entries) and a cLUT profiled directly from IT8 chart scans, whereas
+**print emulation** and **SP-3000 looks** compute their TRCs (65536 float entries) and cLUT at runtime from the film's
+grey balance, dye spectra and the chosen print material or look ([DESIGN.md](DESIGN.md#1-overview)).
+
+## Scene mode and film profiles
+
+`--scene` converts a negative directly through the film stock's measured IT8 ICC profiles (`portra400`, `portra160`,
+`ektar100`, or a custom `-p` profile) with no print emulation—giving the most accurate colours and deeper shadow
+separation, followed by a ratio-preserving highlight shoulder, white-light curve/colour-table fits (under
+`--light_source d65`), and an automatic tone curve (`--tone_stage`).
+
+- **How the ICC profiles were generated:** an IT8 target (264 colour patches + 24-step grey scale) was photographed on
+  each stock across **7 exposure brackets** (−3 EV to +3 EV). Each frame was scanned with flat-field correction,
+  crosstalk removal (RGB LED) or camera daylight WB and colour matrix to linear Rec.2020 (white light), and film-base
+  normalisation, then fitted into an ICC v2 profile (`Target_1.icc`–`Target_7.icc`) with 1D grey-linearising input
+  curves (retaining highlight headroom) and a `45 × 45 × 45` 3D colour table ([DESIGN.md](DESIGN.md#3-the-profiles)).
+- **7 brackets (automatic or manual):** `neg_process` picks or blends the matching bracket automatically—anchoring
+  `--scene` exposure to the default print's search and solving colour balance there—or you can override the bracket
+  manually with `--target` (0-based index `0`–`6` or target name, e.g. `"Target 4"`) along with optional `-E`,
+  `--gain_g`, `--gain_b` and `--tone_stage off`.
+- **Measured grey balance for print emulation:** the 24 grey steps across all 7 brackets (168 neutral patches) also fit
+  a measured grey-balance curve (plus per-bracket mid-grey and contrast tilt) stored in `bundle.json`, which print
+  emulation uses to keep greys neutral across exposure without crossover (unprofiled datasheet stocks and `c41`
+  synthesise grey-balance curves from datasheet models instead;
+  [DESIGN.md](DESIGN.md#52-density-grey-balance-and-tilt)).
+- **TriLED wavelength adaptation and crosstalk:** the built-in RGB LED profiles assume LEDs at **634, 518 and 462 nm**
+  and a Sony A7R IV. For another RGB LED light, pass its preset or peak wavelengths/FWHM widths with
+  [`--light_source tri,...`](#another-rgb-light---light_source-tri) (`light=scanlight` or `r_nm`/`g_nm`/`b_nm`,
+  `r_width`/`g_width`/`b_width`) to adapt scan densities via the stock's dye spectra. For a single-shot capture with
+  another camera or light, also supply its 3×3
+  [crosstalk correction matrix](#setting-the-crosstalk-correction-matrix--r--g--b) (the inverse of bare-light
+  single-LED captures) via `-r`, `-g`, `-b`; three separate R, G and B captures need no crosstalk matrix.
+
+```sh
+# Scene mode: automatic, and with manual bracket, exposure and gains.
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --scene -P srgb -o scene.tif scan.RAW
+bin_out/neg_process --film_stock portra400 --light_source tri --scene --target 4 -E 1.15 --gain_g 0.98 --gain_b 1.04 --tone_stage off -P srgb -o scene.tif scan.ARW
+
+# TriLED with another RGB light (wavelength adaptation) and custom crosstalk matrix.
+bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660,g_nm=530,b_nm=455 --film_base base.ARW \
+    -r 1.0143 -0.0823 -0.0266 -g -0.1861 1.1618 -0.5193 -b 0.0349 -0.3236 1.1457 -P srgb -o out.tif scan.ARW
+```
+
 ## Print emulation
 
 ![Flower fields printed on Kodak Portra Endura paper and on Kodak Vision 2383 print film](samples/print_materials.jpg)
@@ -66,8 +113,9 @@ The RAW files are from the discuss.pixls.us Play Raw threads
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The strip is negicc's conversion of those files,
 shared under the same licence (CC BY-SA 4.0).
 
-For grading, `-P apd` (16-bit ADX16 TIFF) or `-P rp180 -o scan.dpx` (10-bit Cineon DPX) writes the negative's density
-instead. Adding `--print` writes a companion `.clf` file that applies the print in any OpenColorIO-capable tool:
+For grading, `-P statusm`, `-P rp180` (e.g. 10-bit Cineon `.dpx`) or `-P apd` (e.g. 16-bit ADX16 `.tif`) writes the
+negative's raw density above film base instead ([Density output](#density-output--p-statusm-rp180-apd)). Adding
+`--print` writes a companion `.clf` file that applies the print in any OpenColorIO-capable tool:
 
 ```sh
 bin_out/neg_process --film_stock portra400 --light_source tri -P apd --print kodak_2383 --film_base base.ARW -o scan.tif scan.ARW
@@ -87,9 +135,11 @@ colour crossover (e.g. green shadows and magenta highlights) assumes one of the 
 
 - **Matching RGB LED light:** your narrow-band RGB light matches the profiling light's spectrum — **634 nm (18 nm FWHM),
   518 nm (31 nm FWHM) and 462 nm (22 nm FWHM)** — with the matching camera or its crosstalk matrix.
-- **Your own RGB LED light:** pass your scanning light's spectrum with `--light_source tri,...` (`light=` or
-  `r_nm`/`g_nm`/`b_nm` and `r_width`/`g_width`/`b_width`) **and** supply the crosstalk correction matrix (`-r`, `-g`,
-  `-b`) for your camera + light combination (three separate R, G and B captures need no crosstalk matrix).
+- **Your own RGB LED light:** pass your scanning light's spectrum with
+  [`--light_source tri,...`](#another-rgb-light---light_source-tri) (`light=` or `r_nm`/`g_nm`/`b_nm` and
+  `r_width`/`g_width`/`b_width`) **and** supply the
+  [crosstalk correction matrix](#setting-the-crosstalk-correction-matrix--r--g--b) (`-r`, `-g`, `-b`) for your camera +
+  light combination (three separate R, G and B captures need no crosstalk matrix).
 - **White light (`--light_source d65`):** works with any camera and white lamp; `--fit_curves` and `--fit_clut` (both on
   by default) compensate for lamp and camera differences.
 
@@ -251,7 +301,7 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 | `--light_source tri,<key>=<value>,...` | Specify another RGB scanning light (`light=scanlight`, or `r_nm=`, `g_nm=`, `b_nm=`, `r_width=`, `g_width=`, `b_width=`; [below](#another-rgb-light---light_source-tri)). |
 | `-p`, `--film_profile` | Path to a profile set JSON/directory, or a single ICC profile. |
 | `-P srgb\|clay\|large\|srgb-g10\|<icc>` | Output picture colour space (printed on Kodak Portra Endura unless `--print` or `--scene` is given). |
-| `-P statusm\|rp180\|apd` | Write negative density above film base instead of a picture. |
+| `-P statusm\|rp180\|apd` | Write negative density above film base as 16-bit TIFF or 10-bit DPX instead of a picture ([below](#density-output--p-statusm-rp180-apd)). |
 | `--print <material>[,<key>=<value>...]` | Print material and settings (default `kodak_portra_endura`); `--print` alone lists all materials. |
 | `--scene` | Output the scene directly, with no print emulation. |
 | `-o`, `--output` | Output file path (`<output>.json` is written beside it unless `--no-metadata`). |
@@ -259,7 +309,7 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 | `--film_format 35mm\|645\|6x6\|6x7\|6x9\|auto` | Film format for `--roi auto` (default `35mm`). |
 | `--film_base auto\|scan\|<file>[:x,y,w,h]` | Film base: automatic, from the scan, or from an unexposed frame capture. |
 | `--flat <file>` | Flat-field calibration: a RAW of the empty gate or a `.npz` ([Flat field](#flat-field)). |
-| `--target N`, `-E`, `--gain_g`, `--gain_b` | With `--scene`: fix bracket, exposure or channel gains; unset values stay automatic. |
+| `--target N`, `-E`, `--gain_g`, `--gain_b` | With `--scene`: manually override bracket (0-based index `0`–`6` or target name), exposure or channel gains; unset values stay automatic. |
 | `--brightness`, `--tint`, `--warmth` | Adjust exposure, green/magenta and blue/yellow balance after the search. |
 | `--fit_curves auto\|off\|on` | White-light curve fit (default `auto`: on for white light). |
 | `--fit_clut auto\|on\|off` | Colour-table fit toward predicted colours (default `auto`: on for white light). |
@@ -267,7 +317,7 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 | `--skin lightness=<stops>,saturation=<x>,hue=<degrees>,portra[=<strength>],mask_out=<file>,mask_in=<file>` | Selective skin-tone adjustment and optional mask export/correction. |
 | `--rot`, `--hflip`, `--vflip` | Output orientation. |
 | `-q`, `--quality` | Demosaic: −1 automatic (grain-aware on Sony RGB LED, else AHD 3), or a LibRaw quality (0 bilinear, 4 DCB, 12 AAHD). |
-| `-r`, `-g`, `-b` | Rows of the 3×3 crosstalk correction matrix (default: profile set's matrix). |
+| `-r`, `-g`, `-b` | Rows of the 3×3 crosstalk correction matrix for single-shot `--light_source tri` ([below](#setting-the-crosstalk-correction-matrix--r--g--b); default: profile set's matrix). |
 | `--dino <head>:<file>,...` | Custom models for the `intent`, `neutral`, `tone` or `skin` head. |
 | `--dino_backend auto\|cpu\|gpu` | Execution backend for the vision model and search. |
 
@@ -290,10 +340,10 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 ## How it works
 
 The three dye layers of a colour negative do not respond to light in step with each other, so simply inverting and
-stretching a scan leaves exposure-dependent colour casts. negicc profiles each film stock from an IT8 chart photographed
-across seven exposures, then uses Meta's DINOv3 vision model to predict the scene's colours, neutral surfaces and tones
-so the search can choose the right profile, exposure and colour balance. See [DESIGN.md](DESIGN.md) for the full
-pipeline, measurements and limitations.
+stretching a scan leaves exposure-dependent colour casts. negicc combines the 7-bracket IT8 profiles and measured grey
+balance ([above](#scene-mode-and-film-profiles)) with Meta's DINOv3 vision model—which predicts scene colours, neutral
+surfaces and tones—so the search can choose the right bracket, exposure and colour balance automatically. See
+[DESIGN.md](DESIGN.md) for the full pipeline, measurements and limitations.
 
 ## Command-line usage
 
@@ -320,17 +370,18 @@ bin_out/neg_process --film_stock ektar100 --light_source tri --film_base base.AR
 
 The built-in TriLED profiles were made under LEDs peaking at **634 nm (18 nm FWHM), 518 nm (31 nm FWHM) and 462 nm
 (22 nm FWHM)**. Scanning under LEDs with different wavelengths changes how much density each dye reads, causing colour
-crossover that exposure or white balance cannot fix. Pass your light's parameters after `--light_source tri,` so the
-scan is adapted to the profiling light before conversion ([DESIGN.md](DESIGN.md#26-adapting-another-rgb-light---light_source-tri)):
+crossover that exposure or white balance cannot fix. Pass your light's wavelengths and widths after `--light_source tri,`
+so scan densities are adapted to the profiling light via the stock's dye spectra before conversion
+([DESIGN.md](DESIGN.md#26-adapting-another-rgb-light---light_source-tri)):
 
 ```bash
 # Three captures, one per LED, under a scanlight (665, 525 and 450 nm).
 bin_out/neg_process --film_stock portra400 --light_source tri,light=scanlight --roi auto --film_format 35mm \
     -P srgb -o out.tif red.RAF green.RAF blue.RAF
 
-# The same by the LEDs' peak wavelengths in nm.
-bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660,g_nm=530,b_nm=455 --roi auto \
-    --film_format 35mm -P srgb -o out.tif red.RAF green.RAF blue.RAF
+# Custom LED peak wavelengths and FWHM widths in nm.
+bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660,g_nm=530,b_nm=455,r_width=20,g_width=30,b_width=20 \
+    --roi auto --film_format 35mm -P srgb -o out.tif red.RAF green.RAF blue.RAF
 
 # Only the red LED differs from the profile set's.
 bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660 -P srgb -o out.tif scan.tif
@@ -342,18 +393,31 @@ bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660 -P srgb -
 | `r_nm`, `g_nm`, `b_nm` | LED peak wavelength in nm (400 to 720). |
 | `r_width`, `g_width`, `b_width` | LED FWHM width in nm (2 to 120). |
 
-Unspecified keys fall back to the named preset, or to the profile set's own LEDs. Crosstalk is not transformed: three
-separate R/G/B captures need none, while a single capture needs `-r`, `-g` and `-b` measured for your camera under your
-light.
+Unspecified keys fall back to the named preset, or to the profile set's own LEDs. Wavelength adaptation does not
+transform sensor crosstalk: three separate R/G/B captures need no crosstalk matrix, while a single-shot capture needs
+`-r`, `-g` and `-b` measured for your camera under your light.
 
 ### Setting the crosstalk correction matrix (`-r`, `-g`, `-b`)
 
-Each of `-r`, `-g` and `-b` takes three numbers giving one row of the invertible 3×3 matrix applied to camera-linear
-RGB under `--light_source tri` (not allowed under `--light_source d65`). Keep the rows at a similar overall scale to the
-profile set's matrix so the bracket exposure window stays aligned ([DESIGN.md](DESIGN.md#24-crosstalk-correction)):
+In a single-shot RGB LED capture, each sensor channel sees leakage from the other two LEDs. The crosstalk correction
+matrix is the inverse of the 3×3 matrix formed by capturing the bare light one LED at a time (three separate R/G/B
+frame captures have no inter-LED crosstalk and default to identity).
+
+Pass the three rows of the invertible 3×3 matrix with `-r`, `-g` and `-b` under `--light_source tri` (not allowed under
+`--light_source d65`), keeping row scale close to the profile set's matrix so the bracket exposure window stays aligned
+([DESIGN.md](DESIGN.md#24-crosstalk-correction)). Combine with `--light_source tri,...` when both camera and LED
+wavelengths differ from the profiling setup:
 
 ```bash
+# Custom crosstalk matrix for your camera under the profiling light.
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
+    -r 1.0143 -0.0823 -0.0266 \
+    -g -0.1861 1.1618 -0.5193 \
+    -b 0.0349 -0.3236 1.1457 \
+    -P srgb -o out.tif scan.ARW
+
+# Single-shot scan with both another RGB LED light and your camera's crosstalk matrix under that light.
+bin_out/neg_process --film_stock portra400 --light_source tri,light=scanlight --film_base base.ARW \
     -r 1.0143 -0.0823 -0.0266 \
     -g -0.1861 1.1618 -0.5193 \
     -b 0.0349 -0.3236 1.1457 \
@@ -395,12 +459,9 @@ bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.A
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
     --print kodak_portra_endura,filter_y=52.53,filter_m=51.57 -P srgb -o print_filters.tif scan.ARW
 
-# Motion-picture print film (Kodak Vision 2383), as a picture or as a 16-bit ADX density file + CLF.
+# Motion-picture print film (Kodak Vision 2383).
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
     --print kodak_2383 -P srgb -o print_2383.tif scan.ARW
-bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
-    -P apd --print kodak_2383 -o scan_apd.tif scan.ARW
-oiiotool scan_apd.tif --ociofiletransform scan_apd.tif.clf -o print_2383_clf.tif
 
 # Built-in SP-3000 look with saturation (-9..9) and vividness (-50..50).
 bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
@@ -413,6 +474,31 @@ bin_out/neg_process --film_stock path/to/stock.json --light_source d65 --roi aut
     -P srgb -o print.tif scan.RAW
 bin_out/neg_process --film_stock c41 --light_source d65 --roi auto --film_format 35mm \
     -P srgb -o print.tif scan.RAW
+```
+
+### Density output (`-P statusm`, `rp180`, `apd`)
+
+For external colour grading, `-P statusm` (Status M), `-P rp180` (SMPTE RP 180 printing density) or `-P apd` (Academy
+Printing Density, with SMPTE ST 2065-3 channel factors) writes the negative's density above the film base without baking
+in exposure, colour balance, curves or tone. The `-o` extension picks the format: `.tif`/`.tiff` writes 16-bit TIFF
+(ADX16 for `apd`), and `.dpx` writes 10-bit DPX (Cineon for `rp180`, ADX10 for `apd`). Requires a profiled stock bundle
+with built-in density matrices (`portra400`, `portra160` or `ektar100`, TriLED or white light; unprofiled datasheet
+stocks and `c41` do not support density output).
+
+Adding `--print <material>` also writes a companion `<output>.clf` file reproducing the print chain in any
+OpenColorIO-capable tool; `--brightness`, `--tint` and `--warmth` are accepted with `--print` and adjust only the CLF
+without changing the density file ([DESIGN.md](DESIGN.md#59-density-files-and-clfs)):
+
+```bash
+# 16-bit ADX16 TIFF, 10-bit Cineon DPX, or 16-bit Status M TIFF (raw density above film base).
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW -P apd -o scan_adx16.tif scan.ARW
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW -P rp180 -o scan_cineon.dpx scan.ARW
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto -P statusm -o scan_statusm.tif scan.RAW
+
+# 16-bit ADX16 density file plus a companion CLF for Kodak Vision 2383 (applied with OpenColorIO).
+bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.ARW \
+    -P apd --print kodak_2383 -o scan_apd.tif scan.ARW
+oiiotool scan_apd.tif --ociofiletransform scan_apd.tif.clf -o print_2383_clf.tif
 ```
 
 ### White light (`--light_source d65`) print emulation with tint and warmth
