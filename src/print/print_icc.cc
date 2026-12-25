@@ -121,18 +121,52 @@ void curve_grey(const ProfileBundle& bundle, const DensityBracket& bracket, doub
 void print_tilt_at(const std::vector<double>& a_mid, const std::vector<std::array<double, 3>>& tilt, double a,
                    double t[3]) {
   for (int c = 0; c < 3; ++c) t[c] = 0.0;
-  if (a_mid.empty() || a_mid.size() != tilt.size()) return;
-  std::vector<size_t> o(a_mid.size());
-  for (size_t i = 0; i < o.size(); ++i) o[i] = i;
-  // Stable, so brackets at the same A_mid keep the bundle's order.
-  std::stable_sort(o.begin(), o.end(), [&](size_t x, size_t y) { return a_mid[x] < a_mid[y]; });
-  if (o.size() == 1) {   // one bracket: its tilt
-    for (int c = 0; c < 3; ++c) t[c] = tilt[o[0]][c];
+  const size_t n = a_mid.size();
+  if (n == 0 || n != tilt.size()) return;
+  if (n == 1) {   // one bracket: its tilt
+    for (int c = 0; c < 3; ++c) t[c] = tilt[0][c];
     return;
   }
-  size_t k = 0;   // the segment o[k], o[k + 1]
-  while (k + 2 < o.size() && a > a_mid[o[k + 1]]) ++k;
-  const size_t i = o[k], j = o[k + 1];
+  bool sorted = true;
+  for (size_t i = 1; i < n; ++i) {
+    if (a_mid[i] < a_mid[i - 1]) {
+      sorted = false;
+      break;
+    }
+  }
+  size_t i = 0, j = 1;
+  if (sorted) {
+    size_t k = 0;
+    while (k + 2 < n && a > a_mid[k + 1]) ++k;
+    i = k;
+    j = k + 1;
+  } else if (n <= 32) {
+    size_t o[32];
+    for (size_t k = 0; k < n; ++k) o[k] = k;
+    // Stable insertion sort so brackets at the same A_mid keep the bundle's order without heap allocation.
+    for (size_t k = 1; k < n; ++k) {
+      const size_t cur = o[k];
+      size_t m = k;
+      while (m > 0 && a_mid[cur] < a_mid[o[m - 1]]) {
+        o[m] = o[m - 1];
+        --m;
+      }
+      o[m] = cur;
+    }
+    size_t k = 0;
+    while (k + 2 < n && a > a_mid[o[k + 1]]) ++k;
+    i = o[k];
+    j = o[k + 1];
+  } else {
+    std::vector<size_t> o(n);
+    for (size_t k = 0; k < n; ++k) o[k] = k;
+    // Stable, so brackets at the same A_mid keep the bundle's order.
+    std::stable_sort(o.begin(), o.end(), [&](size_t x, size_t y) { return a_mid[x] < a_mid[y]; });
+    size_t k = 0;
+    while (k + 2 < n && a > a_mid[o[k + 1]]) ++k;
+    i = o[k];
+    j = o[k + 1];
+  }
   // Two brackets at the same A_mid: the tilt of the one first in the bundle (no division by zero).
   const double f = a_mid[j] > a_mid[i] ? std::clamp((a - a_mid[i]) / (a_mid[j] - a_mid[i]), 0.0, 1.0) : 0.0;
   for (int c = 0; c < 3; ++c) t[c] = tilt[i][c] + f * (tilt[j][c] - tilt[i][c]);
@@ -853,20 +887,31 @@ bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintP
     built.continuum.a_mid.push_back(bracket_mid_apd(bundle, *b));
     built.continuum.tilt.push_back({b->tilt[0], b->tilt[1], b->tilt[2]});
   }
-  // Populate built.prof directly in float precision (kPrintTrcPoints = 65536 input table entries without 16-bit
-  // mft2 output quantization, 45^3 float cLUT scaled relative to the paper's white, and identity output curves)
-  // rather than round-tripping through the 4096-entry ICC v2 lut16Type buffer. built.icc keeps the 4096-entry
-  // lut16Type for strict ICC.1:2001-04 compatibility when embedded on -P-omitted raw exports.
+  // Populate built.prof's 45^3 cLUT from base's coded lut16 table so to_paper_white selects the exact same brightest
+  // node and scales both built.prof and built.icc identically to the embedded ICC v2 profile (preserving 90/90 PCS
+  // paper-white exactness and byte-identical embedded ICCs), then populate built.prof.in_trc at kPrintTrcPoints
+  // (65536) in float precision.
+  const size_t lut_off = a2b0_lut16(base);
+  if (!lut_off) return err = "the print ICC has no A2B0 lut16 table", false;
+  const size_t lut_n_in = (size_t)base[lut_off + 48] << 8 | base[lut_off + 49];
+  const size_t lut_grid = base[lut_off + 10];
+  const size_t lut_at = lut_off + 52 + 6 * lut_n_in;
+  const size_t lut_count = lut_grid * lut_grid * lut_grid * 3;
+  if (lut_count != table.size() || lut_at + 2 * lut_count > base.size()) {
+    return err = "the print ICC A2B0 table is truncated", false;
+  }
   built.prof = ParsedFilmProfile{};
   built.prof.data.has_profile = 1;
   for (int c = 0; c < 3; ++c) {
-    built.prof.data.clut_dim[c] = kPrintIccCube;
+    built.prof.data.clut_dim[c] = (int)lut_grid;
     built.prof.out_trc[c] = {0.0f, 1.0f};
     built.prof.data.out_trc_size[c] = 2;
   }
-  built.prof.clut.resize(table.size());
-  for (size_t i = 0; i < table.size(); ++i) {
-    built.prof.clut[i] = (float)std::clamp(table[i] / negicc::kPcsScale, 0.0, 1.0);
+  built.prof.clut.resize(lut_count);
+  for (size_t i = 0; i < lut_count; ++i) {
+    const size_t p_off = lut_at + 2 * i;
+    const uint16_t code = (uint16_t)(((unsigned)base[p_off] << 8) | base[p_off + 1]);
+    built.prof.clut[i] = (float)code / 65535.0f;
   }
   built.prof.rebind_pointers();
   if (!to_paper_white(built.prof, built.paper_xyz)) {
@@ -1032,6 +1077,121 @@ void PrintContinuum::apply_trc_at(double a, const double gains[3], const Rgb* in
   }
 }
 
+void PrintContinuum::scene_u_max_at(const int k[3], double u_max[3][2], int points) const {
+  const int n = std::max(points, 2);
+  const PrintGridCache* cache = print_grid_cache(n);
+  for (int c = 0; c < 3; ++c) {
+    const int kc = std::clamp(k[c], 0, n - 2);
+    if (c == 0 || !scene.active()) {
+      u_max[c][0] = cache ? cache->u[(size_t)kc] : print_unknee((double)kc / (n - 1));
+      u_max[c][1] = cache ? cache->u[(size_t)(kc + 1)] : print_unknee((double)(kc + 1) / (n - 1));
+      continue;
+    }
+    double run = -INFINITY;
+    for (int i = 0; i <= kc + 1; ++i) {
+      const double u_raw = cache ? cache->u[(size_t)i] : print_unknee((double)i / (n - 1));
+      run = std::max(run, scene.apply(c, u_raw));
+      if (i >= kc) u_max[c][i - kc] = run;
+    }
+  }
+}
+
+void PrintContinuum::trc_entries_at_u_max(double a, const double gains[3], const int k[3], const double u_max[3][2],
+                                          float out[3][2], int points) const {
+  const int n = std::max(points, 2);
+  const double ramp = print_curve_ramp(n);
+  double t[3] = {0.0, 0.0, 0.0};
+  if (!a_mid.empty()) tilt_at(a, t);
+  bool fast_ok = true;
+  for (int c = 0; c < 3 && fast_ok; ++c) {
+    if (!(1.0 + t[c] >= 0.0)) { fast_ok = false; break; }
+    const std::vector<double>& gc = g.apd[c];
+    const std::vector<double>& pc = paper[c];
+    for (size_t i = 1; i < gc.size() && fast_ok; ++i) fast_ok = gc[i] >= gc[i - 1];
+    for (size_t i = 1; i < pc.size() && fast_ok; ++i) fast_ok = pc[i] <= pc[i - 1];
+  }
+  if (!fast_ok) {
+    trc_entries_at(a, gains, k, out, points);
+    return;
+  }
+  for (int c = 0; c < 3; ++c) {
+    const double gain = gains ? gains[c] : 1.0;
+    const int kc = std::clamp(k[c], 0, n - 2);
+    for (int s = 0; s < 2; ++s) {
+      const double dl = -std::log10(std::max(u_max[c][s] * gain, 1e-7) / n0);
+      const double alpha = (on_grid(g.apd[c], g.start, g.step, dl) - a) * (1.0 + t[c]);
+      const double val = on_grid(paper[c], kPaperAlphaStart, kPaperAlphaStep, alpha);
+      out[c][s] = print_trc_float(val + ramp * (kc + s));
+    }
+  }
+}
+
+PrintTrcEvaluator::PrintTrcEvaluator(const PrintContinuum& pc, const double gains[3], int points)
+    : pc_(&pc), points_(std::max(points, 2)) {
+  if (gains) {
+    for (int c = 0; c < 3; ++c) gains_[c] = gains[c];
+  }
+  if (!pc.scene.active()) return;
+  pc_plain_ = pc;
+  pc_plain_.scene = PrintSceneCurve{};
+  const PrintGridCache* cache = print_grid_cache(points_);
+  for (int c = 1; c < 3; ++c) {
+    const std::vector<double>& paper = pc.paper[c];
+    bool falling = true;
+    for (size_t i = 1; i < paper.size() && falling; ++i) falling = paper[i] <= paper[i - 1];
+    paper_falling_[c] = falling;
+    if (!falling) continue;
+    // Because (x - A) * (1 + t) is non-decreasing in x for 1 + t >= 0 and Paper_c is non-increasing in alpha,
+    // max_{j <= i} Paper_c((x_j - A) * (1 + t)) == Paper_c((min_{j <= i} x_j - A) * (1 + t)) bit-for-bit,
+    // and min_{j <= i} x_j depends only on (pc, gains, scene), not on A.
+    x_min_[c].resize((size_t)points_);
+    double run_min = INFINITY;
+    for (int i = 0; i < points_; ++i) {
+      double u = cache ? cache->u[(size_t)i] : print_unknee((double)i / (points_ - 1));
+      u = pc.scene.apply(c, u);
+      const double dl = -std::log10(std::max(u * gains_[c], 1e-7) / pc.n0);
+      run_min = std::min(run_min, on_grid(pc.g.apd[c], pc.g.start, pc.g.step, dl));
+      x_min_[c][(size_t)i] = run_min;
+    }
+  }
+}
+
+void PrintTrcEvaluator::apply(double a, const Rgb* in, Rgb* out, int count) const {
+  if (!pc_ || count <= 0) return;
+  if (!pc_->scene.active()) {
+    pc_->apply_trc_at(a, gains_, in, out, count, points_);
+    return;
+  }
+  double t[3] = {0.0, 0.0, 0.0};
+  if (!pc_->a_mid.empty()) pc_->tilt_at(a, t);
+  if (paper_falling_[1] && paper_falling_[2] && 1.0 + t[1] >= 0.0 && 1.0 + t[2] >= 0.0) {
+    pc_plain_.apply_trc_at(a, gains_, in, out, count, points_);
+    const float scale_n = (float)(points_ - 1);
+    const double ramp = print_curve_ramp(points_);
+    for (int c = 1; c < 3; ++c) {
+      const std::vector<double>& paper = pc_->paper[c];
+      const std::vector<double>& xmin = x_min_[c];
+      const double slope = 1.0 + t[c];
+      for (int p = 0; p < count; ++p) {
+        const float val = c == 1 ? in[p].g : in[p].b;
+        const float scaled = val * scale_n;
+        int k = (int)scaled;
+        k = k < 0 ? 0 : (k > points_ - 2 ? points_ - 2 : k);
+        const float delta = scaled - (float)k;
+        const float y0 = print_trc_float(
+            on_grid(paper, kPaperAlphaStart, kPaperAlphaStep, (xmin[(size_t)k] - a) * slope) + ramp * k);
+        const float y1 = print_trc_float(
+            on_grid(paper, kPaperAlphaStart, kPaperAlphaStep, (xmin[(size_t)k + 1] - a) * slope) + ramp * (k + 1));
+        const float res = y0 * (1.0f - delta) + y1 * delta;
+        if (c == 1) out[p].g = res;
+        else out[p].b = res;
+      }
+    }
+  } else {
+    pc_->apply_trc_at(a, gains_, in, out, count, points_);
+  }
+}
+
 void PrintContinuum::set_curves_at(double a, ParsedFilmProfile& prof, const double gains[3], int points) const {
   trc_at(a, gains, prof.in_trc, points);
   for (int c = 0; c < 3; ++c) prof.data.in_trc_size[c] = (int)prof.in_trc[c].size();
@@ -1045,9 +1205,16 @@ double print_a_showing(PrintProfile& p, const double d[3], double y, double* sho
   const PrintContinuum& pc = p.continuum;
   const Rgb film = apply_knee({(float)(pc.n0 * std::pow(10.0, -d[0])), (float)(pc.n0 * std::pow(10.0, -d[1])),
                                (float)(pc.n0 * std::pow(10.0, -d[2]))}, kKnee);
+  ::ProfileData no_in = p.prof.data;
+  for (int c = 0; c < 3; ++c) {
+    no_in.in_trc[c] = nullptr;
+    no_in.in_trc_size[c] = 0;
+  }
+  const PrintTrcEvaluator eval(pc, nullptr);
   auto shows = [&](double a) {
-    p.continuum.set_curves_at(a, p.prof, nullptr);
-    return (double)apply_profile(p.prof.data, film).g;
+    Rgb mapped{};
+    eval.apply(a, &film, &mapped, 1);
+    return (double)apply_profile(no_in, mapped).g;
   };
   double lo = pc.a_lo(), hi = pc.a_hi();
   if (at_end) *at_end = !(shows(lo) >= y && shows(hi) <= y);
@@ -1056,7 +1223,8 @@ double print_a_showing(PrintProfile& p, const double d[3], double y, double* sho
     if (shows(a) > y) lo = a; else hi = a;
   }
   const double a = 0.5 * (lo + hi);
-  const double s = shows(a);
+  p.continuum.set_curves_at(a, p.prof, nullptr);
+  const double s = (double)apply_profile(p.prof.data, film).g;
   if (shown) *shown = s;
   return a;
 }

@@ -1748,7 +1748,9 @@ class PrintCellModel : public JointCurveModel {
 class PrintGridMedianEval {
  public:
   PrintGridMedianEval(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, float g, float b)
-      : pc_(pc), prof_(prof), n_cells_(f.n), gains_{1.0, g, b} {
+      : prof_(prof), n_cells_(f.n) {
+    const double gains[3] = {1.0, g, b};
+    eval_ = std::make_unique<PrintTrcEvaluator>(pc, gains, kPrintTrcPoints);
     for (int c = 0; c < 3; ++c) {
       prof_.in_trc[c] = nullptr;
       prof_.in_trc_size[c] = 0;
@@ -1760,69 +1762,11 @@ class PrintGridMedianEval {
     corr_.resize((size_t)n_cells_);
     trc_out_.resize((size_t)n_cells_);
     for (int i = 0; i < n_cells_; ++i) corr_[(size_t)i] = convert_pixel_corrected(cfg_, m, f.grid + 3 * i);
-    if (pc_.scene.active()) {
-      pc_plain_ = pc_;
-      pc_plain_.scene = PrintSceneCurve{};
-      for (int c = 1; c < 3; ++c) {
-        const std::vector<double>& paper = pc_.paper[c];
-        bool falling = true;
-        for (size_t i = 1; i < paper.size() && falling; ++i) falling = paper[i] <= paper[i - 1];
-        paper_falling_[c] = falling;
-        if (!falling) continue;
-        // Because (x - A) * (1 + t) is non-decreasing in x for 1 + t >= 0 and Paper_c is non-increasing in alpha,
-        // max_{j <= i} Paper_c((x_j - A) * (1 + t)) == Paper_c((min_{j <= i} x_j - A) * (1 + t)) bit-for-bit,
-        // and min_{j <= i} x_j depends only on (pc, gains, scene), not on A.
-        x_min_[c].resize((size_t)kPrintTrcPoints);
-        const double d = 1.0 - kKnee;
-        double run_min = INFINITY;
-        for (int i = 0; i < kPrintTrcPoints; ++i) {
-          const double v = (double)i / (double)(kPrintTrcPoints - 1);
-          double u = v <= kKnee ? v : kKnee + d * std::atanh(std::min(std::max((v - kKnee) / d, 0.0), 0.998));
-          u = pc_.scene.apply(c, u);
-          const double dl = -std::log10(std::max(u * gains_[c], 1e-7) / pc_.n0);
-          run_min = std::min(run_min, on_grid(pc_.g.apd[c], pc_.g.start, pc_.g.step, dl));
-          x_min_[c][(size_t)i] = run_min;
-        }
-      }
-    }
   }
 
   float eval(double a) const {
     if (n_cells_ <= 0) return 0.0f;
-    if (!pc_.scene.active()) {
-      pc_.apply_trc_at(a, gains_, corr_.data(), trc_out_.data(), n_cells_, kPrintTrcPoints);
-    } else {
-      double t[3] = {0.0, 0.0, 0.0};
-      if (!pc_.a_mid.empty()) pc_.tilt_at(a, t);
-      if (paper_falling_[1] && paper_falling_[2] && 1.0 + t[1] >= 0.0 && 1.0 + t[2] >= 0.0) {
-        pc_plain_.apply_trc_at(a, gains_, corr_.data(), trc_out_.data(), n_cells_, kPrintTrcPoints);
-        const int n = kPrintTrcPoints;
-        const float scale_n = (float)(n - 1);
-        const double ramp = 1e-7 / (double)(n - 1);
-        for (int c = 1; c < 3; ++c) {
-          const std::vector<double>& paper = pc_.paper[c];
-          const std::vector<double>& xmin = x_min_[c];
-          const double slope = 1.0 + t[c];
-          for (int p = 0; p < n_cells_; ++p) {
-            const float val = c == 1 ? corr_[(size_t)p].g : corr_[(size_t)p].b;
-            const float scaled = val * scale_n;
-            int k = (int)scaled;
-            k = k < 0 ? 0 : (k > n - 2 ? n - 2 : k);
-            const float delta = scaled - (float)k;
-            const float y0 = (float)std::clamp(
-                on_grid(paper, kPaperAlphaStart, kPaperAlphaStep, (xmin[(size_t)k] - a) * slope) + ramp * k, 0.0, 1.0);
-            const float y1 = (float)std::clamp(
-                on_grid(paper, kPaperAlphaStart, kPaperAlphaStep, (xmin[(size_t)k + 1] - a) * slope) + ramp * (k + 1),
-                0.0, 1.0);
-            const float res = y0 * (1.0f - delta) + y1 * delta;
-            if (c == 1) trc_out_[(size_t)p].g = res;
-            else trc_out_[(size_t)p].b = res;
-          }
-        }
-      } else {
-        pc_.apply_trc_at(a, gains_, corr_.data(), trc_out_.data(), n_cells_, kPrintTrcPoints);
-      }
-    }
+    eval_->apply(a, corr_.data(), trc_out_.data(), n_cells_);
     std::vector<float> L((size_t)n_cells_);
     for (int i = 0; i < n_cells_; ++i) {
       const Rgb pcs = apply_profile(prof_, trc_out_[(size_t)i]);
@@ -1833,17 +1777,19 @@ class PrintGridMedianEval {
   }
 
  private:
-  const PrintContinuum& pc_;
-  PrintContinuum pc_plain_;
+  std::unique_ptr<PrintTrcEvaluator> eval_;
   ::ProfileData prof_;
   PipelineConfig cfg_;
   int n_cells_ = 0;
-  double gains_[3] = {1.0, 1.0, 1.0};
-  bool paper_falling_[3] = {false, false, false};
-  std::vector<double> x_min_[3];
   std::vector<Rgb> corr_;
   mutable std::vector<Rgb> trc_out_;
 };
+
+// Convenience wrapper matching the single-shot signature for callers evaluating one A.
+float print_grid_median_L(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, double a,
+                          float g, float b) {
+  return PrintGridMedianEval(pc, prof, f, g, b).eval(a);
+}
 
 }  // namespace
 

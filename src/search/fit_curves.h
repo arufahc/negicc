@@ -69,6 +69,10 @@ struct InputCurves {
 
 // f(u) = u s(u), held below u_hold at f(u_hold) + (u - u_hold) (u_hold = -inf: not held).
 inline float curve_stops(float u, float u_med, float a, float k, float u_hold = -INFINITY) {
+  if (k == 0.0f) {
+    if (u < u_hold) return u_hold * (1.0f + a) + (u - u_hold);
+    return u * (1.0f + a);
+  }
   if (u < u_hold) return u_hold * (1.0f + a + k * std::tanh(u_hold - u_med)) + (u - u_hold);
   return u * (1.0f + a + k * std::tanh(u - u_med));
 }
@@ -180,6 +184,49 @@ inline bool curve_shape_ok(float a, float k, float u_med, float ref, int table_n
   // A curve is numbers: a, k, its median and its reference finite, the reference above 0 (the film base's level).
   if (!(std::isfinite(a) && std::isfinite(k) && std::isfinite(u_med) && std::isfinite(ref) && ref > 0.0f)) return false;
   if (table_n < 2) return true;
+  // Fast O(1) path for the piecewise-linear k == 0 case (used by the joint fit): f(u) = (1 + a) u for u >= u_hold and
+  // u + a * u_hold for u < u_hold, so |f(u) - u| = |a| * min(-u, -u_hold) is non-increasing in i and strict float
+  // monotonicity holds everywhere when 1 + a >= 0.05 and the critical indices (i_top, u_hold boundary, i = 1, i = 0)
+  // pass. Near-zero slopes (1 + a < 0.05) or borderline max_dev fall through to the exact table walk.
+  if (k == 0.0f && table_n > 64) {
+    const float slope = 1.0f + a;
+    if (slope <= 0.0f) {
+      const float v1 = 1.0f / static_cast<float>(table_n - 1);
+      if (v1 < ref) return false;
+      return !(ref > 1e-12f) || curve_stops(std::log2(1e-12f / ref), u_med, a, 0.0f, u_hold) < 0.0f;
+    }
+    const float denom = static_cast<float>(table_n - 1);
+    int i_top = std::min(table_n - 1, static_cast<int>(std::floor(ref * denom)));
+    while (i_top < table_n - 1 && static_cast<float>(i_top + 1) / denom < ref) ++i_top;
+    while (i_top >= 1 && !(static_cast<float>(i_top) / denom < ref)) --i_top;
+    if (i_top < 1) {
+      return !(ref > 1e-12f) || curve_stops(std::log2(1e-12f / ref), u_med, a, 0.0f, u_hold) < 0.0f;
+    }
+    const float u1 = std::log2((1.0f / denom) / ref);
+    const float f1 = curve_stops(u1, u_med, a, 0.0f, u_hold);
+    const float dev1 = std::fabs(f1 - u1);
+    if (dev1 > max_dev) return false;
+    if (slope >= 0.05f && dev1 <= max_dev - 1e-3f) {
+      auto u_at = [&](int i) { return std::log2((static_cast<float>(i) / denom) / ref); };
+      auto f_at = [&](int i) { return curve_stops(u_at(i), u_med, a, 0.0f, u_hold); };
+      const float f_top = f_at(i_top);
+      if (!(f_top < 0.0f)) return false;
+      if (i_top >= 2 && !(f_at(i_top - 1) < f_top)) return false;
+      if (std::isfinite(u_hold)) {
+        const float v_hold = ref * std::exp2(u_hold);
+        const int ih = std::clamp(static_cast<int>(std::floor(v_hold * denom)), 1, i_top);
+        const int lo = std::max(1, ih - 2), hi = std::min(i_top, ih + 2);
+        float p_val = hi == i_top ? 0.0f : f_at(hi + 1);
+        for (int i = hi; i >= lo; --i) {
+          const float u = u_at(i), f = curve_stops(u, u_med, a, 0.0f, u_hold);
+          if (!(f < p_val) || std::fabs(f - u) > max_dev) return false;
+          p_val = f;
+        }
+      }
+      if (i_top >= 2 && !(f1 < f_at(2))) return false;
+      return !(ref > 1e-12f) || curve_stops(std::log2(1e-12f / ref), u_med, a, 0.0f, u_hold) < f1;
+    }
+  }
   // f at the entry above; the table is walked from ref down, from f = 0 there (the identity at and above ref), so the
   // curve stays below ref as it leaves it.
   float prev = 0.0f;

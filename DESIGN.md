@@ -878,14 +878,15 @@ density maps through the **grey balance curve** (5.2), subtracts `A`, scales by 
 through the rescaled paper curve. Using one float knot per 16-bit negative code eliminates the chord-interpolation cast
 and highlight stepping of a 4096-entry table at dense film codes (where `-log10` is steepest).
 
-During print search (`intent_loss`) and `fit_print_curves`'s `A` re-metering bisection, negicc does not rebuild
-`3 × 65536` tables on every candidate or bisection step: because the built-in grey-balance and paper curves are
-monotone, `PrintContinuum::apply_trc_at` evaluates only the two bracketing 65536-grid knots per search-grid sample
-(using cached `atanh`/`log10` grid values), matching the full 65536-entry tables bit-for-bit while avoiding repeated
-table builds and allocations. In `fit_print_curves`, the joint curve fit (`PrintCellModel`) already evaluates the
-analytical curve directly per cell, and `PrintGridMedianEval` precomputes an `A`-independent prefix minimum once when
-white-light print curves are active so every `A`-bisection step also evaluates only the grid samples' bracketing knots;
-the full `3 × 65536` float table is then materialized once for full-resolution rendering.
+During print search (`intent_loss`, `A0` bisection, and the golden-section `A` line search) and `fit_print_curves`'s
+`A` re-metering bisection, negicc does not rebuild `3 × 65536` tables on every candidate or bisection step: because the
+built-in grey-balance and paper curves are monotone, `PrintContinuum::apply_trc_at` evaluates only the two bracketing
+65536-grid knots per sample (using cached `atanh`/`log10` grid values), matching the full 65536-entry tables
+bit-for-bit while avoiding repeated table builds and allocations. In `fit_print_curves`, the joint curve fit
+(`PrintCellModel`) already evaluates the analytical curve directly per cell, and `PrintTrcEvaluator` precomputes an
+`A`-independent prefix minimum once when white-light print curves are active so every `A`-bisection step also evaluates
+only the grid samples' bracketing knots; full `3 × 65536` float tables are materialized only for outer preview/clip
+passes and the final full-resolution render.
 
 Code: `src/print/print_material.cc`, `src/print/print_icc.cc`.
 

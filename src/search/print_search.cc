@@ -221,7 +221,21 @@ bool meter_print_exposure(PrintSearchState& ps) {
   {
     uint16_t px[3];
     for (int c = 0; c < 3; ++c) px[c] = (uint16_t)std::lround(std::clamp(st.log_avg_rgb[c], 0.0f, 1.0f) * 65535.0f);
+    ::ProfileData no_in = ps.prof.data;
+    for (int c = 0; c < 3; ++c) {
+      no_in.in_trc[c] = nullptr;
+      no_in.in_trc_size[c] = 0;
+    }
+    const negicc::PipelineConfig pc_no_in = make_pipeline_config(no_in, AUTO_KNEE, 1.0f);
+    const negicc::Rgb corr = negicc::convert_pixel_corrected(pc_no_in, m, px);
+    const PrintContinuum* pc_src = ps.fitted ? ps.fitted : in.continuum;
     auto lstar = [&](double a) {
+      if (pc_src) {
+        negicc::Rgb mapped{};
+        pc_src->apply_trc_at(a, nullptr, &corr, &mapped, 1);
+        const negicc::Rgb lin = negicc::pcs_to_linear_srgb_pre_shoulder(negicc::apply_profile(no_in, mapped));
+        return negicc::linear_srgb_to_lab(negicc::to_display(pc_no_in, lin)).L;
+      }
       ps.set_curves_at(a);
       const negicc::PipelineConfig pc = make_pipeline_config(ps.prof.data, AUTO_KNEE, 1.0f);
       return negicc::linear_srgb_to_lab(negicc::convert_pixel_display(pc, m, px)).L;
@@ -255,7 +269,8 @@ bool bootstrap_print_lightness(PrintSearchState& ps) {
   std::vector<double> boot = {a0};
   if (in.boot_h > 0.0) boot = {a0 - in.boot_h, a0, a0 + in.boot_h};
   for (size_t k = 0; k < boot.size(); ++k) {
-    ps.set_curves_at(std::clamp(boot[k], in.a_lo, in.a_hi));
+    // render_preview builds gain_curves at cur_a and update_correction evaluates gain_trc_eval at cur_a.
+    ps.cur_a = std::clamp(boot[k], in.a_lo, in.a_hi);
     fr.render_preview(0, {E, 1.0f, 1.0f}, preview);
     // The render at A0 gives the correction the screening at A0 below aims with, as each bracket's bootstrap render
     // gives the scene's screening its correction.
@@ -308,7 +323,8 @@ bool run_print_loop(PrintSearchState& ps) {
   float e_bounds[3] = {E, E, E};
   ConversionParams curr{E, 1.0f, 1.0f, 1.0f};
   {
-    set_curves_at(a0);
+    if (in.continuum) ps.cur_a = a0;
+    else set_curves_at(a0);
     ConversionParams scr;
     fr.search(0, mu1, sig1, nullptr, e_bounds, scr);
     curr.g = scr.g;
@@ -354,7 +370,10 @@ bool run_print_loop(PrintSearchState& ps) {
     // render each), so the line search takes the correction to change little across the A it tries.
     ConversionParams gb;
     auto loss = [&](double x, ConversionParams& p) {
-      set_curves_at(x);
+      // With continuum set, fr.search scores candidates via gain_trc_eval (which reads ps.cur_a) and does not read
+      // ps.prof.in_trc, avoiding ~150-250 full 3 x 65536 table rebuilds per frame.
+      if (in.continuum) ps.cur_a = x;
+      else set_curves_at(x);
       return fr.search(0, mu, sg, &curr, e_bounds, p);
     };
     // Bracket the minimum: from the current A, steps of kContinuousStep downhill, within the range. When both
@@ -836,9 +855,22 @@ bool solve_print_knobs(const PrintProfile& print, double a0, float g0, float b0,
     const double gains[3] = {1.0, g, b};
     print.continuum.set_curves_at(a, prof, gains);
   };
-  auto entries_at = [&print](double a, double g, double b, const int k[3], float e[3][2]) {
+  bool have_u_max = false;
+  int cached_k[3] = {-1, -1, -1};
+  double cached_u_max[3][2] = {};
+  auto entries_at = [&print, &have_u_max, &cached_k, &cached_u_max](double a, double g, double b, const int k[3],
+                                                                    float e[3][2]) {
     const double gains[3] = {1.0, g, b};
-    print.continuum.trc_entries_at(a, gains, k, e);
+    if (!print.continuum.scene.active()) {
+      print.continuum.trc_entries_at(a, gains, k, e);
+      return;
+    }
+    if (!have_u_max || cached_k[0] != k[0] || cached_k[1] != k[1] || cached_k[2] != k[2]) {
+      print.continuum.scene_u_max_at(k, cached_u_max);
+      for (int c = 0; c < 3; ++c) cached_k[c] = k[c];
+      have_u_max = true;
+    }
+    print.continuum.trc_entries_at_u_max(a, gains, k, cached_u_max, e);
   };
   return solve_print_knobs(print_at, entries_at, a0, g0, b0, print.continuum.a_lo(), print.continuum.a_hi(),
                            brightness_stops, tint_a, warmth_b, out, print.gains_held);

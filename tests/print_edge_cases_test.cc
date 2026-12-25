@@ -6,7 +6,7 @@
 //    checked: with a tilt below -1 the entries fall from the first, the running maximum is the first entry, and the
 //    fast path gave the entries themselves. The bundle loader takes any finite tilt. Checked on a synthetic continuum
 //    and on the Portra Endura print of the RGB LED Portra 400 bundle with its brackets' tilts set below -1, against
-//    trc_at at every 7th k; tilts of -1 and above must agree before and after the fix.
+//    trc_at at dense knots (0..127, every 127th knot thereafter, and the end); tilts of -1 and above must agree.
 //
 // 2. print_profile that fails leaves its out as it was. Before the fix it emptied out and filled part of it before the
 //    checks that follow (a bracket missing for the middle target or another target): a reused PrintProfile kept the new
@@ -53,7 +53,7 @@ static int entries_differ(const PrintContinuum& pc, double a) {
   for (const auto& gains : gain_sets) {
     std::vector<float> trc[3];
     pc.trc_at(a, gains, trc);
-    for (int c = 0; c < 3; ++c) n += (int)trc[c].size() != kPrintTrcPoints;
+    for (int c = 0; c < 3; ++c) n += (int)trc[c].size() != negicc::kPrintTrcPoints;
     auto check_at = [&](int kk) {
       const int k[3] = {kk, kk, kk};
       float e[3][2];
@@ -62,8 +62,8 @@ static int entries_differ(const PrintContinuum& pc, double a) {
         for (int j = 0; j < 2; ++j) n += e[c][j] != trc[c][kk + j];
     };
     for (int kk = 0; kk < 128; ++kk) check_at(kk);
-    for (int kk = 128; kk + 1 < kPrintTrcPoints; kk += 509) check_at(kk);
-    check_at(kPrintTrcPoints - 2);
+    for (int kk = 128; kk + 1 < negicc::kPrintTrcPoints; kk += 127) check_at(kk);
+    check_at(negicc::kPrintTrcPoints - 2);
   }
   return n;
 }

@@ -34,10 +34,10 @@ namespace negicc {
 //
 // With --print and a picture output on a profile bundle, the print's own search runs on the print profile
 // (search_print_continuous) and the conversion renders that profile at the search's A: the film printed on the print
-// material, shaped as the chart profiles are (ICC v2, RGB -> PCS XYZ D50, A2B0 lut16: 4096-entry input curves, a 45^3
-// table, identity output curves), so the conversion and the output run it as they run them. The print ICC is computed
-// here from the material and the bundle's film (print_profile); its table serves every bracket, and each
-// bracket's three input curves are:
+// material, shaped as the chart profiles are (RGB -> PCS XYZ D50, a 45^3 table, identity output curves), with
+// kPrintTrcPoints (65536) float input curves for rendered conversions and kPrintIccPoints (4096) lut16 input curves in
+// the embedded ICC v2 profile written on raw exports without -P. The print ICC is computed here from the material and
+// the bundle's film (print_profile); its table serves every bracket, and each bracket's three input curves are:
 //
 //     in_c(x) = Paper_c((G_c(-log10(unknee(x) / n0)) - A_mid) (1 + t_c))
 //
@@ -210,8 +210,31 @@ struct PrintContinuum {
   // on trc_at's tables without building all 3 x points entries when the curves are monotone).
   void apply_trc_at(double a, const double gains[3], const Rgb* in, Rgb* out, int count,
                     int points = kPrintTrcPoints) const;
+  // Entries k[c] and k[c] + 1 using precomputed running-maximum light signals u_max[c][0..1] (independent of A and
+  // gains, computed once by scene_u_max_at for a fixed k[3] when scene.active()). Bit-identical to trc_entries_at.
+  void trc_entries_at_u_max(double a, const double gains[3], const int k[3], const double u_max[3][2],
+                            float out[3][2], int points = kPrintTrcPoints) const;
+  void scene_u_max_at(const int k[3], double u_max[3][2], int points = kPrintTrcPoints) const;
   double a_lo() const;                        // the range A is searched in: the curve's green APD range
   double a_hi() const;
+};
+
+// Reusable A-varying TRC evaluator for a fixed (PrintContinuum, gains, points) tuple. When pc.scene is active on G/B
+// and Paper_c is non-increasing, precomputes the A-independent running minimum of G_c(dl) once so repeated evaluations
+// across A (e.g. fit_print_curves's A bisection and print_a_showing) stay bit-identical to building 3 x points tables
+// on every step while touching only the two bracketing knots per input sample.
+class PrintTrcEvaluator {
+ public:
+  PrintTrcEvaluator(const PrintContinuum& pc, const double gains[3] = nullptr, int points = kPrintTrcPoints);
+  void apply(double a, const Rgb* in, Rgb* out, int count) const;
+
+ private:
+  const PrintContinuum* pc_ = nullptr;
+  PrintContinuum pc_plain_;
+  double gains_[3] = {1.0, 1.0, 1.0};
+  int points_ = kPrintTrcPoints;
+  bool paper_falling_[3] = {false, false, false};
+  std::vector<double> x_min_[3];
 };
 
 // A print on one material with its settings (a built-in id or a spektrafilm print profile's path), as neg_process
@@ -248,8 +271,8 @@ struct PrintProfile {
 bool set_print_table(PrintProfile& p, const std::vector<float>& table);
 
 // The print on one material, computed from the material with its settings (load_print_material) and the bundle's film:
-// the table once, its ICC with the middle bracket's curves, read back as a profile and made relative to the paper's
-// white. False with why in err, out then as it was.
+// the 45^3 table once, its 4096-entry ICC v2 buffer and paper-white scaling (kept identical to the coded lut16 table),
+// and prof populated with 65536-entry float input curves at the middle bracket. False with why in err, out unchanged.
 bool print_profile(const ProfileBundle& bundle, const PrintChoice& print, PrintProfile& out, std::string& err);
 
 // The A at which film with the light densities d above the base (a grey of the film; gains 1) shows at luminance y
