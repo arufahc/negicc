@@ -193,7 +193,9 @@ struct ShadowAlternative {
 // fit renders its cells through mixed in light (CurveFitData::mix) where the slot holds that mix alone; null at a
 // whole t, and when read from a sidecar. shade_grey: the slot holds the shade's grey (shade_grey_from_brackets), so
 // the curve fit renders its cells through the slot's profile. At a whole t whose slot holds it, the search also keeps
-// that bracket as the bundle gave it (whole); null otherwise.
+// that bracket as the bundle gave it (whole); null otherwise. boot_h: the spread of the print's bootstrap
+// (ContinuousPrint::boot_h, in density), which the scene's bootstrap takes (search_scene_at_print_search sets it; 0,
+// one render, when read from a sidecar).
 struct PrintExposure {
   double a = 0.0;
   double t = 1.0;
@@ -203,6 +205,7 @@ struct PrintExposure {
   std::shared_ptr<const ParsedFilmProfile> whole;
   bool shade_grey = false;
   bool bracket_given = false;   // t is a bracket given by --target (print_exposure_at_bracket), not A's own place
+  double boot_h = 0.0;
 };
 
 struct ParamSearchResult {
@@ -337,9 +340,10 @@ bool print_exposure_position(const std::vector<double>& a_mid, double a, double&
 bool print_exposure_at_bracket(const std::vector<double>& a_mid, double a, int idx, double& t, float& e);
 
 // The scene picture of one frame at the print's exposure px (its t and E held), with g and b searched there, on
-// either light (on RGB LED E is px.e times e_norm in the search's units, as -E is). Bootstrap: the intent fields
-// predicted from the renders at t - h, t and t + h (h half a stop, the print's ContinuousPrint::boot_h, in brackets a
-// stop apart; held to the brackets' range), at E and the bootstrap gains, averaged: the frame's lightness target. Then
+// either light (on RGB LED E is px.e times e_norm in the search's units, as -E is). Bootstrap: the intent field
+// predicted from the render at t, at E and the bootstrap gains: the frame's lightness target. With px.boot_h above 0
+// (the print's ContinuousPrint::boot_h, which search_scene_at_print_search hands on), the fields from the renders at
+// t - h, t and t + h averaged (h that spread in brackets a stop apart; held to the brackets' range). Then
 // g and b: screened on the bootstrap's field (SearchFrame::search), and the fixed-point loop from there
 // (SearchFrame::fixed_point), both with E held and no pull of E toward a centre; the loop ranks its steps on a* and b*
 // alone and stops past the score's minimum (SearchFrame::set_colour_score). Every render goes through
@@ -356,10 +360,10 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
 // The balance of a scene held at the print's exposure, searched again with another E held (--brightness on such a
 // scene): res is search_scene_at_print's result on this bundle and frame, with nothing composed into its slot since
 // (no fitted curves, no CLUT fit). The two brackets the profile at t was mixed from go back into bundle as res kept
-// them (at a whole t the one bracket, where res kept it), then search_scene_at_print runs at res's A and t with E e
-// (the result's units, as -E gives it), on res's frame statistics: out is its result, and the slot of the bracket
-// nearest t holds the scene's profile at t again. False (said) when res was not held at the print's exposure, and as
-// search_scene_at_print.
+// them (at a whole t the one bracket, where res kept it), then search_scene_at_print runs at res's A and t, with res's
+// bootstrap spread and E e (the result's units, as -E gives it), on res's frame statistics: out is its result, and
+// the slot of the bracket nearest t holds the scene's profile at t again. False (said) when res was not held at the
+// print's exposure, and as search_scene_at_print.
 bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                              double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                              const ParamSearchResult& res, float e, ParamSearchResult& out);

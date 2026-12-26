@@ -479,6 +479,62 @@ void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max
   }
 }
 
+std::vector<negicc::Rgb> sample_crop_corrected(const negicc::RgbView& frame, const InnerCrop& crop,
+                                               const float matrix[9], float knee, int stride) {
+  const int step = std::max(1, stride);
+  const PipelineConfig pc = make_pipeline_config(::ProfileData{}, knee, 1.0f);
+  std::vector<negicc::Rgb> out;
+  if (crop.w <= 0 || crop.h <= 0) return out;
+  out.reserve((size_t)((crop.h + step - 1) / step) * (size_t)((crop.w + step - 1) / step));
+  uint16_t px[3];
+  for (int y = crop.y0; y < crop.y0 + crop.h; y += step) {
+    for (int x = crop.x0; x < crop.x0 + crop.w; x += step) {
+      frame.sample(x, y, px);
+      out.push_back(negicc::convert_pixel_corrected(pc, matrix, px));
+    }
+  }
+  return out;
+}
+
+double quantile_exposure_stops(const std::vector<negicc::Rgb>& lin_samples, double m_target, double h_99,
+                               double h_cap) {
+  const size_t n = lin_samples.size();
+  if (n == 0) return 0.0;
+  auto quantile = [](std::vector<double>& v, double q) {
+    const double pos = q * (double)(v.size() - 1);
+    const size_t lo = (size_t)std::floor(pos), hi = (size_t)std::ceil(pos);
+    std::nth_element(v.begin(), v.begin() + (ptrdiff_t)lo, v.end());
+    const double vlo = v[lo];
+    if (hi == lo) return vlo;
+    const double vhi = *std::min_element(v.begin() + (ptrdiff_t)lo + 1, v.end());
+    return vlo + (pos - (double)lo) * (vhi - vlo);
+  };
+  std::vector<double> mins(n), energy(n);
+  for (size_t i = 0; i < n; ++i) {
+    mins[i] = std::max(0.0, (double)std::min({lin_samples[i].r, lin_samples[i].g, lin_samples[i].b}));
+  }
+  const double b_blk = std::min(quantile(mins, 0.005), 0.02);
+  const double sb = std::max(0.10 * b_blk, 1e-7);
+  auto toe = [&](double y) {
+    const double d = y - b_blk;
+    return d >= sb ? d : sb * std::exp(std::max(d / sb - 1.0, -30.0));
+  };
+  for (size_t i = 0; i < n; ++i) {
+    energy[i] = (toe(std::max(0.0, (double)lin_samples[i].r)) + toe(std::max(0.0, (double)lin_samples[i].g)) +
+                 toe(std::max(0.0, (double)lin_samples[i].b))) / 3.0;
+  }
+  const double e99 = quantile(energy, 0.99);
+  const double e995 = quantile(energy, 0.995);
+  const double e_floor = std::max(e99 * std::exp2(-8.0), 1e-6);
+  double sum_ln = 0.0;
+  for (double e : energy) sum_ln += std::log(std::max(e, e_floor));
+  const double e_bar = std::exp(sum_ln / (double)n);
+  const double e_mid = std::log2(m_target / std::max(e_bar, 1e-9));
+  const double e_hi99 = std::log2(h_99 / std::max(e99, 1e-9));
+  const double e_cap = std::log2(h_cap / std::max(e995, 1e-9));
+  return std::max(e_mid - 0.75, std::min(0.5 * (e_mid + e_hi99), e_cap));
+}
+
 // ---- Highlight ceiling and clipping ------------------------------------------------------------------------
 
 namespace {
