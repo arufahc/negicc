@@ -200,7 +200,13 @@ struct ParamSearchOptions {
   // the curves (reanchor_input_curves) then leave out the grid cells that are holder-dark, and (when
   // film_base_is_rebate is true) those at the film base's level (fallback_picture_cells). When the film base
   // came from the scan's statistics (the 99.5th percentile of the film itself), its level is the thinnest picture
-  // highlights rather than unexposed rebate, so only holder-dark cells are left out.
+  // highlights rather than unexposed rebate, so only holder-dark cells are left out. The print's search
+  // (search_print_continuous) reads it too: A0 is then metered from the quantile seed of the inner crop's samples
+  // (quantile_exposure_stops) in place of the log-average, with the holder-dark samples and those at the film base's
+  // level left out on any base (print_search.cc, meter_print_exposure, says why), and the print's own curve fit and
+  // CLUT fit leave out the cells the scene's fits do. neg_process sets it on the options of the scene's fits and of
+  // the knobs (pipeline.cc set_fit_frame) and not on the search's, so its print's search runs without it on every
+  // frame.
   bool fallback_crop = false;
   bool film_base_is_rebate = false;
   // Whether to look for the shadow alternative (ParamSearchResult::shadow) after the highlight pullback. The caller

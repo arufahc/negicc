@@ -1420,9 +1420,10 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   out.g_hi = g_hi;
   out.scene_ev = std::log2(g_hi / g_lo);
 
-  // The bootstrap: the render at t (or the mean field at t - h, t and t + h when ContinuousPrint::boot_h > 0), at E
-  // and the bootstrap gains; its L* is the frame's lightness target.
-  const double h = ContinuousPrint().boot_h / kStopDensity;
+  // The bootstrap: the render at t, at E and the bootstrap gains; its L* is the frame's lightness target. With the
+  // print's own spread above 0 (px.boot_h, ContinuousPrint::boot_h), the mean field of the renders at t - h, t and
+  // t + h: h is that spread in brackets a stop apart, each place held to the brackets' range.
+  const double h = px.boot_h / kStopDensity;
   std::vector<double> boot = {t};
   if (h > 0.0) boot = {t - h, t, t + h};
   std::vector<uint8_t> preview;
@@ -1541,6 +1542,7 @@ bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const 
   px.t = held.t;
   px.e = e;
   px.bracket_given = held.bracket_given;
+  px.boot_h = held.boot_h;   // the bootstrap of the search it repeats
   return search_scene_at_print(bundle, engine, frame, scan_shutter_s, scan_iso, opts, px,
                                static_cast<const FrameStats*>(res.frame_stats.get()), out);
 }

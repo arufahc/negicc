@@ -36,16 +36,19 @@ inline const double kStopDensity = std::log10(2.0);
 // The print's search (--print with Auto on a bundle with grey_balance_curves, either light): the print searched with
 // its mid grey A as a continuous variable in place of the bracket (print_icc.cc PrintContinuum), E held at 1 in
 // the search's reference units (the negative's own density above base, as the brackets were measured): A0 metered once
-// (the A at which the frame's log-average cell prints at L* 50, as the scene's search meters a bracket); the lightness
-// target from the render at A0 (or the mean field at A0 - boot_h, A0, A0 + boot_h when boot_h > 0), held; g and b
-// screened at A0 on the optimiser's wide grids; then the fixed point over (A, g, b): each step renders the print at
-// its A, measures the optimiser's correction, predicts a* b* (L* is the lightness target) and solves A (bracketed by
-// steps of 0.1 APD downhill from the current A, then golden section to 0.001, each A with g and b by the optimiser, E
-// pinned). The scene loop's thresholds stop it (A counted in stops, dA / log10 2). The step kept is the lowest-residual
-// one among the visited steps whose share of the inner crop clipped at either end (a channel black-clipped plus a
-// channel white-clipped, from one clip pass per step) is within kToneClipAllowance of the least visited. No
-// tournament, no bracket fallback, no highlight pullback. On white light with ContinuousPrint::fit_curves the print's
-// own curve fit follows at the step kept (fit_print_curves), and the result is the fitted print.
+// (the A at which the frame's log-average cell prints at L* 50, as the scene's search meters a bracket; with
+// ParamSearchOptions::fallback_crop set for this search, the A at which the quantile seed of the inner crop's samples
+// reads no stops, quantile_exposure_stops, the holder's samples and those at the film base's level left out); the
+// lightness target from the render at A0 (or the mean field at A0 - boot_h, A0, A0 + boot_h when boot_h > 0), held; g
+// and b screened at A0 on the optimiser's wide grids; then the fixed point over (A, g, b): each step renders the print
+// at its A, measures the optimiser's correction, predicts a* b* (L* is the lightness target) and solves A (bracketed
+// by steps of 0.1 APD downhill from the current A, then golden section to 0.001, each A with g and b by the
+// optimiser, E pinned). The scene loop's thresholds stop it (A counted in stops, dA / log10 2); a solved move within
+// TOL_PARAM is not taken. The step kept is the lowest-residual one among the visited steps whose share of the inner
+// crop clipped at either end (a channel black-clipped plus a channel white-clipped, from one clip pass per step) is
+// within kToneClipAllowance of the least visited. No tournament, no bracket fallback, no highlight pullback. On white
+// light with ContinuousPrint::fit_curves the print's own curve fit follows at the step kept (fit_print_curves), and
+// the result is the fitted print.
 // ParamSearchResult::target_idx is the bracket whose A_mid is nearest A.
 // The print's film base held no darker than the picture's thinnest film, for a base that is not a capture (the
 // scan's rebate or statistics, or the bundle's): a base darker than the thinnest film would push thin film past the
@@ -98,9 +101,10 @@ struct ContinuousPrintResult {
                                       // result: cut
   float at_white[3] = {0, 0, 0};      // the share with the channel at 0.999 or more: the paper's white and above
   bool a0_at_range_end = false;      // A0's bisection ended at an end of the range
-  float last_move[3] = {0, 0, 0};    // the last step's move: |dA| in stops, |dg|, |db|
-  const char* stopped_by = "steps";   // "parameters" (the move within TOL_PARAM), "residual" (its change within
-                                      // TOL_REL_ERR), "steps"
+  // The last move the loop solved: |dA| in stops, |dg|, |db|. Stopped by "parameters", it is the move left untaken.
+  float last_move[3] = {0, 0, 0};
+  const char* stopped_by = "steps";   // "parameters" (the move within TOL_PARAM, not taken), "residual" (its change
+                                      // within TOL_REL_ERR), "steps"
   bool gains_held = false;            // g and b were held at 1 (ContinuousPrint::gains_held)
   // The print's own curve fit (ContinuousPrint::fit_curves): what it did (null: it did not run) and its curves, which
   // the result's A, g and b print with (inactive: none, also on a fallback, where the result is the search's).

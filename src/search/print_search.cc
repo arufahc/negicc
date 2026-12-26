@@ -210,9 +210,11 @@ bool meter_print_exposure(PrintSearchState& ps) {
     cr.past_cut[r] = pf.past_cut[r];
   }
   // A0, as the scene's search meters a bracket: the A at which the frame's log-average cell prints at L* 50 through
-  // the print profile (bisection; L* falls as A rises). On a fallback crop (uncropped film holder / border still in
-  // the inner crop, which pulls log_avg_rgb dark), meter with a 4-term highlight-aware quantile seed over the inner
-  // crop sampled every 8th pixel so A0 lands near the picture's exposure instead of the holder's.
+  // the print profile (bisection; L* falls as A rises). On a fallback crop (the whole image, which may hold holder,
+  // rebate and bare light: ParamSearchOptions::fallback_crop) the log-average is not the picture's: an opaque holder
+  // pulls it dark, and A0 up with it. There A0 is the A at which the quantile seed of the inner crop's samples that
+  // are picture (below), as the print renders them, reads no stops (quantile_exposure_stops; bisection, the seed rises
+  // with A).
   const FrameStats& st = fr.stats();
   ps.n = st.grid.size() / 3;
   if (ps.n == 0) {
@@ -228,22 +230,63 @@ bool meter_print_exposure(PrintSearchState& ps) {
     }
     const negicc::PipelineConfig pc_no_in = make_pipeline_config(no_in, AUTO_KNEE, 1.0f);
     const PrintContinuum* pc_src = ps.fitted ? ps.fitted : in.continuum;
+    // The fallback crop's samples, at E and before the print (none: the log-average is metered).
+    std::vector<negicc::Rgb> seed_pxs;
     if (ps.opts.fallback_crop && pc_src) {
-      const std::vector<negicc::Rgb> corr_pxs = sample_crop_corrected(frame, fr.inner_crop(), m, AUTO_KNEE, 8);
-      std::vector<negicc::Rgb> mapped(corr_pxs.size()), disp(corr_pxs.size());
+      // Every 8th pixel of the inner crop each way, and no more than about kSeedSamples of them (a longer stride on a
+      // larger crop): each bisection step sends every sample through the print's curves and table, on one thread.
+      // Measured on one x86-64 core, a 60 MP frame's 22 steps: every 8th pixel (763 thousand samples) 2.9 to 3.4 s,
+      // every 28th (62 thousand) 0.21 s, A0 0.0012 apart.
+      constexpr double kSeedSamples = 65536.0;
+      const InnerCrop& c = fr.inner_crop();
+      const int stride = std::max(8, (int)std::ceil(std::sqrt((double)c.w * (double)c.h / kSeedSamples)));
+      seed_pxs = sample_crop_corrected(frame, c, m, AUTO_KNEE, stride);
+      // The samples that are not picture are left out, by the fits' two limits (fit_curves.h; the film base reads n0
+      // at E), unless that would leave under a quarter of them:
+      //   - the holder, green more than kHolderCellStops below the base. Opaque, it prints at the paper's white at
+      //     every A, so the seed's highlight terms read highlights that stay blown, and A0 rises until the seed's
+      //     floor holds it, with the picture several stops too dark;
+      //   - film at the base's level, green and blue within kBaseCellStops below the base or above it: rebate, gaps
+      //     and bare light, and a picture's own unexposed film. It prints black, and the seed's 8-stop floor only
+      //     bounds what it adds: A0 falls and the picture's highlights reach the paper's white.
+      // Both on any base. The fits leave the second kind out on a rebate base alone (fallback_picture_cells), which
+      // keeps a statistical base's thinnest cells for their curves; a metering loses no constraint with them, and a
+      // statistical base on a frame with rebate in it is the rebate's level. With the holder alone left out, a frame
+      // holding both kinds is metered further off than with neither, where the two partly cancel.
+      // Measured on synthetic frames only (search_bootstrap_test's). A low-key frame prints darker for it, its
+      // unexposed film left out as rebate is: to be measured on scans before a caller turns the seed on (#657).
+      const float holder_lim = (float)pc_src->n0 * std::exp2(-kHolderCellStops);
+      const float base_lim = (float)pc_src->n0 * std::exp2(-kBaseCellStops);
+      std::vector<negicc::Rgb> picture;
+      picture.reserve(seed_pxs.size());
+      for (const negicc::Rgb& v : seed_pxs)
+        if (v.g > holder_lim && !(v.g >= base_lim && v.b >= base_lim)) picture.push_back(v);
+      if (picture.size() >= std::max<size_t>(16, seed_pxs.size() / 4)) seed_pxs.swap(picture);
+    }
+    bool at_end = false;
+    if (!seed_pxs.empty()) {
+      std::vector<negicc::Rgb> mapped(seed_pxs.size()), disp(seed_pxs.size());
       double lo = in.a_lo, hi = in.a_hi;
-      if (!corr_pxs.empty()) {
-        for (int it = 0; it < 22; ++it) {
-          const double mid = 0.5 * (lo + hi);
-          pc_src->apply_trc_at(mid, nullptr, corr_pxs.data(), mapped.data(), (int)corr_pxs.size());
-          for (size_t i = 0; i < corr_pxs.size(); ++i) {
-            disp[i] = negicc::to_display(
-                pc_no_in, negicc::pcs_to_linear_srgb_pre_shoulder(negicc::apply_profile(no_in, mapped[i])));
-          }
-          if (quantile_exposure_stops(disp) < 0.0) lo = mid; else hi = mid;
+      bool rose = false, fell = false;
+      for (int it = 0; it < 22; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        pc_src->apply_trc_at(mid, nullptr, seed_pxs.data(), mapped.data(), (int)seed_pxs.size());
+        for (size_t i = 0; i < seed_pxs.size(); ++i) {
+          disp[i] = negicc::to_display(
+              pc_no_in, negicc::pcs_to_linear_srgb_pre_shoulder(negicc::apply_profile(no_in, mapped[i])));
+        }
+        if (quantile_exposure_stops(disp) < 0.0) {
+          lo = mid;
+          rose = true;
+        } else {
+          hi = mid;
+          fell = true;
         }
       }
       a0 = 0.5 * (lo + hi);
+      // Every step went one way: A0 is at an end of the range. Said here, since 22 halvings end within the 1e-6
+      // below only on a range narrower than 8.4 (the built-in bundles' are 5.1 to 6.3 wide).
+      at_end = !(rose && fell);
     } else {
       uint16_t px[3];
       for (int c = 0; c < 3; ++c) px[c] = (uint16_t)std::lround(std::clamp(st.log_avg_rgb[c], 0.0f, 1.0f) * 65535.0f);
@@ -266,13 +309,14 @@ bool meter_print_exposure(PrintSearchState& ps) {
       }
       a0 = 0.5 * (lo + hi);
     }
-    cr.a0_at_range_end = a0 - in.a_lo < 1e-6 || in.a_hi - a0 < 1e-6;
+    cr.a0_at_range_end = at_end || a0 - in.a_lo < 1e-6 || in.a_hi - a0 < 1e-6;
   }
   cr.a0 = ps.a0 = a0;
   return true;
 }
 
-// The bootstrap: the mean field of the renders at A0 - h, A0, A0 + h; its L* is the frame's lightness target.
+// The bootstrap: the render at A0, or with ContinuousPrint::boot_h above 0 the mean field of the renders at A0 - h, A0
+// and A0 + h; its L* is the frame's lightness target.
 bool bootstrap_print_lightness(PrintSearchState& ps) {
   const ContinuousPrint& in = ps.in;
   ContinuousPrintResult& cr = ps.cr;
@@ -311,10 +355,12 @@ bool bootstrap_print_lightness(PrintSearchState& ps) {
     cr.target_mean_l = (float)(s / n);
   }
   if (ps.opts.verbose) {
+    const char* at_end = !cr.a0_at_range_end ? ""
+                         : boot.size() > 1 ? " (A0 at an end of the range: bootstrap renders there share an A)"
+                                           : " (A0 at an end of the range)";
     std::cout << "Print (continuous): A0 " << a0 << " (range " << in.a_lo << " to " << in.a_hi
               << "), above the knee at E = 1: " << 100.0f * cr.above_knee << " %, lightness target L* "
-              << cr.target_mean_l << " from " << boot.size() << " render(s)"
-              << (cr.a0_at_range_end ? " (A0 at an end of the range: bootstrap renders there share an A)" : "") << "\n";
+              << cr.target_mean_l << " from " << boot.size() << " render(s)" << at_end << "\n";
   }
   return true;
 }
@@ -454,6 +500,10 @@ bool run_print_loop(PrintSearchState& ps) {
     cr.last_move[1] = std::fabs(next.g - curr.g);
     cr.last_move[2] = std::fabs(next.b - curr.b);
     const float move = cr.last_move[0] + cr.last_move[1] + cr.last_move[2];
+    // The parameters hold still: the loop stops at this step and the move is left untaken (last_move records it), so
+    // the result is a step that was rendered and scored. Taking it cost a preview, an inference and a clip pass for a
+    // step within TOL_PARAM of this one. SearchFrame::fixed_point stops the same way from its second step on; this
+    // loop also at its first.
     if (move <= TOL_PARAM) {
       cr.converged = true;
       cr.stopped_by = "parameters";
@@ -851,6 +901,7 @@ bool search_scene_at_print_search(ProfileBundle& bundle, const PrintMaterialSear
   const ParamSearchResult& pres = *print.out;
   PrintExposure px;
   px.a = print.res->a;
+  px.boot_h = print.in->boot_h;   // the scene's bootstrap takes the print's spread
   if (scene_opts.pin_target >= 0) {   // --target: the print's exposure on that bracket
     if (!print_exposure_at_bracket(print.in->a_mid, px.a, scene_opts.pin_target, px.t, px.e)) {
       std::cerr << "WARNING! The given bracket has no mid grey on the print, so its A " << px.a

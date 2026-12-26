@@ -1016,11 +1016,15 @@ Code: `src/print/print_icc.cc`, `src/print/print_material.cc`.
 Prints search directly through their own print profile (never through chart profiles), finding `A`, `g`, and `b`:
 
 1. Fix scan exposure `E = 1` so film base sits at its standard level.
-2. Meter initial `A` so the frame average prints at mid grey (on a fallback crop with borders still visible, meter `A`
-   with a highlight-aware quantile seed over the inner crop so holder borders do not pull `A` dark).
+2. Meter initial `A` so the frame average prints at mid grey. The library's search can instead meter a frame that is
+   the whole image (holder or rebate still in it) from a highlight-aware quantile seed over the inner crop, with the
+   holder's samples and those at the film base's level left out, so that the holder does not pull `A` dark nor clear
+   film light; `neg_process` does not turn this on for the print's search yet, so its prints meter the frame average
+   on every frame.
 3. Lock the lightness target from the intent-head prediction at that `A`.
 4. Screen `g` and `b` at that `A`.
-5. Iterate up to 16 steps: render, predict colours, and solve `A`, `g`, `b` until convergence.
+5. Iterate up to 16 steps: render, predict colours, and solve `A`, `g`, `b` until convergence. A solved move within
+   the parameter tolerance ends the loop and is not taken, so the result is a step that was rendered and scored.
 6. Keep the best-scoring step within `0.5 %` of the minimum combined black/white clipping.
 7. On white light, fit green/blue print curves and re-meter `A` (5.5).
 8. Apply the CLUT fit (4.4) if enabled (default on white light).

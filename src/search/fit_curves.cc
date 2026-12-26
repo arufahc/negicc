@@ -81,7 +81,6 @@ void apply_input_curves(ParsedFilmProfile& prof, const ParsedFilmProfile& base, 
 // it. The curve fit (SceneCurveFitCore::prepare) and the knobs' re-anchoring (reanchor_input_curves) both take them.
 std::vector<size_t> fallback_picture_cells(const uint16_t* grid, size_t n, const float film_base[3],
                                            bool base_is_rebate) {
-  constexpr float kBaseCellStops = 0.25f, kHolderCellStops = 9.0f;
   std::vector<size_t> kept;
   if (!(film_base[1] > 0.0f && film_base[2] > 0.0f)) return kept;
   const float base_lim[2] = {film_base[1] * std::exp2(-kBaseCellStops), film_base[2] * std::exp2(-kBaseCellStops)};

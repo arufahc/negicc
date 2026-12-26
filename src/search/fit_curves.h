@@ -403,6 +403,14 @@ JointCurveFit fit_input_curves_joint(const PipelineConfig& cfg, const CurveFrame
                                      const CurveFitOptions& o = CurveFitOptions(), float e_lo = 0.0f,
                                      float e_hi = 0.0f);
 
+// What is not picture on a fallback crop, in stops of green (and blue) against the film base: the holder, green more
+// than kHolderCellStops below it, and film at the base's level (rebate, gaps, bare light), green and blue within
+// kBaseCellStops below it or above. The fits leave such grid cells out (fallback_picture_cells: the second kind on a
+// rebate base alone) and the print's search such samples (print_search.cc, the exposure seed: both kinds on any
+// base). Both are assumptions: that the base varies by less than a quarter stop, and that no picture is 9 stops below
+// it.
+constexpr float kBaseCellStops = 0.25f, kHolderCellStops = 9.0f;
+
 // On a fallback crop, the grid cells that are picture (not the film base's level on a rebate, nor the holder far
 // below it): their indices, or none (the whole grid) when that leaves too few or drops none. The curve fits and the
 // CLUT fit take the same cells.
