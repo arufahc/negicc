@@ -250,9 +250,11 @@ bool meter_print_exposure(PrintSearchState& ps) {
       //     and bare light, and a picture's own unexposed film. It prints black, and the seed's 8-stop floor only
       //     bounds what it adds: A0 falls and the picture's highlights reach the paper's white.
       // Both on any base. The fits leave the second kind out on a rebate base alone (fallback_picture_cells), which
-      // keeps a statistical base's thinnest cells for their curves; a metering loses no constraint with them, and a
-      // statistical base on a frame with rebate in it is the rebate's level. With the holder alone left out, a frame
-      // holding both kinds is metered further off than with neither, where the two partly cancel.
+      // keeps a statistical base's thinnest cells for their curves. A metering loses no constraint with them, and on
+      // a frame with rebate in it the base a print takes is as a rule the rebate's level whatever its source: a
+      // capture is unexposed film as the rebate is, and a caller holds any other base no darker than the inner crop's
+      // thinnest film (raise_base_to_print_floor). With the holder alone left out, a frame holding both kinds is
+      // metered further off than with neither, where the two partly cancel.
       // Measured on synthetic frames only (search_bootstrap_test's). A low-key frame prints darker for it, its
       // unexposed film left out as rebate is: to be measured on scans before a caller turns the seed on (#657).
       const float holder_lim = (float)pc_src->n0 * std::exp2(-kHolderCellStops);
