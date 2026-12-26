@@ -387,6 +387,11 @@ void load_profile_bundle_from_memory(const char* data, size_t size, const std::s
 // bracket for which it is not finite; the grey balance curve and the print read it (print_icc.cc).
 double bracket_mid_apd(const ProfileBundle& bundle, const DensityBracket& bracket);
 
+// Neutral light-density slope ratios (dR/dG, 1.0, dB/dG) derived from bundle.grey_balance over the midtone-to-highlight
+// grey scale (APD 0.20..1.00). Returns false (filling a D65 C-41 fallback {0.81, 1.0, 1.12}) when grey_balance is
+// absent or does not span that APD range.
+bool bundle_neutral_density_ratios(const ProfileBundle& bundle, double out_ratio[3]);
+
 // --------------------------------------------------------------------------------------------------------------------
 // Profiles
 // neg_process's profiles: resolving a profile path, and loading an ICC film profile, or a profile bundle JSON.

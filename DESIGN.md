@@ -289,8 +289,23 @@ Channels are scaled so the base reads `55000 / 65535` (about `0.839`). On white-
 also used before demosaic as per-channel mosaic gains matching the profile set's base colour, preventing dense regions
 from clipping negative through the camera matrix when the lamp colour differs. On white-light C-41 bundles (`R/B > 2.0`),
 an RGB file without an embedded ICC profile decoded as 16-bit linear (`tiff:linear`) or with a pre-neutralized base
-(`R/B < 1.6`) is logged with a warning and recorded under `film_base.uncalibrated_rgb` in the sidecar. The JSON sidecar
-records the base and its source so later runs can reuse a captured base.
+(`R/B < 1.6`) is logged with a warning and recorded under `film_base.uncalibrated_rgb` in the sidecar. When such a file
+also has no trusted bare film rebate (`no_rebate: true`), damped log-density span pre-conditioning
+(`estimate_rgb_span_precondition` / `apply_rgb_span_precondition`, recorded under
+`film_base.uncalibrated_rgb.span_precondition`) aligns differential per-channel `P5–P95` optical density spans partway
+(base damping `0.50`, smoothly gated to `0` where the smallest channel span is at or below `0.45` stops so flat or night
+frames stay untouched, clamped to `[0.75, 1.35]`) toward the bundle's neutral light-density slope ratios
+(`bundle_neutral_density_ratios`), anchored at `film_base.rgb` (pixels at or above the base stay unchanged) with a
+C¹-smooth high-density knee above `P95` (Δ = 1 stop) before search and conversion, for every output of such a file, a
+density file included. The spans are read on the inner 90 % of the frame, with every pixel there taken as picture. A
+frame with a channel's `P95` density above `12` stops (samples at or near zero: a clipped channel, a border painted
+black) is left untouched; a holder or dark border lighter than that, on more than 5 % of that area, is read as picture
+and sets the spans, so the frame should hold the picture alone. Camera RAWs, linear DNGs, TriLED inputs, three
+captures, and RGB files whose base is read from a rebate are never pre-conditioned, nor is an ICC-tagged or 8-bit file
+whose base reads as an orange mask (`R/B` at or above `1.6`). The test is on the base read from the scan, not on the
+film: an ICC-tagged orange-mask picture cropped to a frame with no thin film (grass with no deep shadow, whose thinnest
+film is not orange) counts as pre-neutralized and is pre-conditioned. The JSON sidecar records the base and its source
+so later runs can reuse a captured base.
 
 Code: `src/preprocess/film_base.cc`, `src/preprocess/frame_detector.cc`, `src/cli/pipeline.cc`,
 `src/profiles/profile_bundle.cc`.

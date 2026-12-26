@@ -207,6 +207,40 @@ struct UncalibratedRgbInfo {
 UncalibratedRgbInfo classify_uncalibrated_rgb(const std::string& input_source, const FilmBaseDetection& film_base,
                                               const int bundle_film_base_rgb[3]);
 
+// Damped log-density span pre-conditioning for uncalibrated white-light C-41 RGB files without a detected bare film
+// rebate (untagged 16-bit linear TIFFs or pre-neutralized scans whose per-channel density spans may carry unknown
+// device gammas or primary mismatches). Operates in log2-density space anchored at film_base_rgb (pixels >= base stay
+// unchanged), normalizes differential channel spans partway (base damping 0.50, smoothly gated to 0 when the smallest
+// channel span is <= 0.45 stops so low-dynamic-range/night scenes stay untouched) toward ref_ratio (the bundle's
+// neutral light-density slope ratios), and applies a C1-smooth high-density knee above P95 so extreme highlights never
+// over-stretch.
+struct RgbSpanPrecondition {
+  bool applied = false;
+  double film_base_rgb[3] = {0.0, 0.0, 0.0};
+  double ref_ratio[3] = {1.0, 1.0, 1.0};
+  double span[3] = {0.0, 0.0, 0.0};   // P95 - P5 optical density in stops (inner 90% crop)
+  double d95[3] = {0.0, 0.0, 0.0};    // P95 optical density in stops (knee start)
+  double eff_damp = 0.0;              // effective damping after low-span smoothstep gate
+  double alpha[3] = {1.0, 1.0, 1.0};  // differential density-slope scale per channel
+  double knee_delta = 1.0;            // stops above d95 over which slope relaxes smoothly to 1.0
+};
+
+// Estimates span pre-conditioning parameters from the oriented frame view |frame| (using exact per-channel histograms
+// over its inner 90% crop, invariant to rotation/flip), anchored at |film_base_rgb| and normalized toward |ref_ratio|.
+// Nothing is applied (applied == false) where the smallest span is at or below 0.45 stops, where a channel's P95
+// density is above 12 stops (samples at or near zero: a clipped channel, a holder, a border painted black), or where
+// every alpha is within 0.001 of 1; span and d95 hold what was read in each case. Every pixel of the inner crop counts
+// as picture: a holder or a dark border that covers more than 5% of it and reads less than 12 stops below the base
+// sets the P95 density in place of the picture (measured on a neutral ramp at the reference slopes: 7% of the rows at
+// code 40 on a base of 21331, 12157, 6537 gave alpha 0.85, 1.01, 1.17), so the frame given should hold the picture
+// alone.
+RgbSpanPrecondition estimate_rgb_span_precondition(const RgbView& frame, const double film_base_rgb[3],
+                                                   const double ref_ratio[3]);
+
+// Applies |p| in-place to |count| interleaved 16-bit pixels (|channels| >= 3 samples per pixel, e.g. 3 or LibRaw's 4)
+// via exact 65536-entry monotonic 1D channel LUTs. No-op when !p.applied.
+void apply_rgb_span_precondition(const RgbSpanPrecondition& p, uint16_t* pixels, size_t count, int channels);
+
 // The film base of a capture of unexposed film (above) on its half-size view: |view| with the flat field, which the
 // levels are read from, and |raw_view| the same mosaic without it, which the clipping is counted on; src_w x src_h the
 // capture's photosites and |white_level| their clipping level (black subtracted). roi: the region in sensor pixels, or

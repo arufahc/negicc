@@ -924,15 +924,26 @@ static void put_film_base(ordered_json& j, const Sidecar& sc) {
       k ? ordered_json{num(k[0], "%.9g"), num(k[1], "%.9g"), num(k[2], "%.9g")} : ordered_json(nullptr);
   if (sc.uncalibrated_rgb && sc.uncalibrated_rgb->active) {
     const negicc::UncalibratedRgbInfo& u = *sc.uncalibrated_rgb;
-    fb["uncalibrated_rgb"] = {{"untagged_linear", u.untagged_linear},
-                              {"pre_neutralized", u.pre_neutralized},
-                              {"no_rebate", u.no_rebate},
-                              {"base_ratios", {{"r_over_g", num(u.base_rg, "%.4g")},
-                                               {"b_over_g", num(u.base_bg, "%.4g")},
-                                               {"r_over_b", num(u.base_rb, "%.4g")}}},
-                              {"bundle_ratios", {{"r_over_g", num(u.bundle_rg, "%.4g")},
-                                                 {"b_over_g", num(u.bundle_bg, "%.4g")},
-                                                 {"r_over_b", num(u.bundle_rb, "%.4g")}}}};
+    ordered_json u_json = {{"untagged_linear", u.untagged_linear},
+                           {"pre_neutralized", u.pre_neutralized},
+                           {"no_rebate", u.no_rebate},
+                           {"base_ratios", {{"r_over_g", num(u.base_rg, "%.4g")},
+                                            {"b_over_g", num(u.base_bg, "%.4g")},
+                                            {"r_over_b", num(u.base_rb, "%.4g")}}},
+                           {"bundle_ratios", {{"r_over_g", num(u.bundle_rg, "%.4g")},
+                                              {"b_over_g", num(u.bundle_bg, "%.4g")},
+                                              {"r_over_b", num(u.bundle_rb, "%.4g")}}}};
+    if (sc.span_precond && u.no_rebate) {
+      const negicc::RgbSpanPrecondition& sp = *sc.span_precond;
+      u_json["span_precondition"] = {
+          {"applied", sp.applied},
+          {"span", {num(sp.span[0], "%.4g"), num(sp.span[1], "%.4g"), num(sp.span[2], "%.4g")}},
+          {"ref_ratio", {num(sp.ref_ratio[0], "%.4g"), num(sp.ref_ratio[1], "%.4g"), num(sp.ref_ratio[2], "%.4g")}},
+          {"d95", {num(sp.d95[0], "%.4g"), num(sp.d95[1], "%.4g"), num(sp.d95[2], "%.4g")}},
+          {"eff_damp", num(sp.eff_damp, "%.4g")},
+          {"alpha", {num(sp.alpha[0], "%.4g"), num(sp.alpha[1], "%.4g"), num(sp.alpha[2], "%.4g")}}};
+    }
+    fb["uncalibrated_rgb"] = u_json;
   }
   j["film_base"] = fb;
 }

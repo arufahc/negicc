@@ -1069,4 +1069,134 @@ UncalibratedRgbInfo classify_uncalibrated_rgb(const std::string& input_source, c
   return u;
 }
 
+RgbSpanPrecondition estimate_rgb_span_precondition(const RgbView& frame, const double film_base_rgb[3],
+                                                   const double ref_ratio[3]) {
+  RgbSpanPrecondition p;
+  if (!frame.valid() || !film_base_rgb || !ref_ratio) return p;
+  for (int c = 0; c < 3; ++c) {
+    if (!std::isfinite(film_base_rgb[c]) || !(film_base_rgb[c] > 1.0) || !std::isfinite(ref_ratio[c]) ||
+        !(ref_ratio[c] > 0.0)) {
+      return p;
+    }
+    p.film_base_rgb[c] = film_base_rgb[c];
+    p.ref_ratio[c] = ref_ratio[c];
+  }
+  // Exact 65536-bin integer histograms over the inner 90% crop (5% inset per side): O(N), zero sampling jitter,
+  // rotation/flip invariant, and identical across thread counts.
+  const int x0 = (int)(frame.width * 0.05);
+  const int y0 = (int)(frame.height * 0.05);
+  const int x1 = std::max(x0 + 1, frame.width - x0);
+  const int y1 = std::max(y0 + 1, frame.height - y0);
+  const size_t total = (size_t)(x1 - x0) * (size_t)(y1 - y0);
+  if (total < 16) return p;
+
+  std::vector<uint32_t> hist(3 * 65536, 0);
+  uint16_t px[3];
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      frame.sample(x, y, px);
+      ++hist[px[0]];
+      ++hist[65536 + px[1]];
+      ++hist[2 * 65536 + px[2]];
+    }
+  }
+  auto hist_pct = [&](int c, double q) -> uint16_t {
+    const size_t target = std::min(total - 1, (size_t)(q * (double)(total - 1)));
+    const uint32_t* h = hist.data() + (size_t)c * 65536;
+    size_t acc = 0;
+    for (int v = 0; v < 65536; ++v) {
+      acc += h[v];
+      if (acc > target) return (uint16_t)v;
+    }
+    return 65535;
+  };
+  constexpr double kMinTransmittance = 1e-5;
+  for (int c = 0; c < 3; ++c) {
+    // High pixel value = thin film (P5 density); low pixel value = dense highlights (P95 density).
+    const double v95 = (double)hist_pct(c, 0.95);
+    const double v05 = (double)hist_pct(c, 0.05);
+    const double d5 = std::max(0.0, -std::log2(std::max(v95 / p.film_base_rgb[c], kMinTransmittance)));
+    const double d95 = std::max(d5, -std::log2(std::max(v05 / p.film_base_rgb[c], kMinTransmittance)));
+    p.d95[c] = d95;
+    p.span[c] = d95 - d5;
+  }
+  // No negative is kMaxFilmStops denser than its base over 5% of the picture: samples that far down are at or near
+  // zero (a clipped channel, a holder, a border painted black), and the span read from them is the floor's above, not
+  // the film's. Measured on a neutral ramp at the reference slopes: 8% of one channel at code 0 gave alpha (1.22, 1.22,
+  // 0.75). Such a frame stays untouched.
+  constexpr double kMaxFilmStops = 12.0;
+  if (std::max({p.d95[0], p.d95[1], p.d95[2]}) > kMaxFilmStops) return p;
+
+  // Smoothstep low-span gate: flat/night scenes where a channel spans <= 0.45 stops stay untouched; full base damping
+  // (0.50) applies once every channel spans >= 0.85 stops.
+  constexpr double kBaseDamp = 0.50;
+  constexpr double kSpanGateLo = 0.45;
+  constexpr double kSpanGateHi = 0.85;
+  constexpr double kAlphaLo = 0.75;
+  constexpr double kAlphaHi = 1.35;
+  const double min_span = std::min({p.span[0], p.span[1], p.span[2]});
+  if (!(min_span > kSpanGateLo)) return p;
+  const double t = std::clamp((min_span - kSpanGateLo) / (kSpanGateHi - kSpanGateLo), 0.0, 1.0);
+  p.eff_damp = kBaseDamp * t * t * (3.0 - 2.0 * t);
+
+  double s_norm[3];
+  for (int c = 0; c < 3; ++c) s_norm[c] = std::max(p.span[c], 1e-4) / p.ref_ratio[c];
+  const double s_geom = std::cbrt(s_norm[0] * s_norm[1] * s_norm[2]);
+  double max_dev = 0.0;
+  for (int c = 0; c < 3; ++c) {
+    const double a = std::clamp(std::pow(s_geom / s_norm[c], p.eff_damp), kAlphaLo, kAlphaHi);
+    p.alpha[c] = a;
+    max_dev = std::max(max_dev, std::fabs(a - 1.0));
+  }
+  p.knee_delta = 1.0;
+  p.applied = max_dev >= 1e-3;
+  return p;
+}
+
+void apply_rgb_span_precondition(const RgbSpanPrecondition& p, uint16_t* pixels, size_t count, int channels) {
+  if (!p.applied || !pixels || count == 0 || channels < 3) return;
+  for (int c = 0; c < 3; ++c) {
+    if (!std::isfinite(p.film_base_rgb[c]) || !(p.film_base_rgb[c] > 1.0) || !std::isfinite(p.alpha[c]) ||
+        !(p.alpha[c] > 0.0)) {
+      return;
+    }
+  }
+  const double delta = (std::isfinite(p.knee_delta) && p.knee_delta > 1e-4) ? p.knee_delta : 1.0;
+  std::vector<uint16_t> lut(3 * 65536);
+  for (int c = 0; c < 3; ++c) {
+    uint16_t* lc = lut.data() + (size_t)c * 65536;
+    const double bc = p.film_base_rgb[c];
+    const double a = p.alpha[c];
+    const double dhi = std::max(0.0, p.d95[c]);
+    lc[0] = 0;
+    for (int v = 1; v < 65536; ++v) {
+      if ((double)v >= bc) {
+        lc[v] = (uint16_t)v;
+        continue;
+      }
+      const double D = -std::log2(std::max((double)v / bc, 1e-6));
+      double Dp;
+      if (D <= dhi) {
+        Dp = a * D;
+      } else {
+        // C1-smooth high-density knee above P95: slope starts at a and relaxes monotonically to 1.0.
+        const double dt = D - dhi;
+        Dp = a * dhi + dt + (a - 1.0) * delta * std::tanh(dt / delta);
+      }
+      const double vp = bc * std::exp2(-Dp);
+      lc[v] = (uint16_t)std::clamp(std::lround(vp), 0L, 65535L);
+    }
+  }
+  const uint16_t* lr = lut.data();
+  const uint16_t* lg = lut.data() + 65536;
+  const uint16_t* lb = lut.data() + 2 * 65536;
+  const size_t stride = (size_t)channels;
+  for (size_t i = 0; i < count; ++i) {
+    uint16_t* px = pixels + i * stride;
+    px[0] = lr[px[0]];
+    px[1] = lg[px[1]];
+    px[2] = lb[px[2]];
+  }
+}
+
 }  // namespace negicc
