@@ -82,6 +82,28 @@ void put_samples(const uint8_t* src, int bits, int src_stride, int src_sample, i
 
 }  // namespace
 
+void read_tiff_camera(const std::string& path, std::string& make, std::string& model) {
+  make.clear();
+  model.clear();
+  if (is_jpeg_file(path)) return;
+  TIFFSetErrorHandler(tiff_handler);
+  TIFFSetWarningHandler(tiff_warning);
+  tiff_message.clear();
+  std::unique_ptr<TIFF, void (*)(TIFF*)> tif(TIFFOpen(path.c_str(), "r"), TIFFClose);
+  if (!tif) return;
+  auto trim_tail = [](const char* s) -> std::string {
+    if (!s) return "";
+    std::string out(s);
+    while (!out.empty() && (out.back() == ' ' || out.back() == '\t' || out.back() == '\r' || out.back() == '\n'))
+      out.pop_back();
+    return out;
+  };
+  const char* raw_make = nullptr;
+  const char* raw_model = nullptr;
+  if (TIFFGetField(tif.get(), TIFFTAG_MAKE, &raw_make)) make = trim_tail(raw_make);
+  if (TIFFGetField(tif.get(), TIFFTAG_MODEL, &raw_model)) model = trim_tail(raw_model);
+}
+
 bool read_tiff(const std::string& path, RgbImage& out, std::string& err) {
   TIFFSetErrorHandler(tiff_handler);
   TIFFSetWarningHandler(tiff_warning);

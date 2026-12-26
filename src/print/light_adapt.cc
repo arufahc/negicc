@@ -36,8 +36,11 @@ struct BuiltInLight {
 
 // scanlight: the open hardware RGB light for camera scanning (jackw01), whose LEDs are 665, 525 and 450 nm by its
 // documentation.
+// coolscan: Nikon Coolscan RGB LED film scanners (LS-4000, LS-5000, Coolscan V / LS-50, LS-8000, LS-9000), whose
+// narrowband RGB LEDs peak near 650, 540 and 450 nm (measured 640-660, 535-545 and 440-460 nm across Coolscan models).
 constexpr BuiltInLight kBuiltInLights[] = {
     {"scanlight", {665.0, 525.0, 450.0}},
+    {"coolscan", {650.0, 540.0, 450.0}},
 };
 
 constexpr double kMinPeakNm = 400.0, kMaxPeakNm = 720.0;   // the film models' data lies between

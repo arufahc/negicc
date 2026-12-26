@@ -306,7 +306,7 @@ so scan densities are adapted to the profiling light via the stock's dye spectra
 
 | Key | Sets |
 | :--- | :--- |
-| `light` | Built-in preset: `scanlight` (665, 525, 450 nm). |
+| `light` | Built-in preset: `scanlight` (665, 525, 450 nm) or `coolscan` (650, 540, 450 nm). |
 | `r_nm`, `g_nm`, `b_nm` | LED peak wavelength in nm (400 to 720). |
 | `r_width`, `g_width`, `b_width` | LED FWHM width in nm (2 to 120). |
 
@@ -316,6 +316,9 @@ Unspecified keys fall back to the named preset, or to the profile set's own LEDs
 # Three captures, one per LED, under a scanlight (665, 525 and 450 nm).
 bin_out/neg_process --film_stock portra400 --light_source tri,light=scanlight --roi auto --film_format 35mm \
     -P srgb -o out.tif red.RAF green.RAF blue.RAF
+
+# Linear 16-bit RGB TIFF from a Nikon Coolscan (650, 540 and 450 nm; crosstalk stays off automatically).
+bin_out/neg_process --film_stock portra400 --light_source tri,light=coolscan -P srgb -o out.tif coolscan_linear.tif
 
 # Custom LED peak wavelengths and FWHM widths in nm.
 bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660,g_nm=530,b_nm=455,r_width=20,g_width=30,b_width=20 \
@@ -328,9 +331,10 @@ bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660 -P srgb -
 ### Crosstalk correction matrix (`-r`, `-g`, `-b`)
 
 In a single-shot RGB LED capture, each sensor channel sees leakage from the other two LEDs. The crosstalk correction
-matrix is the inverse of the 3×3 matrix formed by capturing the bare light one LED at a time (three separate R, G and B
-captures have no inter-LED crosstalk and default to identity). Wavelength adaptation does not transform sensor
-crosstalk.
+matrix is the inverse of the 3×3 matrix formed by capturing the bare light one LED at a time. A bundle's crosstalk
+matrix applies only when the scan states a matching camera model; scans from other cameras, scans with no stated camera
+model (such as linear scanner TIFFs), and three separate R, G and B captures all default to the identity matrix.
+Wavelength adaptation does not transform sensor crosstalk.
 
 Pass the three rows of the invertible 3×3 matrix with `-r`, `-g` and `-b` under `--light_source tri` (not allowed under
 `--light_source d65`), keeping row scale close to the profile set's matrix so the bracket exposure window stays aligned
@@ -448,7 +452,7 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 | Option | Meaning |
 | :--- | :--- |
 | `--film_stock`, `--light_source tri\|d65` | Built-in profile set or datasheet film stock (`--list_profiles`), `c41` (generic C-41 print fallback), or a spektrafilm colour-negative `.json` file (datasheet stocks, JSON files and `c41` are print emulation only). |
-| `--light_source tri,<key>=<value>,...` | Adapt another RGB scanning light (`light=scanlight`, or `r_nm=`, `g_nm=`, `b_nm=`, `r_width=`, `g_width=`, `b_width=`; [details](#adapting-another-rgb-light---light_source-tri)). |
+| `--light_source tri,<key>=<value>,...` | Adapt another RGB scanning light (`light=scanlight` or `light=coolscan`, or `r_nm=`, `g_nm=`, `b_nm=`, `r_width=`, `g_width=`, `b_width=`; [details](#adapting-another-rgb-light---light_source-tri)). |
 | `--material c41\|virtual` | `c41` (default) for a negative scan; `virtual` to expose a scene RAW onto a virtual negative ([examples](#virtual-negative---material-virtual)). |
 | `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops). |
 | `-p`, `--film_profile` | Path to a profile set JSON/directory, or a single ICC profile. |
@@ -469,7 +473,7 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 | `--skin lightness=<stops>,saturation=<x>,hue=<degrees>,portra[=<strength>],mask_out=<file>,mask_in=<file>` | Selective skin-tone adjustment and optional mask export/correction ([Skin adjustment](#skin-adjustment)). |
 | `--rot`, `--hflip`, `--vflip` | Output orientation. |
 | `-q`, `--quality` | Demosaic: −1 automatic (grain-aware on Sony RGB LED, else AHD 3), or a LibRaw quality (0 bilinear, 4 DCB, 12 AAHD). |
-| `-r`, `-g`, `-b` | Rows of the 3×3 crosstalk correction matrix for single-shot `--light_source tri` ([details](#crosstalk-correction-matrix--r--g--b); default: profile set's matrix). |
+| `-r`, `-g`, `-b` | Rows of the 3×3 crosstalk correction matrix for single-shot `--light_source tri` ([details](#crosstalk-correction-matrix--r--g--b); default: profile set's matrix only on listed cameras, else identity). |
 | `--dino <head>:<file>,...` | Custom models for the `intent`, `neutral`, `tone` or `skin` head. |
 | `--dino_backend auto\|cpu\|gpu` | Execution backend for the vision model and search. |
 

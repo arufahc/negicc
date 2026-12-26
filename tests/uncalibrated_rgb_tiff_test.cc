@@ -56,9 +56,11 @@ static void check(bool ok, const std::string& what) {
   }
 }
 
-// Writes a minimal little-endian uncompressed 16-bit RGB baseline TIFF, optionally embedding an ICC profile (tag 34675).
+// Writes a minimal little-endian uncompressed 16-bit RGB baseline TIFF, optionally embedding an ICC profile (tag 34675)
+// and Make (271) / Model (272) ASCII tags.
 static bool write_u16_rgb_tiff(const std::string& path, int w, int h, const std::vector<uint16_t>& rgb,
-                               const std::vector<uint8_t>& icc = {}) {
+                               const std::vector<uint8_t>& icc = {}, const std::string& make = "",
+                               const std::string& model = "") {
   if ((int)rgb.size() != w * h * 3) return false;
   std::ofstream f(path, std::ios::binary);
   if (!f) return false;
@@ -78,12 +80,26 @@ static bool write_u16_rgb_tiff(const std::string& path, int w, int h, const std:
     put32(count);
     put32(val);
   };
+  auto inline_ascii = [](const std::string& s) -> uint32_t {
+    uint32_t v = 0;
+    for (size_t i = 0; i < s.size() && i < 3; ++i) v |= ((uint32_t)(uint8_t)s[i]) << (8 * i);
+    return v;
+  };
 
-  const uint16_t n_entries = icc.empty() ? 10 : 11;
+  const bool has_make = !make.empty();
+  const bool has_model = !model.empty();
+  const uint32_t make_len = has_make ? (uint32_t)make.size() + 1 : 0;
+  const uint32_t model_len = has_model ? (uint32_t)model.size() + 1 : 0;
+  const uint32_t make_ext = make_len > 4 ? ((make_len + 1) & ~uint32_t(1)) : 0;
+  const uint32_t model_ext = model_len > 4 ? ((model_len + 1) & ~uint32_t(1)) : 0;
+
+  const uint16_t n_entries = (uint16_t)(10 + (has_make ? 1 : 0) + (has_model ? 1 : 0) + (icc.empty() ? 0 : 1));
   const uint32_t ifd_off = 8;
   const uint32_t extra_off = ifd_off + 2 + 12 * n_entries + 4;
   const uint32_t bps_off = extra_off;          // 6 bytes (3 x uint16)
-  const uint32_t icc_off = bps_off + 6;
+  const uint32_t make_off = bps_off + 6;
+  const uint32_t model_off = make_off + make_ext;
+  const uint32_t icc_off = model_off + model_ext;
   const uint32_t icc_pad = (uint32_t)((icc.size() + 1) & ~size_t(1));
   const uint32_t data_off = icc_off + icc_pad;
   const uint32_t data_bytes = (uint32_t)(rgb.size() * 2);
@@ -98,6 +114,12 @@ static bool write_u16_rgb_tiff(const std::string& path, int w, int h, const std:
   put_entry(258, 3, 3, bps_off);              // BitsPerSample (16, 16, 16)
   put_entry(259, 3, 1, 1);                    // Compression = None
   put_entry(262, 3, 1, 2);                    // PhotometricInterpretation = RGB
+  if (has_make) {
+    put_entry(271, 2, make_len, make_len <= 4 ? inline_ascii(make) : make_off);
+  }
+  if (has_model) {
+    put_entry(272, 2, model_len, model_len <= 4 ? inline_ascii(model) : model_off);
+  }
   put_entry(273, 4, 1, data_off);             // StripOffsets
   put_entry(277, 3, 1, 3);                    // SamplesPerPixel = 3
   put_entry(278, 4, 1, (uint32_t)h);          // RowsPerStrip
@@ -112,6 +134,20 @@ static bool write_u16_rgb_tiff(const std::string& path, int w, int h, const std:
   put16(16);
   put16(16);
 
+  if (make_ext > 0) {
+    f.write(make.c_str(), (std::streamsize)make_len);
+    if (make_len & 1) {
+      const char zero = 0;
+      f.write(&zero, 1);
+    }
+  }
+  if (model_ext > 0) {
+    f.write(model.c_str(), (std::streamsize)model_len);
+    if (model_len & 1) {
+      const char zero = 0;
+      f.write(&zero, 1);
+    }
+  }
   if (!icc.empty()) {
     f.write(reinterpret_cast<const char*>(icc.data()), (std::streamsize)icc.size());
     if (icc.size() & 1) {
@@ -848,9 +884,139 @@ static void test_curve_fit_guards() {
   }
 }
 
+static void test_triled_crosstalk_camera_matching() {
+  const fs::path tmp = fs::temp_directory_path() / ("negicc_crosstalk_cam_" + std::to_string(::getpid()));
+  fs::create_directories(tmp);
+  struct Cleanup {
+    fs::path p;
+    ~Cleanup() { std::error_code ec; fs::remove_all(p, ec); }
+  } guard{tmp};
+
+  const int w = 64, h = 64;
+  std::vector<uint16_t> rgb((size_t)w * h * 3);
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const size_t i = ((size_t)y * w + x) * 3;
+      rgb[i + 0] = (uint16_t)(4000 + (x * 40));
+      rgb[i + 1] = (uint16_t)(3000 + (y * 40));
+      rgb[i + 2] = (uint16_t)(2500 + ((x + y) * 20));
+    }
+  }
+
+  const std::string untagged_path = (tmp / "no_cam.tif").string();
+  const std::string a7r4_path = (tmp / "a7r4.tif").string();
+  const std::string coolscan_path = (tmp / "coolscan.tif").string();
+  check(write_u16_rgb_tiff(untagged_path, w, h, rgb), "write no-camera TIFF");
+  check(write_u16_rgb_tiff(a7r4_path, w, h, rgb, {}, "Sony  ", "ILCE-7RM4  "), "write A7R4-tagged TIFF");
+  check(write_u16_rgb_tiff(coolscan_path, w, h, rgb, {}, "Nikon", "LS-4000 ED"), "write Coolscan-tagged TIFF");
+
+  // Direct read_tiff_camera checks (including trailing whitespace trimming).
+  {
+    std::string mk, md;
+    read_tiff_camera(untagged_path, mk, md);
+    check(mk.empty() && md.empty(), "read_tiff_camera returns empty strings when Make/Model tags are absent");
+    read_tiff_camera(a7r4_path, mk, md);
+    check(mk == "Sony" && md == "ILCE-7RM4", "read_tiff_camera reads and trims Sony ILCE-7RM4 tags");
+    read_tiff_camera(coolscan_path, mk, md);
+    check(mk == "Nikon" && md == "LS-4000 ED", "read_tiff_camera reads Nikon LS-4000 ED tags");
+  }
+
+  auto is_identity = [](const double m[9]) {
+    for (int k = 0; k < 9; ++k) {
+      if (std::fabs(m[k] - (k % 4 == 0 ? 1.0 : 0.0)) > 1e-6) return false;
+    }
+    return true;
+  };
+
+  // 1. Untagged TIFF with no camera model under --light_source tri: bundle crosstalk must turn OFF to identity.
+  {
+    Options o;
+    Setup s;
+    Scan scan;
+    const std::string out = (tmp / "out_no_cam.tif").string();
+    const bool ok = run_decode({"neg_process", "--film_stock", "portra400", "--light_source", "tri", "--scene",
+                                "--target", "0", "-E", "1", "--gain_g", "1", "--gain_b", "1", "--tone_stage", "off",
+                                "-P", "srgb", "-o", out, untagged_path},
+                               s, scan, o);
+    check(ok, "decode camera-less TIFF under tri");
+    check(scan.camera_model.empty() && !scan.camera_compared && !scan.camera_listed,
+          "camera-less TIFF records empty model and unlisted state");
+    check(s.crosstalk_off == "the scan states no camera model",
+          "camera-less TIFF sets crosstalk_off reason (got '" + s.crosstalk_off + "')");
+    check(s.crosstalk_row_source[0] == "identity" && s.crosstalk_row_source[1] == "identity" &&
+              s.crosstalk_row_source[2] == "identity",
+          "camera-less TIFF sets all crosstalk rows to identity");
+    check(is_identity(s.bundle.crosstalk_matrix_d), "camera-less TIFF sets bundle crosstalk matrix to identity");
+  }
+
+  // 2. TIFF stating a listed camera model (ILCE-7RM4): bundle crosstalk stays ON.
+  {
+    Options o;
+    Setup s;
+    Scan scan;
+    const std::string out = (tmp / "out_a7r4.tif").string();
+    const bool ok = run_decode({"neg_process", "--film_stock", "portra400", "--light_source", "tri", "--scene",
+                                "--target", "0", "-E", "1", "--gain_g", "1", "--gain_b", "1", "--tone_stage", "off",
+                                "-P", "srgb", "-o", out, a7r4_path},
+                               s, scan, o);
+    check(ok, "decode ILCE-7RM4-tagged TIFF under tri");
+    check(scan.camera_make == "Sony" && scan.camera_model == "ILCE-7RM4" && scan.camera_compared && scan.camera_listed,
+          "ILCE-7RM4 TIFF matches bundle camera_models");
+    check(s.crosstalk_off.empty(), "ILCE-7RM4 TIFF keeps crosstalk enabled");
+    check(s.crosstalk_row_source[0] == "bundle" && s.crosstalk_row_source[1] == "bundle" &&
+              s.crosstalk_row_source[2] == "bundle",
+          "ILCE-7RM4 TIFF keeps bundle crosstalk rows");
+    check(!is_identity(s.bundle.crosstalk_matrix_d), "ILCE-7RM4 TIFF keeps non-identity bundle crosstalk matrix");
+  }
+
+  // 3. TIFF stating Nikon LS-4000 ED under --light_source tri,light=coolscan: crosstalk OFF + Coolscan light adapt ON.
+  {
+    Options o;
+    Setup s;
+    Scan scan;
+    const std::string out = (tmp / "out_coolscan.tif").string();
+    const bool ok = run_decode({"neg_process", "--film_stock", "portra400", "--light_source", "tri,light=coolscan",
+                                "--scene", "--target", "0", "-E", "1", "--gain_g", "1", "--gain_b", "1",
+                                "--tone_stage", "off", "-P", "srgb", "-o", out, coolscan_path},
+                               s, scan, o);
+    check(ok, "decode Coolscan-tagged TIFF under tri,light=coolscan");
+    check(scan.camera_make == "Nikon" && scan.camera_model == "LS-4000 ED" && scan.camera_compared &&
+              !scan.camera_listed,
+          "Coolscan TIFF is compared and marked unlisted");
+    check(s.crosstalk_off.find("LS-4000 ED") != std::string::npos,
+          "Coolscan TIFF crosstalk_off names LS-4000 ED (got '" + s.crosstalk_off + "')");
+    check(is_identity(s.bundle.crosstalk_matrix_d), "Coolscan TIFF sets crosstalk matrix to identity");
+    check(s.light_adapt.on && !s.light_adapt.identity && s.light_adapt.light.name == "coolscan" &&
+              s.light_adapt.peak_nm[0] == 650.0 && s.light_adapt.peak_nm[1] == 540.0 &&
+              s.light_adapt.peak_nm[2] == 450.0,
+          "tri,light=coolscan activates Coolscan light adaptation at 650/540/450 nm");
+  }
+
+  // 4. Camera-less TIFF with explicit -r, -g, -b keeps the user's rows.
+  {
+    Options o;
+    Setup s;
+    Scan scan;
+    const std::string out = (tmp / "out_given.tif").string();
+    const bool ok = run_decode({"neg_process", "--film_stock", "portra400", "--light_source", "tri", "--scene",
+                                "--target", "0", "-E", "1", "--gain_g", "1", "--gain_b", "1", "--tone_stage", "off",
+                                "-r", "1.1", "-0.1", "0", "-g", "0", "1", "0", "-b", "0", "0", "1", "-P", "srgb",
+                                "-o", out, untagged_path},
+                               s, scan, o);
+    check(ok, "decode camera-less TIFF with explicit -r/-g/-b");
+    check(s.crosstalk_row_source[0] == "given" && s.crosstalk_row_source[1] == "given" &&
+              s.crosstalk_row_source[2] == "given",
+          "explicit -r/-g/-b rows stay marked given on camera-less TIFF");
+    check(std::fabs(s.bundle.crosstalk_matrix_d[0] - 1.1) < 1e-5 &&
+              std::fabs(s.bundle.crosstalk_matrix_d[1] + 0.1) < 1e-5,
+          "explicit -r/-g/-b matrix values are preserved on camera-less TIFF");
+  }
+}
+
 int main() {
   test_rgb_tiff_rebate_and_classification();
   test_curve_fit_guards();
+  test_triled_crosstalk_camera_matching();
   if (g_fail) {
     std::printf("uncalibrated_rgb_tiff_test: FAILED\n");
     return 1;
