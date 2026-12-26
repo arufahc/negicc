@@ -572,8 +572,7 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
              : models.empty()          ? "none"
                                        : control_escaped(models).c_str(),
              !bundle.has_camera_models    ? "not compared, the bundle's correction applies"
-             : camera_model.empty()       ? "the camera is not stated by the input: not compared, the bundle's "
-                                            "correction applies"
+             : camera_model.empty()       ? "the scan states no camera model"
              : scan.camera_listed
                  ? ("this scan's model " + control_escaped(camera_model) + " is on the list").c_str()
                  : ("this scan's model " + control_escaped(camera_model) + " is not on the list").c_str());
