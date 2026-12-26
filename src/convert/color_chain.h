@@ -450,9 +450,11 @@ struct WideOutput {
 // the sRGB render made it (cfg is that render's: ENCODE_SRGB, its shoulder and its tone table), without premature
 // linear-sRGB clamping at 0 or 1 so wide-gamut colours outside [0, 1]^3 survive into the target primaries. In order:
 //   1. film profile -> PCS -> linear sRGB, unclamped;
-//   2. ratio-preserving highlight shoulder (apply_shoulder) on peak linear-sRGB channel M = max(v.r, v.g, v.b):
-//      identity when off or M <= x_k; scales all three channels (including negatives) by M' / M so chromaticity ratios
-//      stay constant and every in-sRGB colour matches -P srgb bit-for-bit across all three output spaces;
+//   2. highlight shoulder (apply_shoulder) on peak linear-sRGB channel M = max(v.r, v.g, v.b): identity when off or
+//      M <= x_k; up to x_hi it scales all three channels (including negatives) by M' / M, so chromaticity ratios stay
+//      constant; above x_hi it blends all three toward the neutral ceiling, v' = a + b v, with a and b from M and
+//      the luminance of the channels clamped at 0, so they are the sRGB output's a and b. Every in-sRGB colour matches
+//      -P srgb bit-for-bit across all three output spaces;
 //   3. optional tone curve (apply_tone) with cfg's table, its luminance Y, Y' and scale read from the exact value the
 //      sRGB output has here (to_display(cfg, max0(u)), which equals clamp01(v) everywhere except when M > x_hi and a
 //      channel is negative) and applied to unclamped v: out = Y'(c) + s(c) (v - Y(c));
@@ -460,8 +462,10 @@ struct WideOutput {
 //      adaptation (D65 for ClayRGB, D50 for LargeRGB);
 //   5. the clamp 0..1 in the target space (clamp01; a NaN becomes 0): only colours outside the target gamut reach it;
 //   6. the profile's curve, x^(1 / gamma).
-// At any pixel inside [0, 1]^3 after step 2 (every in-sRGB colour, and all non-negative colours when the shoulder is
-// on), c = v and steps 1 to 3 give the sRGB output's values bit for bit.
+// At any pixel with no channel below 0 after step 1 and none above 1 after step 2 (every in-sRGB colour, and all
+// non-negative colours when the shoulder is on), c = v and steps 1 to 3 give the sRGB output's values bit for bit.
+// Being inside [0, 1]^3 after step 2 does not make it so: above x_hi the blend takes a channel below 0 to a + b v,
+// often above 0, where the sRGB output, which clamps that channel at 0 before its shoulder, has a.
 NEGICC_HD Rgb convert_pixel_wide(const PipelineConfig& cfg, const WideOutput& w, const float* matrix,
                                  const uint16_t* px) {
     const Rgb u = pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, matrix, px));

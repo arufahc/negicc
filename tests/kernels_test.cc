@@ -631,7 +631,7 @@ static void test_wide_kernel_tone_from_clamped_values() {
         PipelineConfig cfg = make_test_cfg(1.25f);
         cfg.tone.lut = lut.data();
         cfg.tone.n = kToneTableSize;
-        int checked = 0, unclamped_y_differs = 0;
+        int checked = 0, lifted = 0, unclamped_y_differs = 0;
         double worst = 0.0;
         for (int r = 0; r < 65536; r += 1031) {
             for (int g = 0; g < 65536; g += 1103) {
@@ -639,10 +639,14 @@ static void test_wide_kernel_tone_from_clamped_values() {
                     const uint16_t px[3] = {(uint16_t)r, (uint16_t)g, (uint16_t)b};
                     const Rgb u = pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, m, px));
                     const float uv[3] = {u.r, u.g, u.b};
+                    // The pixels the sRGB output clamps at 0: a channel below 0 before the shoulder. The value after
+                    // it does not tell them: above x_hi the blend toward neutral brings most such channels to 0 or
+                    // above (is_lifted), where the sRGB output, clamped before its shoulder, has another value.
+                    if (!(uv[0] < 0.0f || uv[1] < 0.0f || uv[2] < 0.0f)) continue;
                     Rgb v = apply_shoulder(cfg, u);
                     v = {fminf(v.r, 1.0f), fminf(v.g, 1.0f), fminf(v.b, 1.0f)};
                     const float vv[3] = {v.r, v.g, v.b};
-                    if (!(vv[0] < 0.0f || vv[1] < 0.0f || vv[2] < 0.0f)) continue;
+                    const bool is_lifted = !(vv[0] < 0.0f || vv[1] < 0.0f || vv[2] < 0.0f);
                     const Rgb s = apply_tone(cfg.tone, convert_pixel_display(cfg, m, px));  // the sRGB output's
                     const Rgb o = convert_pixel_wide(cfg, w, m, px);
                     const double lp[3] = {std::pow((double)o.r, 1.0 / w.inv_gamma),
@@ -664,13 +668,15 @@ static void test_wide_kernel_tone_from_clamped_values() {
                         moved |= std::fabs(ov[k] - sv[k]) > 1e-3f;
                     }
                     checked += counted;
+                    lifted += counted && is_lifted;
                     unclamped_y_differs += moved;
                 }
             }
         }
-        assert(checked > 1000 && unclamped_y_differs > checked / 4);
-        std::printf("wide kernel, tone %d, clamped pixels: %d checked, worst %.2g; Y from unclamped channels "
-                    "would move %d\n", t, checked, worst, unclamped_y_differs);
+        assert(checked > 1000 && lifted > 1000 && unclamped_y_differs > checked / 4);
+        std::printf("wide kernel, tone %d, clamped pixels: %d checked (%d of them at or above 0 in every channel "
+                    "after the shoulder), worst %.2g; Y from unclamped channels would move %d\n", t, checked, lifted,
+                    worst, unclamped_y_differs);
     }
 }
 
