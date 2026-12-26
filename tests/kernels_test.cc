@@ -637,7 +637,9 @@ static void test_wide_kernel_tone_from_clamped_values() {
             for (int g = 0; g < 65536; g += 1103) {
                 for (int b = 0; b < 65536; b += 1201) {
                     const uint16_t px[3] = {(uint16_t)r, (uint16_t)g, (uint16_t)b};
-                    Rgb v = apply_shoulder(cfg, pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, m, px)));
+                    const Rgb u = pcs_to_linear_srgb_unclamped(convert_pixel_pcs(cfg, m, px));
+                    const float uv[3] = {u.r, u.g, u.b};
+                    Rgb v = apply_shoulder(cfg, u);
                     v = {fminf(v.r, 1.0f), fminf(v.g, 1.0f), fminf(v.b, 1.0f)};
                     const float vv[3] = {v.r, v.g, v.b};
                     if (!(vv[0] < 0.0f || vv[1] < 0.0f || vv[2] < 0.0f)) continue;
@@ -654,7 +656,7 @@ static void test_wide_kernel_tone_from_clamped_values() {
                     const float ov[3] = {old.r, old.g, old.b};
                     bool counted = false, moved = false;
                     for (int k = 0; k < 3; ++k) {
-                        if (vv[k] < 0.0f || sv[k] < 0.0f || sv[k] > 1.0f) continue;
+                        if (uv[k] < 0.0f || vv[k] < 0.0f || sv[k] < 0.0f || sv[k] > 1.0f) continue;
                         const double back = inv[3 * k] * lp[0] + inv[3 * k + 1] * lp[1] + inv[3 * k + 2] * lp[2];
                         worst = std::max(worst, std::fabs(back - sv[k]));
                         assert(std::fabs(back - sv[k]) < 2e-5);

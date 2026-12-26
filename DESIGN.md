@@ -550,9 +550,11 @@ on luminance and carries colour difference forward (4.5).*
 
 The highlight shoulder and tone curve act in linear sRGB. Chart profiles place chart white at linear sRGB `1.0` while
 retaining headroom above it (`0.75` of the input curve range). The **highlight shoulder** rolls the peak channel
-`M = max(R, G, B)` smoothly toward a ceiling just below white and scales all three channels by `f(M) / M`—preserving
-linear channel ratios and chromaticity—so the brightest `0.5 %` of pixels land near sRGB 242 (disabled when they are
-already at or below 242). It is always measured at the final settings after curve and CLUT fits. Prints omit the
+`M = max(R, G, B)` smoothly toward a ceiling `y_c` just below white and scales all three channels by `f(M) / M` for
+`M <= x_hi`—preserving linear channel ratios and chromaticity—so the brightest `0.5 %` of pixels land near sRGB 242
+(disabled when they are already at or below 242). For extreme speculars above `x_hi`, it instead blends along the
+constant-hue line toward the neutral ceiling `(y_c, y_c, y_c)` so luminance rises monotonically to `y_c` rather than
+darkening the lower channels. It is always measured at the final settings after curve and CLUT fits. Prints omit the
 shoulder because the paper curve rolls off highlights naturally.
 
 Output encoding rules for `-P clay`, `-P large`, `srgb-g10` / `srgb-linear`, custom ICC profiles, and omitted `-P` are
