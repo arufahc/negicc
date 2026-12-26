@@ -50,6 +50,10 @@ bool is_jpeg_file(const std::string& path);
 // none, LZW, Deflate, PackBits, JPEG, ...), RGB or grey (min-is-black). False with err set otherwise.
 bool read_tiff(const std::string& path, RgbImage& out, std::string& err);
 
+// Reads a TIFF's Make (271) and Model (272) tags from the header alone, with trailing ASCII whitespace trimmed.
+// Leaves make and model empty when the tags are absent or the file is not a TIFF.
+void read_tiff_camera(const std::string& path, std::string& make, std::string& model);
+
 // Reads a baseline or progressive JPEG as RGB (a grey JPEG is expanded to RGB), with its ICC profile (APP2).
 bool read_jpeg(const std::string& path, RgbImage& out, std::string& err);
 

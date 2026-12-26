@@ -327,18 +327,18 @@ static const std::vector<OptionSpec>& option_specs() {
       floats_option({"-r", "--r_coeff"}, 3, 3, {1, 0, 0},
           "R (corrected) value is dot product of the vector r1 r2 r3, three separate numbers (-r 1 0 0), and "
           "'R G B' values from linear RAW. "
-          "Defaults to the profile bundle's crosstalk correction (a rec2020_linear bundle takes none, and neither does "
-          "a RAW that states a camera model the bundle does not list)."),
+          "Defaults to the profile bundle's crosstalk correction when the scan states a camera model the bundle lists "
+          "(a rec2020_linear bundle takes none, and a scan stating another model or none defaults to the identity)."),
       floats_option({"-g", "--g_coeff"}, 3, 3, {0, 1, 0},
           "G (corrected) value is dot product of the vector g1 g2 g3, three separate numbers (-g 0 1 0), and "
           "'R G B' values from linear RAW. "
-          "Defaults to the profile bundle's crosstalk correction (a rec2020_linear bundle takes none, and neither does "
-          "a RAW that states a camera model the bundle does not list)."),
+          "Defaults to the profile bundle's crosstalk correction when the scan states a camera model the bundle lists "
+          "(a rec2020_linear bundle takes none, and a scan stating another model or none defaults to the identity)."),
       floats_option({"-b", "--b_coeff"}, 3, 3, {0, 0, 1},
           "B (corrected) value is dot product of the vector b1 b2 b3, three separate numbers (-b 0 0 1), and "
           "'R G B' values from linear RAW. "
-          "Defaults to the profile bundle's crosstalk correction (a rec2020_linear bundle takes none, and neither does "
-          "a RAW that states a camera model the bundle does not list)."),
+          "Defaults to the profile bundle's crosstalk correction when the scan states a camera model the bundle lists "
+          "(a rec2020_linear bundle takes none, and a scan stating another model or none defaults to the identity)."),
       float_option({"-E", "--exposure_comp"}, 1.0f,
           "Exposure. With a bundle, E as the parameter search gives it (the sidecar's "
           "cli_equivalent: auto.e, the search's own; with fitted curves, input_curves.remeter.e, re-metered on the "
@@ -418,8 +418,9 @@ static const std::vector<OptionSpec>& option_specs() {
           "crosstalk correction) or d65 (white; LibRaw's white-light decode to linear Rec.2020). Required for a RAW; "
           "otherwise it follows the input: d65 for a linear DNG or a JPEG, tri for three captures. A TIFF takes "
           "either: with d65 (the default) it is converted to linear Rec.2020 through its ICC profile (else 8 bits are "
-          "sRGB and 16 bits linear Rec.2020); with tri it is the scanning camera's linear RGB under the TriLED light "
-          "(black subtracted, no white balance or colour matrix), converted with the bundle's crosstalk correction. "
+          "sRGB and 16 bits linear Rec.2020); with tri it is linear camera or scanner RGB under an RGB LED light "
+          "(black subtracted, no white balance or colour matrix; uses the bundle's crosstalk correction only when the "
+          "TIFF states a camera model the bundle lists, otherwise the identity). "
           "tri takes the scan's own RGB light when it is not the light the profile set was made on, as settings "
           "after it: --light_source tri,<key>=<value>,... with light=<name> (a light built in), r_nm=, g_nm= and "
           "b_nm= (an LED's peak wavelength in nm) and r_width=, g_width= and b_width= (its width at half "

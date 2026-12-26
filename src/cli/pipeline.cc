@@ -3225,12 +3225,12 @@ static void start_scan(const Options& o, const Setup& s, Scan& scan) {
   scan.vflip = o.vflip;
 }
 
-// The camera, from the first input's metadata (an RGB TIFF or JPEG states none that LibRaw reads), and its inset
-// crop. A camera_raw_rgb bundle's crosstalk correction holds for the camera models the bundle lists: a scan that
-// states a model the list does not hold converts with the correction off (the identity), here before anything reads
-// through it (the film base capture, the film base, the search, the conversion), except the rows -r, -g and -b give.
-// A scan that states no model, or a bundle without the list (from before it), is not compared: the bundle's
-// correction applies. Three captures, one per light, take the identity already. Returns decode's exit code.
+// The camera, from the first input's metadata (LibRaw for a RAW/DNG, TIFF Make/Model tags for a TIFF), and its inset
+// crop. A camera_raw_rgb bundle's crosstalk correction holds only for the camera models the bundle lists: a scan whose
+// stated model is missing or not on the list converts with the correction off (the identity), here before anything
+// reads through it (the film base capture, the film base, the search, the conversion), except the rows -r, -g and -b
+// give. A bundle without the list (from before it) is not compared: the bundle's correction applies. Three captures,
+// one per light, take the identity already. Returns decode's exit code.
 static int resolve_camera(const Options& o, Setup& s, Scan& scan) {
   ProfileBundle& bundle = s.bundle;
   if (o.input_mode != InputMode::kRgbFile) {
@@ -3239,14 +3239,22 @@ static int resolve_camera(const Options& o, Setup& s, Scan& scan) {
       scan.camera_make = probe.imgdata.idata.make;
       scan.camera_model = probe.imgdata.idata.model;
       scan.has_inset = inset_crop(probe, scan.inset);
+    } else {
+      negicc::read_tiff_camera(o.files[0], scan.camera_make, scan.camera_model);
     }
+  } else {
+    negicc::read_tiff_camera(o.files[0], scan.camera_make, scan.camera_model);
   }
-  if (s.is_bundle && !s.white_light && !scan.camera_model.empty() && bundle.has_camera_models) {
-    scan.camera_compared = true;
-    scan.camera_listed = std::find(bundle.camera_models.begin(), bundle.camera_models.end(), scan.camera_model) !=
-                         bundle.camera_models.end();
+  if (s.is_bundle && !s.white_light && bundle.has_camera_models) {
+    if (!scan.camera_model.empty()) {
+      scan.camera_compared = true;
+      scan.camera_listed = std::find(bundle.camera_models.begin(), bundle.camera_models.end(), scan.camera_model) !=
+                           bundle.camera_models.end();
+    }
     if (!scan.camera_listed && bundle.has_crosstalk && o.input_mode != InputMode::kThreeShot) {
-      s.crosstalk_off = "the RAW's camera " + scan.camera_model + " is not one the bundle lists";
+      s.crosstalk_off = scan.camera_model.empty()
+                            ? "the scan states no camera model"
+                            : "the scan's camera " + scan.camera_model + " is not one the bundle lists";
       std::vector<float>* rows[3] = {&s.r_coeff, &s.g_coeff, &s.b_coeff};
       for (int r = 0; r < 3; ++r) {
         if (o.row_given[r]) continue;

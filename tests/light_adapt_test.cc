@@ -117,6 +117,10 @@ int main() {
       check(!parses(bad, l), std::string("'tri,") + bad + "' is refused");
     }
     check(tri_light_names().find("scanlight (665, 525, 450 nm)") != std::string::npos, "the names list the scanlight");
+    check(tri_light_names().find("coolscan (650, 540, 450 nm)") != std::string::npos, "the names list the coolscan");
+    check(parses("light=coolscan", l) && l.name == "coolscan" && std::isnan(l.peak_nm[0]), "coolscan named light");
+    check(parses("light=CoolScan", l) && l.name == "coolscan", "coolscan in mixed case");
+    check(tri_light_settings(l) == "light=coolscan", "coolscan writes back");
   }
 
   const char* bundles[] = {"profiles/Portra400-A7R4-TriLED", "profiles/Portra160-A7R4-TriLED",
@@ -159,6 +163,16 @@ int main() {
     check(parses("light=scanlight,r_nm=660", named) && make_light_adaptation(bundle, named, a, why) &&
               a.peak_nm[0] == 660 && a.peak_nm[1] == 525 && a.peak_nm[2] == 450,
           "a named light with one peak of its own" + at);
+    TriLight coolscan;
+    check(parses("light=coolscan", coolscan) && make_light_adaptation(bundle, coolscan, a, why) && a.on &&
+              !a.identity && a.peak_nm[0] == 650 && a.peak_nm[1] == 540 && a.peak_nm[2] == 450 &&
+              a.c[0] > 0.70 && a.c[0] < 0.90 && std::fabs(a.c[4] - 1.0) < 0.15 && std::fabs(a.c[8] - 1.0) < 0.15,
+          "coolscan adaptation matrix" + at);
+    TriLight coolscan_override;
+    check(parses("light=coolscan,r_nm=645", coolscan_override) &&
+              make_light_adaptation(bundle, coolscan_override, a, why) &&
+              a.peak_nm[0] == 645 && a.peak_nm[1] == 540 && a.peak_nm[2] == 450,
+          "coolscan with overridden red peak" + at);
     TriLight crossed;
     check(parses("r_nm=500", crossed) && !make_light_adaptation(bundle, crossed, a, why) &&
               why.find("shorter than the one before") != std::string::npos && !a.on,

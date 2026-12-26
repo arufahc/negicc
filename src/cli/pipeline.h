@@ -431,10 +431,11 @@ struct Scan {
   std::vector<uint16_t> adapted_half;
   int orig_w = 0, orig_h = 0;            // the sensor size the sidecar records
   std::string input_source = "raw";      // what was read: "raw", "tiff:icc", "jpeg:srgb", "three:raw,raw,raw", ...
-  // The camera make and model of the first input as LibRaw reads them (empty: an RGB TIFF or JPEG, or a RAW that
-  // states none). camera_compared: a camera_raw_rgb bundle with a camera_models list and a stated model, compared
-  // (decode); camera_listed: the list holds the model. Not compared: a white-light bundle, a bundle without the list,
-  // or an input that states no model.
+  // The camera make and model of the first input (from LibRaw for a RAW/DNG, or TIFF Make/Model tags for a TIFF;
+  // empty for a JPEG or a file that states none). camera_compared: a camera_raw_rgb bundle with a camera_models list
+  // and a stated model, compared (decode); camera_listed: the list holds the model. When the bundle lists
+  // camera_models, its crosstalk correction applies only when camera_listed is true (unlisted or unstated models use
+  // the identity).
   std::string camera_make, camera_model;
   bool camera_compared = false, camera_listed = false;
   // The first input's inset crop (inset_crop), which a single RAW, or three captures, is cut to without --roi or

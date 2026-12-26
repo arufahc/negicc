@@ -306,9 +306,10 @@ Code: `src/preprocess/film_base.cc`, `src/preprocess/frame_detector.cc`, `src/cl
 ## 2.4 Crosstalk correction
 
 Under an RGB LED, each sensor channel sees leakage from the other two LEDs. Crosstalk correction is the inverse of the
-3×3 matrix formed by capturing the bare light one LED at a time. It applies only to single-capture RGB-LED scans from a
-matching camera model (scans with no stated camera model also apply it; different stated cameras skip it with a warning).
-White-light scans and three-capture LED sets have no inter-LED crosstalk and do not use it.
+3×3 matrix formed by capturing the bare light one LED at a time. It applies only to single-capture RGB-LED scans whose
+stated camera model (from LibRaw for RAW/DNG, or TIFF Make/Model tags for TIFF) is on the bundle's `camera_models` list
+(scans stating another camera model or no camera model skip it with a warning and use the identity). White-light scans
+and three-capture LED sets have no inter-LED crosstalk and do not use it.
 
 `-r`, `-g`, and `-b` override the matrix rows in the profile set's units (because the stored film base was measured
 through the profile set's matrix; scaling all rows shifts bracket exposure anchors accordingly).
@@ -358,8 +359,8 @@ to sensor clip (which cancels out when ratios are taken to the film base). `--fi
 way. Every downstream stage then sees an ordinary scan under the profile set's light.
 
 Parameters after `--light_source tri,` specify the scan light: `light=` for a built-in preset (`scanlight`: 665, 525,
-450 nm), plus `r_nm=`, `g_nm=`, `b_nm=` and `r_width=`, `g_width=`, `b_width=` to shift peaks and FWHM widths relative to
-the preset or profile LEDs.
+450 nm; `coolscan`: 650, 540, 450 nm), plus `r_nm=`, `g_nm=`, `b_nm=` and `r_width=`, `g_width=`, `b_width=` to shift
+peaks and FWHM widths relative to the preset or profile LEDs.
 
 **Limitations:** relies on datasheet dye spectra rather than roll measurements, accurate LED peak wavelengths, and the
 profile LED's spectral shape. Crosstalk is not transformed and must be supplied for the scan's own camera and light via
