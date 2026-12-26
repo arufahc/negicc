@@ -328,6 +328,34 @@ bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660,g_nm=530,
 bin_out/neg_process --film_stock portra400 --light_source tri,r_nm=660 -P srgb -o out.tif scan.tif
 ```
 
+### Nikon Coolscan film scanners
+
+Nikon Coolscan scanners (LS-4000, LS-5000, Coolscan V / LS-50, LS-8000, LS-9000) illuminate colour negatives
+sequentially with narrow-band RGB LEDs onto a monochrome linear CCD, so there is no Bayer crosstalk.
+
+1. **Export an unmanaged linear 16-bit RGB TIFF** (positive / raw scan of the negative, gamma 1.0, no inversion, no
+   colour balance, and no embedded ICC profile — `--light_source tri` refuses ICC-tagged or 8-bit TIFFs):
+   - **VueScan:** enable *Output → Raw file* as a 48-bit RGB TIFF (linear, with colour management and curves disabled).
+   - **Nikon Scan:** scan in 14/16-bit positive mode with Nikon CMS off and gamma 1.0 (if you already have a Nikon Scan
+     TIFF with an embedded gamma ICC profile such as `LS4000LS40_N`, either linearize and strip its ICC profile for
+     `--light_source tri,light=coolscan`, or convert it as-is under `--light_source d65` so its ICC profile is applied).
+2. **Convert with `--light_source tri,light=coolscan`** (adapts 650, 540 and 450 nm LEDs; crosstalk stays off
+   automatically with no `-r`, `-g`, `-b` flags needed):
+
+```bash
+# Cropped frame (default Kodak Portra Endura print emulation).
+bin_out/neg_process --film_stock portra400 --light_source tri,light=coolscan \
+    -P srgb -o out.tif coolscan_linear.tif
+
+# Uncropped frame with visible film border (automatic crop and film base).
+bin_out/neg_process --film_stock portra400 --light_source tri,light=coolscan \
+    --roi auto --film_format 35mm -P srgb -o out.tif coolscan_linear.tif
+
+# Scene output, or fine-tuning a single LED peak for a specific scanner unit.
+bin_out/neg_process --film_stock portra400 --light_source tri,light=coolscan,r_nm=645 \
+    --scene -P srgb -o out_scene.tif coolscan_linear.tif
+```
+
 ### Crosstalk correction matrix (`-r`, `-g`, `-b`)
 
 In a single-shot RGB LED capture, each sensor channel sees leakage from the other two LEDs. The crosstalk correction
