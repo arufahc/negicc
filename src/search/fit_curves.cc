@@ -1718,8 +1718,8 @@ class SceneCurveFit {
                                   opts_.film_base_rgb_d, opts_.renderer);
     };
     if (!fit_scene_curves(d, fit_opts_, rolloff, out_)) return false;
-    // The CLUT fit's cells before the fit (its s), and q: the intent-chroma-gated neutral head's p^2 on the cells the
-    // fit weighs (those it takes on a fallback crop, 2 < L* < 92 on cells0), where the fit made curves.
+    // The CLUT fit's cells before the fit (its s), and q: the neutral head's p^2 on the cells the fit weighs (those it
+    // takes on a fallback crop, 2 < L* < 92 on cells0), where the fit made curves.
     const Clock::time_point t_clut_fit0 = Clock::now();
     std::vector<double> cells0, q;
     if (clut_fit_) {
@@ -1737,7 +1737,7 @@ class SceneCurveFit {
           for (size_t i = 0; i < n; ++i) kept.push_back(i);
         q.assign(n, 0.0);
         for (size_t i : kept) {
-          const double p = gate_neutral_p_cell(d.neutral_p[i], d.mu[3 * i + 1], d.mu[3 * i + 2]);
+          const double p = std::clamp((double)d.neutral_p[i], 0.0, 1.0);
           if (cells0.size() == n * 3 && cells0[3 * i] > 2.0 && cells0[3 * i] < 92.0) q[i] = p * p;
         }
       }

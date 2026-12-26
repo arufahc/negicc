@@ -708,7 +708,7 @@ scale `s` (clamped to `[0, 1]` so the picture keeps its own saturation spread):
 
 ```
 target = mu − r + (1 − s)(r − rbar)
-target = (1 − q) · target − q · r       where intent-chroma-gated neutral head gives q = p² (if curve fit ran)
+target = (1 − q) · target − q · r       where neutral head gives q = p² (if curve fit ran)
 ```
 
 Cells are weighted by `1 / sigma²` and smoothed in two stages: a local-linear curve over `L*`, followed by a Gaussian

@@ -516,9 +516,8 @@ std::vector<double> preview_cells_lab(PrintSearchState& ps, double a, const Conv
 
 // The CLUT fit at the step kept (ContinuousPrint::fit_clut; fit_clut.h ClutFit), after the print's own
 // curve fit where it ran. Its cells are the step kept's preview cells (preview_cells_lab), on which the field was
-// predicted: s from them before the fit (cells0), the render r after it. The neutral head's q (its intent-chroma-gated
-// p^2) where the fit made a curve, on the cells the fit weighs (those it takes on a fallback crop, 2 < L* < 92 on
-// cells0). The field held from the step kept. All at the precision the sidecar records them. The CLUT fit is composed
+// predicted: s from them before the fit (cells0), the render r after it. The neutral head's q (its p^2) where the fit
+// made a curve, on the cells the fit weighs (those it takes on a fallback crop, 2 < L* < 92 on cells0). The field held from the step kept. All at the precision the sidecar records them. The CLUT fit is composed
 // into the search's own table (so the rest of the search reads the print with it) and handed on in cr.
 bool clut_fit_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0) {
   const Clock::time_point t0 = Clock::now();
@@ -564,7 +563,7 @@ bool clut_fit_print_at_kept(PrintSearchState& ps, const std::vector<double>& cel
   if (fitted && v.neutral_p.size() == n) {
     cells->q.assign(n, 0.0);
     for (size_t i : kept) {
-      const double p = gate_neutral_p_cell(v.neutral_p[i], v.mu[3 * i + 1], v.mu[3 * i + 2]);
+      const double p = std::clamp((double)v.neutral_p[i], 0.0, 1.0);
       if (cells0[3 * i] > 2.0 && cells0[3 * i] < 92.0) cells->q[i] = as_recorded(p * p, kClutFitQFormat);
     }
   }
