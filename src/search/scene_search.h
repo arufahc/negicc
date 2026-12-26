@@ -469,8 +469,9 @@ struct CurveFitData {
   // out), and whether its base was read from the rebate.
   bool fallback_crop = false, film_base_is_rebate = false;
   // The intent field (n x 3 each) and the neutral head's p per cell (n values, or empty when the head did not run),
-  // of a preview at (e, g, b) on the bracket's profile.
-  std::vector<float> mu, sigma, neutral_p;
+  // of a preview at (e, g, b) on the bracket's profile, and optionally that preview's patch Lab (n x 3) to align the
+  // grid cells to the rendered picture.
+  std::vector<float> mu, sigma, neutral_p, pic_lab;
   float e = 1.0f, g = 1.0f, b = 1.0f;         // the search's result
   float e_range_lo = 0.0f, e_range_hi = 0.0f; // the bracket's calibrated range of E (0: unknown)
   int pin_mask = 0;                           // PIN_E | PIN_G | PIN_B the caller holds

@@ -698,10 +698,11 @@ static void test_curve_fit_guards() {
     for (int i = 0; i < n; ++i) {
       const Lab lab0 = linear_srgb_to_lab(to_display(cfg0, convert_pixel_linear(cfg0, merged, &d_ab.grid[3 * i])));
       d_ab.mu[i * 3 + 0] = lab0.L;
-      d_ab.mu[i * 3 + 1] = lab0.a;
-      d_ab.mu[i * 3 + 2] = lab0.b;
+      const bool neutral_anchor = (i % 4 == 0);
+      d_ab.mu[i * 3 + 1] = neutral_anchor ? 0.0f : lab0.a;
+      d_ab.mu[i * 3 + 2] = neutral_anchor ? 0.0f : lab0.b;
       d_ab.sigma[i * 3 + 1] = 8.0f;
-      d_ab.sigma[i * 3 + 2] = 0.5f;
+      d_ab.sigma[i * 3 + 2] = neutral_anchor ? 8.0f : 0.5f;
     }
     CurveFitResult r_ab;
     PrintSceneCurve c_ab;

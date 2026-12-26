@@ -462,7 +462,7 @@ void select_best_print_step(PrintSearchState& ps) {
 // The print's own curve fit at the step kept (fit_print_curves), on the frame's grid with that step's field and the
 // neutral head's p: on a result, the step kept becomes the fitted print (its A, g and b), and every later render reads
 // the print with its curves (PrintSearchState::fitted). A fallback leaves the step kept as it was.
-bool fit_print_at_kept(PrintSearchState& ps) {
+bool fit_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0) {
   const ContinuousPrint& in = ps.in;
   const ParamSearchOptions& opts = ps.opts;
   const FrameStats& st = ps.fr.stats();
@@ -482,6 +482,7 @@ bool fit_print_at_kept(PrintSearchState& ps) {
   d.mu = v.mu;
   d.sigma = v.sg;
   d.neutral_p = v.neutral_p;
+  if (cells0.size() == (size_t)d.n * 3) d.pic_lab.assign(cells0.begin(), cells0.end());
   d.a = v.a;
   d.a_lo = in.a_lo;
   d.a_hi = in.a_hi;
@@ -503,30 +504,6 @@ bool fit_print_at_kept(PrintSearchState& ps) {
   return true;
 }
 
-// The grid's cells (those of kept) through the print's real tables at A, the gains (1, g, b) and the curves of pc, the
-// matrix m: L*, a*, b* per cell as the conversion renders it (n x 3; NaN in a cell not kept).
-std::vector<double> print_cells_lab(const PrintContinuum& pc, const ::ProfileData& prof, const float m[9],
-                                    const std::vector<uint16_t>& grid, const std::vector<size_t>& kept, double a,
-                                    float g, float b) {
-  std::vector<float> trc[3];
-  const double gains[3] = {1.0, g, b};
-  pc.trc_at(a, gains, trc);
-  ::ProfileData p = prof;
-  for (int c = 0; c < 3; ++c) {
-    p.in_trc[c] = trc[c].data();
-    p.in_trc_size[c] = (int)trc[c].size();
-  }
-  const PipelineConfig cfg = make_pipeline_config(p, AUTO_KNEE, 1.0f);
-  std::vector<double> out(grid.size(), NAN);
-  for (size_t i : kept) {
-    const Lab l = linear_srgb_to_lab(to_display(cfg, convert_pixel_linear(cfg, m, &grid[3 * i])));
-    out[3 * i] = l.L;
-    out[3 * i + 1] = l.a;
-    out[3 * i + 2] = l.b;
-  }
-  return out;
-}
-
 // The intent grid's cells of the print's preview at A and p, as the search reads them (trained_cells_lab): the cells
 // the intent field is made on, through the print's tables as they are (its curves once fitted, its CLUT fit once
 // composed).
@@ -539,12 +516,11 @@ std::vector<double> preview_cells_lab(PrintSearchState& ps, double a, const Conv
 
 // The CLUT fit at the step kept (ContinuousPrint::fit_clut; fit_clut.h ClutFit), after the print's own
 // curve fit where it ran. Its cells are the step kept's preview cells (preview_cells_lab), on which the field was
-// predicted: s from them before the fit (cells0), the render r after it. The neutral head's q (its p^2) where the fit
-// made a curve, on the cells the fit weighs (those it takes on a fallback crop, 2 < L* < 92 in its own render through
-// the grid before the fit). The field held from the step kept. All at the precision the sidecar records them. The
-// CLUT fit is composed into the search's own table (so the rest of the search reads the print with it) and handed on in
-// cr.
-bool clut_fit_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0, double a0, float g0, float b0) {
+// predicted: s from them before the fit (cells0), the render r after it. The neutral head's q (its intent-chroma-gated
+// p^2) where the fit made a curve, on the cells the fit weighs (those it takes on a fallback crop, 2 < L* < 92 on
+// cells0). The field held from the step kept. All at the precision the sidecar records them. The CLUT fit is composed
+// into the search's own table (so the rest of the search reads the print with it) and handed on in cr.
+bool clut_fit_print_at_kept(PrintSearchState& ps, const std::vector<double>& cells0) {
   const Clock::time_point t0 = Clock::now();
   const ContinuousPrint& in = ps.in;
   const ParamSearchOptions& opts = ps.opts;
@@ -569,8 +545,6 @@ bool clut_fit_print_at_kept(PrintSearchState& ps, const std::vector<double>& cel
   if (kept.empty())
     for (size_t i = 0; i < n; ++i) kept.push_back(i);
   const bool fitted = ps.cr.curve.active();
-  const std::vector<double> lab0 =
-      fitted ? print_cells_lab(*in.continuum, ps.prof.data, ps.m, st.grid, kept, a0, g0, b0) : std::vector<double>();
   std::vector<double> lab1 = fitted ? preview_cells_lab(ps, v.a, v.p) : cells0;
   if (cells0.size() != n * 3 || lab1.size() != n * 3) {
     std::cerr << "ERROR! The CLUT fit: the preview's cells do not match the frame's grid" << std::endl;
@@ -590,8 +564,8 @@ bool clut_fit_print_at_kept(PrintSearchState& ps, const std::vector<double>& cel
   if (fitted && v.neutral_p.size() == n) {
     cells->q.assign(n, 0.0);
     for (size_t i : kept) {
-      const double p = std::clamp((double)v.neutral_p[i], 0.0, 1.0);
-      if (lab0[3 * i] > 2.0 && lab0[3 * i] < 92.0) cells->q[i] = as_recorded(p * p, kClutFitQFormat);
+      const double p = gate_neutral_p_cell(v.neutral_p[i], v.mu[3 * i + 1], v.mu[3 * i + 2]);
+      if (cells0[3 * i] > 2.0 && cells0[3 * i] < 92.0) cells->q[i] = as_recorded(p * p, kClutFitQFormat);
     }
   }
   ClutFit clut_fit;
@@ -748,11 +722,11 @@ static bool search_print_material(PrintFrame& pf, const ProfileBundle& bundle, c
   // White light: the print's own curve fit at the step kept (not on a material whose gains are held); then the colour
   // CLUT fit, on the print before the fit (s) and after it.
   const double kept_a = ps.visited[ps.kept].a;
-  const float kept_g = ps.visited[ps.kept].p.g, kept_b = ps.visited[ps.kept].p.b;
+  const bool run_print_fit = ps.white_light && in.fit_curves && in.continuum && !in.gains_held;
   const std::vector<double> cells0 =
-      in.fit_clut ? preview_cells_lab(ps, kept_a, ps.visited[ps.kept].p) : std::vector<double>();
-  if (ps.white_light && in.fit_curves && in.continuum && !in.gains_held && !fit_print_at_kept(ps)) return false;
-  if (in.fit_clut && !clut_fit_print_at_kept(ps, cells0, kept_a, kept_g, kept_b)) return false;
+      (in.fit_clut || run_print_fit) ? preview_cells_lab(ps, kept_a, ps.visited[ps.kept].p) : std::vector<double>();
+  if (run_print_fit && !fit_print_at_kept(ps, cells0)) return false;
+  if (in.fit_clut && !clut_fit_print_at_kept(ps, cells0)) return false;
   const ConversionParams best = ps.visited[ps.kept].p;
   const double best_a = ps.visited[ps.kept].a;
   const float best_err = ps.visited[ps.kept].err;
