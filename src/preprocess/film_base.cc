@@ -1120,6 +1120,12 @@ RgbSpanPrecondition estimate_rgb_span_precondition(const RgbView& frame, const d
     p.d95[c] = d95;
     p.span[c] = d95 - d5;
   }
+  // No negative is kMaxFilmStops denser than its base over 5% of the picture: samples that far down are at or near
+  // zero (a clipped channel, a holder, a border painted black), and the span read from them is the floor's above, not
+  // the film's. Measured on a neutral ramp at the reference slopes: 8% of one channel at code 0 gave alpha (1.22, 1.22,
+  // 0.75). Such a frame stays untouched.
+  constexpr double kMaxFilmStops = 12.0;
+  if (std::max({p.d95[0], p.d95[1], p.d95[2]}) > kMaxFilmStops) return p;
 
   // Smoothstep low-span gate: flat/night scenes where a channel spans <= 0.45 stops stay untouched; full base damping
   // (0.50) applies once every channel spans >= 0.85 stops.

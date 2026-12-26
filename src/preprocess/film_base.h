@@ -227,6 +227,13 @@ struct RgbSpanPrecondition {
 
 // Estimates span pre-conditioning parameters from the oriented frame view |frame| (using exact per-channel histograms
 // over its inner 90% crop, invariant to rotation/flip), anchored at |film_base_rgb| and normalized toward |ref_ratio|.
+// Nothing is applied (applied == false) where the smallest span is at or below 0.45 stops, where a channel's P95
+// density is above 12 stops (samples at or near zero: a clipped channel, a holder, a border painted black), or where
+// every alpha is within 0.001 of 1; span and d95 hold what was read in each case. Every pixel of the inner crop counts
+// as picture: a holder or a dark border that covers more than 5% of it and reads less than 12 stops below the base
+// sets the P95 density in place of the picture (measured on a neutral ramp at the reference slopes: 7% of the rows at
+// code 40 on a base of 21331, 12157, 6537 gave alpha 0.85, 1.01, 1.17), so the frame given should hold the picture
+// alone.
 RgbSpanPrecondition estimate_rgb_span_precondition(const RgbView& frame, const double film_base_rgb[3],
                                                    const double ref_ratio[3]);
 

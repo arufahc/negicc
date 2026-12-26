@@ -990,6 +990,31 @@ static void test_span_preconditioning() {
     std::vector<uint16_t> night_copy = night;
     apply_rgb_span_precondition(pnight, night_copy.data(), (size_t)w * h, 3);
     check(night_copy == night, "unapplied span pre-conditioning leaves pixels byte-identical");
+
+    // Samples at zero (a clipped channel, or a border painted black): the gamma-perturbed frame above, which is
+    // pre-conditioned (p0), with 9 of its 120 rows (8% of the inner crop) at code 0 in blue alone and in every
+    // channel. Their P95 density is the transmittance floor's (16.6 stops), which no negative holds: nothing is
+    // applied. Before the guard the two gave alpha (1.31, 1.35, 0.75), two channels at their clamps, and (0.90, 1.01,
+    // 1.09), the reference's ratios alone, in place of p0's (0.89, 1.00, 1.13).
+    for (int all = 0; all < 2; ++all) {
+      std::vector<uint16_t> zeros = img;
+      for (int y = h / 2; y < h / 2 + 9; ++y) {
+        for (int x = 0; x < w; ++x) {
+          uint16_t* px = &zeros[((size_t)y * w + x) * 3];
+          px[2] = 0;
+          if (all) px[0] = px[1] = 0;
+        }
+      }
+      const RgbView vz = RgbView::from_interleaved_rgb(zeros.data(), w, h, 3, (ptrdiff_t)w * 3);
+      const RgbSpanPrecondition pz = estimate_rgb_span_precondition(vz, fb, ref);
+      check(!pz.applied && pz.eff_damp == 0.0 && pz.alpha[0] == 1.0 && pz.alpha[1] == 1.0 && pz.alpha[2] == 1.0 &&
+                pz.d95[2] > 12.0,
+            std::string("a frame with 8% of its rows at zero in ") + (all ? "every channel" : "blue") +
+                " is left untouched (aB=" + std::to_string(pz.alpha[2]) + ", d95B=" + std::to_string(pz.d95[2]) + ")");
+      std::vector<uint16_t> zeros_copy = zeros;
+      apply_rgb_span_precondition(pz, zeros_copy.data(), (size_t)w * h, 3);
+      check(zeros_copy == zeros, "a frame left untouched for samples at zero keeps its pixels");
+    }
   }
 
   // 4c. End-to-end decode() + sidecar check on an untagged gamma-perturbed RGB TIFF:

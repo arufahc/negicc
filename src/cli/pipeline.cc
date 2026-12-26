@@ -3010,8 +3010,11 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
 }
 
 // Classifies an uncalibrated white-light C-41 RGB file (untagged 16-bit linear TIFF decoded as "tiff:linear", or an
-// RGB file with a pre-neutralized / missing physical orange mask) so curve-fit safety guards are enabled and the user
-// is warned. Calibrated camera RAWs, linear DNGs, TriLED inputs, and ICC-tagged or sRGB orange-mask scans stay off.
+// RGB file with a pre-neutralized / missing physical orange mask) so curve-fit safety guards are enabled, the span
+// pre-conditioning runs where no rebate gave the base (analyse), and the user is warned. Camera RAWs, linear DNGs,
+// TriLED inputs, and ICC-tagged or 8-bit scans whose base reads as an orange mask stay off. The mask is judged on the
+// base read from the scan: a tagged orange-mask picture cropped to a frame with no thin film reads a base that is not
+// orange, and is classified.
 static void classify_uncalibrated_rgb(const Options& o, const Setup& s, Scan& scan) {
   scan.uncalibrated_rgb = negicc::UncalibratedRgbInfo{};
   if (o.input_mode != InputMode::kRgbFile || !s.is_bundle || !s.white_light || scan.has_given_base ||
@@ -3120,6 +3123,11 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   classify_uncalibrated_rgb(o, s, scan);
   negicc::RgbView frame =
       half_view.crop_and_orient(bbox[0], bbox[1], bbox[2], bbox[3], scan.rot_cw, scan.hflip, scan.vflip);
+  // The span pre-conditioning of an uncalibrated white-light RGB file whose base no rebate gave (film_base.h): read on
+  // the frame before the search, applied here to the half-size image the analysis reads and in decode to the full-size
+  // one, so for every output of the file (a density file included). Its reference is the grey balance curve as this
+  // run holds it: on a bundle without measured curves that is the fallback for a scene, and for a print the curve
+  // synthesised for it (measured on Portra160-A7R4-D65 without its curves: 0.810, 1, 1.120 and 0.847, 1, 1.227).
   scan.span_precond = negicc::RgbSpanPrecondition{};
   if (o.input_mode == InputMode::kRgbFile && scan.uncalibrated_rgb.active && scan.uncalibrated_rgb.no_rebate &&
       raw.imgdata.image) {
@@ -3135,6 +3143,12 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
                scan.span_precond.ref_ratio[0], scan.span_precond.ref_ratio[1], scan.span_precond.ref_ratio[2],
                scan.span_precond.eff_damp, scan.span_precond.alpha[0], scan.span_precond.alpha[1],
                scan.span_precond.alpha[2]);
+    } else {
+      // A span at or below 0.45 stops, a P95 density above 12 stops (samples at or near zero), or nothing to correct.
+      log_info("Uncalibrated RGB span pre-conditioning: nothing applied (span=(%.2f, %.2f, %.2f) stops, P95 density="
+               "(%.2f, %.2f, %.2f) stops)\n",
+               scan.span_precond.span[0], scan.span_precond.span[1], scan.span_precond.span[2],
+               scan.span_precond.d95[0], scan.span_precond.d95[1], scan.span_precond.d95[2]);
     }
   }
   // A single RAW's, linear DNG's, or white-light RGB file's base detection serves the floor as on the CFA path; on an
