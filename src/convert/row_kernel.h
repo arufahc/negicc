@@ -791,7 +791,9 @@ NEGICC_ROW_INLINE void row_convert_linear(const PipelineConfig& cfg, const float
     row_max0(b, n);
 }
 
-// Ratio-preserving highlight shoulder on linear RGB arrays (only touches pixels with a channel above shoulder_x_k).
+// Ratio-preserving highlight shoulder on linear RGB arrays (only touches pixels with a channel above shoulder_x_k;
+// above shoulder_x_hi, blends along the constant-hue line toward neutral ceiling y_c with monotonic luminance, matching
+// apply_shoulder bit-for-bit).
 NEGICC_ROW_INLINE void row_apply_shoulder(const PipelineConfig& cfg, float* __restrict r, float* __restrict g,
                                           float* __restrict b, int n) {
     if (cfg.encoding != ENCODE_SRGB || !(cfg.shoulder_x_hi > kShoulderOff)) return;
@@ -809,8 +811,22 @@ NEGICC_ROW_INLINE void row_apply_shoulder(const PipelineConfig& cfg, float* __re
             r[i] = apply_shoulder_channel(cfg, vr);
             g[i] = apply_shoulder_channel(cfg, vg);
             b[i] = apply_shoulder_channel(cfg, vb);
+        } else if (m > xhi) {
+            const float yl = 0.212671f * fmaxf(vr, 0.0f) + 0.715160f * fmaxf(vg, 0.0f) + 0.072169f * fmaxf(vb, 0.0f);
+            if (yl >= xhi) {
+                r[i] = yc;
+                g[i] = yc;
+                b[i] = yc;
+            } else {
+                const float k = (yc / xhi) / (m - yl);
+                const float a = k * yl * (m - xhi);
+                const float c = k * (xhi - yl);
+                r[i] = a + vr * c;
+                g[i] = a + vg * c;
+                b[i] = a + vb * c;
+            }
         } else {
-            const float my = (m >= xhi) ? yc : apply_shoulder_channel(cfg, m);
+            const float my = (m == xhi) ? yc : apply_shoulder_channel(cfg, m);
             const float s = my / m;
             r[i] = vr * s;
             g[i] = vg * s;
@@ -959,20 +975,50 @@ NEGICC_ROW_INLINE void row_encode_power_channel(const float* __restrict v, int n
 
 // Wide-gamut tail after row_pcs_to_linear_unclamped (steps 2 to 6 of convert_pixel_wide, then quantize_u16):
 // ratio-preserving scalar shoulder on unclamped linear sRGB (no premature linear-sRGB clamp), optional tone stage
-// reading Y from clamp01(v), linear sRGB -> target linear RGB matrix w.m, clamp01, and 16-bit gamma encoding via
-// PowerCodes into interleaved output (stride out_ch >= 3).
+// reading Y from the exact sRGB post-shoulder display value (clamp01(v) everywhere except M > x_hi with a negative
+// channel), linear sRGB -> target linear RGB matrix w.m, clamp01, and 16-bit gamma encoding via PowerCodes into
+// interleaved output (stride out_ch >= 3).
 NEGICC_ROW_INLINE void row_wide_tail(const PipelineConfig& cfg, const WideOutput& w, const PowerCodes& tbl,
                                      float* __restrict r, float* __restrict g, float* __restrict b, int n,
                                      uint16_t* __restrict out, int out_ch = 3) {
     assert(n >= 0 && n <= kRowChunk);
-    row_apply_shoulder(cfg, r, g, b, n);
-    if (cfg.encoding == ENCODE_SRGB && cfg.tone.lut && cfg.tone.n > 0) {
+    const bool has_tone = (cfg.encoding == ENCODE_SRGB && cfg.tone.lut && cfg.tone.n > 0);
+    const bool has_sh = (cfg.encoding == ENCODE_SRGB && cfg.shoulder_x_hi > kShoulderOff);
+    int any_above_neg = 0;
+    if (has_tone && has_sh) {
+        const float xhi = cfg.shoulder_x_hi;
         for (int i = 0; i < n; ++i) {
-            const Rgb v = {r[i], g[i], b[i]};
-            const Rgb tv = apply_tone(cfg.tone, Rgb{clamp01(v.r), clamp01(v.g), clamp01(v.b)}, v);
-            r[i] = tv.r;
-            g[i] = tv.g;
-            b[i] = tv.b;
+            any_above_neg |= ((r[i] > xhi) | (g[i] > xhi) | (b[i] > xhi)) &
+                             ((r[i] < 0.0f) | (g[i] < 0.0f) | (b[i] < 0.0f));
+        }
+    }
+    alignas(32) float sr[kRowChunk], sg[kRowChunk], sb[kRowChunk];
+    if (any_above_neg) {
+        for (int i = 0; i < n; ++i) {
+            sr[i] = fmaxf(0.0f, r[i]);
+            sg[i] = fmaxf(0.0f, g[i]);
+            sb[i] = fmaxf(0.0f, b[i]);
+        }
+        row_to_display(cfg, sr, sg, sb, n);
+    }
+    row_apply_shoulder(cfg, r, g, b, n);
+    if (has_tone) {
+        if (any_above_neg) {
+            for (int i = 0; i < n; ++i) {
+                const Rgb v = {r[i], g[i], b[i]};
+                const Rgb tv = apply_tone(cfg.tone, Rgb{sr[i], sg[i], sb[i]}, v);
+                r[i] = tv.r;
+                g[i] = tv.g;
+                b[i] = tv.b;
+            }
+        } else {
+            for (int i = 0; i < n; ++i) {
+                const Rgb v = {r[i], g[i], b[i]};
+                const Rgb tv = apply_tone(cfg.tone, Rgb{clamp01(v.r), clamp01(v.g), clamp01(v.b)}, v);
+                r[i] = tv.r;
+                g[i] = tv.g;
+                b[i] = tv.b;
+            }
         }
     }
     const float m0 = w.m[0], m1 = w.m[1], m2 = w.m[2];

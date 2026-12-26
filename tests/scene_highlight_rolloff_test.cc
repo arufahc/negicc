@@ -17,6 +17,8 @@
 //        exact target-primaries chromaticity ratios when the shoulder is on.
 //   4. Multi-thread determinism across 1, 4, and 16 OpenMP threads on both sRGB (cpu_render) and LargeRGB
 //      (row_convert_pcs + row_pcs_to_linear_unclamped + row_wide_tail), verifying LargeRGB != sRGB.
+//   5. Above-x_hi luminance-monotonic hue-preserving desaturation blend (no darker-out inversions, C0 joins at M=x_hi
+//      and Y_pos=x_hi, bit-exact apply_shoulder vs row_apply_shoulder parity, and wide-gamut appearance parity).
 #include "convert/row_kernel.h"
 #include "negicc.h"
 #include "output/image_writer.h"
@@ -409,9 +411,10 @@ void test_wide_gamut_headroom_and_parity() {
     }
   }
 
-  // (c) Bright wide-gamut primary colours with linear sRGB > 1.0 survive unclipped when shoulder is off (x_hi=1.00)
-  //     and keep exact target chromaticity ratios when shoulder is on (x_hi=1.60).
-  for (float x_hi : {1.00f, 1.60f}) {
+  // (c) Bright wide-gamut primary colours with linear sRGB > 1.0 survive unclipped when shoulder is off (x_hi=1.00),
+  //     keep exact target chromaticity ratios when peak <= x_hi (ClayRGB at 1.60, both at 1.90), and preserve exact
+  //     target-primaries hue ratio while desaturating toward neutral when peak > x_hi (LargeRGB 1.808 at x_hi=1.60).
+  for (float x_hi : {1.00f, 1.60f, 1.90f}) {
     PipelineConfig cfg_nt = cfg_id;
     cfg_nt.tone = ToneTable{};
     set_shoulder(cfg_nt, x_hi);
@@ -445,13 +448,20 @@ void test_wide_gamut_headroom_and_parity() {
                              std::pow((double)enc.b, 1.0 / w.inv_gamma)};
       const double r_g = (dec[1] / dec[0]) - (tgt[1] / tgt[0]);
       const double r_b = (dec[2] / dec[0]) - (tgt[2] / tgt[0]);
-      std::printf("%s highlight (x_hi=%.2f, lin_sRGB_R=%.3f): dec.r=%.4f ratio_err=(%.2e, %.2e)\n", pair.first, x_hi,
-                  srgb_lin[0], dec[0], std::fabs(r_g), std::fabs(r_b));
+      const double hue_want = (tgt[1] - tgt[2]) / (tgt[0] - tgt[2]);
+      const double hue_got = (dec[1] - dec[2]) / (dec[0] - dec[2]);
+      std::printf("%s highlight (x_hi=%.2f, lin_sRGB_R=%.3f): dec.r=%.4f ratio_err=(%.2e, %.2e) hue_err=%.2e\n",
+                  pair.first, x_hi, srgb_lin[0], dec[0], std::fabs(r_g), std::fabs(r_b), std::fabs(hue_got - hue_want));
       if (x_hi <= 1.0f) {
         check(std::fabs(dec[0] - tgt[0]) < 1e-4, "shoulder-off wide highlight survives without premature sRGB clamp");
       }
-      check(std::fabs(r_g) < 1e-5 && std::fabs(r_b) < 1e-5,
-            "wide-gamut highlight preserves exact target-primaries chromaticity ratios");
+      if (x_hi <= 1.0f || srgb_lin[0] <= (double)x_hi) {
+        check(std::fabs(r_g) < 1e-5 && std::fabs(r_b) < 1e-5,
+              "wide-gamut highlight preserves exact target-primaries chromaticity ratios");
+      } else {
+        check(std::fabs(hue_got - hue_want) < 1e-4 && dec[1] / dec[0] > tgt[1] / tgt[0],
+              "wide-gamut highlight above x_hi desaturates toward neutral with exact target-primaries hue ratio");
+      }
     }
   }
 }
@@ -524,6 +534,258 @@ void test_thread_determinism() {
   check(ref_large != ref_srgb, "LargeRGB determinism path actually produces wide-gamut output distinct from sRGB");
 }
 
+// 5. Above-x_hi luminance-monotonic hue-preserving desaturation blend:
+//    - rising peak channel (owner's (R, 1.2, 0.9) at x_hi = 1.5) increases G, B, and L* monotonically,
+//    - near-white (R, 1.4, 1.3) and saturated blue (0.2, 0.5, B) have zero L* dips,
+//    - constant-chromaticity rays above x_hi converge monotonically to neutral ceiling (y_c, y_c, y_c) with exact
+//      linear hue ratio preservation,
+//    - C0 continuity across M = x_hi and across Y_pos = x_hi (both in-sRGB and wide-gamut with a negative channel),
+//    - 20,000 random monotonic pairs (v2 >= v1) above x_hi have 0 L* inversions,
+//    - bit-exact apply_shoulder vs row_apply_shoulder parity (including edge values, 3e38f, negative channels, Inf/NaN),
+//    - exact wide-gamut appearance parity (sRGB vs ClayRGB vs LargeRGB) for pixels above x_hi.
+void test_above_xhi_desaturation() {
+  PipelineConfig cfg{};
+  cfg.encoding = negicc::ENCODE_SRGB;
+  set_shoulder(cfg, 1.50f);
+  const float yc = cfg.shoulder_y_c;
+
+  // (a) Owner's example: (R, 1.2, 0.9) for R = 1.50 -> 5.00 at x_hi = 1.50.
+  {
+    const float rs[] = {1.50f, 1.75f, 2.00f, 2.50f, 3.00f, 5.00f};
+    float prev_g = -1.0f, prev_b = -1.0f, prev_L = -1.0f;
+    for (float r : rs) {
+      const Rgb out = apply_shoulder(cfg, {r, 1.20f, 0.90f});
+      const float L = linear_srgb_to_lab(out).L;
+      std::printf("Above-x_hi (%.2f, 1.20, 0.90) -> (%.4f, %.4f, %.4f) L*=%.2f\n", r, out.r, out.g, out.b, L);
+      check(std::fabs(out.r - yc) < 1e-5f, "peak channel stays at shoulder ceiling y_c above x_hi");
+      check(out.g >= prev_g - 1e-6f && out.b >= prev_b - 1e-6f && L >= prev_L - 1e-5f,
+            "above-x_hi rising peak increases G, B, and L* monotonically (no darker-out inversion)");
+      if (out.r - out.b > 1e-4f) {
+        const float got_ratio = (out.g - out.b) / (out.r - out.b);
+        const float want_ratio = (1.20f - 0.90f) / (r - 0.90f);
+        check(std::fabs(got_ratio - want_ratio) < 1e-4f, "above-x_hi blend preserves exact input linear hue ratio");
+      }
+      prev_g = out.g;
+      prev_b = out.b;
+      prev_L = L;
+    }
+    const Rgb at_end = apply_shoulder(cfg, {5.00f, 1.20f, 0.90f});
+    check(std::fabs(at_end.r - yc) < 1e-6f && std::fabs(at_end.g - yc) < 1e-6f && std::fabs(at_end.b - yc) < 1e-6f,
+          "bright specular reaches neutral ceiling (y_c, y_c, y_c)");
+  }
+
+  // (b) Near-white (R, 1.4, 1.3) and saturated blue (0.2, 0.5, B) have zero L* dips.
+  {
+    float prev_L = -1.0f;
+    for (int i = 0; i <= 200; ++i) {
+      const float r = 1.50f + 2.00f * (float)i / 200.0f;
+      const float L = linear_srgb_to_lab(apply_shoulder(cfg, {r, 1.40f, 1.30f})).L;
+      check(L >= prev_L - 1e-5f, "near-white rising R above x_hi has zero L* dip");
+      prev_L = L;
+    }
+    prev_L = -1.0f;
+    for (int i = 0; i <= 200; ++i) {
+      const float b = 1.50f + 18.0f * (float)i / 200.0f;
+      const float L = linear_srgb_to_lab(apply_shoulder(cfg, {0.20f, 0.50f, b})).L;
+      check(L >= prev_L - 1e-5f, "saturated blue rising B above x_hi has zero L* dip");
+      prev_L = L;
+    }
+  }
+
+  // (c) Constant-chromaticity saturated rays above x_hi: monotonic L* convergence to neutral ceiling with exact hue.
+  {
+    const float rays[][3] = {{1.00f, 0.45f, 0.12f}, {0.28f, 0.78f, 1.00f}, {0.55f, 1.00f, 0.32f}};
+    for (const auto& ray : rays) {
+      const Rgb at_xhi = apply_shoulder(cfg, {ray[0] * 1.50f, ray[1] * 1.50f, ray[2] * 1.50f});
+      float prev_L = linear_srgb_to_lab(at_xhi).L;
+      for (int s = 1; s <= 200; ++s) {
+        const float t = 1.50f + 4.50f * (float)s / 200.0f;
+        const Rgb out = apply_shoulder(cfg, {ray[0] * t, ray[1] * t, ray[2] * t});
+        const Lab lab = linear_srgb_to_lab(out);
+        check(lab.L >= prev_L - 1e-4f, "saturated ray above x_hi rises monotonically in L*");
+        const double C = std::hypot((double)lab.a, (double)lab.b);
+        if (C > 2.0) {
+          const float r_max = std::max(ray[0], std::max(ray[1], ray[2]));
+          const float r_min = std::min(ray[0], std::min(ray[1], ray[2]));
+          const float r_mid = ray[0] + ray[1] + ray[2] - r_max - r_min;
+          const float o_max = std::max(out.r, std::max(out.g, out.b));
+          const float o_min = std::min(out.r, std::min(out.g, out.b));
+          const float o_mid = out.r + out.g + out.b - o_max - o_min;
+          const float want = (r_mid - r_min) / (r_max - r_min);
+          const float got = (o_mid - o_min) / (o_max - o_min);
+          check(std::fabs(got - want) < 1e-4f, "saturated ray above x_hi keeps exact linear hue ratio");
+        }
+        prev_L = lab.L;
+      }
+      const float L_ceil = linear_srgb_to_lab({yc, yc, yc}).L;
+      check(std::fabs(prev_L - L_ceil) < 0.05f, "saturated ray converges to ceiling L*");
+    }
+  }
+
+  // (d) Exact C0 continuity across M = x_hi and across Y_pos = x_hi (both in-sRGB and wide-gamut negative channel).
+  {
+    const Rgb lo = apply_shoulder(cfg, {1.50f - 1e-6f, 0.90f, 0.40f});
+    const Rgb hi = apply_shoulder(cfg, {1.50f + 1e-6f, 0.90f, 0.40f});
+    const float j_xhi = std::max(std::fabs(hi.r - lo.r), std::max(std::fabs(hi.g - lo.g), std::fabs(hi.b - lo.b)));
+    check(j_xhi < 2e-5f, "apply_shoulder is C0-continuous across M = x_hi");
+
+    // Y_pos = x_hi boundary: (R, 1.2, 0.9) reaches Y_pos = 1.5 at R = (1.5 - 0.71516*1.2 - 0.072169*0.9)/0.212671.
+    const float r_sat = (1.50f - 0.715160f * 1.20f - 0.072169f * 0.90f) / 0.212671f;
+    const Rgb ylo = apply_shoulder(cfg, {r_sat - 1e-5f, 1.20f, 0.90f});
+    const Rgb yhi = apply_shoulder(cfg, {r_sat + 1e-5f, 1.20f, 0.90f});
+    const float j_yl = std::max(std::fabs(yhi.r - ylo.r), std::max(std::fabs(yhi.g - ylo.g), std::fabs(yhi.b - ylo.b)));
+    check(j_yl < 2e-5f, "apply_shoulder is C0-continuous across Y_pos = x_hi");
+
+    // Wide-gamut negative channel at M > x_hi: C0 across M = x_hi and Y_pos = x_hi, no oversaturation.
+    const Rgb wlo = apply_shoulder(cfg, {1.50f - 1e-6f, -0.30f, 0.10f});
+    const Rgb whi = apply_shoulder(cfg, {1.50f + 1e-6f, -0.30f, 0.10f});
+    const float j_w = std::max(std::fabs(whi.r - wlo.r), std::max(std::fabs(whi.g - wlo.g), std::fabs(whi.b - wlo.b)));
+    check(j_w < 2e-5f, "wide-gamut negative channel is C0-continuous across M = x_hi");
+    const Rgb w2 = apply_shoulder(cfg, {2.00f, -0.30f, 0.10f});
+    check(std::fabs(w2.r - yc) < 1e-5f && w2.g > -0.30f * (yc / 2.00f) && w2.b > 0.10f * (yc / 2.00f),
+          "wide-gamut negative channel above x_hi desaturates toward neutral rather than oversaturating");
+  }
+
+  // (e) 20,000 deterministic random monotonic pairs (v2 >= v1) above x_hi across multiple x_hi values: 0 L* inversions.
+  {
+    uint32_t rng = 0x51a7beefu;
+    auto next_f = [&]() {
+      rng = rng * 1664525u + 1013904223u;
+      return (float)(rng >> 8) * (1.0f / 16777216.0f);
+    };
+    int inversions = 0;
+    float max_drop = 0.0f;
+    for (float xhi : {1.15f, 1.50f, 2.20f}) {
+      PipelineConfig c{};
+      c.encoding = negicc::ENCODE_SRGB;
+      set_shoulder(c, xhi);
+      for (int k = 0; k < 7000; ++k) {
+        const float r1 = next_f() * 3.5f;
+        const float g1 = next_f() * 3.5f;
+        const float b1 = next_f() * 3.5f;
+        if (std::max(r1, std::max(g1, b1)) <= xhi) continue;
+        const float r2 = r1 + next_f() * 2.0f;
+        const float g2 = g1 + next_f() * 2.0f;
+        const float b2 = b1 + next_f() * 2.0f;
+        const float L1 = linear_srgb_to_lab(apply_shoulder(c, {r1, g1, b1})).L;
+        const float L2 = linear_srgb_to_lab(apply_shoulder(c, {r2, g2, b2})).L;
+        if (L2 < L1 - 1e-4f) {
+          ++inversions;
+          max_drop = std::max(max_drop, L1 - L2);
+        }
+      }
+    }
+    std::printf("Above-x_hi random monotonic pairs: inversions=%d max_drop=%.5f\n", inversions, max_drop);
+    check(inversions == 0, "random monotonic pairs above x_hi have zero L* inversions");
+  }
+
+  // (f) Bit-exact apply_shoulder vs row_apply_shoulder parity above x_hi (including edge & non-finite inputs).
+  {
+    const float nan_v = std::nanf("");
+    const float inf_v = INFINITY;
+    const Rgb cases[] = {
+        {1.50f, 1.20f, 0.90f},
+        {std::nextafter(1.50f, 2.0f), 1.20f, 0.90f},
+        {2.00f, 1.20f, 0.90f},
+        {3.50f, 1.20f, 0.90f},
+        {3e38f, 0.0f, 0.0f},
+        {0.0f, 0.0f, 1e38f},
+        {2.00f, -0.30f, 0.10f},
+        {2.00f, -0.0f, 0.50f},
+        {inf_v, 1.20f, 0.90f},
+        {nan_v, 1.20f, 0.90f},
+        {2.00f, nan_v, 0.50f},
+        {2.00f, -inf_v, 0.50f},
+    };
+    const int n = (int)(sizeof(cases) / sizeof(cases[0]));
+    alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+    for (int i = 0; i < n; ++i) {
+      r[i] = cases[i].r;
+      g[i] = cases[i].g;
+      b[i] = cases[i].b;
+    }
+    row_apply_shoulder(cfg, r, g, b, n);
+    auto bit_eq = [](float a, float b_v) {
+      if (std::isnan(a) && std::isnan(b_v)) return true;
+      uint32_t ua, ub;
+      std::memcpy(&ua, &a, 4);
+      std::memcpy(&ub, &b_v, 4);
+      return ua == ub;
+    };
+    for (int i = 0; i < n; ++i) {
+      const Rgb ref = apply_shoulder(cfg, cases[i]);
+      check(bit_eq(ref.r, r[i]) && bit_eq(ref.g, g[i]) && bit_eq(ref.b, b[i]),
+            "row_apply_shoulder matches apply_shoulder bit-for-bit above x_hi");
+    }
+  }
+
+  // (g) Exact wide-gamut appearance parity across sRGB, ClayRGB, LargeRGB for pixels above x_hi.
+  {
+    WideOutput clay{}, large{};
+    check(clay_output(&clay) && large_output(&large), "clay_output and large_output succeed for above-x_hi parity");
+    float id_trc[2] = {0.0f, 1.0f};
+    negicc::ProfileData id_prof{};
+    id_prof.has_profile = true;
+    for (int c = 0; c < 3; ++c) {
+      id_prof.in_trc[c] = id_trc;
+      id_prof.in_trc_size[c] = 2;
+      id_prof.out_trc[c] = id_trc;
+      id_prof.out_trc_size[c] = 2;
+      id_prof.matrix[c * 3 + c] = 1.0f;
+    }
+    const ToneCurve tc{-4.0, 99.0, 0.96, 1.04};
+    const std::vector<float> tlut = tone_table(tc);
+    PipelineConfig cfg_id{};
+    cfg_id.encoding = negicc::ENCODE_SRGB;
+    cfg_id.knee = 1.0f;
+    cfg_id.profile = id_prof;
+    set_shoulder(cfg_id, 1.50f);
+    const uint16_t full_px[3] = {65535, 65535, 65535};
+    const double lin[3] = {2.00, 1.20, 0.90};
+    double pcs[3];
+    linear_srgb_to_pcs(lin, pcs);
+    const float m[9] = {(float)(pcs[0] / kPcsScale), 0, 0, (float)(pcs[1] / kPcsScale), 0, 0,
+                        (float)(pcs[2] / kPcsScale), 0, 0};
+    for (bool with_tone : {false, true}) {
+      PipelineConfig c = cfg_id;
+      if (with_tone) {
+        c.tone.lut = tlut.data();
+        c.tone.n = kToneTableSize;
+      }
+      const Rgb s_enc = convert_pixel(c, m, full_px);
+      const Lab s_lab = linear_srgb_to_lab({srgb_decode(s_enc.r), srgb_decode(s_enc.g), srgb_decode(s_enc.b)});
+      for (const auto& pair : std::vector<std::pair<const char*, WideOutput>>{{"ClayRGB", clay}, {"LargeRGB", large}}) {
+        const WideOutput& w = pair.second;
+        const Rgb w_enc = convert_pixel_wide(c, w, m, full_px);
+        const double wp[3] = {std::pow((double)w_enc.r, 1.0 / w.inv_gamma),
+                              std::pow((double)w_enc.g, 1.0 / w.inv_gamma),
+                              std::pow((double)w_enc.b, 1.0 / w.inv_gamma)};
+        const float* a = w.m;
+        const double det = (double)a[0] * ((double)a[4] * a[8] - (double)a[5] * a[7]) -
+                           (double)a[1] * ((double)a[3] * a[8] - (double)a[5] * a[6]) +
+                           (double)a[2] * ((double)a[3] * a[7] - (double)a[4] * a[6]);
+        const double inv[9] = {((double)a[4] * a[8] - (double)a[5] * a[7]) / det,
+                               ((double)a[2] * a[7] - (double)a[1] * a[8]) / det,
+                               ((double)a[1] * a[5] - (double)a[2] * a[4]) / det,
+                               ((double)a[5] * a[6] - (double)a[3] * a[8]) / det,
+                               ((double)a[0] * a[8] - (double)a[2] * a[6]) / det,
+                               ((double)a[2] * a[3] - (double)a[0] * a[5]) / det,
+                               ((double)a[3] * a[7] - (double)a[4] * a[6]) / det,
+                               ((double)a[1] * a[6] - (double)a[0] * a[7]) / det,
+                               ((double)a[0] * a[4] - (double)a[1] * a[3]) / det};
+        const Rgb back = {(float)(inv[0] * wp[0] + inv[1] * wp[1] + inv[2] * wp[2]),
+                          (float)(inv[3] * wp[0] + inv[4] * wp[1] + inv[5] * wp[2]),
+                          (float)(inv[6] * wp[0] + inv[7] * wp[1] + inv[8] * wp[2])};
+        const Lab w_lab = linear_srgb_to_lab(back);
+        const double de = std::sqrt(std::pow((double)w_lab.L - s_lab.L, 2) + std::pow((double)w_lab.a - s_lab.a, 2) +
+                                    std::pow((double)w_lab.b - s_lab.b, 2));
+        std::printf("Above-x_hi (2.00, 1.20, 0.90) %s (tone=%d): dE=%.5f\n", pair.first, with_tone ? 1 : 0, de);
+        check(de < 0.01, "above-x_hi pixel has exact appearance parity across sRGB, ClayRGB, LargeRGB");
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -531,6 +793,7 @@ int main() {
   test_clut_fit_c1_bijection();
   test_wide_gamut_headroom_and_parity();
   test_thread_determinism();
+  test_above_xhi_desaturation();
   std::printf(g_fail ? "scene_highlight_rolloff_test: FAIL\n" : "scene_highlight_rolloff_test: all assertions passed.\n");
   return g_fail;
 }
