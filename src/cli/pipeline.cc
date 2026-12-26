@@ -3120,6 +3120,23 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   classify_uncalibrated_rgb(o, s, scan);
   negicc::RgbView frame =
       half_view.crop_and_orient(bbox[0], bbox[1], bbox[2], bbox[3], scan.rot_cw, scan.hflip, scan.vflip);
+  scan.span_precond = negicc::RgbSpanPrecondition{};
+  if (o.input_mode == InputMode::kRgbFile && scan.uncalibrated_rgb.active && scan.uncalibrated_rgb.no_rebate &&
+      raw.imgdata.image) {
+    double ref_ratio[3] = {0.81, 1.0, 1.12};
+    negicc::bundle_neutral_density_ratios(s.bundle, ref_ratio);
+    scan.span_precond = negicc::estimate_rgb_span_precondition(frame, scan.film_base.rgb, ref_ratio);
+    if (scan.span_precond.applied) {
+      uint16_t* half_img = const_cast<uint16_t*>(&raw.imgdata.image[0][0]);
+      negicc::apply_rgb_span_precondition(scan.span_precond, half_img, (size_t)half_w * (size_t)half_h, 4);
+      log_info("Uncalibrated RGB span pre-conditioning: span=(%.2f, %.2f, %.2f) stops, ref=(%.3f, %.3f, %.3f), "
+               "damp=%.2f, alpha=(%.3f, %.3f, %.3f)\n",
+               scan.span_precond.span[0], scan.span_precond.span[1], scan.span_precond.span[2],
+               scan.span_precond.ref_ratio[0], scan.span_precond.ref_ratio[1], scan.span_precond.ref_ratio[2],
+               scan.span_precond.eff_damp, scan.span_precond.alpha[0], scan.span_precond.alpha[1],
+               scan.span_precond.alpha[2]);
+    }
+  }
   // A single RAW's, linear DNG's, or white-light RGB file's base detection serves the floor as on the CFA path; on an
   // RGB file require physical film bounds (rgb_rebate_detection_trusted) so a cropped image does not crop the floor to
   // a false positive.
@@ -3816,6 +3833,11 @@ int decode(const Options& o, Setup& s, Scan& scan) {
       }
       adapt_scan_light(s, &proc->imgdata.image[0][0],
                        (size_t)proc->imgdata.sizes.iwidth * proc->imgdata.sizes.iheight, 4, d.half_white);
+    }
+    if (scan.span_precond.applied && proc->imgdata.image) {
+      negicc::apply_rgb_span_precondition(
+          scan.span_precond, &proc->imgdata.image[0][0],
+          (size_t)proc->imgdata.sizes.iwidth * (size_t)proc->imgdata.sizes.iheight, 4);
     }
     if (orient_decoded(o, s, scan, proc)) return 1;
   }
@@ -5054,6 +5076,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   for (int k = 0; k < 3; ++k) sc.print_floor_found_rgb[k] = scan.print_floor_found_rgb[k];
   sc.film_base_detection = s.is_bundle ? &scan.film_base : nullptr;
   sc.uncalibrated_rgb = scan.uncalibrated_rgb.active ? &scan.uncalibrated_rgb : nullptr;
+  sc.span_precond = (scan.uncalibrated_rgb.active && scan.uncalibrated_rgb.no_rebate) ? &scan.span_precond : nullptr;
   sc.film_base_capture_json = scan.base_capture_json;
   sc.density_json = density_json;
   // As the sidecar's writer writes it: a byte that is not UTF-8 as U+FFFD.

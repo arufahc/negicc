@@ -331,7 +331,8 @@ static void test_rgb_tiff_rebate_and_classification() {
     check(scan.film_base.found && scan.film_base.source == "rebate",
           "35mm strip TIFF --roi auto uses rebate (got " + scan.film_base.source + ", reason=" + scan.film_base.reason +
               ")");
-    check(!scan.uncalibrated_rgb.active, "ICC-tagged orange-mask strip TIFF is not marked uncalibrated");
+    check(!scan.uncalibrated_rgb.active && !scan.span_precond.applied,
+          "ICC-tagged orange-mask strip TIFF is not marked uncalibrated or span-preconditioned");
     for (int c = 0; c < 3; ++c) fb_auto[c] = scan.film_base.rgb[c];
     const double err_rebate = std::fabs(fb_auto[0] - rebate_rgb[0]);
     const double err_stats = std::fabs(scan.film_base.thinnest[0] - rebate_rgb[0]);
@@ -387,7 +388,8 @@ static void test_rgb_tiff_rebate_and_classification() {
     check(scan.film_base.found && scan.film_base.source == "statistics",
           "TriLED RGB TIFF stays on statistics (got " + scan.film_base.source + ")");
     check(!scan.film_base.has_detector, "TriLED RGB TIFF does not populate film_base.detector");
-    check(!scan.uncalibrated_rgb.active, "TriLED RGB TIFF is never marked uncalibrated_rgb");
+    check(!scan.uncalibrated_rgb.active && !scan.span_precond.applied,
+          "TriLED RGB TIFF is never marked uncalibrated_rgb or span-preconditioned");
   }
 
   // 2a. Cropped dusk-sky and dark-wall negatives with 1.5% grain (orange mask, ICC-tagged): the detector reaches high
@@ -848,9 +850,188 @@ static void test_curve_fit_guards() {
   }
 }
 
+static void test_span_preconditioning() {
+  // 4a. bundle_neutral_density_ratios on built-in D65 bundles and fallback without grey_balance.
+  {
+    const char* bundles[] = {"profiles/Portra160-A7R4-D65", "profiles/Portra400-A7R4-D65",
+                             "profiles/Ektar100-A7R4-D65"};
+    for (const char* path : bundles) {
+      ProfileBundle b;
+      load_profile_bundle(path, b);
+      double r[3] = {0.0, 0.0, 0.0};
+      check(bundle_neutral_density_ratios(b, r), std::string("bundle_neutral_density_ratios succeeds on ") + path);
+      check(r[0] > 0.70 && r[0] < 0.90 && r[1] == 1.0 && r[2] > 0.85 && r[2] < 1.30,
+            std::string("neutral ratios in expected C-41 range on ") + path);
+    }
+    ProfileBundle empty;
+    double rf[3] = {0.0, 0.0, 0.0};
+    check(!bundle_neutral_density_ratios(empty, rf), "missing grey_balance returns false with fallback");
+    check(rf[0] > 0.7 && rf[1] == 1.0 && rf[2] > 1.0, "fallback neutral ratios populated");
+  }
+
+  // 4b. estimate_rgb_span_precondition: gamma recovery direction, rotation/flip invariance, low-span gate, and
+  //     apply_rgb_span_precondition monotonicity, base pinning, and high-density knee compression.
+  {
+    const int w = 160, h = 120;
+    const double fb[3] = {32000.0, 32000.0, 32000.0};
+    const double ref[3] = {0.80, 1.00, 1.17};
+    // Build a synthetic negative with gamma_red perturbation (1.25, 1.00, 0.78) on top of neutral bundle slopes.
+    std::vector<uint16_t> img((size_t)w * h * 3);
+    for (int y = 0; y < h; ++y) {
+      const double u = (double)y / (double)(h - 1);  // 0..1 across frame
+      for (int x = 0; x < w; ++x) {
+        const double d_base = 0.05 + 2.2 * u;  // 0.05..2.25 stops in G
+        const double d[3] = {d_base * ref[0] * 1.25, d_base * ref[1] * 1.00, d_base * ref[2] * 0.78};
+        uint16_t* px = &img[((size_t)y * w + x) * 3];
+        for (int c = 0; c < 3; ++c) {
+          px[c] = (uint16_t)std::clamp(std::lround(fb[c] * std::exp2(-d[c])), 1L, 65535L);
+        }
+      }
+    }
+    const RgbView v0 = RgbView::from_interleaved_rgb(img.data(), w, h, 3, (ptrdiff_t)w * 3);
+    const RgbSpanPrecondition p0 = estimate_rgb_span_precondition(v0, fb, ref);
+    check(p0.applied, "gamma-perturbed frame enables span pre-conditioning");
+    check(std::fabs(p0.eff_damp - 0.50) < 1e-6, "high-span frame reaches full 0.50 base damping");
+    check(p0.alpha[0] < 0.96 && p0.alpha[2] > 1.05,
+          "alpha shrinks stretched R and expands compressed B (aR=" + std::to_string(p0.alpha[0]) +
+              ", aB=" + std::to_string(p0.alpha[2]) + ")");
+    // Geometric mean of differential alphas stays ~1.0.
+    const double gmean = std::cbrt(p0.alpha[0] * p0.alpha[1] * p0.alpha[2]);
+    check(std::fabs(gmean - 1.0) < 1e-3, "geometric mean of alphas stays 1.0");
+
+    // Rotation & flip invariance: crop_and_orient(90, true, false) yields identical span & alphas.
+    const RgbView vrot = v0.crop_and_orient(0, 0, w, h, 90, true, false);
+    const RgbSpanPrecondition prot = estimate_rgb_span_precondition(vrot, fb, ref);
+    check(prot.applied && std::fabs(prot.alpha[0] - p0.alpha[0]) < 1e-9 &&
+              std::fabs(prot.alpha[1] - p0.alpha[1]) < 1e-9 && std::fabs(prot.alpha[2] - p0.alpha[2]) < 1e-9,
+          "estimate_rgb_span_precondition is exact-invariant under 90 deg rotation and flip");
+
+    // Apply LUT to full 0..65535 ramp: verify monotonicity, base pinning (v >= fb unchanged), and knee relaxation.
+    std::vector<uint16_t> ramp(65536 * 3);
+    for (int v = 0; v < 65536; ++v) {
+      ramp[(size_t)v * 3 + 0] = (uint16_t)v;
+      ramp[(size_t)v * 3 + 1] = (uint16_t)v;
+      ramp[(size_t)v * 3 + 2] = (uint16_t)v;
+    }
+    apply_rgb_span_precondition(p0, ramp.data(), 65536, 3);
+    bool mono = true, pinned = true;
+    for (int c = 0; c < 3; ++c) {
+      for (int v = 1; v < 65536; ++v) {
+        if (ramp[(size_t)v * 3 + c] < ramp[(size_t)(v - 1) * 3 + c]) mono = false;
+      }
+      for (int v = (int)fb[c]; v < 65536; ++v) {
+        if (ramp[(size_t)v * 3 + c] != (uint16_t)v) pinned = false;
+      }
+    }
+    check(mono, "apply_rgb_span_precondition 1D LUT is monotonic across 0..65535");
+    check(pinned, "apply_rgb_span_precondition pins pixels >= film_base_rgb unchanged");
+    // High-density knee check on expanded channel B (alpha[2] > 1): well beyond d95, density is strictly less
+    // extreme than pure un-kneed power law D' = alpha * D.
+    const double d_extreme = p0.d95[2] + 2.0;
+    const int v_ext = (int)std::clamp(std::lround(fb[2] * std::exp2(-d_extreme)), 1L, 65535L);
+    const int v_power = (int)std::clamp(std::lround(fb[2] * std::exp2(-p0.alpha[2] * d_extreme)), 1L, 65535L);
+    check(ramp[(size_t)v_ext * 3 + 2] > (uint16_t)v_power,
+          "high-density knee above P95 prevents over-compressing dense highlights");
+
+    // Low-span (night/flat) gate: min(span) <= 0.45 stops -> applied == false, pixels untouched.
+    std::vector<uint16_t> night((size_t)w * h * 3);
+    for (int y = 0; y < h; ++y) {
+      const double u = (double)y / (double)(h - 1);
+      for (int x = 0; x < w; ++x) {
+        const double d_r = 0.05 + 0.22 * u;  // 0.22 stop span (< 0.45)
+        const double d_g = 0.05 + 0.22 * u;
+        const double d_b = 0.05 + 0.90 * u;
+        uint16_t* px = &night[((size_t)y * w + x) * 3];
+        px[0] = (uint16_t)std::lround(fb[0] * std::exp2(-d_r));
+        px[1] = (uint16_t)std::lround(fb[1] * std::exp2(-d_g));
+        px[2] = (uint16_t)std::lround(fb[2] * std::exp2(-d_b));
+      }
+    }
+    const RgbView vnight = RgbView::from_interleaved_rgb(night.data(), w, h, 3, (ptrdiff_t)w * 3);
+    const RgbSpanPrecondition pnight = estimate_rgb_span_precondition(vnight, fb, ref);
+    check(!pnight.applied && pnight.eff_damp == 0.0,
+          "low-span night frame (min span <= 0.45 stops) skips span pre-conditioning");
+    std::vector<uint16_t> night_copy = night;
+    apply_rgb_span_precondition(pnight, night_copy.data(), (size_t)w * h, 3);
+    check(night_copy == night, "unapplied span pre-conditioning leaves pixels byte-identical");
+  }
+
+  // 4c. End-to-end decode() + sidecar check on an untagged gamma-perturbed RGB TIFF:
+  //     confirms scan.span_precond.applied == true, full-res pixels transformed, and sidecar records span_precondition.
+  {
+    const fs::path tmp(make_temp_dir());
+    const std::string tiff_path = (tmp / "gamma_red.tif").string();
+    const int w = 240, h = 160;
+    const double fb[3] = {5954.0, 5078.0, 4651.0};
+    std::vector<uint16_t> img((size_t)w * h * 3);
+    for (int y = 0; y < h; ++y) {
+      const double u = (double)y / (double)(h - 1);
+      for (int x = 0; x < w; ++x) {
+        const double d = 0.05 + 2.0 * u;
+        uint16_t* px = &img[((size_t)y * w + x) * 3];
+        px[0] = (uint16_t)std::clamp(std::lround(fb[0] * std::exp2(-d * 0.80 * 1.25)), 1L, 65535L);
+        px[1] = (uint16_t)std::clamp(std::lround(fb[1] * std::exp2(-d * 1.00 * 1.00)), 1L, 65535L);
+        px[2] = (uint16_t)std::clamp(std::lround(fb[2] * std::exp2(-d * 1.17 * 0.78)), 1L, 65535L);
+      }
+    }
+    check(write_u16_rgb_tiff(tiff_path, w, h, img), "write untagged gamma_red TIFF");
+
+    Options o;
+    Setup s;
+    Scan scan;
+    const bool ok = run_decode({"neg_process", "--film_stock", "portra160", "--light_source", "d65", "--scene",
+                                "--target", "4", "-E", "1", "--gain_g", "1", "--gain_b", "1", "--fit_curves", "off",
+                                "--fit_clut", "off", "--tone_stage", "off", "-P", "srgb", "-o",
+                                (tmp / "out.tif").string(), tiff_path},
+                               s, scan, o);
+    check(ok, "decode untagged gamma_red TIFF succeeds");
+    check(scan.uncalibrated_rgb.active && scan.uncalibrated_rgb.no_rebate, "untagged gamma_red classified active");
+    check(scan.span_precond.applied && scan.span_precond.alpha[0] < 0.98 && scan.span_precond.alpha[2] > 1.02,
+          "decode() applies span pre-conditioning to untagged statistical-base RGB TIFF");
+
+    // Verify full-res pixels in scan.proc match applying span_precond to original pixels.
+    std::vector<uint16_t> expected = img;
+    apply_rgb_span_precondition(scan.span_precond, expected.data(), (size_t)w * h, 3);
+    bool full_res_matches = scan.proc && scan.proc->imgdata.image != nullptr;
+    for (int i = 0; full_res_matches && i < w * h; ++i) {
+      for (int c = 0; c < 3; ++c) {
+        if (scan.proc->imgdata.image[i][c] != expected[(size_t)i * 3 + c]) full_res_matches = false;
+      }
+    }
+    check(full_res_matches, "decode() applies exact span pre-conditioning LUT to full-res RGB buffer");
+
+    // Verify sidecar serializes film_base.uncalibrated_rgb.span_precondition.
+    const float id_mat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    Sidecar sc;
+    sc.output_path = (tmp / "sidecar_test.tif").string();
+    sc.files = {tiff_path};
+    sc.orig_w = sc.out_w = w;
+    sc.orig_h = sc.out_h = h;
+    sc.is_bundle = true;
+    sc.merged_matrix = id_mat;
+    sc.film_base_applied = true;
+    sc.film_base_source = scan.film_base.source;
+    sc.film_base_rgb = {scan.film_base.rgb[0], scan.film_base.rgb[1], scan.film_base.rgb[2]};
+    sc.profile_film_base_rgb = {21331, 12157, 6537};
+    sc.film_base_detection = &scan.film_base;
+    sc.uncalibrated_rgb = &scan.uncalibrated_rgb;
+    sc.span_precond = &scan.span_precond;
+    const std::string sc_path = sc.output_path + ".json";
+    check(write_json_sidecar(sc, sc_path), "write_json_sidecar succeeds with span_precond");
+    std::ifstream ifs(sc_path);
+    nlohmann::json j = nlohmann::json::parse(ifs);
+    const auto& spj = j["film_base"]["uncalibrated_rgb"]["span_precondition"];
+    check(spj.is_object() && spj["applied"].get<bool>() && spj["alpha"].is_array() && spj["alpha"].size() == 3 &&
+              spj["span"].is_array() && spj["ref_ratio"].is_array() && spj["d95"].is_array(),
+          "sidecar records film_base.uncalibrated_rgb.span_precondition metadata");
+    fs::remove_all(tmp);
+  }
+}
+
 int main() {
   test_rgb_tiff_rebate_and_classification();
   test_curve_fit_guards();
+  test_span_preconditioning();
   if (g_fail) {
     std::printf("uncalibrated_rgb_tiff_test: FAILED\n");
     return 1;

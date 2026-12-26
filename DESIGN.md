@@ -289,7 +289,15 @@ Channels are scaled so the base reads `55000 / 65535` (about `0.839`). On white-
 also used before demosaic as per-channel mosaic gains matching the profile set's base colour, preventing dense regions
 from clipping negative through the camera matrix when the lamp colour differs. On white-light C-41 bundles (`R/B > 2.0`),
 an RGB file without an embedded ICC profile decoded as 16-bit linear (`tiff:linear`) or with a pre-neutralized base
-(`R/B < 1.6`) is logged with a warning and recorded under `film_base.uncalibrated_rgb` in the sidecar. The JSON sidecar
+(`R/B < 1.6`) is logged with a warning and recorded under `film_base.uncalibrated_rgb` in the sidecar. When such a file
+also has no trusted bare film rebate (`no_rebate: true`), damped log-density span pre-conditioning
+(`estimate_rgb_span_precondition` / `apply_rgb_span_precondition`, recorded under
+`film_base.uncalibrated_rgb.span_precondition`) aligns differential per-channel `P5–P95` optical density spans partway
+(base damping `0.50`, smoothly gated to `0` where the smallest channel span is at or below `0.45` stops so flat or night
+frames stay untouched, clamped to `[0.75, 1.35]`) toward the bundle's neutral light-density slope ratios
+(`bundle_neutral_density_ratios`), anchored at `film_base.rgb` (pixels at or above the base stay unchanged) with a
+C¹-smooth high-density knee above `P95` (Δ = 1 stop) before search and conversion. Calibrated camera RAWs,
+linear DNGs, TriLED inputs, ICC-tagged orange-mask scans, and rebate-visible RGB files are untouched. The JSON sidecar
 records the base and its source so later runs can reuse a captured base.
 
 Code: `src/preprocess/film_base.cc`, `src/preprocess/frame_detector.cc`, `src/cli/pipeline.cc`,

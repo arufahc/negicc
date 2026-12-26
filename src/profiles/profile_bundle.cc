@@ -1502,4 +1502,41 @@ void adjust_correction_matrix(const std::vector<float>& r_coef,
   log_info("B coefficients: %1.5f %1.5f %1.5f\n", merged_matrix[6], merged_matrix[7], merged_matrix[8]);
 }
 
+bool bundle_neutral_density_ratios(const ProfileBundle& bundle, double out_ratio[3]) {
+  // Fallback representative of built-in D65 C-41 bundles when grey_balance_curves is absent.
+  out_ratio[0] = 0.81;
+  out_ratio[1] = 1.0;
+  out_ratio[2] = 1.12;
+  const GreyBalanceCurves& gb = bundle.grey_balance;
+  if (!gb.present || !(gb.step > 0.0)) return false;
+  constexpr double kApdLo = 0.20;
+  constexpr double kApdHi = 1.00;
+  auto light_d_at_apd = [&](const std::vector<double>& apd, double target, double& out_d) -> bool {
+    if (apd.size() < 2) return false;
+    for (size_t i = 0; i + 1 < apd.size(); ++i) {
+      if (apd[i] <= target && target <= apd[i + 1]) {
+        const double span = apd[i + 1] - apd[i];
+        const double t = span > 1e-12 ? (target - apd[i]) / span : 0.0;
+        out_d = gb.start + (static_cast<double>(i) + t) * gb.step;
+        return std::isfinite(out_d);
+      }
+    }
+    return false;
+  };
+  double dd[3] = {0.0, 0.0, 0.0};
+  for (int c = 0; c < 3; ++c) {
+    double d_lo = 0.0, d_hi = 0.0;
+    if (!light_d_at_apd(gb.apd[c], kApdLo, d_lo) || !light_d_at_apd(gb.apd[c], kApdHi, d_hi)) return false;
+    dd[c] = d_hi - d_lo;
+    if (!std::isfinite(dd[c]) || !(dd[c] > 1e-4)) return false;
+  }
+  const double r0 = dd[0] / dd[1];
+  const double r2 = dd[2] / dd[1];
+  if (!std::isfinite(r0) || !std::isfinite(r2) || r0 < 0.5 || r0 > 2.0 || r2 < 0.5 || r2 > 2.0) return false;
+  out_ratio[0] = r0;
+  out_ratio[1] = 1.0;
+  out_ratio[2] = r2;
+  return true;
+}
+
 }  // namespace negicc
