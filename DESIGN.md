@@ -637,9 +637,9 @@ When `--scene` runs with `-P` and automatic exposure and gains, it takes its exp
    the print's `A`. Inside the bracket span, `E = 1`.
 2. **Beyond the brackets:** clamp `t` to the first or last bracket and carry the remainder in `E = 10^(A − A_mid)`.
 3. **Interpolated profile:** blend the bracketing profiles' input curves and colour tables in linear light at `t`.
-4. **Balance search (colour only):** build the lightness target by averaging intent predictions at `t` and `t ± 0.5`,
-   then optimise `g` and `b` with `E` and `t` fixed. Steps are ranked on `a*` and `b*` alone so holding `E` cannot push
-   balance cool just to match `L*`.
+4. **Balance search (colour only):** lock the lightness target from the intent prediction at `t` (with `E` and the
+   bootstrap gains), then optimise `g` and `b` with `E` and `t` fixed. Steps are ranked on `a*` and `b*` alone so
+   holding `E` cannot push balance cool just to match `L*`.
 5. **The shade's grey:** deep shadows fall near the dark end of higher brackets, where chart coverage is sparse and
    olive or colour casts appear. After the search (so the balance search does not undo it), densities below the
    bracket's mid grey scale smoothly toward the grey balance of lower brackets calibrated at those densities, leaving
@@ -1016,8 +1016,9 @@ Code: `src/print/print_icc.cc`, `src/print/print_material.cc`.
 Prints search directly through their own print profile (never through chart profiles), finding `A`, `g`, and `b`:
 
 1. Fix scan exposure `E = 1` so film base sits at its standard level.
-2. Meter initial `A` so the frame average prints at mid grey.
-3. Average intent-head predictions at `A` and `A ± 0.5` stops to lock the lightness target.
+2. Meter initial `A` so the frame average prints at mid grey (on a fallback crop with borders still visible, meter `A`
+   with a highlight-aware quantile seed over the inner crop so holder borders do not pull `A` dark).
+3. Lock the lightness target from the intent-head prediction at that `A`.
 4. Screen `g` and `b` at that `A`.
 5. Iterate up to 16 steps: render, predict colours, and solve `A`, `g`, `b` until convergence.
 6. Keep the best-scoring step within `0.5 %` of the minimum combined black/white clipping.

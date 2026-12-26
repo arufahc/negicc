@@ -1420,25 +1420,26 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   out.g_hi = g_hi;
   out.scene_ev = std::log2(g_hi / g_lo);
 
-  // The bootstrap: the mean field of the renders at t - h, t and t + h, at E and the bootstrap gains; its L* is the
-  // frame's lightness target. h: the print's spread, half a stop, in brackets a stop apart.
+  // The bootstrap: the render at t (or the mean field at t - h, t and t + h when ContinuousPrint::boot_h > 0), at E
+  // and the bootstrap gains; its L* is the frame's lightness target.
   const double h = ContinuousPrint().boot_h / kStopDensity;
-  const double boot[3] = {t - h, t, t + h};
+  std::vector<double> boot = {t};
+  if (h > 0.0) boot = {t - h, t, t + h};
   std::vector<uint8_t> preview;
   std::vector<float> mu1, sig1, mu, sg;
-  for (int k = 0; k < 3; ++k) {
+  for (size_t k = 0; k < boot.size(); ++k) {
     if (!profile_at(boot[k])) return false;
     const ConversionParams bp{e, BOOTSTRAP_G, BOOTSTRAP_B, 1.0f};
     fr.render_preview(0, bp, preview);
-    if (k == 1) fr.update_correction(0, bp, preview);
+    if (boot[k] == t) fr.update_correction(0, bp, preview);
     if (!fr.predict(preview, mu, sg)) return false;
     if (k == 0) {
       mu1.assign(mu.size(), 0.0f);
       sig1.assign(sg.size(), 0.0f);
     }
     for (size_t i = 0; i < mu.size(); ++i) {
-      mu1[i] += mu[i] / 3.0f;
-      sig1[i] += sg[i] / 3.0f;
+      mu1[i] += mu[i] / (float)boot.size();
+      sig1[i] += sg[i] / (float)boot.size();
     }
   }
   fr.set_lightness_target(mu1, sig1);

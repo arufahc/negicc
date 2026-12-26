@@ -440,6 +440,19 @@ struct FrameStats {
 };
 void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max_size, int patch_size, FrameStats& st);
 
+// Sample every stride-th pixel of crop from frame and apply the input matrix and soft knee (convert_pixel_corrected).
+std::vector<negicc::Rgb> sample_crop_corrected(const negicc::RgbView& frame, const InnerCrop& crop,
+                                               const float matrix[9], float knee, int stride = 8);
+
+// Four-term highlight-aware exposure offset (in stops) for linear display RGB samples:
+//   e_mid  = log2(m_target / e_bar)   (geometric mean after 0.5 % black-toe subtraction and 8-stop floor below e_99)
+//   e_hi99 = log2(h_99 / e_99)        (99th percentile energy)
+//   e_cap  = log2(h_cap / e_995)      (99.5th percentile highlight ceiling)
+//   offset = max(e_mid - 0.75, min(0.5 * (e_mid + e_hi99), e_cap))
+// Positive means the samples are too dark (need more exposure / lower print A); negative means too bright.
+double quantile_exposure_stops(const std::vector<negicc::Rgb>& lin_samples, double m_target = 0.0963,
+                               double h_99 = 0.8865, double h_cap = 0.955);
+
 // ---- Highlight ceiling and clipping ------------------------------------------------------------------------
 
 // Highlight clipping of one render, in percent of the pixels measured (float, as the station's kernel).

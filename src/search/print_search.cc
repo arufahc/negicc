@@ -210,7 +210,9 @@ bool meter_print_exposure(PrintSearchState& ps) {
     cr.past_cut[r] = pf.past_cut[r];
   }
   // A0, as the scene's search meters a bracket: the A at which the frame's log-average cell prints at L* 50 through
-  // the print profile (bisection; L* falls as A rises).
+  // the print profile (bisection; L* falls as A rises). On a fallback crop (uncropped film holder / border still in
+  // the inner crop, which pulls log_avg_rgb dark), meter with a 4-term highlight-aware quantile seed over the inner
+  // crop sampled every 8th pixel so A0 lands near the picture's exposure instead of the holder's.
   const FrameStats& st = fr.stats();
   ps.n = st.grid.size() / 3;
   if (ps.n == 0) {
@@ -219,33 +221,51 @@ bool meter_print_exposure(PrintSearchState& ps) {
   }
   double a0;
   {
-    uint16_t px[3];
-    for (int c = 0; c < 3; ++c) px[c] = (uint16_t)std::lround(std::clamp(st.log_avg_rgb[c], 0.0f, 1.0f) * 65535.0f);
     ::ProfileData no_in = ps.prof.data;
     for (int c = 0; c < 3; ++c) {
       no_in.in_trc[c] = nullptr;
       no_in.in_trc_size[c] = 0;
     }
     const negicc::PipelineConfig pc_no_in = make_pipeline_config(no_in, AUTO_KNEE, 1.0f);
-    const negicc::Rgb corr = negicc::convert_pixel_corrected(pc_no_in, m, px);
     const PrintContinuum* pc_src = ps.fitted ? ps.fitted : in.continuum;
-    auto lstar = [&](double a) {
-      if (pc_src) {
-        negicc::Rgb mapped{};
-        pc_src->apply_trc_at(a, nullptr, &corr, &mapped, 1);
-        const negicc::Rgb lin = negicc::pcs_to_linear_srgb_pre_shoulder(negicc::apply_profile(no_in, mapped));
-        return negicc::linear_srgb_to_lab(negicc::to_display(pc_no_in, lin)).L;
+    if (ps.opts.fallback_crop && pc_src) {
+      const std::vector<negicc::Rgb> corr_pxs = sample_crop_corrected(frame, fr.inner_crop(), m, AUTO_KNEE, 8);
+      std::vector<negicc::Rgb> mapped(corr_pxs.size()), disp(corr_pxs.size());
+      double lo = in.a_lo, hi = in.a_hi;
+      if (!corr_pxs.empty()) {
+        for (int it = 0; it < 22; ++it) {
+          const double mid = 0.5 * (lo + hi);
+          pc_src->apply_trc_at(mid, nullptr, corr_pxs.data(), mapped.data(), (int)corr_pxs.size());
+          for (size_t i = 0; i < corr_pxs.size(); ++i) {
+            disp[i] = negicc::to_display(
+                pc_no_in, negicc::pcs_to_linear_srgb_pre_shoulder(negicc::apply_profile(no_in, mapped[i])));
+          }
+          if (quantile_exposure_stops(disp) < 0.0) lo = mid; else hi = mid;
+        }
       }
-      ps.set_curves_at(a);
-      const negicc::PipelineConfig pc = make_pipeline_config(ps.prof.data, AUTO_KNEE, 1.0f);
-      return negicc::linear_srgb_to_lab(negicc::convert_pixel_display(pc, m, px)).L;
-    };
-    double lo = in.a_lo, hi = in.a_hi;
-    for (int it = 0; it < 60; ++it) {
-      const double mid = 0.5 * (lo + hi);
-      if (lstar(mid) > 50.0f) lo = mid; else hi = mid;
+      a0 = 0.5 * (lo + hi);
+    } else {
+      uint16_t px[3];
+      for (int c = 0; c < 3; ++c) px[c] = (uint16_t)std::lround(std::clamp(st.log_avg_rgb[c], 0.0f, 1.0f) * 65535.0f);
+      const negicc::Rgb corr = negicc::convert_pixel_corrected(pc_no_in, m, px);
+      auto lstar = [&](double a) {
+        if (pc_src) {
+          negicc::Rgb mapped{};
+          pc_src->apply_trc_at(a, nullptr, &corr, &mapped, 1);
+          const negicc::Rgb lin = negicc::pcs_to_linear_srgb_pre_shoulder(negicc::apply_profile(no_in, mapped));
+          return negicc::linear_srgb_to_lab(negicc::to_display(pc_no_in, lin)).L;
+        }
+        ps.set_curves_at(a);
+        const negicc::PipelineConfig pc = make_pipeline_config(ps.prof.data, AUTO_KNEE, 1.0f);
+        return negicc::linear_srgb_to_lab(negicc::convert_pixel_display(pc, m, px)).L;
+      };
+      double lo = in.a_lo, hi = in.a_hi;
+      for (int it = 0; it < 60; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (lstar(mid) > 50.0f) lo = mid; else hi = mid;
+      }
+      a0 = 0.5 * (lo + hi);
     }
-    a0 = 0.5 * (lo + hi);
     cr.a0_at_range_end = a0 - in.a_lo < 1e-6 || in.a_hi - a0 < 1e-6;
   }
   cr.a0 = ps.a0 = a0;
@@ -336,7 +356,6 @@ bool run_print_loop(PrintSearchState& ps) {
   static const float kCeil[3] = {255.0f, 255.0f, 255.0f};
   double a = a0;
   float prev_err = INFINITY;
-  bool stop_next = false;
   for (int it = 0; it < std::max(1, opts.print_max_steps); ++it) {
     set_curves_at(a);
     fr.render_preview(0, curr, preview);
@@ -356,9 +375,9 @@ bool run_print_loop(PrintSearchState& ps) {
       std::cout << "  continuous step " << it + 1 << ": A " << a << " g " << curr.g << " b " << curr.b << " residual "
                 << err << " black " << cs.black_any << " % white " << cs.white_clip << " %\n";
     }
-    if (stop_next || (std::isfinite(prev_err) && std::fabs(err - prev_err) <= TOL_REL_ERR * prev_err)) {
+    if (std::isfinite(prev_err) && std::fabs(err - prev_err) <= TOL_REL_ERR * prev_err) {
       cr.converged = true;
-      cr.stopped_by = stop_next ? "parameters" : "residual";
+      cr.stopped_by = "residual";
       break;
     }
     prev_err = err;
@@ -435,10 +454,14 @@ bool run_print_loop(PrintSearchState& ps) {
     cr.last_move[1] = std::fabs(next.g - curr.g);
     cr.last_move[2] = std::fabs(next.b - curr.b);
     const float move = cr.last_move[0] + cr.last_move[1] + cr.last_move[2];
+    if (move <= TOL_PARAM) {
+      cr.converged = true;
+      cr.stopped_by = "parameters";
+      break;
+    }
     a = next_a;
     curr.g = next.g;
     curr.b = next.b;
-    stop_next = move <= TOL_PARAM;   // the moved parameters are rendered and scored once more
   }
   return true;
 }

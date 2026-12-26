@@ -37,7 +37,7 @@ inline const double kStopDensity = std::log10(2.0);
 // its mid grey A as a continuous variable in place of the bracket (print_icc.cc PrintContinuum), E held at 1 in
 // the search's reference units (the negative's own density above base, as the brackets were measured): A0 metered once
 // (the A at which the frame's log-average cell prints at L* 50, as the scene's search meters a bracket); the lightness
-// target from the mean field of the renders at A0 - boot_h, A0, A0 + boot_h (A0 alone when boot_h is 0), held; g and b
+// target from the render at A0 (or the mean field at A0 - boot_h, A0, A0 + boot_h when boot_h > 0), held; g and b
 // screened at A0 on the optimiser's wide grids; then the fixed point over (A, g, b): each step renders the print at
 // its A, measures the optimiser's correction, predicts a* b* (L* is the lightness target) and solves A (bracketed by
 // steps of 0.1 APD downhill from the current A, then golden section to 0.001, each A with g and b by the optimiser, E
@@ -69,7 +69,7 @@ struct ContinuousPrint {
   std::function<void(double a, const double gains[3], std::vector<float> trc[3])> trc_at;
   double a_lo = 0.0, a_hi = 0.0;     // the range A is searched in
   std::vector<double> a_mid;         // per bundle.targets
-  double boot_h = kStopDensity / 2;  // half a stop of printing exposure (the bootstrap's spread)
+  double boot_h = 0.0;               // printing-exposure spread of the bootstrap (0: single render at A0)
   bool gains_held = false;           // g and b held at 1, only A searched (PrintMaterial::gains_held)
   // The print itself (continuous_print sets it): the print's own curve fit renders its cells through it.
   const PrintContinuum* continuum = nullptr;

@@ -337,9 +337,9 @@ bool print_exposure_position(const std::vector<double>& a_mid, double a, double&
 bool print_exposure_at_bracket(const std::vector<double>& a_mid, double a, int idx, double& t, float& e);
 
 // The scene picture of one frame at the print's exposure px (its t and E held), with g and b searched there, on
-// either light (on RGB LED E is px.e times e_norm in the search's units, as -E is). Bootstrap: the intent fields
-// predicted from the renders at t - h, t and t + h (h half a stop, the print's ContinuousPrint::boot_h, in brackets a
-// stop apart; held to the brackets' range), at E and the bootstrap gains, averaged: the frame's lightness target. Then
+// either light (on RGB LED E is px.e times e_norm in the search's units, as -E is). Bootstrap: the intent field
+// predicted from the render at t (or the mean at t - h, t and t + h when ContinuousPrint::boot_h > 0), at E and the
+// bootstrap gains: the frame's lightness target. Then
 // g and b: screened on the bootstrap's field (SearchFrame::search), and the fixed-point loop from there
 // (SearchFrame::fixed_point), both with E held and no pull of E toward a centre; the loop ranks its steps on a* and b*
 // alone and stops past the score's minimum (SearchFrame::set_colour_score). Every render goes through
