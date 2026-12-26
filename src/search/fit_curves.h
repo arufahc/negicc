@@ -160,7 +160,36 @@ struct CurveFrame {
   // The neutral-patch head's p(neutral) per grid cell (n values, DinoV3InferenceResult::neutral_p), or null when the
   // head did not run. The joint fit's scene-neutral anchors come from it (JointCurveModel::set_scene_neutral).
   const float* neutral_p = nullptr;
+  // Optional per-cell (L*, a*, b*) offset from the grid cell's Lab to the rendered preview patch's Lab at Auto
+  // (n x 3 floats: pic_lab - grid_lab_at_start), removing Jensen/averaging bias between Lab(mean_RGB) and the picture.
+  const float* delta_lab = nullptr;
 };
+
+// Intent-chroma gate on the neutral head's p(neutral): cells where the intent field itself expects colour
+// (C*(mu) = hypot(mu_a, mu_b) above kNeutralChromaLow) are ramped linearly to zero at kNeutralChromaHigh, so pale
+// blue sky or coloured surfaces that the neutral head mislabels do not pull the curve fit or CLUT fit anchors.
+constexpr float kNeutralChromaLow = 3.0f;
+constexpr float kNeutralChromaHigh = 6.0f;
+// Minimum gated neutral evidence (sum of gated p^2 over cells in 2 < L* < 92) required to fit green/blue input-curve
+// slopes (a_G, a_B); below this threshold the joint fit holds (a_G, a_B) = (0, 0) and adjusts only (g, b).
+constexpr double kMinSlopeEvidence = 3.0;
+
+inline float gate_neutral_p_cell(float p_raw, float mu_a, float mu_b) {
+  const float p = std::clamp(p_raw, 0.0f, 1.0f);
+  if (!std::isfinite(mu_a) || !std::isfinite(mu_b)) return p;
+  const float c_mu = std::hypot(mu_a, mu_b);
+  const float gate =
+      std::clamp(1.0f - (c_mu - kNeutralChromaLow) / (kNeutralChromaHigh - kNeutralChromaLow), 0.0f, 1.0f);
+  return p * gate;
+}
+
+inline std::vector<float> gate_neutral_p(const std::vector<float>& neutral_p, const std::vector<float>& mu) {
+  if (neutral_p.empty() || mu.size() != neutral_p.size() * 3) return neutral_p;
+  std::vector<float> out(neutral_p.size());
+  for (size_t i = 0; i < neutral_p.size(); ++i)
+    out[i] = gate_neutral_p_cell(neutral_p[i], mu[3 * i + 1], mu[3 * i + 2]);
+  return out;
+}
 
 // shape's a and k anchored at (e, g, b): ref, u_med and u_lo from the frame there (input_curve_reference).
 inline InputCurves anchor_curves(const InputCurves& shape, const CurveFrame& f, float e, float g, float b) {

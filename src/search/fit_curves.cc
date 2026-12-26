@@ -250,8 +250,11 @@ class JointCurveModel {
     return c;
   }
 
-  // One cell through the pipeline with the curves applied to its G and B value (c anchored).
-  virtual Lab cell_lab(int i, float e, float g, float b, const InputCurves& c) const {
+  void set_delta_lab(const float* d) { f_.delta_lab = d; }
+
+  // One grid cell through the pipeline with the curves applied to its G and B value (c anchored), without the
+  // per-cell picture-grid offset.
+  virtual Lab cell_lab_raw(int i, float e, float g, float b, const InputCurves& c) const {
     Rgb v = {knee_compress(e * rows_[3 * i], f_.knee), knee_compress(e * g * rows_[3 * i + 1], f_.knee),
              knee_compress(e * b * rows_[3 * i + 2], f_.knee)};
     v.g = clamp01(input_curve(v.g, c.ref[0], c.u_med[0], c.a[0], c.k[0], c.u_hold(0)));
@@ -259,12 +262,26 @@ class JointCurveModel {
     return linear_srgb_to_lab(to_display(cfg_, pcs_to_linear_srgb_pre_shoulder(pcs(v))));
   }
 
+  Lab apply_cell_offset(int i, Lab l) const {
+    if (!f_.delta_lab) return l;
+    l.L += f_.delta_lab[3 * i];
+    l.a += f_.delta_lab[3 * i + 1];
+    l.b += f_.delta_lab[3 * i + 2];
+    return l;
+  }
+
+  // One cell through the pipeline aligned to the rendered preview patch when delta_lab is present.
+  Lab cell_lab(int i, float e, float g, float b, const InputCurves& c) const {
+    return apply_cell_offset(i, cell_lab_raw(i, e, g, b, c));
+  }
+
   // The colour table's output (PCS XYZ) of a cell's input v.
   virtual Rgb pcs(const Rgb& v) const { return apply_profile(cfg_.profile, v); }
 
+  // Grid median L* (un-offset) so solve_e matches grid_median_L / print_grid_median_L identically.
   float median_L(float e, float g, float b, const InputCurves& shape) {
     const InputCurves c = anchored(shape, e, g, b);
-    for (int i = 0; i < f_.n; ++i) L_[i] = cell_lab(i, e, g, b, c).L;
+    for (int i = 0; i < f_.n; ++i) L_[i] = cell_lab_raw(i, e, g, b, c).L;
     std::nth_element(L_.begin(), L_.begin() + f_.n / 2, L_.end());
     return L_[f_.n / 2];
   }
@@ -291,11 +308,14 @@ class JointCurveModel {
 
     const InputCurves zero_c{};
     std::vector<Lab> lab0(f_.n);
+    std::vector<float> raw_L0(f_.n);
     std::vector<float> c0(f_.n);
     for (int i = 0; i < f_.n; ++i) {
-      lab0[i] = cell_lab(i, e0, g0, b0, zero_c);
+      const Lab raw = cell_lab_raw(i, e0, g0, b0, zero_c);
+      raw_L0[i] = raw.L;
+      lab0[i] = apply_cell_offset(i, raw);
       const float c = std::hypot(lab0[i].a, lab0[i].b);
-      c0[i] = std::isfinite(c) && std::isfinite(lab0[i].L) ? c : INFINITY;
+      c0[i] = std::isfinite(c) && std::isfinite(lab0[i].L) && std::isfinite(raw.L) ? c : INFINITY;
     }
 
     // The cells in range, collected by lightness band ((2, 22], (22, 45], (45, 70], (70, 92)) and used together: the
@@ -306,7 +326,7 @@ class JointCurveModel {
     for (int i = 0; i < f_.n; ++i) {
       if (!std::isfinite(c0[i])) continue;
       const float L = lab0[i].L;
-      if (L > 2.0f && L < 92.0f) {
+      if (raw_L0[i] > 2.0f && raw_L0[i] < 92.0f && L > 2.0f && L < 92.0f) {
         if (L <= 22.0f) bands[0].push_back(i);
         else if (L <= 45.0f) bands[1].push_back(i);
         else if (L <= 70.0f) bands[2].push_back(i);
@@ -394,7 +414,7 @@ class JointCurveModel {
     for (int k = 0; k < st.m; ++k) {
       const int i = neu_idx_[k];
       const double w = neu_w_[k];
-      labs[k] = linear_srgb_to_lab(to_display(cfg, convert_pixel_linear(cfg, m, f_.grid + 3 * i)));
+      labs[k] = apply_cell_offset(i, linear_srgb_to_lab(to_display(cfg, convert_pixel_linear(cfg, m, f_.grid + 3 * i))));
       sL += w * labs[k].L;
       sa += w * labs[k].a;
       sb += w * labs[k].b;
@@ -687,6 +707,7 @@ struct JointLM {
       const size_t nr = r.size();
       std::vector<double> J(nr * m, 0.0);
       for (int j = 0; j < m; ++j) {
+        if (hi[j] <= lo[j]) continue;
         float q[4];
         std::copy(p, p + 4, q);
         const float h = (q[j] + 1e-3f <= hi[j]) ? 1e-3f : -1e-3f;
@@ -705,7 +726,7 @@ struct JointLM {
       for (int a = 0; a < m; ++a)
         for (int bb = 0; bb < a; ++bb) A[a][bb] = A[bb][a];
       for (int a = 0; a < m; ++a)
-        if ((p[a] <= lo[a] + 1e-5f && gvec[a] > 0.0) || (p[a] >= hi[a] - 1e-5f && gvec[a] < 0.0)) {
+        if (hi[a] <= lo[a] || (p[a] <= lo[a] + 1e-5f && gvec[a] > 0.0) || (p[a] >= hi[a] - 1e-5f && gvec[a] < 0.0)) {
           for (int bb = 0; bb < m; ++bb) A[a][bb] = A[bb][a] = 0.0;
           A[a][a] = 1.0;
           gvec[a] = 0.0;
@@ -856,9 +877,12 @@ static JointCurveFit joint_fit_on(JointCurveModel& model, const CurveFrame& f, c
   std::vector<int> B;
   std::vector<double> p2;
   double m = 0.0;
+  const InputCurves zero_c{};
   for (int i = 0; i < n; ++i) {
     const Lab& l = lab0[i];
-    if (!std::isfinite(l.L) || !std::isfinite(l.a) || !std::isfinite(l.b) || !(l.L > 2.0f && l.L < 92.0f)) continue;
+    const float raw_L = model.cell_lab_raw(i, eA, g0, b0, zero_c).L;
+    if (!std::isfinite(l.L) || !std::isfinite(l.a) || !std::isfinite(l.b) || !std::isfinite(raw_L) ||
+        !(raw_L > 2.0f && raw_L < 92.0f) || !(l.L > 2.0f && l.L < 92.0f)) continue;
     B.push_back(i);
     const double p = f.neutral_p ? std::clamp((double)f.neutral_p[i], 0.0, 1.0) : 0.0;
     p2.push_back(p * p);
@@ -868,6 +892,10 @@ static JointCurveFit joint_fit_on(JointCurveModel& model, const CurveFrame& f, c
   if ((int)B.size() < 8) {
     out.skipped = "cells";
     return out;
+  }
+  if (m < kMinSlopeEvidence) {
+    lm.lo[2] = lm.hi[2] = 0.0f;
+    lm.lo[3] = lm.hi[3] = 0.0f;
   }
 
   JointFitGuard guard;
@@ -1253,7 +1281,7 @@ class SceneCurveFitCore {
         }
       }
     }
-    neutral_p_ = neutral_p;
+    neutral_p_ = gate_neutral_p(neutral_p, mu_);
     if (neutral_p_.size() == nf_) cf_.neutral_p = neutral_p_.data();
     // The intent field over the fit's cells for the fit's fifth residual, and each cell's 4 x 4 block of the grid.
     field_.mu = mu_.data();
@@ -1272,6 +1300,28 @@ class SceneCurveFitCore {
     q995_auto_ = 0.0f;
     out_.x_hi_auto = rolloff_at(base_, negicc::InputCurves{}, d_.e, d_.g, d_.b, &q995_auto_);
     cfg_auto_ = make_pipeline_config(base_, AUTO_KNEE, out_.x_hi_auto, d_.encoding);
+    // Align grid cells to the rendered preview patches at Auto (pic_lab - grid_lab_at_start), removing Jensen /
+    // averaging bias between Lab(mean_RGB) and the picture on high-contrast or speckled patches.
+    delta_lab_.clear();
+    if (d_.pic_lab.size() == n * 3) {
+      std::unique_ptr<negicc::JointCurveModel> m0;
+      if (d_.mix[0] && d_.mix[1]) m0 = std::make_unique<SceneMixCellModel>(cfg_auto_, cf_, d_);
+      else m0 = std::make_unique<negicc::JointCurveModel>(cfg_auto_, cf_);
+      delta_lab_.assign(nf_ * 3, 0.0f);
+      const negicc::InputCurves none{};
+      for (size_t k = 0; k < nf_; ++k) {
+        const size_t i = kept_idx.empty() ? k : kept_idx[k];
+        const negicc::Lab raw = m0->cell_lab_raw((int)k, d_.e, d_.g, d_.b, none);
+        const float pL = d_.pic_lab[3 * i], pa = d_.pic_lab[3 * i + 1], pb = d_.pic_lab[3 * i + 2];
+        if (std::isfinite(raw.L) && std::isfinite(raw.a) && std::isfinite(raw.b) &&
+            std::isfinite(pL) && std::isfinite(pa) && std::isfinite(pb)) {
+          delta_lab_[3 * k] = pL - raw.L;
+          delta_lab_[3 * k + 1] = pa - raw.a;
+          delta_lab_[3 * k + 2] = pb - raw.b;
+        }
+      }
+      cf_.delta_lab = delta_lab_.data();
+    }
     // Auto's grid median L* on the bracket's own profile, as the export renders Auto's result: the lightness the fit
     // keeps (within kIntentMinL..kIntentMaxL).
     target_L_ = negicc::grid_median_L(cfg_auto_, d_.merged, d_.e, d_.g, d_.b, fit_grid_, (int)nf_);
@@ -1555,6 +1605,7 @@ class SceneCurveFitCore {
   negicc::CombinedProfile comb_;        // the re-meter's combined tables
   negicc::CombinedProfile comb_final_;  // the result's combined tables
   negicc::JointFitField field_;         // the intent field the fit's fifth residual reads
+  std::vector<float> delta_lab_;        // per-cell pic_lab - grid_lab_at_start (nf_ x 3, empty if no pic_lab)
 };
 
 // neg_process's curve fit (run_curve_fit) on the frame the search ran on: the search's intent field
@@ -1640,12 +1691,12 @@ class SceneCurveFit {
     d.sigma = res_.intent_sigma;
     d.neutral_p = res_.intent_neutral_p;                  // the neutral head's p of the same preview, if it ran
     std::vector<float> tone_features = res_.intent_tone_features;  // the tone heads' input from it, if given
+    std::vector<uint8_t> preview;
     {
       const ConversionParams& ip = res_.intent_params;  // the search's own units, which are this frame's on white light
       auto moved = [](float a, float b) { return std::fabs(a - b) > 1e-6f * std::max(1.0f, std::fabs(b)); };
       if (moved(ip.e, res_.params.e) || moved(ip.g, res_.params.g) || moved(ip.b, res_.params.b) ||
           moved(ip.shoulder, res_.params.shoulder)) {
-        std::vector<uint8_t> preview;
         fr_.render_preview(idx, res_.params, preview);
         if (!fr_.predict(preview, d.mu, d.sigma)) return false;
         for (size_t i = 0; i < n; ++i) {
@@ -1658,6 +1709,8 @@ class SceneCurveFit {
         out_.guard_p_source = "refit";
       }
     }
+    if (preview.empty()) fr_.render_preview(idx, res_.params, preview);
+    d.pic_lab = fr_.patch_lab(preview);
     // The export's roll-off, as neg_process measures every conversion's.
     const CurveFitRolloff rolloff = [&](const negicc::ProfileData& p, const negicc::InputCurves&, float e, float g,
                                         float b, float* q995) {
@@ -1665,18 +1718,13 @@ class SceneCurveFit {
                                   opts_.film_base_rgb_d, opts_.renderer);
     };
     if (!fit_scene_curves(d, fit_opts_, rolloff, out_)) return false;
-    // The CLUT fit's cells before the fit (its s), and q: the neutral head's p^2 on the cells the fit weighs (those
-    // it takes on a fallback crop, 2 < L* < 92 in its render of the grid at the search's result), where the fit made
-    // curves.
+    // The CLUT fit's cells before the fit (its s), and q: the neutral head's p^2 on the cells the fit weighs (those it
+    // takes on a fallback crop, 2 < L* < 92 on cells0), where the fit made curves.
     const Clock::time_point t_clut_fit0 = Clock::now();
     std::vector<double> cells0, q;
     if (clut_fit_) {
-      std::vector<uint8_t> preview;
-      fr_.render_preview(idx, res_.params, preview);
-      const std::vector<float> c0 = fr_.patch_lab(preview);
-      cells0.assign(c0.begin(), c0.end());
+      cells0.assign(d.pic_lab.begin(), d.pic_lab.end());
       if (out_.fit.curves.active() && d.neutral_p.size() == n) {
-        const std::vector<float> lab0 = fr_.optimiser_lab(idx, res_.params);
         std::vector<size_t> kept;
         if (d.fallback_crop) {
           float base[3];
@@ -1690,7 +1738,7 @@ class SceneCurveFit {
         q.assign(n, 0.0);
         for (size_t i : kept) {
           const double p = std::clamp((double)d.neutral_p[i], 0.0, 1.0);
-          if (lab0.size() == n * 3 && lab0[3 * i] > 2.0f && lab0[3 * i] < 92.0f) q[i] = p * p;
+          if (cells0.size() == n * 3 && cells0[3 * i] > 2.0 && cells0[3 * i] < 92.0) q[i] = p * p;
         }
       }
     }
@@ -1790,7 +1838,7 @@ class PrintCellModel : public JointCurveModel {
     return JointCurveModel::anchored(shape, 1.0f, g, b);
   }
 
-  Lab cell_lab(int i, float e, float g, float b, const InputCurves& c) const override {
+  Lab cell_lab_raw(int i, float e, float g, float b, const InputCurves& c) const override {
     const double a = std::log10((double)e);
     double t[3] = {0.0, 0.0, 0.0};
     if (!pc_.a_mid.empty()) pc_.tilt_at(a, t);
@@ -1919,6 +1967,7 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
     field.bx.push_back((int)(i % d.grid_w) / 4);
     field.by.push_back((int)(i / d.grid_w) / 4);
   }
+  p = gate_neutral_p(p, mu);
   field.nbx = (d.grid_w + 3) / 4;
   field.mu = mu.data();
   field.sigma = sigma.data();
@@ -1932,6 +1981,23 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   PrintCellModel model(cfg, cf, *d.continuum);
   const InputCurves none{};
   const float e0 = (float)std::pow(10.0, a0);
+  std::vector<float> delta_lab;
+  if (d.pic_lab.size() == n * 3) {
+    delta_lab.assign(nf * 3, 0.0f);
+    for (size_t k = 0; k < nf; ++k) {
+      const size_t i = kept.empty() ? k : kept[k];
+      const Lab raw = model.cell_lab_raw((int)k, e0, g0, b0, none);
+      const float pL = d.pic_lab[3 * i], pa = d.pic_lab[3 * i + 1], pb = d.pic_lab[3 * i + 2];
+      if (std::isfinite(raw.L) && std::isfinite(raw.a) && std::isfinite(raw.b) &&
+          std::isfinite(pL) && std::isfinite(pa) && std::isfinite(pb)) {
+        delta_lab[3 * k] = pL - raw.L;
+        delta_lab[3 * k + 1] = pa - raw.a;
+        delta_lab[3 * k + 2] = pb - raw.b;
+      }
+    }
+    cf.delta_lab = delta_lab.data();
+    model.set_delta_lab(cf.delta_lab);
+  }
   const float target_L = model.median_L(e0, g0, b0, none);
   out.parts_auto = model.loss_parts_model(e0, g0, b0, none, mu.data(), sigma.data());
   model.set_scene_neutral(e0, g0, b0);

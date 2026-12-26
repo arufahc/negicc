@@ -156,7 +156,7 @@ struct PrintCurveFitData {
   bool has_film_base = false;                 // the film base the search used (the grid's units); else the brightest
   float film_base[3] = {0.0f, 0.0f, 0.0f};    // grid cell per channel
   bool fallback_crop = false, film_base_is_rebate = false;   // as CurveFitData
-  std::vector<float> mu, sigma, neutral_p;    // the step kept's field (n x 3, L* held) and p (n, or empty: no head)
+  std::vector<float> mu, sigma, neutral_p, pic_lab;  // the step kept's field (n x 3, L* held), p (n), and preview Lab (n x 3)
   double a = 0.0, a_lo = 0.0, a_hi = 0.0;     // the step kept's A and the range A is searched in
   float g = 1.0f, b = 1.0f;                   // the step kept's gains
   int encoding = negicc::ENCODE_SRGB;         // recorded only: the print keeps no roll-off

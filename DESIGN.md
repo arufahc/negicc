@@ -672,10 +672,16 @@ It runs on white-light scene pictures written as sRGB, ClayRGB, LargeRGB, or lin
 white-light density files without `--print` only to compute the suggested balance. White-light prints run their own
 equivalent fit (5.5).
 
-Each cell is weighted by the square of its neutral probability (`p²`). Their sum is the frame's **neutral evidence**,
-pulling neutral anchors toward grey by `evidence / (evidence + 12)`. The search's intent field provides an independent
-check on overall green–magenta balance with a slight lean toward magenta. A guard avoids ending more than `0.5` `a*`
-units greener than the search result (except in deep shadows, where magenta casts can still shift greener).
+Each cell's neutral probability is gated by the intent field's own expected chroma (`C*(mu) = hypot(mu_a, mu_b)`),
+ramping linearly from `1` at `C*(mu) <= 3` to `0` at `C*(mu) >= 6` so coloured surfaces such as pale blue sky that the
+neutral head mislabels do not pull highlight anchors warm. Each grid cell also carries a per-cell `(L*, a*, b*)` offset
+between the rendered preview patch and the grid cell's `Lab(mean_RGB)` at Auto (`pic_lab - grid_lab_at_start`), removing
+averaging nonlinearity on high-contrast or speckled patches. Each cell is then weighted by the square of its gated
+neutral probability (`p²`). Their sum is the frame's **neutral evidence**, pulling neutral anchors toward grey by
+`evidence / (evidence + 12)`; when gated evidence is below `3.0`, the green and blue curve slopes `(a_G, a_B)` are held
+at `0` and only `(g, b)` move. The search's intent field provides an independent check on overall green–magenta balance
+with a slight lean toward magenta. A guard avoids ending more than `0.5` `a*` units greener than the search result
+(except in deep shadows, where magenta casts can still shift greener).
 
 When a white-light C-41 RGB file is classified as uncalibrated (`film_base.uncalibrated_rgb`: untagged 16-bit
 `tiff:linear` or pre-neutralized base `R/B < 1.6`), `uncalibrated_rgb_curve_fit_options()` enables opt-in safety guards
