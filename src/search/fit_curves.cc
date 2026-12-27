@@ -1874,6 +1874,41 @@ void print_grid_clip_shares(const PrintContinuum& pc, const ::ProfileData& prof,
                    white_share, black_share);
 }
 
+// Per-channel share (0..1) of the inner crop's pixels at or above the paper's white (kPrintAtWhiteLin, as
+// measure_print_white counts at_white) and the share with any channel black-clipped (linear_channel_black_clipped),
+// rendered through the print's real tables at A and gains (1, g, b) with the matrix at E = 1.
+void print_pixel_clip_shares(const PrintContinuum& pc, const ::ProfileData& prof, const float* merged,
+                             const negicc::RgbView& frame, const InnerCrop& crop, PreviewRenderer* renderer, double a,
+                             float g, float b, float at_white[3], float& black_share) {
+  std::vector<float> trc[3];
+  const double gains[3] = {1.0, g, b};
+  pc.trc_at(a, gains, trc);
+  ::ProfileData p = prof;
+  for (int c = 0; c < 3; ++c) {
+    p.in_trc[c] = trc[c].data();
+    p.in_trc_size[c] = (int)trc[c].size();
+  }
+  float m[9];
+  candidate_matrix(merged, 1.0f, 1.0f, 1.0f, m);
+  float hc[5] = {};
+  float black_pct = 0.0f;
+  HighlightClipArgs ha{};
+  ha.in_view = &frame;
+  ha.width = frame.width;
+  ha.height = frame.height;
+  ha.crop = crop;
+  ha.matrices = m;
+  ha.n = 1;
+  ha.cfg = make_pipeline_config(p, AUTO_KNEE, 1.0f);
+  for (int c = 0; c < 3; ++c) ha.ceil_lin[c] = kPrintAtWhiteLin;
+  ha.out = hc;
+  ha.black_out = &black_pct;
+  if (renderer) renderer->highlight_clip(ha);
+  else cpu_highlight_clip(ha);
+  for (int c = 0; c < 3; ++c) at_white[c] = hc[c] / 100.0f;
+  black_share = black_pct / 100.0f;
+}
+
 }  // namespace
 
 bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions& o, CurveFitResult& out,
@@ -1994,10 +2029,19 @@ bool fit_print_curves(const PrintCurveFitData& d, const negicc::CurveFitOptions&
   if (!why && fitted.active() &&
       (o.max_clip_increase > 0.0f || o.max_fit_loss > 0.0f || o.max_loss_ab_increase > 0.0f)) {
     if (o.max_clip_increase > 0.0f) {
-      float w0 = 0.0f, b0_s = 0.0f, w1 = 0.0f, b1_s = 0.0f;
-      print_grid_clip_shares(pc0, *d.prof, cf, a0, g0, b0, w0, b0_s);
-      print_grid_clip_shares(pc, *d.prof, cf, a_new, gf, bf, w1, b1_s);
-      if ((w1 - w0) > o.max_clip_increase || (b1_s - b0_s) > o.max_clip_increase) why = "clip_guard";
+      if (d.frame && d.frame->valid()) {
+        if (d.renderer) d.renderer->bind_frame(*d.frame);
+        float w0[3] = {}, w1[3] = {}, b0_s = 0.0f, b1_s = 0.0f;
+        print_pixel_clip_shares(pc0, *d.prof, d.merged, *d.frame, d.crop, d.renderer, a0, g0, b0, w0, b0_s);
+        print_pixel_clip_shares(pc, *d.prof, d.merged, *d.frame, d.crop, d.renderer, a_new, gf, bf, w1, b1_s);
+        const float dw = std::max({w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2]});
+        if (dw > o.max_clip_increase || (b1_s - b0_s) > o.max_clip_increase) why = "clip_guard";
+      } else {
+        float w0 = 0.0f, b0_s = 0.0f, w1 = 0.0f, b1_s = 0.0f;
+        print_grid_clip_shares(pc0, *d.prof, cf, a0, g0, b0, w0, b0_s);
+        print_grid_clip_shares(pc, *d.prof, cf, a_new, gf, bf, w1, b1_s);
+        if ((w1 - w0) > o.max_clip_increase || (b1_s - b0_s) > o.max_clip_increase) why = "clip_guard";
+      }
     }
     if (!why && o.max_fit_loss > 0.0f && out.fit.loss_after > (double)o.max_fit_loss &&
         out.fit.loss_after >= 0.8 * out.fit.loss_before) {
@@ -2056,8 +2100,10 @@ CurveFitOptions uncalibrated_rgb_curve_fit_options() {
   o.max_fit_loss = 25.0f;
   // Reject fits that worsen the intent field's colour loss by more than 4 units.
   o.max_loss_ab_increase = 4.0f;
-  // Reject fits that increase single-channel white or black clipping by more than 2 percentage points on the fit grid
-  // (keeps mild ~1.3 pp pre-CLUT shifts on dominant-hue scenes while blocking >= 3 pp single-channel clip blowups).
+  // Reject fits that increase single-channel white or black clipping by more than 2 percentage points (on the print
+  // fit with a frame, per-channel pixels at kPrintAtWhiteLin and any-channel black-clipped pixels over the inner crop;
+  // otherwise grid cells). Keeps mild ~1.3 pp pre-CLUT shifts on dominant-hue scenes while blocking >= 3 pp clip
+  // blowups.
   o.max_clip_increase = 0.02f;
   return o;
 }
