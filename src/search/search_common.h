@@ -200,7 +200,13 @@ struct ParamSearchOptions {
   // the curves (reanchor_input_curves) then leave out the grid cells that are holder-dark, and (when
   // film_base_is_rebate is true) those at the film base's level (fallback_picture_cells). When the film base
   // came from the scan's statistics (the 99.5th percentile of the film itself), its level is the thinnest picture
-  // highlights rather than unexposed rebate, so only holder-dark cells are left out.
+  // highlights rather than unexposed rebate, so only holder-dark cells are left out. The print's search
+  // (search_print_continuous) reads it too: A0 is then metered from the quantile seed of the inner crop's samples
+  // (quantile_exposure_stops) in place of the log-average, with the holder-dark samples and those at the film base's
+  // level left out on any base (print_search.cc, meter_print_exposure, says why), and the print's own curve fit and
+  // CLUT fit leave out the cells the scene's fits do. neg_process sets it on the options of the scene's fits and of
+  // the knobs (pipeline.cc set_fit_frame) and not on the search's, so its print's search runs without it on every
+  // frame.
   bool fallback_crop = false;
   bool film_base_is_rebate = false;
   // Whether to look for the shadow alternative (ParamSearchResult::shadow) after the highlight pullback. The caller
@@ -439,6 +445,19 @@ struct FrameStats {
   std::vector<uint16_t> grid;  // grid_w x grid_h pixels, row-major, 3 values (camera RGB) each
 };
 void compute_frame_stats(const negicc::RgbView& frame, float crop_ratio, int max_size, int patch_size, FrameStats& st);
+
+// Sample every stride-th pixel of crop from frame and apply the input matrix and soft knee (convert_pixel_corrected).
+std::vector<negicc::Rgb> sample_crop_corrected(const negicc::RgbView& frame, const InnerCrop& crop,
+                                               const float matrix[9], float knee, int stride = 8);
+
+// Four-term highlight-aware exposure offset (in stops) for linear display RGB samples:
+//   e_mid  = log2(m_target / e_bar)   (geometric mean after 0.5 % black-toe subtraction and 8-stop floor below e_99)
+//   e_hi99 = log2(h_99 / e_99)        (99th percentile energy)
+//   e_cap  = log2(h_cap / e_995)      (99.5th percentile highlight ceiling)
+//   offset = max(e_mid - 0.75, min(0.5 * (e_mid + e_hi99), e_cap))
+// Positive means the samples are too dark (need more exposure / lower print A); negative means too bright.
+double quantile_exposure_stops(const std::vector<negicc::Rgb>& lin_samples, double m_target = 0.0963,
+                               double h_99 = 0.8865, double h_cap = 0.955);
 
 // ---- Highlight ceiling and clipping ------------------------------------------------------------------------
 
