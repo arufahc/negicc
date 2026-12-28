@@ -145,6 +145,9 @@ bool search_scene_at_print_search(ProfileBundle& bundle, const PrintMaterialSear
 // bundle's order). The search names its result's this way, and a print the knobs moved is named by its moved A.
 int nearest_bracket(const std::vector<double>& a_mid, double a);
 
+// Linear display threshold for the paper's white (at_white in measure_print_white and the print curve fit's clip guard).
+constexpr float kPrintAtWhiteLin = 0.999f;
+
 // The white-light print's own curve fit (DESIGN.md 5.5) on plain data: the print's search's step kept, its grid, and
 // its intent field and the neutral head's p on that step's render, all held. Every pointer is the caller's.
 struct PrintCurveFitData {
@@ -161,6 +164,13 @@ struct PrintCurveFitData {
   float g = 1.0f, b = 1.0f;                   // the step kept's gains
   int encoding = negicc::ENCODE_SRGB;         // recorded only: the print keeps no roll-off
   bool verbose = false;
+  // Optional frame, inner crop and renderer for the clip guard (CurveFitOptions::max_clip_increase). When frame is
+  // valid, the guard measures the inner crop's pixel shares at the step kept and at the fitted print (per channel at
+  // kPrintAtWhiteLin, as measure_print_white counts at_white, and any-channel black clipping); otherwise it falls back
+  // to the fit grid's cells.
+  const negicc::RgbView* frame = nullptr;
+  InnerCrop crop{};
+  PreviewRenderer* renderer = nullptr;
 };
 // The print's own fit:
 //   1. g, b and the G and B slopes a_G, a_B (k = 0, held past the densest cell: InputCurves::hold) in one

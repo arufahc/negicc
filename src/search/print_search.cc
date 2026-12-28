@@ -488,6 +488,9 @@ bool fit_print_at_kept(PrintSearchState& ps) {
   d.g = v.p.g;
   d.b = v.p.b;
   d.verbose = opts.verbose;
+  d.frame = &ps.frame;
+  d.crop = ps.fr.inner_crop();
+  d.renderer = opts.renderer;
   ps.cr.fit = std::make_shared<CurveFitResult>();
   double a = v.a;
   float g = v.p.g, b = v.p.b;
@@ -685,7 +688,7 @@ void measure_print_white(PrintSearchState& ps, const GainCurves& gain_curves) {
   };
   if (opts.renderer) opts.renderer->bind_frame(frame);
   share(1.002f, ps.cr.above_white);
-  share(0.999f, ps.cr.at_white);
+  share(kPrintAtWhiteLin, ps.cr.at_white);
 }
 
 }  // namespace

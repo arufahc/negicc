@@ -311,8 +311,10 @@ struct CurveFitOptions {
   //   to improve by at least 20% over Auto (loss_after >= 0.8 * loss_before).
   // - max_loss_ab_increase: fall back to Auto ("intent_ab") if export intent colour loss exceeds Auto's by more than
   //   this amount.
-  // - max_clip_increase: fall back to Auto ("clip_guard") if the share (0..1) of grid cells with any channel
-  //   white-clipped or any channel black-clipped increases by more than this amount over Auto.
+  // - max_clip_increase: fall back to Auto ("clip_guard") if the share (0..1) of clipped pixels/cells increases by
+  //   more than this amount over Auto (on the print fit with a frame, per-channel at_white at kPrintAtWhiteLin and
+  //   any-channel black clipping over the inner crop's pixels; otherwise grid cells with any channel white- or
+  //   black-clipped).
   float red_guard_tol_ab = 0.0f;
   float max_fit_loss = 0.0f;
   float max_loss_ab_increase = 0.0f;

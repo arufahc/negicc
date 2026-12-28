@@ -829,6 +829,242 @@ static void test_curve_fit_guards() {
               (sr_bc_guard.fallback ? sr_bc_guard.fallback : "null") + ", b1=" + std::to_string(sr_bc_free.params.b) +
               ", e1=" + std::to_string(sr_bc_free.params.e) + ")");
     check(sr_bc_guard.shape_scale == 0.0f, "single-channel black clip_guard resets shape_scale to 0");
+
+    // Print pixel clip_guard (issue #681): a frame with a bright noisy area whose grid-cell means stay strictly under
+    // 0.9953 even after the fit while a substantial share of its pixels reaches the paper's white (>= kPrintAtWhiteLin).
+    // Without d.frame the grid-cell guard reads 0% clipping and keeps the fit; with d.frame it catches the per-channel
+    // pixel increase and falls back to Auto with "clip_guard".
+    const int pw = 256, ph = 192;
+    const int sky_h = ph / 2;
+    std::vector<uint16_t> sky_img((size_t)pw * ph * 3);
+    std::mt19937 sky_rng(681);
+    std::normal_distribution<double> sky_n01(0.0, 1.0);
+    // Mid-tone bottom half has high B transmittance (2.5x normal -> dark blue / yellow cast), so the fit adjusts b and
+    // the B curve to brighten blue across the print. Tune sky_d by bisection so a bright cool-neutral overcast sky
+    // starts with max(R, G, B) ~ 0.91 at Auto (0% pixels at white, R/G below B); after the fit brightens blue, the
+    // 32x32 cell means stay under 0.9953 while the noisy sky pixels push well past kPrintAtWhiteLin (0.999).
+    const double sky_a = 0.65;
+    double sky_d = 1.40;
+    {
+      std::vector<float> trc0[3];
+      const double gains0[3] = {1.0, 1.0, 1.0};
+      print.continuum.trc_at(sky_a, gains0, trc0);
+      ::ProfileData pr0 = print.prof.data;
+      for (int c = 0; c < 3; ++c) {
+        pr0.in_trc[c] = trc0[c].data();
+        pr0.in_trc_size[c] = (int)trc0[c].size();
+      }
+      const PipelineConfig pcfg0 = make_pipeline_config(pr0, AUTO_KNEE, 1.0f);
+      float m1[9];
+      candidate_matrix(merged, 1.0f, 1.0f, 1.0f, m1);
+      double lo = 0.5, hi = 2.5;
+      for (int it = 0; it < 30; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        const double tr = std::pow(10.0, -mid);
+        const uint16_t probe[3] = {(uint16_t)std::clamp(std::lround(fb_d[0] * tr), 20L, 65000L),
+                                   (uint16_t)std::clamp(std::lround(fb_d[1] * tr), 20L, 65000L),
+                                   (uint16_t)std::clamp(std::lround(fb_d[2] * tr), 20L, 65000L)};
+        const Rgb lin = convert_pixel_linear(pcfg0, m1, probe);
+        if (std::max({lin.r, lin.g, lin.b}) < 0.93f) lo = mid;
+        else hi = mid;
+      }
+      sky_d = 0.5 * (lo + hi);
+    }
+    // Find the sub-cell bright-pixel transmittance factor pat_lo (< 1) so the bright quarter of sky pixels starts just
+    // under kPrintAtWhiteLin (~0.992 linear) at Auto, while pat_hi = (4 - pat_lo) / 3 keeps each 32x32 cell mean at tr.
+    double pat_lo = 0.35;
+    {
+      std::vector<float> trc0[3];
+      const double gains0[3] = {1.0, 1.0, 1.0};
+      print.continuum.trc_at(sky_a, gains0, trc0);
+      ::ProfileData pr0 = print.prof.data;
+      for (int c = 0; c < 3; ++c) {
+        pr0.in_trc[c] = trc0[c].data();
+        pr0.in_trc_size[c] = (int)trc0[c].size();
+      }
+      const PipelineConfig pcfg0 = make_pipeline_config(pr0, AUTO_KNEE, 1.0f);
+      float m1[9];
+      candidate_matrix(merged, 1.0f, 1.0f, 1.0f, m1);
+      const double tr = std::pow(10.0, -sky_d);
+      double lo = 0.05, hi = 1.0;
+      for (int it = 0; it < 30; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        const uint16_t probe[3] = {(uint16_t)std::clamp(std::lround(fb_d[0] * tr * mid), 20L, 65000L),
+                                   (uint16_t)std::clamp(std::lround(fb_d[1] * tr * mid), 20L, 65000L),
+                                   (uint16_t)std::clamp(std::lround(fb_d[2] * tr * mid), 20L, 65000L)};
+        const Rgb lin = convert_pixel_linear(pcfg0, m1, probe);
+        if (lin.b > 0.992f) lo = mid;
+        else hi = mid;
+      }
+      pat_lo = 0.5 * (lo + hi);
+    }
+    const double pat_hi = (4.0 - pat_lo) / 3.0;
+    for (int y = 0; y < ph; ++y) {
+      const bool sky = (y < sky_h);
+      for (int x = 0; x < pw; ++x) {
+        uint16_t* px = &sky_img[((size_t)y * pw + x) * 3];
+        if (sky) {
+          const double tr = std::pow(10.0, -sky_d);
+          // Sub-cell bright/dark variation + grain with mean 1.0 * tr keeps every 32x32 cell mean below 0.9953 even
+          // after the fit, while the brighter pixels push well past kPrintAtWhiteLin when the fit brightens blue.
+          const double pat = ((x + y) % 4 == 0) ? pat_lo : pat_hi;
+          const double noise = std::clamp(pat * (1.0 + 0.04 * sky_n01(sky_rng)), 0.02, 2.00);
+          px[0] = (uint16_t)std::clamp(std::lround(fb_d[0] * tr * noise), 20L, 65000L);
+          px[1] = (uint16_t)std::clamp(std::lround(fb_d[1] * tr * noise), 20L, 65000L);
+          px[2] = (uint16_t)std::clamp(std::lround(fb_d[2] * tr * noise), 20L, 65000L);
+        } else {
+          const double t = (double)(y - sky_h) / (double)(ph - sky_h - 1);
+          const double d_net = 0.25 + 0.55 * t;
+          const double tr = std::pow(10.0, -d_net);
+          px[0] = (uint16_t)std::clamp(std::lround(fb_d[0] * tr), 20L, 65000L);
+          px[1] = (uint16_t)std::clamp(std::lround(fb_d[1] * tr), 20L, 65000L);
+          px[2] = (uint16_t)std::clamp(std::lround(fb_d[2] * tr * 2.50), 20L, 65000L);
+        }
+      }
+    }
+    const RgbView sky_view = RgbView::from_interleaved_rgb(sky_img.data(), pw, ph, 3, (ptrdiff_t)pw * 3);
+    FrameStats sky_stats;
+    compute_frame_stats(sky_view, 1.0f, 256, 32, sky_stats);
+    const int sn = (int)(sky_stats.grid.size() / 3);
+    std::vector<float> sky_mu(sn * 3), sky_sigma(sn * 3), sky_p(sn, 0.0f);
+    for (int i = 0; i < sn; ++i) {
+      const int gy = i / sky_stats.grid_w;
+      const bool sky_cell = (gy < sky_stats.grid_h / 2);
+      sky_mu[i * 3 + 0] = sky_cell ? 88.0f : 50.0f;
+      sky_mu[i * 3 + 1] = 0.0f;
+      sky_mu[i * 3 + 2] = 0.0f;
+      sky_sigma[i * 3 + 0] = 8.0f;
+      sky_sigma[i * 3 + 1] = 4.0f;
+      sky_sigma[i * 3 + 2] = 4.0f;
+      sky_p[i] = sky_cell ? 0.0f : 0.95f;
+    }
+
+    PrintCurveFitData dp;
+    dp.continuum = &print.continuum;
+    dp.prof = &print.prof.data;
+    dp.merged = merged;
+    dp.grid = sky_stats.grid.data();
+    dp.n = sn;
+    dp.grid_w = sky_stats.grid_w;
+    dp.has_film_base = true;
+    for (int c = 0; c < 3; ++c) dp.film_base[c] = (float)fb_d[c];
+    dp.mu = sky_mu;
+    dp.sigma = sky_sigma;
+    dp.neutral_p = sky_p;
+    dp.a = sky_a;
+    dp.a_lo = cp.a_lo;
+    dp.a_hi = cp.a_hi;
+    dp.g = 1.0f;
+    dp.b = 1.0f;
+
+    CurveFitOptions opt_pclip;
+    opt_pclip.max_clip_increase = 0.02f;
+
+    // Without frame: grid-cell guard misses pixel clipping because every cell's mean stays under 0.9953.
+    CurveFitResult rp_grid;
+    PrintSceneCurve cp_grid;
+    double a_grid = dp.a;
+    float g_grid = dp.g, b_grid = dp.b;
+    check(fit_print_curves(dp, opt_pclip, rp_grid, cp_grid, a_grid, g_grid, b_grid),
+          "print clip_guard without frame runs");
+    check(rp_grid.fallback == nullptr && cp_grid.active(),
+          std::string("grid-only print clip_guard misses sub-cell noisy-sky clipping (fallback=") +
+              (rp_grid.fallback ? rp_grid.fallback : "null") + ")");
+
+    // Verify all grid cells stay below 0.9953 after the fit while actual pixels at kPrintAtWhiteLin increase > 2%.
+    {
+      PrintContinuum pc_fit = print.continuum;
+      pc_fit.scene = cp_grid;
+      auto measure_sky_b = [&](const PrintContinuum& pc, double a_val, float g_val, float b_val, float& max_cell_b,
+                               float& px_at_white_b) {
+        std::vector<float> trc[3];
+        const double gains[3] = {1.0, g_val, b_val};
+        pc.trc_at(a_val, gains, trc);
+        ::ProfileData pr = print.prof.data;
+        for (int c = 0; c < 3; ++c) {
+          pr.in_trc[c] = trc[c].data();
+          pr.in_trc_size[c] = (int)trc[c].size();
+        }
+        const PipelineConfig pcfg = make_pipeline_config(pr, AUTO_KNEE, 1.0f);
+        float m1[9];
+        candidate_matrix(merged, 1.0f, 1.0f, 1.0f, m1);
+        max_cell_b = 0.0f;
+        for (int i = 0; i < sn; ++i) {
+          const Rgb lin = convert_pixel_linear(pcfg, m1, &sky_stats.grid[i * 3]);
+          max_cell_b = std::max(max_cell_b, std::max({lin.r, lin.g, lin.b}));
+        }
+        float hc[5] = {};
+        HighlightClipArgs ha{};
+        ha.in_view = &sky_view;
+        ha.width = pw;
+        ha.height = ph;
+        ha.crop = {0, 0, pw, ph};
+        ha.matrices = m1;
+        ha.n = 1;
+        ha.cfg = pcfg;
+        for (int c = 0; c < 3; ++c) ha.ceil_lin[c] = kPrintAtWhiteLin;
+        ha.out = hc;
+        cpu_highlight_clip(ha);
+        px_at_white_b = hc[2] / 100.0f;
+      };
+      float max_c0 = 0.0f, max_c1 = 0.0f, px0 = 0.0f, px1 = 0.0f;
+      measure_sky_b(print.continuum, dp.a, dp.g, dp.b, max_c0, px0);
+      measure_sky_b(pc_fit, a_grid, g_grid, b_grid, max_c1, px1);
+      check(max_c1 < 0.9953029f,
+            "all grid cell means stay below white clip threshold after fit (max_cell=" + std::to_string(max_c1) + ")");
+      check((px1 - px0) > 0.02f,
+            "noisy-sky pixel blue at_white increases past 2% (px0=" + std::to_string(px0) +
+                ", px1=" + std::to_string(px1) + ")");
+    }
+
+    // With frame + renderer: pixel clip_guard catches the increase, routes through renderer, and restores Auto.
+    PassThroughRenderer pt_guard;
+    const long clips_before = pass_audit().clips;
+    PrintCurveFitData dp_px = dp;
+    dp_px.frame = &sky_view;
+    dp_px.crop = {0, 0, pw, ph};
+    dp_px.renderer = &pt_guard;
+    CurveFitResult rp_px;
+    PrintSceneCurve cp_px;
+    double a_px = dp_px.a;
+    float g_px = dp_px.g, b_px = dp_px.b;
+    check(fit_print_curves(dp_px, opt_pclip, rp_px, cp_px, a_px, g_px, b_px), "print clip_guard with frame runs");
+    check(rp_px.fallback && std::string(rp_px.fallback) == "clip_guard",
+          std::string("print pixel clip_guard catches noisy-sky clipping (got ") +
+              (rp_px.fallback ? rp_px.fallback : "null") + ")");
+    check(!cp_px.active() && a_px == dp_px.a && g_px == dp_px.g && b_px == dp_px.b && rp_px.shape_scale == 0.0f,
+          "print pixel clip_guard fallback restores Auto's parameters with shape_scale == 0");
+    const long clips_used = pass_audit().clips - clips_before;
+    check(clips_used == 2,
+          "print pixel clip_guard routes both clip passes through renderer (clips=" + std::to_string(clips_used) +
+              ")");
+
+    // Crop excluding the bright noisy sky does not trigger clip_guard.
+    PrintCurveFitData dp_crop = dp_px;
+    dp_crop.crop = {0, sky_h, pw, ph - sky_h};
+    dp_crop.renderer = nullptr;
+    CurveFitResult rp_crop;
+    PrintSceneCurve cp_crop;
+    double a_crop = dp_crop.a;
+    float g_crop = dp_crop.g, b_crop = dp_crop.b;
+    check(fit_print_curves(dp_crop, opt_pclip, rp_crop, cp_crop, a_crop, g_crop, b_crop),
+          "print clip_guard with non-sky crop runs");
+    check(rp_crop.fallback == nullptr && cp_crop.active(),
+          std::string("print pixel clip_guard respects d.crop (fallback=") +
+              (rp_crop.fallback ? rp_crop.fallback : "null") + ")");
+
+    // Unguarded fit (max_clip_increase == 0) runs zero clip passes even when frame and renderer are supplied.
+    PassThroughRenderer pt_off;
+    const long clips_off_before = pass_audit().clips;
+    PrintCurveFitData dp_off = dp_px;
+    dp_off.renderer = &pt_off;
+    CurveFitResult rp_off;
+    PrintSceneCurve cp_off;
+    double a_off = dp_off.a;
+    float g_off = dp_off.g, b_off = dp_off.b;
+    check(fit_print_curves(dp_off, CurveFitOptions{}, rp_off, cp_off, a_off, g_off, b_off),
+          "unguarded print fit with frame runs");
+    check(pass_audit().clips == clips_off_before, "unguarded print fit runs zero highlight_clip passes");
   }
 
   // 3e. High-loss guard (max_fit_loss): must NOT reject a fit that cuts loss_before dramatically (> 20% drop),
