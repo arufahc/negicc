@@ -61,15 +61,11 @@ files, scripts, or source comments. Use relative paths instead.
 ## Code Style Rules
 
 - The library (everything under `src/input`, `src/preprocess`, `src/profiles`, `src/search`, `src/convert` and
-  `src/print`, and `src/common.h`) is in `namespace negicc`; neg_process's own sources in `src/output` and `src/cli`
-  are in the global namespace. Two library names stay global: `OutputEncoding` (with its `ENCODE_*` values) and
-  `ProfileData` in `profile_bundle.h`, each of which extends the `negicc` type of the same name in `color_chain.h`. Do
-  not introduce other namespaces (e.g. `namespace dinov3`). A struct, class, constant or helper function that one
-  source file defines and uses alone, and no header declares, goes in that file's anonymous namespace
-  (`namespace { ... }`) or is `static`. `include/negicc_compat.h` (included at the end of `include/negicc.h`) is
-  temporary: a `using negicc::Name;` for each library name that was global before the library moved into `negicc`, so
-  that code not yet changed (`src/output`, `src/cli` and the companion application) compiles unchanged; remove it once
-  that code names `negicc::` itself.
+  `src/print`, and `src/common.h`, including `OutputEncoding` and `ProfileData` in `convert/color_chain.h`) is in
+  `namespace negicc`; neg_process's own sources in `src/output` and `src/cli` are in the global namespace and qualify
+  library names with `negicc::`. Do not introduce other namespaces (e.g. `namespace dinov3`). A struct, class,
+  constant or helper function that one source file defines and uses alone, and no header declares, goes in that file's
+  anonymous namespace (`namespace { ... }`) or is `static`.
 - The sources are under `src/`, one folder per pipeline stage (`input`, `preprocess`, `profiles`, `search`,
   `convert`, `print`, `output`, `cli`), and include one another by the path from `src/` (`#include
   "preprocess/rgb_view.h"`). `include/negicc.h` is the library's umbrella header for downstream builds; `output/` and

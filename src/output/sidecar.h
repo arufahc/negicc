@@ -32,7 +32,6 @@
 #include "search/fit_clut.h"
 #include "search/fit_curves.h"
 #include "convert/skin_stage.h"
-#include "negicc_compat.h"
 
 // What the sidecar records.
 // An input's size and CRC-32 (file_fingerprint), kept so a run hashes each input once: the sidecar loader's check and
@@ -92,7 +91,7 @@ struct Sidecar {
   bool has_roi = false;
   const int* roi = nullptr;              // x, y, w, h when has_roi
   std::string roi_source;
-  const FrameDetection* frame_det = nullptr;  // --roi auto's detection
+  const negicc::FrameDetection* frame_det = nullptr;  // --roi auto's detection
   std::string film_format;               // the format the base's detection looked for, given or not; or empty
   int rot_cw = 0;
   bool hflip = false, vflip = false;
@@ -124,7 +123,7 @@ struct Sidecar {
   bool is_bundle = false;
   std::string bundle_target_name;
   int bundle_target_idx = -1;
-  InputSpace input_space = InputSpace::kCameraRawRgb;
+  negicc::InputSpace input_space = negicc::InputSpace::kCameraRawRgb;
   const float* merged_matrix = nullptr;
   float exposure_comp = 1.0f, gain_g = 1.0f, gain_b = 1.0f;  // absolute, on the crosstalk (matrix.*)
   const float* station_params = nullptr;  // with a bundle: E, g, b as -E, --gain_g, --gain_b take them
@@ -134,13 +133,13 @@ struct Sidecar {
   float pin_values[3] = {1.0f, 1.0f, 1.0f};
   int pin_target = -1;
   float knee = 0.95f;
-  ShoulderInfo shoulder;
-  const DinoSolveResult* dino = nullptr; // the single-profile search, when it ran
+  negicc::ShoulderInfo shoulder;
+  const negicc::DinoSolveResult* dino = nullptr; // the single-profile search, when it ran
   std::string dino_model, dino_backend, dino_arg;
   std::string dino_backend_arg;   // --dino_backend when given other than auto (where the search's passes run)
   bool dino_iters_given = false;
   int dino_iters = 4;
-  const ParamSearchResult* auto_res = nullptr;  // the bundle search, when it ran
+  const negicc::ParamSearchResult* auto_res = nullptr;  // the bundle search, when it ran
   const int* auto_frame_half = nullptr;
   std::string cached_auto_json_str;      // preserved "auto" JSON when reusing a sidecar
   std::string shadow_json_str;           // the search's shadow alternative and the choice (auto.shadow_alternative)
@@ -153,7 +152,7 @@ struct Sidecar {
   bool has_knobs = false;
   float brightness = 0.0f, tint = 0.0f, warmth = 0.0f;
   float knob_base[3] = {1.0f, 1.0f, 1.0f};
-  KnobSolveResult knob_res;
+  negicc::KnobSolveResult knob_res;
   // CandidateState::has_knob_searched, knob_searched and knob_searched_residual (knobs.searched; null without).
   bool has_knob_searched = false;
   float knob_searched[3] = {1.0f, 1.0f, 1.0f};
@@ -166,7 +165,7 @@ struct Sidecar {
   // (--fit_curves on, with curve_fit), "auto" (likewise) or "cli" (recorded curves given to --fit_curves); empty: none.
   std::string input_curves_source;
   const negicc::InputCurves* input_curves = nullptr;
-  const CurveFitResult* curve_fit = nullptr;
+  const negicc::CurveFitResult* curve_fit = nullptr;
   // The models the search ran with: the intent adapter, the neutral head and the tone heads ("[built-in] <name>" or
   // the path --dino gave, with the file's size and CRC-32; empty: not loaded). A run that reused a previous sidecar
   // keeps that run's record (cached_heads_json_str).
@@ -177,12 +176,12 @@ struct Sidecar {
   // final image, and the clipping it measured.
   // A replay ("knobs" or "cli", else empty).
   std::string replay_source;
-  const ToneCurve* tone_curve = nullptr;
-  const ToneTargets* tone_targets = nullptr;  // this run's plan, as applied: its targets and highlight share
+  const negicc::ToneCurve* tone_curve = nullptr;
+  const negicc::ToneTargets* tone_targets = nullptr;  // this run's plan, as applied: its targets and highlight share
   // This run's tone stage, when it was planned (after the curve fit, or after the search where no fit runs): the
   // heads' plan and the curve the conversion solved from it.
-  const ToneStagePlan* tone_stage_plan = nullptr;
-  const TonePlanCurve* tone_plan = nullptr;
+  const negicc::ToneStagePlan* tone_stage_plan = nullptr;
+  const negicc::TonePlanCurve* tone_plan = nullptr;
   double tone_share = 1.0;
   double tone_shadow_share = 1.0;
   // The rule that chose the curve where no share of the moves held both ends ("shadows_first", "highlights_first" or
@@ -194,7 +193,7 @@ struct Sidecar {
   bool tone_moved_nothing = false;
   const SkinRecord* skin = nullptr;      // the skin stage, when --skin ran it
   std::string skin_head_file;            // --dino skin:<file>, the skin head given in place of the built-in one
-  const ToneClip* tone_clip = nullptr;
+  const negicc::ToneClip* tone_clip = nullptr;
   // The curves the cli_equivalent replays when they differ from input_curves (re-anchored at the knobs' E, g and b);
   // null: input_curves.
   const negicc::InputCurves* cli_input_curves = nullptr;
@@ -283,10 +282,10 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path);
 // A sidecar's auto.print_exposure (p), the scene held at the print's exposure, read into px: A, t and E. False with
 // why, so that the search runs again, when one is missing or not a number, t lies outside 1 to n_brackets, E is not
 // positive, or the record holds a print's gains or curves (g, b, curves), which the scene does not take.
-bool read_print_exposure(const nlohmann::ordered_json& p, int n_brackets, PrintExposure& px, std::string& why);
+bool read_print_exposure(const nlohmann::ordered_json& p, int n_brackets, negicc::PrintExposure& px, std::string& why);
 
 // The ICC files beside a bundle given as a file (a split bundle's brackets), as paths; none for a built-in
 // bundle or one that holds its profiles inline (sidecar.cc).
-std::vector<std::string> bundle_side_files(const ProfileBundle& b);
+std::vector<std::string> bundle_side_files(const negicc::ProfileBundle& b);
 
 #endif  // NEGICC_SIDECAR_H

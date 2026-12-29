@@ -103,10 +103,10 @@ struct CachedSidecar {
   std::string heads_json_str;
   // Its tone curve (tone_stage.curve), when it applied one.
   bool has_tone = false;
-  ToneCurve tone_curve;
+  negicc::ToneCurve tone_curve;
   // A scene held at the print's exposure (the auto block's print_exposure; null: none): what it held, and its
   // bracket's slot rebuilt at its t before its curves and CLUT fit are composed again.
-  std::shared_ptr<const PrintExposure> print_exposure;
+  std::shared_ptr<const negicc::PrintExposure> print_exposure;
 };
 
 // Whether the CLUT fit runs on a picture (--fit_clut), a print or a scene picture: on, on any picture under either
@@ -121,12 +121,12 @@ bool fit_clut_skips_no_cell(Options::FitClutMode fit_clut);
 struct Setup {
   // The renderer the search's passes run through: the GPU's, or --check_renderer's comparison with it (null: the CPU's,
   // or --check_renderer's pass-through renderer without a device). Made only where a search runs.
-  std::unique_ptr<PreviewRenderer> renderer;
+  std::unique_ptr<negicc::PreviewRenderer> renderer;
   // Each input's size and CRC-32, taken once (by the sidecar loader when the knobs look for <output>.json) and
   // reused by the sidecar writer.
   std::vector<FileFingerprint> input_fingerprints;
   bool is_bundle = false;
-  ProfileBundle bundle;
+  negicc::ProfileBundle bundle;
   std::string film_prof_arg;             // -p naming an ICC profile (not a bundle)
   bool has_profile = false;
   int manual_target_idx = -1;            // --target, -1 when not given
@@ -167,21 +167,21 @@ struct Setup {
   // which makes no print; its balance is searched there (search_scene_at_print). scene_print_not: why the scene's own
   // search runs instead (the profile cannot print).
   bool scene_at_print = false;
-  PrintProfile scene_print;
+  negicc::PrintProfile scene_print;
   std::string scene_print_not;
   std::string print_file, print_file_sha256;  // a spektrafilm print profile given by its path: the path and its SHA-256
   std::string print_value, print_settings;    // print_settings_value and print_settings_record (PrintProfile)
   std::string print_greys_not_held;      // why the print's greys are not held neutral (PrintNeutral::not_held)
   bool print_greys_own = false;          // a table material: its greys are its own, not corrected
-  PrintProfile print;                 // the print: its table, its profile and ICC, its continuum, its paper's white
-  ContinuousPrint print_in;           // the search's view of it
+  negicc::PrintProfile print;                 // the print: its table, its profile and ICC, its continuum, its paper's white
+  negicc::ContinuousPrint print_in;           // the search's view of it
   double print_a = NAN;               // the print's mid grey A: the search's or a reused run's (NaN until then)
-  ContinuousPrintResult print_res;    // the print's search
+  negicc::ContinuousPrintResult print_res;    // the print's search
   // The print's own curve fit (print_fit_curves; print_fit_ran once it ran): its curves are in print.continuum.scene
   // when they are active (a density output's in its PrintSearch), and the print's A, g and b are its result.
   bool print_fit_ran = false;
-  CurveFitResult print_fit;
-  std::optional<DensityRecord::PrintSearch> density_print_search;   // a density run's --print: its print search
+  negicc::CurveFitResult print_fit;
+  std::optional<negicc::DensityRecord::PrintSearch> density_print_search;   // a density run's --print: its print search
   bool print_searched = false;
   bool has_crosstalk = false;
   // --light_source tri,<key>=<value>,...: the scan's light against the bundle's (light_adapt.h). on only with a TriLED
@@ -189,7 +189,7 @@ struct Setup {
   // identity.
   negicc::LightAdaptation light_adapt;
   bool camera_rgb_input = false;         // a TIFF of linear camera RGB (a TIFF with a camera_raw_rgb bundle)
-  RawDecode raw_decode = RawDecode::kRec2020;
+  negicc::RawDecode raw_decode = negicc::RawDecode::kRec2020;
   std::vector<float> r_coeff, g_coeff, b_coeff;  // the crosstalk correction's rows
   // Where each row comes from: "bundle", "given" (-r, -g, -b) or "identity" (three captures, one per light; an ICC
   // profile's row not given; a bundle's correction off); empty: no correction.
@@ -200,24 +200,24 @@ struct Setup {
   negicc::FlatFieldPtr flat_field;
   // What was found in --flat's image of the empty gate when the flat field was measured from one (read_flat_field).
   std::optional<negicc::FlatMeasurement> flat_measured;
-  DinoV3Engine engine;
+  negicc::DinoV3Engine engine;
   std::string dino_path;                 // the backbone that runs ([built-in] ...)
   std::string neutral_head;              // the neutral-patch head that runs ([built-in] ...), empty when none
   // The intent adapter, neutral head and tone heads that run ([built-in] <name> or the --dino path) and their files'
   // size and CRC-32, for the sidecar.
   std::string head_path[3];
   FileFingerprint head_fp[3];
-  ToneHead tone_head;                    // the tone heads (where the tone stage runs)
+  negicc::ToneHead tone_head;                    // the tone heads (where the tone stage runs)
   // A replay: "knobs" (the knobs on a previous run's sidecar) or "cli" (recorded values given); empty otherwise.
   std::string replay_source;
   // prepare's tone curve, input curves and the bracket they were composed into (a replay's, or a previous run's
   // sidecar's), as CandidateState holds them: decode starts Scan::cand from them.
   bool has_tone = false;
-  ToneCurve tone_curve;
+  negicc::ToneCurve tone_curve;
   std::string input_curves_source;
   negicc::InputCurves input_curves;
   int curves_base_idx = -1;
-  ParsedFilmProfile curves_base_prof;
+  negicc::ParsedFilmProfile curves_base_prof;
 };
 
 // The scan as data for a backend: a CFA mosaic (one, or the four frames of a pixel shift), black subtracted, in place.
@@ -247,7 +247,7 @@ struct Region {
 
 // The output encoding and its profiles.
 struct OutputSpec {
-  OutputEncoding encoding = ENCODE_NONE;
+  negicc::OutputEncoding encoding = negicc::ENCODE_NONE;
   std::string attach_profile;            // "srgb", "srgb-g10", "clay", "large", an ICC file, or the -p profile
   cmsHPROFILE xyz = nullptr;             // ENCODE_CUSTOM: the XYZ input and the output profile
   cmsHPROFILE custom = nullptr;
@@ -258,8 +258,8 @@ struct OutputSpec {
 struct DensityOutput {
   double base_level = 1.0;               // what the film base lands on after the film base's merged matrix
   float merged[9] = {0};                 // that matrix (crosstalk correction x film base scale), E = g = b = 1
-  DensityEncoding encoding;
-  DensityClip clip;
+  negicc::DensityEncoding encoding;
+  negicc::DensityClip clip;
 };
 
 // The compute on the scan's data.
@@ -325,31 +325,31 @@ using LibRawPtr = std::unique_ptr<LibRaw, LibRawDeleter>;
 // plan), the knobs and the roll-off: Scan::cand holds the conversion's; the shadow alternative's is kept apart
 // (ShadowCandidate) until solve chooses.
 struct CandidateState {
-  ParamSearchResult auto_res;
+  negicc::ParamSearchResult auto_res;
   // Where the fit runs: the curve fit's re-metered E and fitted g and b on the combined profile, which the
   // conversion takes in place of the search's (auto_res keeps the search's own).
   bool has_curve_params = false;
-  ConversionParams curve_params;
-  const ConversionParams& params() const { return has_curve_params ? curve_params : auto_res.params; }
+  negicc::ConversionParams curve_params;
+  const negicc::ConversionParams& params() const { return has_curve_params ? curve_params : auto_res.params; }
   // The highlight roll-off of every bundle conversion, measured on the half-size frame as the bracket search measures
   // it: Auto's result and given values in decode, while that frame exists (render frees the mosaic; LibRaw's
   // half-size decode is analysed and gone).
   bool has_rolloff = false;
   float rolloff_x_hi = 1.0f, rolloff_q995 = 0.0f;
-  CurveFitResult curve_fit;
+  negicc::CurveFitResult curve_fit;
   // A scene picture's CLUT fit (--fit_clut; cells null: none), composed into the bracket's table after the curve
   // fit and before the tone stage's plan.
   negicc::ClutFitResult clut_fit;
   // This run's tone stage: the heads' plan (the curve fit's on its result, or plan_auto_tone_stage's on the search's
   // own result where no fit runs) and the curve solved from it (when tone_stage.planned). tone_stage_ran: a plan was
   // attempted this run (the sidecar then says what came of it).
-  ToneStagePlan tone_stage;
+  negicc::ToneStagePlan tone_stage;
   bool tone_stage_ran = false;
-  TonePlanCurve tone_plan;
+  negicc::TonePlanCurve tone_plan;
   // The tone curve the conversion renders with: this run's tone stage's, a previous run's (the knobs on its sidecar) or
   // given (--tone_stage curve:...); not predicted again on a replay.
   bool has_tone = false;
-  ToneCurve tone_curve;
+  negicc::ToneCurve tone_curve;
   // Fitted G/B input curves the conversion's bracket renders through (the input curves part of negicc.h): source
   // "fit" (--fit_curves on: curve_fit has the fit), "auto" (--fit_curves auto, likewise), "cli" (recorded curves given
   // to --fit_curves) or empty (none).
@@ -358,11 +358,11 @@ struct CandidateState {
   // The bracket the curves were composed into (-1: none) and its profile before that (the un-curved input tables),
   // from which the knobs compose the curves again at the E, g and b they move to (reanchor_input_curves).
   int curves_base_idx = -1;
-  ParsedFilmProfile curves_base_prof;
+  negicc::ParsedFilmProfile curves_base_prof;
   // The knobs' state (--brightness, --tint, --warmth): their solve on this candidate, and the curves re-anchored at it.
   bool has_knob_res = false;             // --brightness, --tint or --warmth solved
   float knob_base[3] = {1.0f, 1.0f, 1.0f};
-  KnobSolveResult knob_res;
+  negicc::KnobSolveResult knob_res;
   // --brightness on a scene held at the print's exposure: the E brightness alone gives and the g and b searched again
   // there (knob_searched: E, g, b), before the fits made again on them and --tint and --warmth; its residual.
   bool has_knob_searched = false;
@@ -381,7 +381,7 @@ struct CandidateState {
   bool has_plain = false;
   float plain_x_hi = 1.0f, plain_q995 = 0.0f;
   bool has_plain_prof = false;
-  ParsedFilmProfile plain_prof;
+  negicc::ParsedFilmProfile plain_prof;
 };
 
 // The search's shadow alternative (ParamSearchResult::shadow) through the stages after the search: one candidate's
@@ -389,16 +389,16 @@ struct CandidateState {
 // (prof) the fit composed curves into it.
 struct ShadowCandidate : CandidateState {
   int prof_idx = -1;
-  ParsedFilmProfile prof0, prof;
-  ParsedFilmProfile result_prof0;  // in the alternative's: the result's bracket's profile before the stages
+  negicc::ParsedFilmProfile prof0, prof;
+  negicc::ParsedFilmProfile result_prof0;  // in the alternative's: the result's bracket's profile before the stages
 };
 
 // The tone stage's clip check of the kept candidate, made in solve; convert takes it instead of checking again.
 struct ToneCheck {
   bool valid = false;
   double white_before = 0, black_before = 0;
-  ToneCurve curve;
-  ToneTargets targets;
+  negicc::ToneCurve curve;
+  negicc::ToneTargets targets;
   double share = 1.0, shadow_share = 1.0;
   bool fell_back = false;  // no share held both ends (Options::tone_fallback chose the curve)
   // Made on the conversion without the knobs: convert takes its curve and counts the shares before the stage on the
@@ -443,11 +443,11 @@ struct Scan {
   bool has_inset = false;
   int inset[4] = {0, 0, 0, 0};
 
-  FrameDetection frame_det;              // --roi auto
+  negicc::FrameDetection frame_det;              // --roi auto
   // The format the frame detection that placed the film base's patch looked for (FILM_FORMAT_AUTO: every format, or
   // no detection ran); cli_equivalent gives it as --film_format whenever the detection used one, given or --roi auto's,
   // so that a replay with the explicit --roi reads the same base.
-  FilmFormat base_det_format = FILM_FORMAT_AUTO;
+  negicc::FilmFormat base_det_format = negicc::FILM_FORMAT_AUTO;
   int roi[4] = {0, 0, 0, 0};             // the frame in sensor pixels (--roi, or --roi auto's)
   bool has_roi = false;
   int rot_cw = 0;
@@ -493,12 +493,12 @@ struct Scan {
   // search left it (the profile at t), before the curve fit and the CLUT fit composed anything into it, from which the
   // balance is searched again and the fits are made again at the knob's E.
   bool has_scene_searched_prof = false;
-  ParsedFilmProfile scene_searched_prof;
+  negicc::ParsedFilmProfile scene_searched_prof;
   bool has_base_capture = false;
   // The capture's base for the frame detector (FilmBaseCapture::unflat_decode_rgb x exposure_scale), when read.
   bool has_detector_base = false;
   double detector_base[3] = {0.0, 0.0, 0.0};
-  FilmBaseCapture base_capture;
+  negicc::FilmBaseCapture base_capture;
   std::string base_capture_json;         // the capture record for the sidecar (film_base.capture)
   // The white-light decode's gains on the camera channels (ChannelBalance); 1, 1, 1: the mosaic was left as it was.
   float balance_gains[3] = {1, 1, 1};
@@ -511,16 +511,16 @@ struct Scan {
   bool frame_is_whole = false;           // that frame is the whole half-size image
   // The tone stage as convert applied it to the final image (CandidateState::tone_stage has the plan).
   bool tone_applied = false;
-  ToneClip tone_clip;
-  ToneCurve tone_curve;            // the curve applied (the plan's, capped on this image; or the recorded one)
-  ToneTargets tone_targets;        // with this run's plan: the targets it was solved for
+  negicc::ToneClip tone_clip;
+  negicc::ToneCurve tone_curve;            // the curve applied (the plan's, capped on this image; or the recorded one)
+  negicc::ToneTargets tone_targets;        // with this run's plan: the targets it was solved for
   double tone_share = 1.0;         // and the share of the highlight and range moves kept
   double tone_shadow_share = 1.0;  // and of the shadow move
   bool tone_fell_back = false;     // and whether no share held both ends (Options::tone_fallback chose the curve)
   bool tone_moved_nothing = false; // and whether its kept shares moved nothing, so no curve was applied
   // The search's shadow alternative (ParamSearchResult::shadow, as the search returned it), the alternative after its
   // stages (null: none, or already chosen in solve), the choice, and the kept candidate's clip check.
-  ShadowAlternative shadow_search;
+  negicc::ShadowAlternative shadow_search;
   std::shared_ptr<ShadowCandidate> shadow_candidate;
   ShadowChoice shadow_choice;
   ToneCheck tone_check;
@@ -556,12 +556,12 @@ struct Conversion {
   unsigned pin_mask = 0;
   float merged_matrix[9] = {0};
   float knee = 0.95f;
-  ShoulderInfo shoulder;
-  ParsedFilmProfile film_prof;
+  negicc::ShoulderInfo shoulder;
+  negicc::ParsedFilmProfile film_prof;
   std::vector<uint8_t> embedded_icc;     // the bracket's ICC profile
   std::string bundle_target_name;
   int bundle_target_idx = -1;
-  DinoSolveResult dino_res;              // the single-profile search
+  negicc::DinoSolveResult dino_res;              // the single-profile search
   // With a bundle: E, g and b on the station's scale (what -E, --gain_g and --gain_b take), for cli_equivalent.
   std::optional<std::array<float, 3>> station_params;
   // The film base the sidecar records. A bundle conversion takes the base read from the scan (Scan::film_base), else
@@ -594,7 +594,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c);
 // else the channel that does not (prepare checks --fit_curves' recorded curves with it too). search_runs_on_gpu
 // (pipeline.cc): whether this run's search runs its passes on the GPU, which must be where the sidecar's ran.
 bool try_load_cached_sidecar(const Options& o, Setup& s);
-int recorded_curve_off_shape(const negicc::InputCurves& c, const ProfileData& pd);
+int recorded_curve_off_shape(const negicc::InputCurves& c, const negicc::ProfileData& pd);
 bool search_runs_on_gpu(const Options& o);
 
 // --material virtual, the whole run: a photograph of a scene (one camera RAW) exposed on --film_stock's film as a

@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "common.h"
 #include "profiles/embedded_data.h"
 #include "profiles/profile_bundle.h"
 
@@ -273,10 +274,9 @@ void apply_print_preflash(PrintMaterial& m, double f);
 constexpr double kBradford[9] = {0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
 
 // The print materials' arithmetic that the print ICC and the print CLF share (print_material.cc): numpy.interp on a
-// table's points (interp), a 3x3 inverse (invert3, false when the matrix has none), and the colour of three dye
-// amounts on a material under its viewing light, XYZ (amounts_to_xyz).
+// table's points (interp), and the colour of three dye amounts on a material under its viewing light, XYZ
+// (amounts_to_xyz). invert3 is defined inline in common.h.
 double interp(const std::vector<double>& xs, const std::vector<double>& ys, double x);
-bool invert3(const double m[9], double out[9]);
 
 // Q: the 3x3 from a film's dye amounts to the density above the film base that response (rows R, G, B on the spectral
 // grid) reads, least squares on the film model's fixed sample colours (print_material.cc): a print's layers for its

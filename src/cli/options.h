@@ -30,7 +30,6 @@
 #include "search/tone_stage.h"
 #include "search/fit_curves.h"
 #include "convert/skin_stage.h"
-#include "negicc_compat.h"
 
 // ====================================================================================================================
 // Options: declarations
@@ -45,7 +44,7 @@ struct Options {
 
   // Input
   std::vector<std::string> files;              // one RAW, DNG, TIFF or JPEG, three captures, or a pixel shift's four
-  InputMode input_mode = InputMode::kRaw;
+  negicc::InputMode input_mode = negicc::InputMode::kRaw;
   bool tiff_input = false;                     // one TIFF: camera RGB with a tri bundle, else Rec.2020
   const char* implied_light = nullptr;         // the light the input implies ("tri", "d65"), nullptr for a RAW
   int quality = -1;                            // --quality
@@ -85,7 +84,7 @@ struct Options {
   int roi[4] = {0, 0, 0, 0};                   // --roi x y w h (sensor pixels)
   bool has_roi = false, roi_auto = false;      // --roi given as numbers / as 'auto'
   char roi_axis_hint = 0;                      // --roi auto h|v
-  FilmFormat film_format = FILM_35MM;          // --film_format
+  negicc::FilmFormat film_format = negicc::FILM_35MM;          // --film_format
   bool film_format_given = false;              // --film_format was given (else 35mm for --roi auto)
   int rot_cw = 0;                              // --rot_cw (or the --roi's fifth value)
   bool hflip = false, vflip = false;
@@ -102,7 +101,7 @@ struct Options {
   // shadows first).
   enum ToneStageMode { kToneStageAuto, kToneStageOn, kToneStageOff };
   ToneStageMode tone_stage = kToneStageAuto;
-  ToneClipFallback tone_fallback = kToneFallbackShadowsFirst;
+  negicc::ToneClipFallback tone_fallback = negicc::kToneFallbackShadowsFirst;
   bool tone_replay_given = false;
   double tone_replay[4] = {};
   std::string dino_backend = "auto";
@@ -146,12 +145,12 @@ struct Options {
   // picture. -o's extension gives the container: .dpx (10 bits, code = 95 + 500 D) or .tif / .tiff (16 bits,
   // code = 1520 + 8000 D).
   bool density = false;
-  DensityMeasure density_measure = kDensityStatusM;
+  negicc::DensityMeasure density_measure = negicc::kDensityStatusM;
   bool output_dpx = false;
   // --print: the print material (a built-in id, or the path of a spektrafilm print profile) and its settings
   // (split_print_value): with a picture output the print the conversion renders; with a density output the print of
   // the CLF written beside the file. An empty material: no --print.
-  PrintChoice print;
+  negicc::PrintChoice print;
   // A picture output (-P srgb, clay, large, srgb-g10 or an ICC profile) prints by default: on kDefaultPrintMaterial, as
   // --print with it does, when neither --print nor --scene is given (print_default, with the material in
   // default_print). A profile that cannot print (an ICC profile, a bundle without grey_balance_curves) writes the scene
@@ -162,7 +161,7 @@ struct Options {
   bool print_default = false;                  // the print is the default one (o.print stays empty)
   // kDefaultPrintMaterial, split as --print's value is, for every picture output without --print (with --scene too: a
   // scene picture takes its exposure from that print's search).
-  PrintChoice default_print;
+  negicc::PrintChoice default_print;
   bool no_metadata = false;
 
   // --skin: the skin stage (convert/skin_stage.h) on a picture output, after the conversion and the tone stage. Its

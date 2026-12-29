@@ -164,7 +164,7 @@ bool reanchor_input_curves(const ProfileBundle& bundle, const DinoV3Engine& engi
   // u_med carry over exactly where nothing moves.
   const negicc::InputCurves a0 = negicc::anchor_curves(curves, cf, from[0], from[1], from[2]);
   const negicc::InputCurves a1 = negicc::anchor_curves(curves, cf, to[0], to[1], to[2]);
-  const ::ProfileData& pd = bundle.targets[target_idx].film_prof.data;
+  const ProfileData& pd = bundle.targets[target_idx].film_prof.data;
   for (int ch = 0; ch < 2; ++ch) {
     if (a0.ref[ch] > 0.0f && a1.ref[ch] > 0.0f) out.ref[ch] = curves.ref[ch] * (a1.ref[ch] / a0.ref[ch]);
     out.u_med[ch] = curves.u_med[ch] + (a1.u_med[ch] - a0.u_med[ch]);
@@ -1180,7 +1180,7 @@ class SceneCurveFitCore {
   // conversion measures it (sRGB only).
   float rolloff_at(const negicc::ProfileData& p, const negicc::InputCurves& c, float e, float g, float b,
                    float* q995) const {
-    if (d_.encoding != ::ENCODE_SRGB) return 1.0f;
+    if (d_.encoding != ENCODE_SRGB) return 1.0f;
     return rolloff_(p, c, e, g, b, q995);
   }
 
@@ -1193,7 +1193,7 @@ class SceneCurveFitCore {
       std::cerr << "ERROR! The curve fit's intent field does not match the frame's grid" << std::endl;
       return false;
     }
-    static_cast<negicc::ProfileData&>(base_) = *d_.prof;
+    base_ = *d_.prof;
     out_.options = fit_opts_;
     mu_ = d_.mu;
     sigma_ = d_.sigma;
@@ -1479,7 +1479,7 @@ class SceneCurveFitCore {
     comb_final_.build(base_, out_.fit.curves);
     out_.x_hi = x_;  // measured on this profile at these parameters (step 2), or Auto's on the fallback
     out_.x_hi_q995 = q995_;
-    out_.rolloff_measured = d_.encoding == ::ENCODE_SRGB;
+    out_.rolloff_measured = d_.encoding == ENCODE_SRGB;
   }
 
   // ---- 3b. Opt-in post-fit safety guards (uncalibrated white-light RGB inputs; all default to 0 = disabled) ----
@@ -1537,7 +1537,7 @@ class SceneCurveFitCore {
   negicc::CurveFitOptions fit_opts_;  // the caller's, with the pins applied (run)
   const CurveFitRolloff& rolloff_;
   CurveFitResult& out_;
-  ::ProfileData base_;                // the bracket's own profile (its tables are the caller's)
+  ProfileData base_;                // the bracket's own profile (its tables are the caller's)
   std::vector<float> mu_, sigma_, neutral_p_;
   negicc::CurveFrame cf_;
   std::vector<uint16_t> kept_grid_;
@@ -1815,7 +1815,7 @@ class PrintCellModel : public JointCurveModel {
 // 3 x 65536 tables on every iteration of fit_print_curves's A bisection.
 class PrintGridMedianEval {
  public:
-  PrintGridMedianEval(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, float g, float b)
+  PrintGridMedianEval(const PrintContinuum& pc, const ProfileData& prof, const CurveFrame& f, float g, float b)
       : prof_(prof), n_cells_(f.n) {
     const double gains[3] = {1.0, g, b};
     eval_ = std::make_unique<PrintTrcEvaluator>(pc, gains, kPrintTrcPoints);
@@ -1846,7 +1846,7 @@ class PrintGridMedianEval {
 
  private:
   std::unique_ptr<PrintTrcEvaluator> eval_;
-  ::ProfileData prof_;
+  ProfileData prof_;
   PipelineConfig cfg_;
   int n_cells_ = 0;
   std::vector<Rgb> corr_;
@@ -1854,17 +1854,17 @@ class PrintGridMedianEval {
 };
 
 // Convenience wrapper matching the single-shot signature for callers evaluating one A.
-float print_grid_median_L(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, double a,
+float print_grid_median_L(const PrintContinuum& pc, const ProfileData& prof, const CurveFrame& f, double a,
                           float g, float b) {
   return PrintGridMedianEval(pc, prof, f, g, b).eval(a);
 }
 
-void print_grid_clip_shares(const PrintContinuum& pc, const ::ProfileData& prof, const CurveFrame& f, double a,
+void print_grid_clip_shares(const PrintContinuum& pc, const ProfileData& prof, const CurveFrame& f, double a,
                             float g, float b, float& white_share, float& black_share) {
   std::vector<float> trc[3];
   const double gains[3] = {1.0, g, b};
   pc.trc_at(a, gains, trc);
-  ::ProfileData p = prof;
+  ProfileData p = prof;
   for (int c = 0; c < 3; ++c) {
     p.in_trc[c] = trc[c].data();
     p.in_trc_size[c] = (int)trc[c].size();
@@ -1876,13 +1876,13 @@ void print_grid_clip_shares(const PrintContinuum& pc, const ::ProfileData& prof,
 // Per-channel share (0..1) of the inner crop's pixels at or above the paper's white (kPrintAtWhiteLin, as
 // measure_print_white counts at_white) and the share with any channel black-clipped (linear_channel_black_clipped),
 // rendered through the print's real tables at A and gains (1, g, b) with the matrix at E = 1.
-void print_pixel_clip_shares(const PrintContinuum& pc, const ::ProfileData& prof, const float* merged,
+void print_pixel_clip_shares(const PrintContinuum& pc, const ProfileData& prof, const float* merged,
                              const negicc::RgbView& frame, const InnerCrop& crop, PreviewRenderer* renderer, double a,
                              float g, float b, float at_white[3], float& black_share) {
   std::vector<float> trc[3];
   const double gains[3] = {1.0, g, b};
   pc.trc_at(a, gains, trc);
-  ::ProfileData p = prof;
+  ProfileData p = prof;
   for (int c = 0; c < 3; ++c) {
     p.in_trc[c] = trc[c].data();
     p.in_trc_size[c] = (int)trc[c].size();

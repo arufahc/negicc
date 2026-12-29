@@ -144,7 +144,7 @@ std::string OutputSet::stage(const std::string& final_path) {
   std::error_code ec;
   const fs::file_status st = fs::status(final_path, ec);
   if (fs::is_directory(st)) {
-    log_error("Cannot write %s: it is a folder; nothing was written\n", control_escaped(final_path).c_str());
+    negicc::log_error("Cannot write %s: it is a folder; nothing was written\n", negicc::control_escaped(final_path).c_str());
     return "";
   }
   if (fs::exists(st) && !fs::is_regular_file(st)) {
@@ -163,10 +163,10 @@ std::string OutputSet::stage(const std::string& final_path) {
     const int err = errno;
     const fs::path folder = fs::path(real).has_parent_path() ? fs::path(real).parent_path() : fs::path(".");
     if (err == EACCES || err == EROFS || err == EPERM) {
-      log_error("Cannot write in %s: the folder is not writable (%s); nothing was written\n",
-                control_escaped(folder.string()).c_str(), strerror(err));
+      negicc::log_error("Cannot write in %s: the folder is not writable (%s); nothing was written\n",
+                negicc::control_escaped(folder.string()).c_str(), strerror(err));
     } else {
-      log_error("Cannot create %s (%s); nothing was written\n", control_escaped(tmp).c_str(), strerror(err));
+      negicc::log_error("Cannot create %s (%s); nothing was written\n", negicc::control_escaped(tmp).c_str(), strerror(err));
     }
     return "";
   }
@@ -184,8 +184,8 @@ bool OutputSet::commit() {
     std::error_code ec;
     const fs::file_status st = fs::symlink_status(f.real, ec);
     if (fs::exists(st) && !fs::is_regular_file(st)) {
-      log_error("Cannot write %s: something other than a file is there; nothing was replaced\n",
-                control_escaped(f.real).c_str());
+      negicc::log_error("Cannot write %s: something other than a file is there; nothing was replaced\n",
+                negicc::control_escaped(f.real).c_str());
       discard();
       return false;
     }
@@ -197,7 +197,7 @@ bool OutputSet::commit() {
     struct stat old_st;
     if (stat(f.real.c_str(), &old_st) == 0 && S_ISREG(old_st.st_mode)) chmod(f.tmp.c_str(), old_st.st_mode & 07777);
     if (rename(f.tmp.c_str(), f.real.c_str()) != 0) {
-      log_error("Cannot rename %s to %s (%s)\n", control_escaped(f.tmp).c_str(), control_escaped(f.real).c_str(),
+      negicc::log_error("Cannot rename %s to %s (%s)\n", negicc::control_escaped(f.tmp).c_str(), negicc::control_escaped(f.real).c_str(),
                 strerror(errno));
       discard();
       return false;
@@ -233,7 +233,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   if (!attach_profile.empty()) {
     // If the profile to attach is not the psuedo "srgb" profile, the profile will be attached to the TIFF.
     // This is a hack to force LibRaw write the ICC profile in the TIFF without conversion.
-    log_info("Attaching profile: %s\n", control_escaped(attach_profile).c_str());
+    negicc::log_info("Attaching profile: %s\n", negicc::control_escaped(attach_profile).c_str());
     if (attach_profile == "srgb") {
       output_profile = reinterpret_cast<unsigned int*>(sRGB_elle_V2_srgbtrc_icc);
       profile_size = sRGB_elle_V2_srgbtrc_icc_len;
@@ -247,13 +247,13 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
       output_profile = reinterpret_cast<unsigned int*>(LargeRGB_elle_V2_g18_icc);
       profile_size = LargeRGB_elle_V2_g18_icc_len;
     } else {
-      if (read_profile(attach_profile, &output_profile, &profile_size)) {
+      if (negicc::read_profile(attach_profile, &output_profile, &profile_size)) {
         return -1;
       }
       dynamically_allocated = true;
     }
   } else if (!embedded_icc.empty()) {
-    log_info("Attaching profile: [bundle embedded ICC] (%u bytes)\n", (unsigned)embedded_icc.size());
+    negicc::log_info("Attaching profile: [bundle embedded ICC] (%u bytes)\n", (unsigned)embedded_icc.size());
     output_profile = reinterpret_cast<unsigned int*>(const_cast<uint8_t*>(embedded_icc.data()));
     profile_size = (unsigned)embedded_icc.size();
   }
@@ -263,7 +263,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   // A classic TIFF addresses its data with 32-bit offsets: the header, the profile and the strip of three 16-bit
   // samples a pixel must end within them (as write_density_tiff checks, below).
   if (sizeof(tiff_hdr) + (uint64_t)profile_size + (uint64_t)width * height * 6 > 0xffffff00ull) {
-    log_error("The image is too large for a TIFF file (%ux%u)\n", width, height);
+    negicc::log_error("The image is too large for a TIFF file (%ux%u)\n", width, height);
     if (dynamically_allocated && output_profile) free(output_profile);
     return -1;
   }
@@ -271,7 +271,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   tiff_head(proc, &header, profile_size);
   auto* fp = fopen(output.c_str(), "wb+");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", control_escaped(output).c_str());
+    negicc::log_error("Cannot open %s for writing\n", negicc::control_escaped(output).c_str());
     if (dynamically_allocated && output_profile) free(output_profile);
     return -1;
   }
@@ -300,7 +300,7 @@ int write_tiff(LibRaw* proc, const std::string& attach_profile, const std::strin
   ok = (fclose(fp) == 0) && ok;
   if (!ok) {
     // A full disk or another write error: the truncated file is removed (not a device or pipe given as the output).
-    log_error("Failed to write %s\n", control_escaped(output).c_str());
+    negicc::log_error("Failed to write %s\n", negicc::control_escaped(output).c_str());
     std::error_code ec;
     if (std::filesystem::is_regular_file(output, ec)) unlink(output.c_str());
     return -1;
@@ -331,7 +331,7 @@ std::string date_time(long long timestamp, char sep) {
 // that nothing is left half written.
 int finish_write(const std::string& path, bool ok) {
   if (ok) return 0;
-  log_error("Failed to write %s\n", control_escaped(path).c_str());
+  negicc::log_error("Failed to write %s\n", negicc::control_escaped(path).c_str());
   std::error_code ec;
   if (std::filesystem::is_regular_file(path, ec)) remove(path.c_str());
   return -1;
@@ -438,13 +438,13 @@ int write_density_tiff(const std::string& path, const uint16_t* pixels, int widt
   ascii(305, info.software);                               // Software
   if (!date.empty()) ascii(306, date);                     // DateTime: the capture's, when the input records one
   if ((int)entries.size() != n_entries) {
-    log_error("Internal error: the TIFF directory has %d entries, expected %d\n", (int)entries.size(), n_entries);
+    negicc::log_error("Internal error: the TIFF directory has %d entries, expected %d\n", (int)entries.size(), n_entries);
     return -1;
   }
   // A classic TIFF addresses its data with 32-bit offsets: the strip, after the header and the values laid out after
   // the IFD (the description among them), must end within them.
   if ((uint64_t)extra_offset + extra.size() + strip_bytes > 0xffffff00ull) {
-    log_error("The image is too large for a TIFF file (%dx%d, %zu bytes of metadata)\n", width, height,
+    negicc::log_error("The image is too large for a TIFF file (%dx%d, %zu bytes of metadata)\n", width, height,
               description.size());
     return -1;
   }
@@ -473,7 +473,7 @@ int write_density_tiff(const std::string& path, const uint16_t* pixels, int widt
 
   FILE* fp = fopen(path.c_str(), "wb");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
+    negicc::log_error("Cannot open %s for writing\n", negicc::control_escaped(path).c_str());
     return -1;
   }
   if (opened) *opened = true;
@@ -546,11 +546,11 @@ int write_rgb8_tiff(const std::string& path, const uint8_t* rgb, int width, int 
     entries.push_back({305, 2, n, v});
   }
   if ((int)entries.size() != n_entries) {
-    log_error("Internal error: the TIFF directory has %d entries, expected %d\n", (int)entries.size(), n_entries);
+    negicc::log_error("Internal error: the TIFF directory has %d entries, expected %d\n", (int)entries.size(), n_entries);
     return -1;
   }
   if ((uint64_t)extra_offset + extra.size() + strip_bytes > 0xffffff00ull) {
-    log_error("The image is too large for a TIFF file (%dx%d)\n", width, height);
+    negicc::log_error("The image is too large for a TIFF file (%dx%d)\n", width, height);
     return -1;
   }
   entries[strip_entry].value = extra_offset + (uint32_t)extra.size();
@@ -577,7 +577,7 @@ int write_rgb8_tiff(const std::string& path, const uint8_t* rgb, int width, int 
 
   FILE* fp = fopen(path.c_str(), "wb");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
+    negicc::log_error("Cannot open %s for writing\n", negicc::control_escaped(path).c_str());
     return -1;
   }
   bool ok = fwrite(head.data(), 1, head.size(), fp) == head.size();
@@ -605,7 +605,7 @@ void jpeg_write_error_exit(j_common_ptr cinfo) {
 int write_rgb8_jpeg(const std::string& path, const uint8_t* rgb, int width, int height) {
   FILE* fp = fopen(path.c_str(), "wb");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
+    negicc::log_error("Cannot open %s for writing\n", negicc::control_escaped(path).c_str());
     return -1;
   }
   jpeg_compress_struct cinfo;
@@ -615,7 +615,7 @@ int write_rgb8_jpeg(const std::string& path, const uint8_t* rgb, int width, int 
   if (setjmp(jerr.jump)) {
     jpeg_destroy_compress(&cinfo);
     fclose(fp);
-    log_error("JPEG: %s\n", control_escaped(jerr.message).c_str());
+    negicc::log_error("JPEG: %s\n", negicc::control_escaped(jerr.message).c_str());
     return finish_write(path, false);
   }
   jpeg_create_compress(&cinfo);
@@ -642,10 +642,10 @@ int write_rgb8_jpeg(const std::string& path, const uint8_t* rgb, int width, int 
 }
 
 int write_density_dpx(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
-                      const std::string& description, const DensityEncoding& enc, DensityMeasure measure,
+                      const std::string& description, const negicc::DensityEncoding& enc, negicc::DensityMeasure measure,
                       const DensityFileInfo& info, bool* opened) {
   if (enc.bits != 10) {
-    log_error("Internal error: a DPX holds 10-bit density codes\n");
+    negicc::log_error("Internal error: a DPX holds 10-bit density codes\n");
     return -1;
   }
   // The layout is SMPTE ST 268:2014's (DPX, header version V2.0): the file (768 bytes, 5.1), image (640, 5.2) and
@@ -659,13 +659,13 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
   uint32_t user_size = kUserId + (uint32_t)description.size() + 1;
   user_size = (user_size + 7u) & ~7u;
   if (user_size > kMaxUser) {
-    log_error("The density metadata (%u bytes) does not fit a DPX file's user data (1 MiB)\n", user_size);
+    negicc::log_error("The density metadata (%u bytes) does not fit a DPX file's user data (1 MiB)\n", user_size);
     return -1;
   }
   const uint64_t image_bytes = (uint64_t)width * (uint64_t)height * 4;
   const uint32_t image_offset = kHeader + user_size;
   if (image_bytes + image_offset > 0xffffff00ull) {
-    log_error("The image is too large for a DPX file (%dx%d)\n", width, height);
+    negicc::log_error("The image is too large for a DPX file (%dx%d)\n", width, height);
     return -1;
   }
   std::vector<uint8_t> h(image_offset, 0);
@@ -703,7 +703,7 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
   // The transfer characteristic and the colorimetric specification: 1, printing density, for RP 180 (the Cineon
   // convention) and for Academy Printing Density (the code tools know; the element's description says ADX); 0, user
   // defined, for Status M, which is not a printing density.
-  const uint8_t kind = measure == kDensityStatusM ? 0 : 1;
+  const uint8_t kind = measure == negicc::kDensityStatusM ? 0 : 1;
   el[21] = kind;
   el[22] = kind;
   el[23] = 10;                     // bits
@@ -712,8 +712,8 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
   be32(el + 28, image_offset);
   be32(el + 32, 0);
   be32(el + 36, 0);
-  put_str(el + 40, 32, measure == kDensityStatusM ? "Status M density above base"
-                           : measure == kDensityRp180 ? "RP 180 printing density"
+  put_str(el + 40, 32, measure == negicc::kDensityStatusM ? "Status M density above base"
+                           : measure == negicc::kDensityRp180 ? "RP 180 printing density"
                                                       : "ADX10, SMPTE ST 2065-3");
   for (int k = 1; k < 8; ++k) memset(im + 12 + k * 72, 0, 72);
   // Orientation information (256 bytes): undefined but for the original size and the input device.
@@ -738,7 +738,7 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
 
   FILE* fp = fopen(path.c_str(), "wb");
   if (!fp) {
-    log_error("Cannot open %s for writing\n", control_escaped(path).c_str());
+    negicc::log_error("Cannot open %s for writing\n", negicc::control_escaped(path).c_str());
     return -1;
   }
   if (opened) *opened = true;
@@ -757,33 +757,33 @@ int write_density_dpx(const std::string& path, const uint16_t* pixels, int width
   return finish_write(path, ok);
 }
 
-int write_print_clf(const DensityRecord& rec, const DensityPrints& prints, const std::string& write_path) {
+int write_print_clf(const negicc::DensityRecord& rec, const negicc::DensityPrints& prints, const std::string& write_path) {
   if (prints.path.empty()) return 0;
   // A table material's cube (the SP-3000 looks, sp3000_looks.cc) is written at its table's size, so the CLF carries
   // its nodes.
-  const PrintMaterial& m = prints.material;
+  const negicc::PrintMaterial& m = prints.material;
   const std::string nodes =
-      print_clf_nodes(m, kPrintIccPoints, m.table_n > 0 ? m.table_n : kPrintIccCube, prints.frame.clut_fit.get());
+      negicc::print_clf_nodes(m, negicc::kPrintIccPoints, m.table_n > 0 ? m.table_n : negicc::kPrintIccCube, prints.frame.clut_fit.get());
   if (nodes.empty()) {
-    log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
-              control_escaped(m.id).c_str());
+    negicc::log_error("No print CLF for %s: its log exposure range, its curves or its colours are not finite numbers\n",
+              negicc::control_escaped(m.id).c_str());
     return 1;
   }
-  const FramePrint& print = prints.frame;
-  const std::string clf = frame_print_clf(rec, print, nodes);
+  const negicc::FramePrint& print = prints.frame;
+  const std::string clf = negicc::frame_print_clf(rec, print, nodes);
   if (clf.empty()) {
-    log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n",
-              control_escaped(print.id).c_str());
+    negicc::log_error("No print CLF for %s: the density matrix or the APD matrix cannot be inverted\n",
+              negicc::control_escaped(print.id).c_str());
     return 1;
   }
   FILE* f = fopen(write_path.c_str(), "wb");
   const bool ok = f && fwrite(clf.data(), 1, clf.size(), f) == clf.size();
   if ((f && fclose(f) != 0) || !ok) {
-    log_error("Cannot write '%s'\n", control_escaped(prints.path).c_str());
+    negicc::log_error("Cannot write '%s'\n", negicc::control_escaped(prints.path).c_str());
     return 1;
   }
-  log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
-           control_escaped(prints.path).c_str(), control_escaped(print.name).c_str(),
-           control_escaped(print.bracket).c_str(), print.exposure, print.slopes[0], print.slopes[1], print.slopes[2]);
+  negicc::log_info("Wrote '%s': this file as a print on %s, sRGB (bracket %s, exposure %.3f, slopes %.3f %.3f %.3f)\n",
+           negicc::control_escaped(prints.path).c_str(), negicc::control_escaped(print.name).c_str(),
+           negicc::control_escaped(print.bracket).c_str(), print.exposure, print.slopes[0], print.slopes[1], print.slopes[2]);
   return 0;
 }

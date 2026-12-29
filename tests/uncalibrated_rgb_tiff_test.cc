@@ -691,7 +691,7 @@ static void test_curve_fit_guards() {
     std::vector<float> trc0[3];
     const double gains0[3] = {1.0, d_ab.g, d_ab.b};
     print.continuum.trc_at(d_ab.a, gains0, trc0);
-    ::ProfileData p0 = print.prof.data;
+    ProfileData p0 = print.prof.data;
     for (int c = 0; c < 3; ++c) {
       p0.in_trc[c] = trc0[c].data();
       p0.in_trc_size[c] = (int)trc0[c].size();
@@ -849,7 +849,7 @@ static void test_curve_fit_guards() {
       std::vector<float> trc0[3];
       const double gains0[3] = {1.0, 1.0, 1.0};
       print.continuum.trc_at(sky_a, gains0, trc0);
-      ::ProfileData pr0 = print.prof.data;
+      ProfileData pr0 = print.prof.data;
       for (int c = 0; c < 3; ++c) {
         pr0.in_trc[c] = trc0[c].data();
         pr0.in_trc_size[c] = (int)trc0[c].size();
@@ -877,7 +877,7 @@ static void test_curve_fit_guards() {
       std::vector<float> trc0[3];
       const double gains0[3] = {1.0, 1.0, 1.0};
       print.continuum.trc_at(sky_a, gains0, trc0);
-      ::ProfileData pr0 = print.prof.data;
+      ProfileData pr0 = print.prof.data;
       for (int c = 0; c < 3; ++c) {
         pr0.in_trc[c] = trc0[c].data();
         pr0.in_trc_size[c] = (int)trc0[c].size();
@@ -980,7 +980,7 @@ static void test_curve_fit_guards() {
         std::vector<float> trc[3];
         const double gains[3] = {1.0, g_val, b_val};
         pc.trc_at(a_val, gains, trc);
-        ::ProfileData pr = print.prof.data;
+        ProfileData pr = print.prof.data;
         for (int c = 0; c < 3; ++c) {
           pr.in_trc[c] = trc[c].data();
           pr.in_trc_size[c] = (int)trc[c].size();

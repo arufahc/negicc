@@ -61,10 +61,16 @@ struct Rgb {
     float r, g, b;
 };
 
-// Output encodings.
+// Output encodings: the two the shared pixel pipeline encodes directly (sRGB and linear sRGB), plus the host-side
+// encodings (Little-CMS custom ICC, raw pre-profile RGB, density codes, and wide-gamut LargeRGB/ClayRGB).
 enum OutputEncoding : int {
-    ENCODE_SRGB = 0,        // IEC 61966-2-1 transfer curve
-    ENCODE_SRGB_LINEAR = 1  // linear-light sRGB primaries ("srgb-g10")
+    ENCODE_SRGB = 0,         // IEC 61966-2-1 transfer curve, with the highlight shoulder
+    ENCODE_SRGB_LINEAR = 1,  // linear-light sRGB primaries ("srgb-g10")
+    ENCODE_CUSTOM = 2,       // PCS XYZ through Little-CMS into an output ICC profile
+    ENCODE_NONE = 3,         // corrected camera RGB, no film profile applied
+    ENCODE_DENSITY = 4,      // density above the film base as code values (density.cc)
+    ENCODE_LARGE = 5,        // -P large: sRGB render decisions in LargeRGB (ROMM RGB)
+    ENCODE_CLAY = 6          // -P clay: sRGB render decisions in ClayRGB
 };
 
 // Parsed ICC AToB0 pipeline. Pointers refer to host or device memory depending on the backend that runs the

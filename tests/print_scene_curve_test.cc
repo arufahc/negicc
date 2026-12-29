@@ -230,7 +230,7 @@ static void value_at_is_the_table() {
 // little apart.
 struct SyntheticPrint {
   PrintContinuum pc = synthetic_continuum();
-  ::ProfileData prof;
+  ProfileData prof;
   std::vector<float> clut;
   float merged[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   std::vector<uint16_t> grid;
@@ -264,7 +264,7 @@ struct SyntheticPrint {
     std::vector<float> trc[3];
     const double gains[3] = {1.0, g, b};
     p.trc_at(a, gains, trc);
-    ::ProfileData q = prof;
+    ProfileData q = prof;
     for (int c = 0; c < 3; ++c) {
       q.in_trc[c] = trc[c].data();
       q.in_trc_size[c] = (int)trc[c].size();
@@ -473,8 +473,8 @@ static void clut_fit() {
     clut_fit_cells(c, mu, sg, 2.0, -3.0);
     ClutFit m;
     m.build(c, mu.data(), sg.data());
-    ::ProfileData none{};
-    const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ::ENCODE_SRGB);
+    ProfileData none{};
+    const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ENCODE_SRGB);
     auto show = [&](const double v[3], double lab[3]) {
       const Rgb s = to_display(cfg, {(float)std::max(v[0], 0.0), (float)std::max(v[1], 0.0), (float)std::max(v[2], 0.0)});
       const double sh[3] = {s.r, s.g, s.b};
@@ -508,8 +508,8 @@ static void clut_fit() {
     clut_fit_cells(c, mu, sg, 2.0, -3.0);
     ClutFit m;
     m.build(c, mu.data(), sg.data());
-    ::ProfileData none{};
-    const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ::ENCODE_SRGB);
+    ProfileData none{};
+    const PipelineConfig cfg = make_pipeline_config(none, 0.95f, 1.3f, ENCODE_SRGB);
     struct Case {
       double in[3];
       const PipelineConfig* shown;

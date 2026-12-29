@@ -26,7 +26,7 @@
 
 namespace negicc {
 
-class ClutFit;   // search/fit_clut.h
+class ClutFit;   // convert/clut_fit.h
 
 // ====================================================================================================================
 // Print: declarations

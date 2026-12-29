@@ -24,7 +24,6 @@
 #include "convert/color_chain.h"
 #include "print/density.h"
 #include "print/print_clf.h"
-#include "negicc_compat.h"
 
 // ====================================================================================================================
 // Output: declarations
@@ -92,8 +91,8 @@ struct DensityFileInfo {
 int write_density_tiff(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
                        const std::string& description, const DensityFileInfo& info, bool* opened = nullptr);
 int write_density_dpx(const std::string& path, const uint16_t* pixels, int width, int height, int channels,
-                      const std::string& description, const DensityEncoding& enc, DensityMeasure measure,
-                      const DensityFileInfo& info, bool* opened = nullptr);
+                      const std::string& description, const negicc::DensityEncoding& enc,
+                      negicc::DensityMeasure measure, const DensityFileInfo& info, bool* opened = nullptr);
 
 // Writes an 8-bit RGB picture (rgb: height rows of width pixels, three samples each) as a TIFF (one uncompressed
 // strip; software goes in its Software tag) or as a JPEG (quality 95, the colour not subsampled). 0 on success.
@@ -102,6 +101,7 @@ int write_rgb8_jpeg(const std::string& path, const uint8_t* rgb, int width, int 
 
 // Writes the print CLF of a density file (density_prints, the print part) to write_path (its staged path; prints.path
 // is its final name). 0 on success or with no print, 1 when it cannot be written.
-int write_print_clf(const DensityRecord& rec, const DensityPrints& prints, const std::string& write_path);
+int write_print_clf(const negicc::DensityRecord& rec, const negicc::DensityPrints& prints,
+                    const std::string& write_path);
 
 #endif  // NEGICC_IMAGE_WRITER_H

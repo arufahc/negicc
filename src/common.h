@@ -103,6 +103,18 @@ inline std::vector<double> akima_interpolate(const std::vector<double>& x, const
   return out;
 }
 
+// 3x3 row-major matrix inverse (double); returns false when singular or non-finite.
+inline bool invert3(const double m[9], double out[9]) {
+  const double det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                     m[2] * (m[3] * m[7] - m[4] * m[6]);
+  if (!std::isfinite(det) || std::fabs(det) < 1e-12) return false;
+  const double r[9] = {m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
+                       m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
+                       m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3]};
+  for (int k = 0; k < 9; ++k) out[k] = r[k] / det;
+  return true;
+}
+
 // ====================================================================================================================
 // Messages: neg_process's progress, warnings and errors
 // ====================================================================================================================

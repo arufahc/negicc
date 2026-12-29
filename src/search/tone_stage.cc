@@ -506,12 +506,12 @@ ToneCurve tone_plan_for_image(const ToneDescriptors& render, double pred_L2, dou
 
 // ---- The tone stage's plan on a search's result ---------------------------------------------------------------------
 
-void plan_tone_on_render(SearchFrame& fr, const ::ProfileData& pd, const ConversionParams& params,
+void plan_tone_on_render(SearchFrame& fr, const ProfileData& pd, const ConversionParams& params,
                          const ToneHead* tone_head, int encoding, std::vector<float>& features,
                          ToneStagePlan& tp) {
   std::vector<uint8_t> pv;
   int pw = 0, ph = 0;
-  if (tone_head && encoding == ::ENCODE_SRGB) {
+  if (tone_head && encoding == ENCODE_SRGB) {
     fr.render_net_preview(pd, params, pv, pw, ph);
     std::vector<float> mu_f, sg_f, tf;
     if (fr.predict_net(pv, pw, ph, mu_f, sg_f, tf) && tf.size() == (size_t)ToneHead::kInDim) {
@@ -521,7 +521,7 @@ void plan_tone_on_render(SearchFrame& fr, const ::ProfileData& pd, const Convers
   }
   if (!tone_head) {
     tp.skipped = "off";
-  } else if (encoding != ::ENCODE_SRGB) {
+  } else if (encoding != ENCODE_SRGB) {
     tp.skipped = "encoding";
   } else if (features.size() != (size_t)ToneHead::kInDim ||
              !tone_head->run(features.data(), tp.pred_mean, tp.pred_sd)) {
@@ -560,11 +560,11 @@ bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const neg
   }
   const FrameScale scale = frame_scale(bundle, (float)scan_shutter_s, (float)scan_iso, opts);
   fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
-  const ::ProfileData& pd = bundle.targets[idx].film_prof.data;
+  const ProfileData& pd = bundle.targets[idx].film_prof.data;
   // The export's roll-off at the search's result, as the conversion measures it (only the sRGB encoding applies one).
   ConversionParams p = res.params;
   float q995 = 0.0f;
-  p.shoulder = encoding == ::ENCODE_SRGB
+  p.shoulder = encoding == ENCODE_SRGB
                    ? measure_rolloff_x_hi(bundle, pd, frame, scan_shutter_s, scan_iso, p.e, p.g, p.b, opts.crop_ratio,
                                           &q995, opts.film_base_rgb_d, opts.renderer)
                    : 1.0f;

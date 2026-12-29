@@ -445,13 +445,13 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     const negicc::CurveFitOptions fo;
     bool ran = search_scene_at_print(b3, engine, frame, 0.125, 100.0, opts, px, nullptr, r3);
     const ParsedFilmProfile slot0 = b3.targets[c.idx].film_prof;
-    ran = ran && run_curve_fit(b3, engine, frame, 0.125, 100.0, opts, r3, fo, ::ENCODE_SRGB, nullptr, f0, &m0);
+    ran = ran && run_curve_fit(b3, engine, frame, 0.125, 100.0, opts, r3, fo, ENCODE_SRGB, nullptr, f0, &m0);
     check(ran && !same_profile(b3.targets[c.idx].film_prof, slot0), "refit: the fits compose into the slot" + at);
     b3.targets[c.idx].film_prof = slot0;
     ran = ran && search_scene_balance_at(b3, engine, frame, 0.125, 100.0, opts, r3, e2, again3) &&
-          run_curve_fit(b3, engine, frame, 0.125, 100.0, opts, again3, fo, ::ENCODE_SRGB, nullptr, f1, &m1) &&
+          run_curve_fit(b3, engine, frame, 0.125, 100.0, opts, again3, fo, ENCODE_SRGB, nullptr, f1, &m1) &&
           search_scene_at_print(b4, engine, frame, 0.125, 100.0, opts, px2, nullptr, fresh4) &&
-          run_curve_fit(b4, engine, frame, 0.125, 100.0, opts, fresh4, fo, ::ENCODE_SRGB, nullptr, f2, &m2);
+          run_curve_fit(b4, engine, frame, 0.125, 100.0, opts, fresh4, fo, ENCODE_SRGB, nullptr, f2, &m2);
     if (!ran) {
       check(false, "refit: the searches and the fits run" + at);
       continue;
@@ -547,7 +547,7 @@ static void clut_fit_units(const ProfileBundle& bundle, DinoV3Engine& engine, co
   const std::vector<double> want = cells_at(e_search), frame_units = cells_at(r.params.e);
   ProfileBundle b = bundle;
   ClutFitResult out;
-  if (!run_scene_clut_fit(b, engine, frame, shutter, iso, opts, r, ::ENCODE_SRGB, 1.0f, out) || !out.cells) {
+  if (!run_scene_clut_fit(b, engine, frame, shutter, iso, opts, r, ENCODE_SRGB, 1.0f, out) || !out.cells) {
     check(false, "CLUT fit units: the CLUT fit runs and has cells" + at);
     return;
   }

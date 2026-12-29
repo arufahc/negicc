@@ -61,8 +61,8 @@ static bool check_pixel_shift_files(const std::vector<std::string>& files) {
       if (files[i] == files[j] ||
           (std::filesystem::exists(files[i], ec) && std::filesystem::exists(files[j], ec) &&
            std::filesystem::equivalent(files[i], files[j], ec))) {
-        log_error("4-shot pixel shift requires 4 distinct RAW files (duplicate: %s)\n",
-                control_escaped(files[i]).c_str());
+        negicc::log_error("4-shot pixel shift requires 4 distinct RAW files (duplicate: %s)\n",
+                negicc::control_escaped(files[i]).c_str());
         return false;
       }
     }
@@ -70,7 +70,7 @@ static bool check_pixel_shift_files(const std::vector<std::string>& files) {
   // The camera's group tags decide when the files carry them: one group of four, in shot order. Without tags the
   // file counters must increase from frame to frame, modulo the counter's wrap (DCF numbers files 0001-9999, so a
   // Sony DSC09999 is followed by DSC00001): each step forward, by less than half the counter's range.
-  PixelShiftTags group_tags[4];
+  negicc::PixelShiftTags group_tags[4];
   for (size_t i = 0; i < 4; ++i) {
     LibRaw probe;
     if (probe.open_file(files[i].c_str()) != LIBRAW_SUCCESS) continue;  // the load reports it
@@ -80,14 +80,14 @@ static bool check_pixel_shift_files(const std::vector<std::string>& files) {
     group_tags[i].num_in_group = sony.numInPixelShiftGroup;
   }
   std::string group_err;
-  const PixelShiftGroupCheck group = check_pixel_shift_group(group_tags, group_err);
-  if (group == PixelShiftGroupCheck::kBad) {
-    log_error("%s\n", group_err.c_str());
+  const negicc::PixelShiftGroupCheck group = negicc::check_pixel_shift_group(group_tags, group_err);
+  if (group == negicc::PixelShiftGroupCheck::kBad) {
+    negicc::log_error("%s\n", group_err.c_str());
     return false;
   }
   int trailing_idx[4] = {-1, -1, -1, -1};
   int idx_mod = 1;
-  bool all_have_idx = group == PixelShiftGroupCheck::kNoTags;
+  bool all_have_idx = group == negicc::PixelShiftGroupCheck::kNoTags;
   for (size_t i = 0; all_have_idx && i < 4; ++i) {
     const std::string stem = std::filesystem::path(files[i]).stem().string();
     size_t p = stem.size();
@@ -107,7 +107,7 @@ static bool check_pixel_shift_files(const std::vector<std::string>& files) {
     if (step == 0 || 2 * step >= idx_mod) in_order = false;
   }
   if (all_have_idx && !in_order) {
-    log_error("4-shot pixel shift files are out of frame order\n");
+    negicc::log_error("4-shot pixel shift files are out of frame order\n");
     return false;
   }
   return true;
@@ -146,7 +146,7 @@ static bool parse_int(const std::string& item, int& x) {
 
 static bool parse_roi(const std::vector<std::string>& roi_tokens, Options& o) {
   if (roi_tokens.empty()) {
-    log_error("--roi requires arguments\n");
+    negicc::log_error("--roi requires arguments\n");
     return false;
   }
   if (roi_tokens[0] == "auto") {
@@ -157,30 +157,30 @@ static bool parse_roi(const std::vector<std::string>& roi_tokens, Options& o) {
       } else if (roi_tokens[1] == "v" || roi_tokens[1] == "V") {
         o.roi_axis_hint = 'v';
       } else {
-        log_error("Invalid --roi auto axis hint '%s' (must be 'h' or 'v')\n", control_escaped(roi_tokens[1]).c_str());
+        negicc::log_error("Invalid --roi auto axis hint '%s' (must be 'h' or 'v')\n", negicc::control_escaped(roi_tokens[1]).c_str());
         return false;
       }
     }
     if (roi_tokens.size() > 2) {
-      log_error("Too many arguments for --roi auto\n");
+      negicc::log_error("Too many arguments for --roi auto\n");
       return false;
     }
     return true;
   }
   if (roi_tokens.size() < 4) {
-    log_error("--roi requires at least 4 arguments: x y w h [rot_cw [hflip [vflip]]]\n");
+    negicc::log_error("--roi requires at least 4 arguments: x y w h [rot_cw [hflip [vflip]]]\n");
     return false;
   }
   // Each value a whole integer ("100.5" and "100px" are refused), and the flips 0 or 1.
   int v[7] = {0, 0, 0, 0, 0, 0, 0};
   for (size_t i = 0; i < roi_tokens.size() && i < 7; ++i) {
     if (!parse_int(roi_tokens[i], v[i])) {
-      log_error("Invalid --roi value '%s': each must be an integer\n", control_escaped(roi_tokens[i]).c_str());
+      negicc::log_error("Invalid --roi value '%s': each must be an integer\n", negicc::control_escaped(roi_tokens[i]).c_str());
       return false;
     }
     if (i >= 5 && v[i] != 0 && v[i] != 1) {
-      log_error("Invalid --roi %s '%s': it must be 0 or 1\n", i == 5 ? "hflip" : "vflip",
-                control_escaped(roi_tokens[i]).c_str());
+      negicc::log_error("Invalid --roi %s '%s': it must be 0 or 1\n", i == 5 ? "hflip" : "vflip",
+                negicc::control_escaped(roi_tokens[i]).c_str());
       return false;
     }
   }
@@ -190,7 +190,7 @@ static bool parse_roi(const std::vector<std::string>& roi_tokens, Options& o) {
   if (roi_tokens.size() >= 7) o.vflip = v[6] != 0;
   o.has_roi = true;
   if (o.roi[0] < 0 || o.roi[1] < 0 || o.roi[2] <= 0 || o.roi[3] <= 0) {
-    log_error("Invalid --roi [%d, %d, %d, %d]: x and y must be >= 0 and w and h must be > 0\n",
+    negicc::log_error("Invalid --roi [%d, %d, %d, %d]: x and y must be >= 0 and w and h must be > 0\n",
             o.roi[0], o.roi[1], o.roi[2], o.roi[3]);
     return false;
   }
@@ -474,7 +474,7 @@ static const std::vector<OptionSpec>& option_specs() {
           "carries that print's A, g and b. On a white-light bundle the print fits its own green and blue curves "
           "after its search (--fit_curves auto or on; off: none; DESIGN.md 5.5), on its own render, jointly with its "
           "g and b, then re-meters A, on every material, SP-3000 looks included. Give --print once. "
-          "Without a name, --print lists the print materials built in and their keys. ").help_tail(print_settings_help)
+          "Without a name, --print lists the print materials built in and their keys. ").help_tail(negicc::print_settings_help)
           .repeatable(),
       flag_option({"--scene"},
           "The scene picture in place of the print a picture output (-P srgb, srgb-g10, clay, large, an ICC profile) "
@@ -703,11 +703,11 @@ static int run_listing_options(int ac, char* av[]) {
     // arguments and no material (at the end of the command line or before another flag), it is refused here so that
     // the next flag is not taken as the material's name.
     if (strcmp(av[i], "--print") == 0 && ac == 2) {
-      for (const PrintKind* kind : print_kinds()) {
+      for (const negicc::PrintKind* kind : negicc::print_kinds()) {
         std::string keys;
-        for (const PrintKey& key : kind->keys) keys += (keys.empty() ? "" : ", ") + std::string(key.name);
-        for (const PrintMaterial& m : kind->built_in(nullptr, "")) {
-          log_info("--print %s  (%s; keys: %s)%s\n", m.id.c_str(), m.name.c_str(), keys.c_str(),
+        for (const negicc::PrintKey& key : kind->keys) keys += (keys.empty() ? "" : ", ") + std::string(key.name);
+        for (const negicc::PrintMaterial& m : kind->built_in(nullptr, "")) {
+          negicc::log_info("--print %s  (%s; keys: %s)%s\n", m.id.c_str(), m.name.c_str(), keys.c_str(),
                    m.id == kDefaultPrintMaterial
                        ? "  the default print of a picture output (--scene: the scene picture)"
                        : "");
@@ -716,51 +716,51 @@ static int run_listing_options(int ac, char* av[]) {
       return -1;
     }
     if (strcmp(av[i], "--print") == 0 && (i + 1 == ac || av[i + 1][0] == '-')) {
-      log_error("--print needs a print material (a built-in id or a spektrafilm print profile's path); --print alone "
+      negicc::log_error("--print needs a print material (a built-in id or a spektrafilm print profile's path); --print alone "
                 "lists them\n");
       return 1;
     }
     if (strcmp(av[i], "--list_profiles") == 0) {
-      for (const std::string& key : list_embedded_bundles()) {
+      for (const std::string& key : negicc::list_embedded_bundles()) {
         // Every bundle listed is one that loads: the build runs this after linking, so a bundle the parser rejects
         // (profile_bundle.cc) fails the build instead of a conversion.
         try {
-          ProfileBundle bundle;
-          load_embedded_bundle(key, bundle);
+          negicc::ProfileBundle bundle;
+          negicc::load_embedded_bundle(key, bundle);
         } catch (const std::exception& e) {
-          log_error("Built-in profile bundle %s cannot be read: %s\n", key.c_str(), e.what());
+          negicc::log_error("Built-in profile bundle %s cannot be read: %s\n", key.c_str(), e.what());
           return 1;
         }
         // Keys are "<Stock>-<camera>-<Light>".
         std::string stock = key.substr(0, key.find('-'));
         for (char& ch : stock) ch = (char)std::tolower((unsigned char)ch);
         const std::string light = key.substr(key.find_last_of('-') + 1);
-        log_info("--film_stock %s --light_source %s  (%s)\n", stock.c_str(),
+        negicc::log_info("--film_stock %s --light_source %s  (%s)\n", stock.c_str(),
                light == "TriLED" ? "tri" : light == "D65" ? "d65" : light.c_str(), key.c_str());
       }
       for (const negicc::BuiltinFilmStock& fs : negicc::builtin_film_stocks()) {
         // Validate every built-in datasheet film stock on parse so a broken JSON fails the build without paying for
         // 26 full spectral matrix fits on every --list_profiles invocation (film_stock_test covers full synthesis).
-        const EmbeddedFile* ef = negicc::find_builtin_film_stock(fs.id);
+        const negicc::EmbeddedFile* ef = negicc::find_builtin_film_stock(fs.id);
         if (!ef) {
-          log_error("Built-in film stock %s is missing from embedded data\n", fs.id.c_str());
+          negicc::log_error("Built-in film stock %s is missing from embedded data\n", fs.id.c_str());
           return 1;
         }
         const std::string text(reinterpret_cast<const char*>(ef->data), ef->size);
-        FilmModel fm;
+        negicc::FilmModel fm;
         std::string err;
         if (!negicc::parse_spektrafilm_film_model(text, fs.id, fm, err)) {
-          log_error("Built-in film stock %s cannot be read: %s\n", fs.id.c_str(), err.c_str());
+          negicc::log_error("Built-in film stock %s cannot be read: %s\n", fs.id.c_str(), err.c_str());
           return 1;
         }
-        log_info("--film_stock %s --light_source d65  (%s, datasheet, print emulation only; donor: Portra400-A7R4-D65)\n",
-                 fs.id.c_str(), control_escaped(fs.name).c_str());
-        log_info("--film_stock %s --light_source tri  (%s, datasheet, print emulation only; donor: Portra400-A7R4-TriLED)\n",
-                 fs.id.c_str(), control_escaped(fs.name).c_str());
+        negicc::log_info("--film_stock %s --light_source d65  (%s, datasheet, print emulation only; donor: Portra400-A7R4-D65)\n",
+                 fs.id.c_str(), negicc::control_escaped(fs.name).c_str());
+        negicc::log_info("--film_stock %s --light_source tri  (%s, datasheet, print emulation only; donor: Portra400-A7R4-TriLED)\n",
+                 fs.id.c_str(), negicc::control_escaped(fs.name).c_str());
       }
-      log_info("--film_stock c41 --light_source d65  (Generic C-41 baseline, print emulation only; donor: "
+      negicc::log_info("--film_stock c41 --light_source d65  (Generic C-41 baseline, print emulation only; donor: "
                "Portra400-A7R4-D65)\n");
-      log_info("--film_stock c41 --light_source tri  (Generic C-41 baseline, print emulation only; donor: "
+      negicc::log_info("--film_stock c41 --light_source tri  (Generic C-41 baseline, print emulation only; donor: "
                "Portra400-A7R4-TriLED)\n");
       return -1;
     }
@@ -773,23 +773,23 @@ static bool validate_inputs(const argparse::ArgumentParser& parser, Options& o) 
   o.files = parser.get<std::vector<std::string>>("raw_files");
   const auto& files = o.files;
   if (files.size() == 2 || files.size() > 4) {
-    log_error("Give one RAW, DNG, TIFF or JPEG file, three captures (one per light: red, green, blue) "
+    negicc::log_error("Give one RAW, DNG, TIFF or JPEG file, three captures (one per light: red, green, blue) "
                     "or the four RAW files of a pixel shift capture\n");
     return false;
   }
-  o.input_mode = files.size() == 3 ? InputMode::kThreeShot
-                 : files.size() == 1 && (negicc::is_jpeg_file(files[0]) || !libraw_opens(files[0]))
-                     ? InputMode::kRgbFile
-                 : files.size() == 1 && is_linear_dng(files[0]) ? InputMode::kLinearDng
-                                                                : InputMode::kRaw;
-  o.tiff_input = o.input_mode == InputMode::kRgbFile && !negicc::is_jpeg_file(files[0]);
+  o.input_mode = files.size() == 3 ? negicc::InputMode::kThreeShot
+                 : files.size() == 1 && (negicc::is_jpeg_file(files[0]) || !negicc::libraw_opens(files[0]))
+                     ? negicc::InputMode::kRgbFile
+                 : files.size() == 1 && negicc::is_linear_dng(files[0]) ? negicc::InputMode::kLinearDng
+                                                                : negicc::InputMode::kRaw;
+  o.tiff_input = o.input_mode == negicc::InputMode::kRgbFile && !negicc::is_jpeg_file(files[0]);
   // The scanning light the input implies, for the built-in bundle when --light_source is not given: a linear DNG, a
   // JPEG or a TIFF is white light, three captures one per light are TriLED. A TIFF also takes tri (camera RGB).
-  o.implied_light = o.input_mode == InputMode::kRaw ? nullptr
-                    : o.input_mode == InputMode::kThreeShot ? "tri"
+  o.implied_light = o.input_mode == negicc::InputMode::kRaw ? nullptr
+                    : o.input_mode == negicc::InputMode::kThreeShot ? "tri"
                                                             : "d65";
-  if (o.input_mode != InputMode::kRaw && parser.is_used("--flat")) {
-    log_error("--flat applies to a single CFA RAW or a pixel shift capture\n");
+  if (o.input_mode != negicc::InputMode::kRaw && parser.is_used("--flat")) {
+    negicc::log_error("--flat applies to a single CFA RAW or a pixel shift capture\n");
     return false;
   }
   if (files.size() == 4 && !check_pixel_shift_files(files)) return false;
@@ -802,7 +802,7 @@ static bool validate_probe(const argparse::ArgumentParser& parser, Options& o) {
   // The probe's sets and offsets do nothing without the probe file they go into.
   for (const char* f : {"--probe_params", "--probe_stops"}) {
     if (parser.is_used(f) && o.probe_intent.empty()) {
-      log_error("%s needs --probe_intent: it sets what the probe file records\n", f);
+      negicc::log_error("%s needs --probe_intent: it sets what the probe file records\n", f);
       return false;
     }
   }
@@ -815,13 +815,13 @@ static bool validate_probe(const argparse::ArgumentParser& parser, Options& o) {
     int target = -1, used = 0;
     if (std::sscanf(item.c_str(), "%d,%f,%f,%f%n", &target, &p[1], &p[2], &p[3], &used) != 4 ||
         used != (int)item.size()) {
-      log_error("--probe_params: \"%s\" is not target,E,g,b (target an integer)\n", control_escaped(item).c_str());
+      negicc::log_error("--probe_params: \"%s\" is not target,E,g,b (target an integer)\n", negicc::control_escaped(item).c_str());
       return false;
     }
     p[0] = (float)target;
     if (!(std::isfinite(p[1]) && p[1] > 0.0f && std::isfinite(p[2]) && p[2] > 0.0f && std::isfinite(p[3]) &&
           p[3] > 0.0f)) {
-      log_error("--probe_params: \"%s\": E, g and b must be positive numbers\n", control_escaped(item).c_str());
+      negicc::log_error("--probe_params: \"%s\": E, g and b must be positive numbers\n", negicc::control_escaped(item).c_str());
       return false;
     }
     o.probe_params.push_back(p);
@@ -830,7 +830,7 @@ static bool validate_probe(const argparse::ArgumentParser& parser, Options& o) {
   if (o.probe_stops.empty()) o.probe_stops.push_back(0.0f);
   for (const float s : o.probe_stops) {
     if (!std::isfinite(s)) {
-      log_error("--probe_stops must be finite numbers\n");
+      negicc::log_error("--probe_stops must be finite numbers\n");
       return false;
     }
   }
@@ -842,7 +842,7 @@ static bool validate_numbers(const argparse::ArgumentParser& parser, Options& o)
   o.dino_iters = parser.get<int>("--dino_iters");
   o.dino_iters_given = parser.is_used("--dino_iters");
   if (o.dino_iters <= 0) {
-    log_error("--dino_iters must be positive (got %d)\n", o.dino_iters);
+    negicc::log_error("--dino_iters must be positive (got %d)\n", o.dino_iters);
     return false;
   }
   o.r_coeff = parser.get<std::vector<float>>("--r_coeff");
@@ -862,7 +862,7 @@ static bool validate_numbers(const argparse::ArgumentParser& parser, Options& o)
   o.warmth = parser.get<float>("--warmth");
   o.knobs_given = parser.is_used("--brightness") || parser.is_used("--tint") || parser.is_used("--warmth");
   if (!std::isfinite(o.brightness) || !std::isfinite(o.tint) || !std::isfinite(o.warmth)) {
-    log_error("--brightness, --tint and --warmth must be finite numbers\n");
+    negicc::log_error("--brightness, --tint and --warmth must be finite numbers\n");
     return false;
   }
   // E and the gains scale the input matrix: given, each must be a finite positive number.
@@ -870,7 +870,7 @@ static bool validate_numbers(const argparse::ArgumentParser& parser, Options& o)
                                            std::make_tuple("--gain_g", o.gain_g_given, o.gain_g),
                                            std::make_tuple("--gain_b", o.gain_b_given, o.gain_b)}) {
     if (given && !(std::isfinite(value) && value > 0.0f)) {
-      log_error("%s must be a finite number above 0 (got %g)\n", name, (double)value);
+      negicc::log_error("%s must be a finite number above 0 (got %g)\n", name, (double)value);
       return false;
     }
   }
@@ -879,7 +879,7 @@ static bool validate_numbers(const argparse::ArgumentParser& parser, Options& o)
                                   std::make_pair("--b_coeff", &o.b_coeff)}) {
     for (const float c : *row) {
       if (!std::isfinite(c)) {
-        log_error("%s must be finite numbers\n", name);
+        negicc::log_error("%s must be finite numbers\n", name);
         return false;
       }
     }
@@ -898,7 +898,7 @@ static bool validate_roi(const argparse::ArgumentParser& parser, Options& o) {
   if (parser.get<bool>("--hflip")) o.hflip = true;
   if (parser.get<bool>("--vflip")) o.vflip = true;
   if (o.rot_cw % 90 != 0) {
-    log_error("Rotation must be a multiple of 90 degrees (got %d)\n", o.rot_cw);
+    negicc::log_error("Rotation must be a multiple of 90 degrees (got %d)\n", o.rot_cw);
     return false;
   }
   o.rot_cw = ((o.rot_cw % 360) + 360) % 360;   // 0, 90, 180 or 270: -90 is 270, 360 is 0
@@ -908,10 +908,10 @@ static bool validate_roi(const argparse::ArgumentParser& parser, Options& o) {
   // format.
   o.film_format_given = parser.is_used("--film_format");
   const std::string film_format_arg = parser.get<std::string>("--film_format");
-  o.film_format = film_format_from_name(film_format_arg);
-  if (o.film_format == FILM_FORMAT_AUTO && film_format_arg != "auto") {
-    log_error("Invalid --film_format '%s' (must be 35mm, 645, 6x6, 6x7, 6x9, or auto)\n",
-              control_escaped(film_format_arg).c_str());
+  o.film_format = negicc::film_format_from_name(film_format_arg);
+  if (o.film_format == negicc::FILM_FORMAT_AUTO && film_format_arg != "auto") {
+    negicc::log_error("Invalid --film_format '%s' (must be 35mm, 645, 6x6, 6x7, 6x9, or auto)\n",
+              negicc::control_escaped(film_format_arg).c_str());
     return false;
   }
   return true;
@@ -936,9 +936,9 @@ static bool validate_fit_curves(const argparse::ArgumentParser& parser, Options&
       float v[10];
       for (size_t i = 0; i < fc.size(); ++i) {
         if (!parse_number(fc[i], v[i])) {
-          log_error("--fit_curves: '%s' is not a number (give off, auto, on, or "
+          negicc::log_error("--fit_curves: '%s' is not a number (give off, auto, on, or "
                     "ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB with u_loG,u_loB appended for a held curve)\n",
-                    control_escaped(fc[i]).c_str());
+                    negicc::control_escaped(fc[i]).c_str());
           return false;
         }
       }
@@ -954,12 +954,12 @@ static bool validate_fit_curves(const argparse::ArgumentParser& parser, Options&
         if (fc.size() == 10) o.input_curves.u_lo[i] = v[8 + i];
         o.input_curves.hold = fc.size() == 10;
         if (!(o.input_curves.ref[i] > 0.0f)) {
-          log_error("--fit_curves: refG and refB must be positive\n");
+          negicc::log_error("--fit_curves: refG and refB must be positive\n");
           return false;
         }
       }
     } else {
-      log_error("--fit_curves takes off, auto, on, or recorded curves: ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB (eight "
+      negicc::log_error("--fit_curves takes off, auto, on, or recorded curves: ref:refG,refB,u_medG,u_medB,aG,kG,aB,kB (eight "
                 "comma-separated numbers), ten for a held curve (and u_loG,u_loB)\n");
       return false;
     }
@@ -984,7 +984,7 @@ static bool validate_dino(const argparse::ArgumentParser& parser, Options& o) {
     while (std::getline(ss, entry, ',')) {
       any = true;
       if (entry.empty()) {
-        log_error("--dino: an empty entry in '%s'\n", control_escaped(v).c_str());
+        negicc::log_error("--dino: an empty entry in '%s'\n", negicc::control_escaped(v).c_str());
         return false;
       }
       int h = 0;
@@ -1001,30 +1001,30 @@ static bool validate_dino(const argparse::ArgumentParser& parser, Options& o) {
           h = k;
           path = entry.substr(colon + 1);
         } else if (word) {
-          log_error("--dino: unknown head '%s' in '%s' (heads: intent, neutral, tone, skin)\n",
-                    control_escaped(name).c_str(),
-                    control_escaped(entry).c_str());
+          negicc::log_error("--dino: unknown head '%s' in '%s' (heads: intent, neutral, tone, skin)\n",
+                    negicc::control_escaped(name).c_str(),
+                    negicc::control_escaped(entry).c_str());
           return false;
         }
       }
       if (path.empty()) {
-        log_error("--dino: the entry '%s' has no path\n", control_escaped(entry).c_str());
+        negicc::log_error("--dino: the entry '%s' has no path\n", negicc::control_escaped(entry).c_str());
         return false;
       }
       if (seen[h]) {
-        log_error("--dino: the %s head is given twice\n", heads[h]);
+        negicc::log_error("--dino: the %s head is given twice\n", heads[h]);
         return false;
       }
       seen[h] = true;
       *dst[h] = path;
       // A head's file is checked here: it is read only where its stage runs, so a missing one would go unsaid.
-      if (h > 0 && !is_regular_file(path)) {
-        log_error("--dino %s: \"%s\" is not a file\n", heads[h], control_escaped(path).c_str());
+      if (h > 0 && !negicc::is_regular_file(path)) {
+        negicc::log_error("--dino %s: \"%s\" is not a file\n", heads[h], negicc::control_escaped(path).c_str());
         return false;
       }
     }
     if (!any || (!v.empty() && v.back() == ',')) {
-      log_error("--dino: an empty entry in '%s'\n", control_escaped(v).c_str());
+      negicc::log_error("--dino: an empty entry in '%s'\n", negicc::control_escaped(v).c_str());
       return false;
     }
   }
@@ -1072,11 +1072,11 @@ static bool validate_skin(const argparse::ArgumentParser& parser, Options& o) {
     if (name == "mask_out" || name == "mask_in") {
       std::string& file = name == "mask_out" ? o.skin_mask_out : o.skin_mask_in;
       if (!file.empty()) {
-        log_error("--skin: %s is given twice\n", name.c_str());
+        negicc::log_error("--skin: %s is given twice\n", name.c_str());
         return false;
       }
       if (eq == std::string::npos || eq + 1 == entry.size()) {
-        log_error("--skin: %s needs a file (%s=<file>)\n", name.c_str(), name.c_str());
+        negicc::log_error("--skin: %s needs a file (%s=<file>)\n", name.c_str(), name.c_str());
         return false;
       }
       file = entry.substr(eq + 1);
@@ -1084,20 +1084,20 @@ static bool validate_skin(const argparse::ArgumentParser& parser, Options& o) {
         // Before the conversion runs, not after it: the file is there to be read, and is a file (a folder opens on
         // Linux, and a pipe would block here).
         std::error_code ec;
-        if (std::filesystem::exists(file, ec) && !is_regular_file(file)) {
-          log_error("--skin: mask_in '%s' is not a file\n", control_escaped(file).c_str());
+        if (std::filesystem::exists(file, ec) && !negicc::is_regular_file(file)) {
+          negicc::log_error("--skin: mask_in '%s' is not a file\n", negicc::control_escaped(file).c_str());
           return false;
         }
         FILE* f = fopen(file.c_str(), "rb");
         if (!f) {
-          log_error("--skin: mask_in cannot read '%s' (%s)\n", control_escaped(file).c_str(), strerror(errno));
+          negicc::log_error("--skin: mask_in cannot read '%s' (%s)\n", negicc::control_escaped(file).c_str(), strerror(errno));
           return false;
         }
         fclose(f);
       }
       if (name == "mask_out" && !skin_overlay_is_tiff(file) && !skin_overlay_is_jpeg(file)) {
-        log_error("--skin: mask_out writes a TIFF or a JPEG: the file's name ends in .tif, .tiff, .jpg or .jpeg, "
-                  "not as '%s' does\n", control_escaped(file).c_str());
+        negicc::log_error("--skin: mask_out writes a TIFF or a JPEG: the file's name ends in .tif, .tiff, .jpg or .jpeg, "
+                  "not as '%s' does\n", negicc::control_escaped(file).c_str());
         return false;
       }
       continue;
@@ -1106,17 +1106,17 @@ static bool validate_skin(const argparse::ArgumentParser& parser, Options& o) {
     for (Setting& k : settings)
       if (name == k.name) st = &k;
     if (!st) {
-      log_error("--skin: unknown setting '%s' (%s)\n", control_escaped(entry).c_str(), usage);
+      negicc::log_error("--skin: unknown setting '%s' (%s)\n", negicc::control_escaped(entry).c_str(), usage);
       return false;
     }
     if (st->seen) {
-      log_error("--skin: %s is given twice\n", st->name);
+      negicc::log_error("--skin: %s is given twice\n", st->name);
       return false;
     }
     st->seen = true;
     if (eq == std::string::npos) {
       if (name != "portra") {
-        log_error("--skin: %s needs a value (%s=<number>)\n", st->name, st->name);
+        negicc::log_error("--skin: %s needs a value (%s=<number>)\n", st->name, st->name);
         return false;
       }
       o.skin_portra = true;
@@ -1126,15 +1126,15 @@ static bool validate_skin(const argparse::ArgumentParser& parser, Options& o) {
     char* end = nullptr;
     const float x = std::strtof(num.c_str(), &end);
     if (num.empty() || !end || *end != '\0' || !std::isfinite(x) || x < st->lo || x > st->hi) {
-      log_error("--skin: %s takes a number from %g to %g, not '%s'\n", st->name, st->lo, st->hi,
-                control_escaped(num).c_str());
+      negicc::log_error("--skin: %s takes a number from %g to %g, not '%s'\n", st->name, st->lo, st->hi,
+                negicc::control_escaped(num).c_str());
       return false;
     }
     *st->value = x;
     if (name == "portra") o.skin_portra = true;
   }
   if (!any || (!v.empty() && v.back() == ',')) {
-    log_error("--skin: an empty setting in '%s' (%s)\n", control_escaped(v).c_str(), usage);
+    negicc::log_error("--skin: an empty setting in '%s' (%s)\n", negicc::control_escaped(v).c_str(), usage);
     return false;
   }
   return true;
@@ -1149,7 +1149,7 @@ static bool validate_fit_clut(const argparse::ArgumentParser& parser, Options& o
     o.fit_clut = v == "on" ? Options::kFitClutOn : v == "off" ? Options::kFitClutOff : Options::kFitClutAuto;
     return true;
   }
-  log_error("--fit_clut takes auto, on or off, not '%s'\n", control_escaped(v).c_str());
+  negicc::log_error("--fit_clut takes auto, on or off, not '%s'\n", negicc::control_escaped(v).c_str());
   return false;
 }
 
@@ -1162,7 +1162,7 @@ static bool validate_tone_stage(const argparse::ArgumentParser& parser, Options&
   }
   if (v == "highlights_first" || v == "least_total") {
     o.tone_stage = Options::kToneStageAuto;
-    o.tone_fallback = v == "highlights_first" ? kToneFallbackHighlightsFirst : kToneFallbackLeastTotal;
+    o.tone_fallback = v == "highlights_first" ? negicc::kToneFallbackHighlightsFirst : negicc::kToneFallbackLeastTotal;
     return true;
   }
   const std::string pre = "curve:";
@@ -1175,9 +1175,9 @@ static bool validate_tone_stage(const argparse::ArgumentParser& parser, Options&
       return true;
     }
   }
-  log_error("--tone_stage takes auto, on, off, highlights_first, least_total, or recorded values: curve: followed by 4 "
+  negicc::log_error("--tone_stage takes auto, on, off, highlights_first, least_total, or recorded values: curve: followed by 4 "
             "comma-separated numbers, not '%s'\n",
-            control_escaped(v).c_str());
+            negicc::control_escaped(v).c_str());
   return false;
 }
 
@@ -1188,7 +1188,7 @@ static bool validate_material(const argparse::ArgumentParser& parser, Options& o
   if (v == "c41") {
     o.material = Options::kMaterialC41;
     if (parser.is_used("--film_exposure")) {
-      log_error("--film_exposure exposes the film of --material virtual; a scan's film is already exposed\n");
+      negicc::log_error("--film_exposure exposes the film of --material virtual; a scan's film is already exposed\n");
       return false;
     }
     return true;
@@ -1197,8 +1197,8 @@ static bool validate_material(const argparse::ArgumentParser& parser, Options& o
     o.material = Options::kMaterialVirtual;
     return true;
   }
-  log_error("--material takes c41 (a scan of a colour negative) or virtual (a photograph of a scene), not '%s'\n",
-            control_escaped(v).c_str());
+  negicc::log_error("--material takes c41 (a scan of a colour negative) or virtual (a photograph of a scene), not '%s'\n",
+            negicc::control_escaped(v).c_str());
   return false;
 }
 
@@ -1214,38 +1214,38 @@ static bool validate_virtual(const argparse::ArgumentParser& parser, Options& o)
     bool taken = false;
     for (const char* t : kTaken) taken = taken || std::strcmp(name, t) == 0;
     if (!taken && parser.is_used(spec.names.first)) {
-      log_error("%s applies to a scan of a negative, not to --material virtual (it takes --film_stock, --print, -P, "
+      negicc::log_error("%s applies to a scan of a negative, not to --material virtual (it takes --film_stock, --print, -P, "
                 "--film_exposure, --quality, --no-metadata and -o)\n", name);
       return false;
     }
   }
-  if (o.files.size() != 1 || o.input_mode != InputMode::kRaw) {
-    log_error("--material virtual takes one camera RAW (a photograph of a scene), not %s\n",
+  if (o.files.size() != 1 || o.input_mode != negicc::InputMode::kRaw) {
+    negicc::log_error("--material virtual takes one camera RAW (a photograph of a scene), not %s\n",
               o.files.size() != 1                        ? "several files"
-              : o.input_mode == InputMode::kLinearDng ? "a linear DNG"
+              : o.input_mode == negicc::InputMode::kLinearDng ? "a linear DNG"
                                                       : "a TIFF or a JPEG");
     return false;
   }
   if (!parser.is_used("--film_stock")) {
-    log_error("--material virtual needs --film_stock: the film the scene is exposed on\n");
+    negicc::log_error("--material virtual needs --film_stock: the film the scene is exposed on\n");
     return false;
   }
   o.film_stock = parser.get<std::string>("--film_stock");
   if (!std::isfinite(o.film_exposure) || std::fabs(o.film_exposure) > 5.0f) {
-    log_error("--film_exposure takes -5 to 5 stops\n");
+    negicc::log_error("--film_exposure takes -5 to 5 stops\n");
     return false;
   }
   o.colorspace = parser.is_used("--colorspace") ? parser.get<std::string>("--colorspace") : std::string("srgb");
   if (o.colorspace != "srgb" && o.colorspace != "srgb-g10" && o.colorspace != "srgb-linear" &&
       o.colorspace != "clay" && o.colorspace != "large") {
-    log_error("--material virtual writes -P srgb, srgb-g10, clay or large, not '%s'\n",
-              control_escaped(o.colorspace).c_str());
+    negicc::log_error("--material virtual writes -P srgb, srgb-g10, clay or large, not '%s'\n",
+              negicc::control_escaped(o.colorspace).c_str());
     return false;
   }
   if (!validate_print(parser, o)) return false;
   std::string why;
-  if (o.print.material.empty() && !split_print_value(kDefaultPrintMaterial, o.print, why)) {
-    log_error("The default print %s: %s\n", kDefaultPrintMaterial, why.c_str());
+  if (o.print.material.empty() && !negicc::split_print_value(kDefaultPrintMaterial, o.print, why)) {
+    negicc::log_error("The default print %s: %s\n", kDefaultPrintMaterial, why.c_str());
     return false;
   }
   o.quality = parser.get<int>("--quality");
@@ -1258,7 +1258,7 @@ static bool validate_virtual(const argparse::ArgumentParser& parser, Options& o)
 static bool validate_film_base(const argparse::ArgumentParser& parser, Options& o) {
   const std::string fb = parser.get<std::string>("--film_base");
   if (fb.empty()) {
-    log_error("--film_base takes auto, scan or a capture of unexposed film, <file>[:x,y,w,h]\n");
+    negicc::log_error("--film_base takes auto, scan or a capture of unexposed film, <file>[:x,y,w,h]\n");
     return false;
   }
   o.film_base_scan = fb == "scan";
@@ -1272,8 +1272,8 @@ static bool validate_film_base(const argparse::ArgumentParser& parser, Options& 
       for (int k = 0; ok && k < 4; ++k) ok = parse_number(items[k], v[k]) && v[k] == std::floor(v[k]);
       if (ok) {
         if (v[0] < 0 || v[1] < 0 || v[2] <= 0 || v[3] <= 0 || v[0] > 1e9 || v[1] > 1e9 || v[2] > 1e9 || v[3] > 1e9) {
-          log_error("--film_base: the region x,y,w,h must lie on the sensor with a positive size (got %s)\n",
-                    control_escaped(fb.substr(colon + 1)).c_str());
+          negicc::log_error("--film_base: the region x,y,w,h must lie on the sensor with a positive size (got %s)\n",
+                    negicc::control_escaped(fb.substr(colon + 1)).c_str());
           return false;
         }
         for (int k = 0; k < 4; ++k) o.film_base_roi[k] = (int)v[k];
@@ -1281,13 +1281,13 @@ static bool validate_film_base(const argparse::ArgumentParser& parser, Options& 
         o.film_base_file = fb.substr(0, colon);
       } else if (fb.find_first_not_of("0123456789,.-+ ", colon + 1) == std::string::npos) {
         // Numbers after the colon that are not a region: not part of a file name.
-        log_error("--film_base: the region after the colon takes four whole numbers, x,y,w,h in sensor pixels "
-                  "(got '%s')\n", control_escaped(fb.substr(colon + 1)).c_str());
+        negicc::log_error("--film_base: the region after the colon takes four whole numbers, x,y,w,h in sensor pixels "
+                  "(got '%s')\n", negicc::control_escaped(fb.substr(colon + 1)).c_str());
         return false;
       }
     }
-    if (o.input_mode != InputMode::kRaw) {
-      log_error("--film_base with a capture applies to a single CFA RAW or a pixel shift capture\n");
+    if (o.input_mode != negicc::InputMode::kRaw) {
+      negicc::log_error("--film_base with a capture applies to a single CFA RAW or a pixel shift capture\n");
       return false;
     }
   }
@@ -1300,7 +1300,7 @@ static bool validate_print(const argparse::ArgumentParser& parser, Options& o) {
     const std::vector<std::string> values = parser.get<std::vector<std::string>>("--print");
     // One print per output: a picture is one print, and a density file has one CLF.
     if (values.size() != 1) {
-      log_error("--print is given %zu times: give it once (one print per output; a density file has one CLF, "
+      negicc::log_error("--print is given %zu times: give it once (one print per output; a density file has one CLF, "
                 "<output>.clf)\n", values.size());
       return false;
     }
@@ -1308,16 +1308,16 @@ static bool validate_print(const argparse::ArgumentParser& parser, Options& o) {
     // The material is loaded now, without a bundle, with its settings (every check of the real load runs; only the
     // matrices for the bundle's film wait for the conversion), so a wrong value stops the run before it starts.
     std::string why;
-    PrintMaterial material;
-    if (!split_print_value(value, o.print, why) || !load_print_material(o.print, ProfileBundle(), material, why)) {
-      log_error("--print %s: %s\n", control_escaped(value).c_str(), why.c_str());
+    negicc::PrintMaterial material;
+    if (!negicc::split_print_value(value, o.print, why) || !negicc::load_print_material(o.print, negicc::ProfileBundle(), material, why)) {
+      negicc::log_error("--print %s: %s\n", negicc::control_escaped(value).c_str(), why.c_str());
       return false;
     }
   }
   // A print is made by its own search: no given bracket, exposure or gains with --print, on a picture or a density
   // output, so that no print differs silently from its Auto; re-running the same command reproduces it.
   if (!o.print.material.empty() && (o.target_given || o.exposure_given || o.gain_g_given || o.gain_b_given)) {
-    log_error("--target, -E, --gain_g and --gain_b do not apply with --print: a print is made by its own search, and "
+    negicc::log_error("--target, -E, --gain_g and --gain_b do not apply with --print: a print is made by its own search, and "
               "re-running reproduces it\n");
     return false;
   }
@@ -1335,15 +1335,15 @@ static bool validate_density(const argparse::ArgumentParser& parser, Options& o)
     if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) ext = o.output.substr(dot);
     for (char& c : ext) c = (char)std::tolower((unsigned char)c);
   }
-  for (int m = 0; m < kDensityMeasures; ++m) {
-    if (o.colorspace == density_measure_name((DensityMeasure)m)) {
+  for (int m = 0; m < negicc::kDensityMeasures; ++m) {
+    if (o.colorspace == negicc::density_measure_name((negicc::DensityMeasure)m)) {
       o.density = true;
-      o.density_measure = (DensityMeasure)m;
+      o.density_measure = (negicc::DensityMeasure)m;
     }
   }
   if (!o.density) {
     if (ext == ".dpx") {
-      log_error("A .dpx output holds density: give -P statusm, rp180 or apd\n");
+      negicc::log_error("A .dpx output holds density: give -P statusm, rp180 or apd\n");
       return false;
     }
     return true;
@@ -1351,8 +1351,8 @@ static bool validate_density(const argparse::ArgumentParser& parser, Options& o)
   if (ext == ".dpx") {
     o.output_dpx = true;
   } else if (ext != ".tif" && ext != ".tiff") {
-    log_error("-P %s writes density to a .dpx (10 bits) or a .tif / .tiff (16 bits) file, by -o's extension (got "
-              "'%s')\n", o.colorspace.c_str(), control_escaped(o.output).c_str());
+    negicc::log_error("-P %s writes density to a .dpx (10 bits) or a .tif / .tiff (16 bits) file, by -o's extension (got "
+              "'%s')\n", o.colorspace.c_str(), negicc::control_escaped(o.output).c_str());
     return false;
   }
   // Density is the negative as measured: no given bracket, exposure or gains, no curves, no tone stage and no look.
@@ -1377,7 +1377,7 @@ static bool validate_density(const argparse::ArgumentParser& parser, Options& o)
     };
     for (const Refused& r : refused) {
       if (r.used) {
-        log_error("%s does not apply to a density output (-P %s): it writes the negative's density above the film "
+        negicc::log_error("%s does not apply to a density output (-P %s): it writes the negative's density above the film "
                   "base, with no given bracket, exposure, gains, curves, tone stage or look (the knobs apply to its "
                   "print CLFs, with --print)\n", r.flag, o.colorspace.c_str());
         return false;
@@ -1401,7 +1401,7 @@ static bool validate_density(const argparse::ArgumentParser& parser, Options& o)
 static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
   o.scene = parser.get<bool>("--scene");
   if (o.scene && !o.print.material.empty()) {
-    log_error("--scene and --print exclude each other: --scene writes the scene picture, --print the print\n");
+    negicc::log_error("--scene and --print exclude each other: --scene writes the scene picture, --print the print\n");
     return false;
   }
   const bool picture = !o.colorspace.empty() && !o.density;
@@ -1409,8 +1409,8 @@ static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
   // The default print's material, which a white-light --scene also reads (its search gives that scene its exposure
   // and balance: prepare_print in pipeline.cc).
   std::string why;
-  if (!split_print_value(kDefaultPrintMaterial, o.default_print, why)) {
-    log_error("The default print %s: %s\n", kDefaultPrintMaterial, why.c_str());
+  if (!negicc::split_print_value(kDefaultPrintMaterial, o.default_print, why)) {
+    negicc::log_error("The default print %s: %s\n", kDefaultPrintMaterial, why.c_str());
     return false;
   }
   if (o.scene) return true;
@@ -1430,12 +1430,12 @@ static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
   for (const auto& r : scene_only) {
     if (r.used) {
       if (unprofiled_stock) {
-        log_error("%s applies to scene conversions of profiled film stocks, not print-only film stock '%s'\n", r.flag,
-                  control_escaped(o.film_stock).c_str());
+        negicc::log_error("%s applies to scene conversions of profiled film stocks, not print-only film stock '%s'\n", r.flag,
+                  negicc::control_escaped(o.film_stock).c_str());
       } else {
-        log_error("%s applies to the scene picture: give --scene (without it -P %s prints on %s, the default; --print "
+        negicc::log_error("%s applies to the scene picture: give --scene (without it -P %s prints on %s, the default; --print "
                   "names another material)\n",
-                  r.flag, control_escaped(o.colorspace).c_str(), kDefaultPrintMaterial);
+                  r.flag, negicc::control_escaped(o.colorspace).c_str(), kDefaultPrintMaterial);
       }
       return false;
     }
@@ -1447,7 +1447,7 @@ static bool validate_scene(const argparse::ArgumentParser& parser, Options& o) {
 // The same file however named: through ./, another folder's .., or a link. paths_match knows an existing file;
 // weakly_canonical compares a path not yet written, through the links of the folders it is in.
 static bool same_file(const std::string& a, const std::string& b) {
-  if (paths_match(a, b)) return true;
+  if (negicc::paths_match(a, b)) return true;
   std::error_code ea, eb;
   const std::filesystem::path ca = std::filesystem::weakly_canonical(std::filesystem::absolute(a, ea), ea);
   const std::filesystem::path cb = std::filesystem::weakly_canonical(std::filesystem::absolute(b, eb), eb);
@@ -1462,13 +1462,13 @@ static bool validate_output_file(const Options& o) {
   std::vector<std::pair<std::string, std::string>> read;
   for (const std::string& f : o.files) read.emplace_back(f, "an input");
   auto add = [&](const std::string& path, const char* what) {
-    if (!path.empty() && is_regular_file(path)) read.emplace_back(path, what);
+    if (!path.empty() && negicc::is_regular_file(path)) read.emplace_back(path, what);
   };
   add(o.film_base_file, "the film base capture (--film_base)");
   add(o.flat, "the flat field (--flat)");
   add(o.film_profile, "the profile (-p)");
   add(o.colorspace, "the output profile (-P)");
-  if (is_print_file(o.print.material)) add(o.print.material, "the print file (--print)");
+  if (negicc::is_print_file(o.print.material)) add(o.print.material, "the print file (--print)");
   if (negicc::is_film_stock_file(o.film_stock)) add(o.film_stock, "the film stock file (--film_stock)");
   add(o.dino_adapter, "a model (--dino)");
   add(o.neutral_head_file, "a model (--dino)");
@@ -1480,8 +1480,8 @@ static bool validate_output_file(const Options& o) {
     const std::string written = o.output + w[0];
     for (const auto& r : read) {
       if (!same_file(written, r.first)) continue;
-      log_error("%s ('%s') is %s: the output would be written over it; give another -o\n", w[1],
-                control_escaped(written).c_str(), r.second.c_str());
+      negicc::log_error("%s ('%s') is %s: the output would be written over it; give another -o\n", w[1],
+                negicc::control_escaped(written).c_str(), r.second.c_str());
       return false;
     }
   }
@@ -1499,7 +1499,7 @@ int parse_options(int ac, char* av[], Options& o) {
   } catch (const std::exception& err) {
     std::ostringstream help;
     help << parser;
-    log_error("%s\n%s", control_escaped(err.what()).c_str(), help.str().c_str());
+    negicc::log_error("%s\n%s", negicc::control_escaped(err.what()).c_str(), help.str().c_str());
     return 1;
   }
   o.argc = ac;
@@ -1516,7 +1516,7 @@ int parse_options(int ac, char* av[], Options& o) {
     std::string why;
     if (!negicc::parse_light_source(parser.get<std::string>("--light_source"), o.light_source, o.tri_light,
                                     o.tri_light_given, why)) {
-      log_error("--light_source %s\n", control_escaped(why).c_str());
+      negicc::log_error("--light_source %s\n", negicc::control_escaped(why).c_str());
       return 1;
     }
   }
@@ -1531,19 +1531,19 @@ int parse_options(int ac, char* av[], Options& o) {
   o.output = parser.get<std::string>("--output");
   if (!o.skin_mask_out.empty()) {
     if (same_file(o.skin_mask_out, o.output) || same_file(o.skin_mask_out, o.output + ".json")) {
-      log_error("--skin: mask_out names the picture's own file or its sidecar ('%s')\n",
-                control_escaped(o.skin_mask_out).c_str());
+      negicc::log_error("--skin: mask_out names the picture's own file or its sidecar ('%s')\n",
+                negicc::control_escaped(o.skin_mask_out).c_str());
       return 1;
     }
     for (const std::string& f : o.files) {
       if (same_file(o.skin_mask_out, f)) {
-        log_error("--skin: mask_out names an input ('%s')\n", control_escaped(o.skin_mask_out).c_str());
+        negicc::log_error("--skin: mask_out names an input ('%s')\n", negicc::control_escaped(o.skin_mask_out).c_str());
         return 1;
       }
     }
   }
   if (!o.skin_head_file.empty() && !o.skin) {
-    log_error("--dino skin: the skin head is read by --skin, which is not given\n");
+    negicc::log_error("--dino skin: the skin head is read by --skin, which is not given\n");
     return 1;
   }
   if (parser.is_used("--colorspace")) o.colorspace = parser.get<std::string>("--colorspace");

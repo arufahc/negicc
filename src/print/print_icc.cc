@@ -1232,7 +1232,7 @@ double print_a_showing(PrintProfile& p, const double d[3], double y, double* sho
   const PrintContinuum& pc = p.continuum;
   const Rgb film = apply_knee({(float)(pc.n0 * std::pow(10.0, -d[0])), (float)(pc.n0 * std::pow(10.0, -d[1])),
                                (float)(pc.n0 * std::pow(10.0, -d[2]))}, kKnee);
-  ::ProfileData no_in = p.prof.data;
+  ProfileData no_in = p.prof.data;
   for (int c = 0; c < 3; ++c) {
     no_in.in_trc[c] = nullptr;
     no_in.in_trc_size[c] = 0;

@@ -39,36 +39,10 @@ namespace negicc {
 
 struct SolverConfig;  // the DINOv3 part below
 
-}  // namespace negicc
-
 // --------------------------------------------------------------------------------------------------------------------
-// The film profile as the host holds it (the parsed tables and the pointers into them), the output encodings and the
-// shared pipeline's configuration built from a profile. Every pixel stage lives once, in the colour pipeline part of
-// negicc.h (namespace negicc); these are what the host needs around it.
-//
-// OutputEncoding and ProfileData stay in the global namespace: each extends the namespace negicc type of the same name
-// (convert/color_chain.h), so they cannot sit beside it.
+// The film profile as the host holds it (the parsed tables and the pointers into them) and the shared pipeline's
+// configuration built from a profile. OutputEncoding and ProfileData live in namespace negicc (convert/color_chain.h).
 // --------------------------------------------------------------------------------------------------------------------
-
-// neg_process's output encodings: the two the shared pipeline encodes, and two that bypass its encoding stage.
-enum OutputEncoding : int {
-  ENCODE_SRGB = negicc::ENCODE_SRGB,                // sRGB transfer curve, with the highlight shoulder
-  ENCODE_SRGB_LINEAR = negicc::ENCODE_SRGB_LINEAR,  // linear-light sRGB primaries
-  ENCODE_CUSTOM = 2,                                // PCS XYZ through Little-CMS into an output ICC profile
-  ENCODE_NONE = 3,                                  // the corrected camera RGB, no film profile applied
-  ENCODE_DENSITY = 4,                               // density above the film base as code values (density.cc)
-  ENCODE_LARGE = 5,                                 // -P large: the sRGB render's decisions, in LargeRGB (ROMM RGB)
-  ENCODE_CLAY = 6                                   // -P clay: the sRGB render's decisions, in ClayRGB
-};
-
-// The film profile's AToB0 pipeline (negicc::ProfileData) with host defaults: no profile, identity matrix.
-struct ProfileData : negicc::ProfileData {
-  ProfileData()
-      : negicc::ProfileData{0, {nullptr, nullptr, nullptr}, {0, 0, 0}, {nullptr, nullptr, nullptr}, {0, 0, 0}, 0,
-                            {1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, 0}, nullptr, {0, 0, 0}} {}
-};
-
-namespace negicc {
 
 // A parsed film profile: the tables ProfileData points into. data always points at this object's own tables: every copy
 // and move points it at the copy's, so a profile (and a BundleTarget, ProfileBundle or anything else holding one) can
@@ -77,7 +51,7 @@ namespace negicc {
 // assignment makes the copy's tables before it changes this object: if one cannot be made (std::bad_alloc), this
 // object is as it was.
 struct ParsedFilmProfile {
-  ::ProfileData data;
+  ProfileData data;
   std::vector<float> in_trc[3];
   std::vector<float> out_trc[3];
   std::vector<float> clut;
@@ -105,7 +79,7 @@ struct ParsedFilmProfile {
     clut = std::move(o.clut);
     o.clut.clear();
     rebind_pointers();
-    o.data = ::ProfileData{};
+    o.data = ProfileData{};
     return *this;
   }
 
@@ -122,8 +96,8 @@ struct ParsedFilmProfile {
 
 // The shared pipeline's configuration for a profile, knee and shoulder. Built once per conversion or search
 // iteration, never per pixel: set_shoulder() solves the shoulder's knee.
-inline negicc::PipelineConfig make_pipeline_config(const ::ProfileData& prof, float knee, float shoulder_x_hi = 1.0f,
-                                                   int encoding = ::ENCODE_SRGB) {
+inline negicc::PipelineConfig make_pipeline_config(const ProfileData& prof, float knee, float shoulder_x_hi = 1.0f,
+                                                   int encoding = ENCODE_SRGB) {
   negicc::PipelineConfig cfg{};
   cfg.profile = prof;
   cfg.knee = knee;
