@@ -30,6 +30,7 @@
 
 #include "libraw/libraw.h"
 #include "convert/color_chain.h"
+#include "convert/full_converter.h"
 #include "print/density.h"
 #include "search/dinov3_engine.h"
 #include "preprocess/flat_field.h"
@@ -218,103 +219,16 @@ struct Setup {
   negicc::InputCurves input_curves;
   int curves_base_idx = -1;
   negicc::ParsedFilmProfile curves_base_prof;
-};
-
-// The scan as data for a backend: a CFA mosaic (one, or the four frames of a pixel shift), black subtracted, in place.
-struct MosaicInput {
-  const uint16_t* frames[4] = {nullptr, nullptr, nullptr, nullptr};
-  int n_frames = 0;                      // 1, or 4 for a pixel shift
-  size_t pitch = 0;                      // uint16_t elements per row
-  int width = 0, height = 0;             // the visible sensor area
-  unsigned filters = 0;                  // LibRaw's CFA pattern
-  float white_level = 65535.0f;          // the clipping level above black
-  negicc::FlatSampleArgs flat;           // the flat field at full size (empty without one)
-  const negicc::FlatTables* flat_tables = nullptr;   // the tables flat points into (for a copy on a device)
-};
-
-// The scan as data for a backend: an RGB image, `channels` samples a pixel (3, or LibRaw's 4).
-struct RgbInput {
-  uint16_t* pixels = nullptr;
-  int width = 0, height = 0, channels = 3;
-};
-
-// A region of the sensor (x, y, w, h) and its orientation: the frame to render.
-struct Region {
-  int x = 0, y = 0, w = 0, h = 0;
-  int rot_cw = 0;
-  bool hflip = false, vflip = false;
-};
-
-// The output encoding and its profiles.
-struct OutputSpec {
-  negicc::OutputEncoding encoding = negicc::ENCODE_NONE;
-  std::string attach_profile;            // "srgb", "srgb-g10", "clay", "large", an ICC file, or the -p profile
-  cmsHPROFILE xyz = nullptr;             // ENCODE_CUSTOM: the XYZ input and the output profile
-  cmsHPROFILE custom = nullptr;
-  negicc::WideOutput wide{};             // ENCODE_LARGE / ENCODE_CLAY: the matrix and gamma (large_output / clay_output)
-};
-// The density output's conversion (the print part of negicc.h): the measure's matrix, the encoding and the clamped
-// pixels.
-struct DensityOutput {
-  double base_level = 1.0;               // what the film base lands on after the film base's merged matrix
-  float merged[9] = {0};                 // that matrix (crosstalk correction x film base scale), E = g = b = 1
-  negicc::DensityEncoding encoding;
-  negicc::DensityClip clip;
-};
-
-// The compute on the scan's data.
-class Backend {
- public:
-  virtual ~Backend() = default;
-  // The full-resolution RGB of the region of a mosaic, turned and flipped, into rgb_out (3 samples a pixel,
-  // dst_w x dst_h: w x h, or h x w when turned by 90 or 270 degrees): the grain-aware debayer of one frame, or the
-  // merge of a pixel shift's four, with the flat field. The backend sizes rgb_out, at the point where it first needs
-  // it. frame_done(k) frees in.frames[k]: a backend that copies a frame elsewhere calls it as soon as that frame is
-  // copied and reads it no more, so that the two copies are not held longer than the copying takes; the caller calls
-  // it for every frame after the render in any case.
-  virtual void render(const MosaicInput& in, const Region& region, int dst_w, int dst_h,
-                      std::vector<uint16_t>& rgb_out, const std::function<void(int)>& frame_done) = 0;
-  // Converts img in place to the output encoding through the shared pixel pipeline (the colour pipeline part of
-  // negicc.h) of pc: the input matrix and knee, the film profile (tone curves and cLUT) and, for sRGB, the
-  // shoulder. ENCODE_NONE stops after the knee; ENCODE_CUSTOM hands the profile's PCS XYZ to out.custom.
-  virtual void convert(const OutputSpec& out, const negicc::PipelineConfig& pc, const float merged_matrix[9],
-                       const RgbInput& img) = 0;
-  // Where the last render and the last convert ran: "cpu" or "gpu" (the record's "full_size").
-  const char* render_ran = "cpu";
-  const char* convert_ran = "cpu";
-};
-
-class CpuBackend : public Backend {
- public:
-  void render(const MosaicInput& in, const Region& region, int dst_w, int dst_h, std::vector<uint16_t>& rgb_out,
-              const std::function<void(int)>& frame_done) override;
-  void convert(const OutputSpec& out, const negicc::PipelineConfig& pc, const float merged_matrix[9],
-               const RgbInput& img) override;
-};
-
-// The same on a CUDA device: the debayer or the merge by gpu_grain_aware_debayer and gpu_pixel_shift_merge, and the
-// conversion to sRGB or linear sRGB by the search's GPU render (GpuRenderer). The mosaics, the flat field's tables and
-// the picture are copied to the device and the result copied back.
-//
-// Against the CPU's picture: the debayer and the merge are equal in every value. The conversion computes the same
-// convert_pixel, but the device rounds powf, tanhf and cbrtf differently in the last place (DESIGN.md 4.1), so a
-// value of the exported picture can differ from the CPU's by one 16-bit code.
-//
-// Another output encoding, or an image that is not three samples a pixel, keeps the CPU's conversion (a custom
-// profile's last step is Little CMS), and so does every step when no device runs this build's kernels: the device is
-// asked for only where a step is about to use it.
-class GpuBackend : public CpuBackend {
- public:
-  void render(const MosaicInput& in, const Region& region, int dst_w, int dst_h, std::vector<uint16_t>& rgb_out,
-              const std::function<void(int)>& frame_done) override;
-  void convert(const OutputSpec& out, const negicc::PipelineConfig& pc, const float merged_matrix[9],
-               const RgbInput& img) override;
+  // Synthesized profile for a replay or cached sidecar (print_exposure / input_curves / clut_fit), keeping
+  // Setup::bundle strictly immutable after load.
+  int prepared_prof_idx = -1;
+  negicc::ParsedFilmProfile prepared_prof;
 };
 
 // The backend of the full-size steps: the device's (which is the CPU's without a device that runs this build's
 // kernels), unless --dino_backend cpu, which keeps everything on the CPU, or --check_renderer, whose picture is the
 // CPU's. The same rule as the search's passes.
-std::unique_ptr<Backend> make_backend(const Options& o);
+std::unique_ptr<negicc::Backend> make_backend(const Options& o);
 
 struct LibRawDeleter {
   void operator()(LibRaw* p) const;
@@ -382,16 +296,16 @@ struct CandidateState {
   float plain_x_hi = 1.0f, plain_q995 = 0.0f;
   bool has_plain_prof = false;
   negicc::ParsedFilmProfile plain_prof;
+  // Synthesized profile for this candidate's bracket (print-exposure mix/shade grey, fitted curves, CLUT fit, or
+  // knob re-anchoring), keeping Setup::bundle immutable. When active_prof_idx != target_idx, the bracket's own
+  // profile in Setup::bundle is used directly.
+  int active_prof_idx = -1;
+  negicc::ParsedFilmProfile active_prof;
 };
 
 // The search's shadow alternative (ParamSearchResult::shadow) through the stages after the search: one candidate's
-// state from them (the curve fit, the tone plan and the roll-off), with its bracket's profile before (prof0) and after
-// (prof) the fit composed curves into it.
-struct ShadowCandidate : CandidateState {
-  int prof_idx = -1;
-  negicc::ParsedFilmProfile prof0, prof;
-  negicc::ParsedFilmProfile result_prof0;  // in the alternative's: the result's bracket's profile before the stages
-};
+// complete state (including its own synthesized profile in active_prof, leaving Setup::bundle untouched).
+struct ShadowCandidate : CandidateState {};
 
 // The tone stage's clip check of the kept candidate, made in solve; convert takes it instead of checking again.
 struct ToneCheck {
@@ -422,8 +336,8 @@ struct Scan {
   LibRawPtr proc;                        // the RAW (its metadata, and its image on the LibRaw path)
   LibRawPtr ps_extra[3];                 // a pixel shift's other three frames
   bool cfa = false;                      // the zero-copy CFA path
-  MosaicInput mosaic;                    // on the CFA path
-  Region cfa_region;                     // on the CFA path: the frame to render (sensor pixels)
+  negicc::MosaicInput mosaic;            // on the CFA path
+  negicc::Region cfa_region;             // on the CFA path: the frame to render (sensor pixels)
   std::shared_ptr<const negicc::FlatTables> flat_full_tables;  // keeps mosaic.flat's tables alive
   std::vector<uint16_t> rgb3;            // on the CFA path: the rendered frame, 3 samples a pixel
   // On the CFA path with a light of the scan's own: the half-size image the analysis reads, under the profile's light
@@ -547,7 +461,7 @@ struct Scan {
   void scan_exposure(const LibRaw& r, double& shutter_out, double& iso_out);
 
   // The full-resolution image the conversion runs on: rgb3 on the CFA path, LibRaw's image otherwise.
-  RgbInput image();
+  negicc::RgbInput image();
 };
 
 // The conversion parameters: what solve decides, convert applies and write records.
@@ -570,8 +484,8 @@ struct Conversion {
   std::vector<int> sidecar_profile_film_base_rgb;
   std::vector<int> sidecar_film_base_rgb = {1, 1, 1};
   std::string film_base_source = "none";
-  OutputSpec out;
-  DensityOutput density;                 // with Setup::density
+  negicc::OutputSpec out;
+  negicc::DensityOutput density;                 // with Setup::density
 };
 
 int prepare(const Options& o, Setup& s);
@@ -581,9 +495,9 @@ int decode(const Options& o, Setup& s, Scan& scan);
 // outside the tolerance, before anything is written.
 int finish_search_passes(const Options& o, Setup& s);
 int begin_conversion(const Options& o, const Setup& s, Conversion& c);
-int render(const Options& o, const Setup& s, Scan& scan, Backend& backend);
+int render(const Options& o, const Setup& s, Scan& scan, negicc::Backend& backend);
 int solve(const Options& o, Setup& s, Scan& scan, Conversion& c);
-int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend& backend);
+int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, negicc::Backend& backend);
 // The skin stage on the converted picture, in place (--skin; convert/skin_stage.h): nothing without it.
 int skin(const Options& o, Setup& s, Scan& scan, Conversion& c);
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c);
@@ -592,7 +506,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c);
 // --tint and --warmth when this build wrote it for the same inputs and arguments apart from the output and the knobs.
 // recorded_curve_off_shape: -1 when recorded input curves keep the fit's shape on the bracket they are composed into,
 // else the channel that does not (prepare checks --fit_curves' recorded curves with it too). search_runs_on_gpu
-// (pipeline.cc): whether this run's search runs its passes on the GPU, which must be where the sidecar's ran.
+// (prepare.cc): whether this run's search runs its passes on the GPU, which must be where the sidecar's ran.
 bool try_load_cached_sidecar(const Options& o, Setup& s);
 int recorded_curve_off_shape(const negicc::InputCurves& c, const negicc::ProfileData& pd);
 bool search_runs_on_gpu(const Options& o);

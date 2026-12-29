@@ -26,6 +26,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -283,6 +284,39 @@ static void check_failed_loads() {
   fs::remove_all(root, ec);
 }
 
+static void check_const_bundle_concurrent() {
+  g_case = "const ProfileBundle concurrent reads";
+  ProfileBundle loaded, fresh;
+  load_builtin("Portra400-A7R4-D65", loaded);
+  load_builtin("Portra400-A7R4-D65", fresh);
+  const ProfileBundle& shared = loaded;
+  constexpr int kThreads = 4;
+  std::array<std::array<double, 9>, kThreads> mats{};
+  std::array<ParsedFilmProfile, kThreads> profs;
+  std::array<bool, kThreads> ok{};
+  std::vector<std::thread> workers;
+  workers.reserve(kThreads);
+  for (int i = 0; i < kThreads; ++i) {
+    workers.emplace_back([&, i]() {
+      const bool m_ok = look_matrix(shared, mats[i]);
+      const bool p_ok = scene_profile_at(shared, 3.4, profs[i]);
+      ok[i] = m_ok && p_ok;
+    });
+  }
+  for (auto& w : workers) w.join();
+  for (int i = 0; i < kThreads; ++i) {
+    if (!ok[i]) {
+      fail("concurrent read failed on thread " + std::to_string(i));
+      return;
+    }
+    if (i > 0) {
+      if (mats[i] != mats[0]) fail("concurrent look_matrix mismatch");
+      if (profs[i].clut != profs[0].clut) fail("concurrent scene_profile_at mismatch");
+    }
+  }
+  same_bundle(fresh, shared);
+}
+
 int main() {
   const std::string wl = "Portra400-A7R4-D65", tri = "Portra400-A7R4-TriLED";
   for (auto [how, load] : {std::pair<const char*, Loader>{"built-in", load_builtin}, {"file", load_file}}) {
@@ -298,6 +332,7 @@ int main() {
     }
   }
   check_failed_loads();
+  check_const_bundle_concurrent();
   if (!g_fail) std::printf("bundle_reload_test: all assertions passed.\n");
   return g_fail;
 }

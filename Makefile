@@ -402,16 +402,17 @@ CORE_HDRS = $(GPU_PASSES_HDRS) src/convert/row_kernel.h src/convert/clut_fit.h s
             src/profiles/embedded_data.h src/input/camera_anchor.h
 NEGICC_HDRS = include/negicc.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
               src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
-              src/search/search_common.h src/search/scene_search.h src/search/print_search.h src/print/density.h \
-              src/print/print_material.h src/print/grey_balance.h src/print/film_stock.h src/print/print_clf.h \
-              src/print/print_icc.h src/print/light_adapt.h src/convert/skin_stage.h \
-              src/input/virtual_negative.h
+              src/convert/full_converter.h src/search/search_common.h src/search/scene_search.h \
+              src/search/print_search.h src/print/density.h src/print/print_material.h src/print/grey_balance.h \
+              src/print/film_stock.h src/print/print_clf.h src/print/print_icc.h src/print/light_adapt.h \
+              src/convert/skin_stage.h src/input/virtual_negative.h
 
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
 # shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
-# search, the preview renderers, the print materials and the print, with the print materials' data).
+# search, the preview renderers, the full-resolution converter backends, the print materials and the print, with the
+# print materials' data).
 DINOV3_OBJS = bin_out/dinov3_engine.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/render_cpu.o bin_out/clut_fit.o \
-              bin_out/debayer.o bin_out/preview_renderer.o bin_out/frame_detector.o \
+              bin_out/debayer.o bin_out/preview_renderer.o bin_out/full_converter.o bin_out/frame_detector.o \
               bin_out/film_base.o bin_out/tone_stage.o bin_out/skin_stage.o bin_out/profile_bundle.o \
               bin_out/search_common.o bin_out/scene_search.o bin_out/fit_curves.o bin_out/fit_clut.o \
               bin_out/print_search.o bin_out/density.o bin_out/print_material.o bin_out/grey_balance.o \
@@ -464,6 +465,10 @@ bin_out/clut_fit.o: src/convert/clut_fit.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 bin_out/preview_renderer.o: src/convert/preview_renderer.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c src/convert/preview_renderer.cc -o $@
+
+bin_out/full_converter.o: src/convert/full_converter.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/convert/full_converter.cc -o $@
 
 bin_out/profile_bundle.o: src/profiles/profile_bundle.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
@@ -703,17 +708,19 @@ bin_out/embedded_data.o: src/profiles/embedded_data.cc $(NEGICC_HDRS) Makefile $
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -DEMBED_TABLE=$(EMBED_TABLE) -DEMBED_COUNT=$(EMBED_COUNT) \
 	    -c src/profiles/embedded_data.cc -o $@
 
-# neg_process's own sources: main.cc (main), options.cc (the command line), image_writer.cc, sidecar.cc and
-# pipeline.cc, and raw_input.cc and rgb_input.cc, its inputs and the film base capture (which the companion application
-# compiles too). Not in the library the companion application links. Compiled alike, and with the library's
-# -fsigned-char, so moving code between them, or between them and the library, leaves its meaning as it was.
+# neg_process's own sources: main.cc (main), options.cc (the command line), image_writer.cc, sidecar.cc, and the
+# pipeline stage files (prepare.cc, analyse.cc, decode.cc, export.cc, virtual.cc), plus raw_input.cc and rgb_input.cc,
+# its inputs and the film base capture (which the companion application compiles too). Not in the library the companion
+# application links. Compiled alike, and with the library's -fsigned-char, so moving code between them, or between them
+# and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 $(OPENMP_CFLAGS) -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude -I3rd_party \
               $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
 NP_SRCS = src/input/raw_input.cc src/input/rgb_input.cc src/output/image_writer.cc src/output/sidecar.cc \
-          src/cli/options.cc src/cli/pipeline.cc
+          src/cli/options.cc src/cli/prepare.cc src/cli/analyse.cc src/cli/decode.cc src/cli/export.cc \
+          src/cli/virtual.cc
 NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(notdir $(NP_SRCS)))
 NP_HDRS = $(NEGICC_HDRS) src/cli/options.h src/output/image_writer.h src/output/sidecar.h src/cli/pipeline.h \
-          3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
+          src/cli/cli_internal.h 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
 
 bin_out/main.o: src/cli/main.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
@@ -733,7 +740,23 @@ bin_out/sidecar.o: src/output/sidecar.cc $(NP_HDRS) $(BUILD_STAMP) $(VERSION_STA
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -DNEGICC_GIT_VERSION="\"$(GIT_VERSION)\"" -c $< -o $@
 
-bin_out/pipeline.o: src/cli/pipeline.cc $(NP_HDRS) $(BUILD_STAMP)
+bin_out/prepare.o: src/cli/prepare.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+bin_out/analyse.o: src/cli/analyse.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+bin_out/decode.o: src/cli/decode.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+bin_out/export.o: src/cli/export.cc $(NP_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
+
+bin_out/virtual.o: src/cli/virtual.cc $(NP_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(NP_CXXFLAGS) -c $< -o $@
 
@@ -872,16 +895,10 @@ $(TEST_LIB): $(TEST_OBJS)
 $(TEST_OUT)/%_test: tests/%_test.cc $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
 	$(CXX) $(TEST_CXXFLAGS) $< $(TEST_LIB) $(TEST_LDFLAGS) -o $@
 
-# The input checks of the decode and the search include raw_input.cc and rgb_input.cc (the white-light preparation and
-# the XMP check are file-local) and compile the search, the bundle loader, the renderers and the tone stage with them,
-# all stopped as well by a float converted to an int out of its range (float-cast-overflow is not in the sanitizer's
-# undefined set).
-TEST_DECODE_SRCS = src/search/dinov3_engine.cc src/search/search_common.cc src/search/scene_search.cc \
-                   src/search/fit_curves.cc src/convert/clut_fit.cc src/search/fit_clut.cc src/search/print_search.cc \
-                   src/profiles/profile_bundle.cc src/convert/preview_renderer.cc src/search/tone_stage.cc
-$(TEST_OUT)/decode_inputs_test: tests/decode_inputs_test.cc $(TEST_DECODE_SRCS) $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
-	$(CXX) $(TEST_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) $< $(TEST_DECODE_SRCS) $(TEST_LIB) \
-	    $(TEST_LDFLAGS) -o $@
+# The input checks of the decode and the search include raw_input.cc and rgb_input.cc directly (the white-light
+# preparation and the XMP check are file-local), so they compile with libtiff's and libjpeg-turbo's include paths.
+$(TEST_OUT)/decode_inputs_test: tests/decode_inputs_test.cc $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
+	$(CXX) $(TEST_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) $< $(TEST_LIB) $(TEST_LDFLAGS) -o $@
 
 # ONNX Runtime's workers reserved before its session: built without the sanitizers, whose shadow memory does not fit
 # the address-space limit the test sets, and linked against the library as a caller links it. The library holds

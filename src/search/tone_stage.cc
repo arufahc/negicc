@@ -531,9 +531,10 @@ void plan_tone_on_render(SearchFrame& fr, const ProfileData& pd, const Conversio
   }
 }
 
-bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+bool plan_auto_tone_stage(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                           double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                          const ParamSearchResult& res, int encoding, const ToneHead& tone_head, ToneStagePlan& out) {
+                          const ParamSearchResult& res, int encoding, const ToneHead& tone_head, ToneStagePlan& out,
+                          const ProfileData* active_prof) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
   const int idx = res.target_idx;
   if (idx < 0 || idx >= (int)bundle.targets.size()) {
@@ -560,7 +561,7 @@ bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const neg
   }
   const FrameScale scale = frame_scale(bundle, (float)scan_shutter_s, (float)scan_iso, opts);
   fr.set_frame_matrix(scale.frame_matrix, scale.e_norm);
-  const ProfileData& pd = bundle.targets[idx].film_prof.data;
+  const ProfileData& pd = active_prof ? *active_prof : active_search_profile(bundle, res).data;
   // The export's roll-off at the search's result, as the conversion measures it (only the sRGB encoding applies one).
   ConversionParams p = res.params;
   float q995 = 0.0f;

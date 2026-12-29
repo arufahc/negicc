@@ -894,7 +894,7 @@ bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSea
   return search_print_material(pf, bundle, *p.print_base, *p.in, engine, frame, opts, t0, *p.out, *p.res);
 }
 
-bool search_scene_at_print_search(ProfileBundle& bundle, const PrintMaterialSearch& print, DinoV3Engine& engine,
+bool search_scene_at_print_search(const ProfileBundle& bundle, const PrintMaterialSearch& print, DinoV3Engine& engine,
                                   const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
                                   const ParamSearchOptions& print_opts, const ParamSearchOptions& scene_opts,
                                   ParamSearchResult& out) {

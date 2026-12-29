@@ -50,14 +50,14 @@ bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* s
 // q (n, or empty) the neutral head's; the field held. All at the precision the sidecar records them. The table is
 // composed for the picture the export shows (encoding, with the shoulder p1.shoulder), so that picture is moved as the
 // cells were. False (said) when the CLUT fit has no cell or the table cannot take it.
-bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
+bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, const std::vector<double>& cells0,
                        const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
                        const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out,
                        double colour_prior, bool keeps_outside) {
   out = ClutFitResult{};
   const size_t n = mu_in.size() / 3;
   std::vector<uint8_t> preview;
-  fr.render_preview(idx, p1, preview);
+  fr.render_preview(prof.data, p1, preview);
   const std::vector<float> lab1 = fr.patch_lab(preview);
   if (n == 0 || sigma_in.size() != n * 3 || cells0.size() != n * 3 || lab1.size() != n * 3 ||
       (!q.empty() && q.size() != n)) {
@@ -91,11 +91,12 @@ bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const 
     return false;
   out.cells = cells;
   out.clut_fit = clut_fit;
+  out.fitted_prof = std::make_shared<const ParsedFilmProfile>(prof);
   out.ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   return true;
 }
 
-bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+bool run_scene_clut_fit(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                         double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                         const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out,
                         bool keeps_outside) {
@@ -125,11 +126,12 @@ bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negic
   // The preview renders in the search's units: a TriLED search runs on M_frame / e_norm with E in the reference's
   // units, while res.params.e is in this frame's (white light searches in the frame's units).
   if (bundle.has_crosstalk) p.e = frame_scaled(p.e * fr.e_norm(), "E in the reference's units");
+  ParsedFilmProfile prof = active_search_profile(bundle, res);
   std::vector<uint8_t> preview;
-  fr.render_preview(idx, p, preview);
+  fr.render_preview(prof.data, p, preview);
   const std::vector<float> c0 = fr.patch_lab(preview);
   const std::vector<double> cells0(c0.begin(), c0.end());
-  return scene_clut_fit_at(fr, bundle.targets[idx].film_prof, idx, cells0, p, res.intent_mu, res.intent_sigma, {},
+  return scene_clut_fit_at(fr, prof, cells0, p, res.intent_mu, res.intent_sigma, {},
                            encoding, t0, out,
                            res.print_exposure && !bundle.has_crosstalk ? kClutFitColourPriorAtPrint : kClutFitPrior,
                            keeps_outside);

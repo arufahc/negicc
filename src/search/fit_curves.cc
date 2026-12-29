@@ -133,7 +133,8 @@ static float shape_scale_of(Ok ok) {
 bool reanchor_input_curves(const ProfileBundle& bundle, const DinoV3Engine& engine, int target_idx,
                            const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
                            const ParamSearchOptions& opts, const negicc::InputCurves& curves, const float from[3],
-                           const float to[3], float max_dev_stops, negicc::InputCurves& out, float scale[2]) {
+                           const float to[3], float max_dev_stops, negicc::InputCurves& out, float scale[2],
+                           const ProfileData* active_prof) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
   out = curves;
   scale[0] = scale[1] = 1.0f;
@@ -164,7 +165,7 @@ bool reanchor_input_curves(const ProfileBundle& bundle, const DinoV3Engine& engi
   // u_med carry over exactly where nothing moves.
   const negicc::InputCurves a0 = negicc::anchor_curves(curves, cf, from[0], from[1], from[2]);
   const negicc::InputCurves a1 = negicc::anchor_curves(curves, cf, to[0], to[1], to[2]);
-  const ProfileData& pd = bundle.targets[target_idx].film_prof.data;
+  const ProfileData& pd = active_prof ? *active_prof : bundle.targets[target_idx].film_prof.data;
   for (int ch = 0; ch < 2; ++ch) {
     if (a0.ref[ch] > 0.0f && a1.ref[ch] > 0.0f) out.ref[ch] = curves.ref[ch] * (a1.ref[ch] / a0.ref[ch]);
     out.u_med[ch] = curves.u_med[ch] + (a1.u_med[ch] - a0.u_med[ch]);
@@ -1561,7 +1562,7 @@ class SceneCurveFitCore {
 // bracket's tables composed with the curves in place, and the tone stage's plan.
 class SceneCurveFit {
  public:
-  SceneCurveFit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
+  SceneCurveFit(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame, double scan_shutter_s,
                 double scan_iso, const ParamSearchOptions& opts, const ParamSearchResult& res,
                 const negicc::CurveFitOptions& fit_opts, int encoding, const ToneHead* tone_head,
                 CurveFitResult& out, ClutFitResult* clut_fit, bool clut_fit_keeps_outside)
@@ -1570,7 +1571,7 @@ class SceneCurveFit {
         clut_fit_keeps_outside_(clut_fit_keeps_outside), fr_(bundle, engine, opts.verbose, opts.max_steps, scratch_) {}
 
   bool run() {
-    // White light only (see the --fit_curves gate in pipeline.cc): a TriLED bundle's curves are the measured ones.
+    // White light only (see the --fit_curves gate in prepare.cc): a TriLED bundle's curves are the measured ones.
     if (bundle_.has_crosstalk) {
       std::cerr << "ERROR! Fitted input curves are for white-light bundles: a TriLED bundle converts through its "
                    "measured curves" << std::endl;
@@ -1597,8 +1598,9 @@ class SceneCurveFit {
     out_.params_before = res_.params;
 
     // The fit's data. The search's matrix and E: white-light bundles search on M_frame with E in this frame's units.
+    // All curve and CLUT compositions happen on a local copy, leaving bundle_ strictly immutable.
     CurveFitData d;
-    ParsedFilmProfile& prof = bundle_.targets[idx].film_prof;
+    ParsedFilmProfile prof = active_search_profile(bundle_, res_);
     d.prof = &prof.data;
     d.merged = fr_.input_matrix();
     d.grid = stats.grid.data();
@@ -1617,7 +1619,7 @@ class SceneCurveFit {
     d.e_range_hi = res_.e_range_hi;
     d.pin_mask = opts_.pin_mask;
     // Held at the print's exposure: E is held, as the search held it; g, b and the curves are fitted, between two
-    // brackets on the cells of their mix, or through the slot's profile where it holds the shade's grey.
+    // brackets on the cells of their mix, or through the synthesized profile where it holds the shade's grey.
     if (res_.print_exposure) {
       d.pin_mask |= PIN_E;
       if (res_.print_exposure->lo && res_.print_exposure->hi && !res_.print_exposure->shade_grey) {
@@ -1645,7 +1647,7 @@ class SceneCurveFit {
       if (moved(ip.e, res_.params.e) || moved(ip.g, res_.params.g) || moved(ip.b, res_.params.b) ||
           moved(ip.shoulder, res_.params.shoulder)) {
         std::vector<uint8_t> preview;
-        fr_.render_preview(idx, res_.params, preview);
+        fr_.render_preview(prof.data, res_.params, preview);
         if (!fr_.predict(preview, d.mu, d.sigma)) return false;
         for (size_t i = 0; i < n; ++i) {
           d.mu[i * 3] = res_.intent_mu[i * 3];
@@ -1671,11 +1673,11 @@ class SceneCurveFit {
     std::vector<double> cells0, q;
     if (clut_fit_) {
       std::vector<uint8_t> preview;
-      fr_.render_preview(idx, res_.params, preview);
+      fr_.render_preview(prof.data, res_.params, preview);
       const std::vector<float> c0 = fr_.patch_lab(preview);
       cells0.assign(c0.begin(), c0.end());
       if (out_.fit.curves.active() && d.neutral_p.size() == n) {
-        const std::vector<float> lab0 = fr_.optimiser_lab(idx, res_.params);
+        const std::vector<float> lab0 = fr_.optimiser_lab(prof.data, res_.params);
         std::vector<size_t> kept;
         if (d.fallback_crop) {
           float base[3];
@@ -1693,42 +1695,27 @@ class SceneCurveFit {
         }
       }
     }
-    // The bracket's tables composed with the curves in place (apply_input_curves): every later use of the bracket
-    // renders through them.
-    // A pass that throws after this (the tone plan's render) leaves the bracket's own tables restored.
-    const std::vector<float> own_g = prof.in_trc[1], own_b = prof.in_trc[2];
-    const std::vector<float> own_clut = prof.clut;
+    // Compose the curves into the local copy (leaving bundle_ untouched).
     apply_input_curves(prof, out_.fit.curves);
-    // The CLUT fit on the picture the curves make, composed into the bracket's table before the tone stage is
-    // planned, so the stage's decision is made on the picture it finishes.
-    if (clut_fit_ && !scene_clut_fit_at(fr_, prof, idx, cells0, out_.params, d.mu, d.sigma, q, encoding_, t_clut_fit0,
+    // The CLUT fit on the picture the curves make, composed into prof's table before the tone stage is planned, so the
+    // stage's decision is made on the picture it finishes.
+    if (clut_fit_ && !scene_clut_fit_at(fr_, prof, cells0, out_.params, d.mu, d.sigma, q, encoding_, t_clut_fit0,
                                         *clut_fit_,
                                         res_.print_exposure ? kClutFitColourPriorAtPrint : kClutFitPrior,
                                         clut_fit_keeps_outside_)) {
-      prof.in_trc[1] = own_g;
-      prof.in_trc[2] = own_b;
-      prof.clut = own_clut;
-      prof.rebind_pointers();
       return false;
     }
     // The tone stage's plan: the heads read the image the stage will be applied to, the final state's preview, at one
     // inference (the search's intent preview has the pre-fit colour, and is the fallback when that inference fails).
     out_.tone.features = "search";
-    try {
-      plan_tone_on_render(fr_, prof.data, out_.params, tone_head_, encoding_, tone_features, out_.tone);
-    } catch (...) {
-      prof.in_trc[1] = own_g;
-      prof.in_trc[2] = own_b;
-      prof.clut = own_clut;
-      prof.rebind_pointers();
-      throw;
-    }
+    plan_tone_on_render(fr_, prof.data, out_.params, tone_head_, encoding_, tone_features, out_.tone);
+    out_.fitted_prof = std::make_shared<const ParsedFilmProfile>(prof);
     out_.time_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_fit0).count();
     return true;
   }
 
  private:
-  ProfileBundle& bundle_;
+  const ProfileBundle& bundle_;
   const negicc::RgbView& frame_;
   const double scan_shutter_s_, scan_iso_;
   const ParamSearchOptions& opts_;
@@ -1750,7 +1737,7 @@ bool fit_scene_curves(const CurveFitData& data, const negicc::CurveFitOptions& f
   return SceneCurveFitCore(data, fit_opts, rolloff, out).run();
 }
 
-bool run_curve_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+bool run_curve_fit(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                    double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                    const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
                    int encoding, const ToneHead* tone_head,

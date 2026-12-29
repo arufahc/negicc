@@ -519,7 +519,8 @@ class SearchFrame {
   // is trained to predict.
   std::vector<float> patch_lab(const std::vector<uint8_t>& preview) const;
   // What intent_loss scores at these parameters: the patch-averaged camera-RGB grid (stats_.grid) rendered as the
-  // (E, g, b) optimiser renders it.
+  // (E, g, b) optimiser renders it, through profile pd or bracket target_idx.
+  std::vector<float> optimiser_lab(const ProfileData& pd, const ConversionParams& cp) const;
   std::vector<float> optimiser_lab(int target_idx, const ConversionParams& cp) const;
   const float* input_matrix() const { return input_matrix_; }
   float e_norm() const { return e_norm_; }
@@ -537,8 +538,9 @@ class SearchFrame {
   std::map<int, std::vector<float>> corrections() const { return correction_; }
   void restore_corrections(const std::map<int, std::vector<float>>& saved);
 
-  // The inner crop rendered to 8-bit sRGB through bracket target_idx at params: what DINOv3 sees. out is crop_.w x
-  // crop_.h pixels, row-major, 3 bytes each; DINOv3 resamples it to its input size.
+  // The inner crop rendered to 8-bit sRGB through profile pd or bracket target_idx at params: what DINOv3 sees. out
+  // is crop_.w x crop_.h pixels, row-major, 3 bytes each; DINOv3 resamples it to its input size.
+  void render_preview(const ProfileData& pd, const ConversionParams& params, std::vector<uint8_t>& out);
   void render_preview(int target_idx, const ConversionParams& params, std::vector<uint8_t>& out);
 
   // The intent field DINOv3 predicts from a preview, on the statistics' grid: mu (the target Lab) and sigma (its

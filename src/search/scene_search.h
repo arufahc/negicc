@@ -276,9 +276,17 @@ struct ParamSearchResult {
   ShadowAlternative shadow;
 
   // The scene held at the print's exposure (search_scene_at_print; null: the search above): what it held.
-  // target_idx is then the bracket nearest t, whose slot of the bundle holds the profile at t (bracket_profile_at).
+  // target_idx is then the bracket nearest t, and synthesized_prof holds the scene's profile at t (scene_profile_at,
+  // with the shade's grey), keeping the bundle's own brackets immutable.
   std::shared_ptr<const PrintExposure> print_exposure;
+  std::shared_ptr<const ParsedFilmProfile> synthesized_prof;
 };
+
+// The active profile for a finished search result: res.synthesized_prof when present (search_scene_at_print), else
+// bundle.targets[res.target_idx].film_prof.
+inline const ParsedFilmProfile& active_search_profile(const ProfileBundle& bundle, const ParamSearchResult& res) {
+  return res.synthesized_prof ? *res.synthesized_prof : bundle.targets[res.target_idx].film_prof;
+}
 
 // Searches the conversion parameters of one frame. frame is the frame upright, already cut out of the half-size
 // decode and oriented as the output (DINOv3 judges an image the way it will be seen); scan_shutter_s and scan_iso
@@ -347,24 +355,22 @@ bool print_exposure_at_bracket(const std::vector<double>& a_mid, double a, int i
 // g and b: screened on the bootstrap's field (SearchFrame::search), and the fixed-point loop from there
 // (SearchFrame::fixed_point), both with E held and no pull of E toward a centre; the loop ranks its steps on a* and b*
 // alone and stops past the score's minimum (SearchFrame::set_colour_score). Every render goes through
-// bracket_profile_at(t). The result's target_idx is the bracket nearest t, whose slot of
-// bundle holds the scene's profile at t on return (scene_profile_at: with the shade's grey, which the search did
-// not see and the fits after it do), its params (E, g, b, shoulder), the loop's best step's field and
+// bracket_profile_at(t). The result's target_idx is the bracket nearest t, out.synthesized_prof holds the scene's
+// profile at t on return (scene_profile_at: with the shade's grey, which the search did not see and the fits after it
+// do), leaving bundle untouched; out also carries its params (E, g, b, shoulder), the loop's best step's field and
 // print_exposure px. On white light the curve fit after it holds E (fit_curves.cc), and the CLUT fit shrinks its
 // colour part at kClutFitColourPriorAtPrint. stats: the frame's statistics taken already on frame at opts.crop_ratio
 // and engine's grid (the print's search's, search_print_continuous), or null. False (said) on a bundle with fewer than
 // two brackets, a profile that cannot be mixed, or a failed inference.
-bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+bool search_scene_at_print(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                            double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                            const PrintExposure& px, const FrameStats* stats, ParamSearchResult& out);
 // The balance of a scene held at the print's exposure, searched again with another E held (--brightness on such a
-// scene): res is search_scene_at_print's result on this bundle and frame, with nothing composed into its slot since
-// (no fitted curves, no CLUT fit). The two brackets the profile at t was mixed from go back into bundle as res kept
-// them (at a whole t the one bracket, where res kept it), then search_scene_at_print runs at res's A and t, with res's
-// bootstrap spread and E e (the result's units, as -E gives it), on res's frame statistics: out is its result, and
-// the slot of the bracket nearest t holds the scene's profile at t again. False (said) when res was not held at the
-// print's exposure, and as search_scene_at_print.
-bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+// scene): res is search_scene_at_print's result on this bundle and frame. Because bundle is never mutated,
+// search_scene_at_print runs directly at res's A and t, with res's bootstrap spread and E e (the result's units, as -E
+// gives it), on res's frame statistics: out is its result, with out.synthesized_prof holding the scene's profile at t.
+// False (said) when res was not held at the print's exposure, and as search_scene_at_print.
+bool search_scene_balance_at(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                              double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                              const ParamSearchResult& res, float e, ParamSearchResult& out);
 
@@ -383,12 +389,14 @@ void apply_input_curves(ParsedFilmProfile& prof, const ParsedFilmProfile& base, 
 // between anchor_curves at from and at to, so with to == from the result is curves unchanged, bit for bit. frame,
 // scan_shutter_s, scan_iso and opts (its film base and crop) as run_curve_fit took them; engine gives
 // the grid's size only (it need not be loaded). Where the re-anchored curves leave the shape over the bracket's input
-// table (curve_shape_ok at max_dev_stops), each channel's a and k are scaled down by the largest factor that keeps it
-// (scale[0], scale[1]; 1: not needed). False (reported) on a bundle with a crosstalk matrix or a bad bracket.
+// table (active_prof when given, else bundle.targets[target_idx].film_prof.data; curve_shape_ok at max_dev_stops), each
+// channel's a and k are scaled down by the largest factor that keeps it (scale[0], scale[1]; 1: not needed). False
+// (reported) on a bundle with a crosstalk matrix or a bad bracket.
 bool reanchor_input_curves(const ProfileBundle& bundle, const DinoV3Engine& engine, int target_idx,
                            const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
                            const ParamSearchOptions& opts, const negicc::InputCurves& curves, const float from[3],
-                           const float to[3], float max_dev_stops, negicc::InputCurves& out, float scale[2]);
+                           const float to[3], float max_dev_stops, negicc::InputCurves& out, float scale[2],
+                           const ProfileData* active_prof = nullptr);
 
 // The plausible range of Auto's grid median L* (the lightness the curve fit keeps): outside it the intent failed (a
 // render nearly black or blown out, as when the frame holds rebate or holder), and the fit does not chase it.
@@ -455,6 +463,9 @@ struct CurveFitResult {
   const char* guard_p_source = "search";
   // The tone stage's plan.
   ToneStagePlan tone;
+  // The synthesized profile after composing the fitted input curves (and the CLUT fit when requested), leaving the
+  // bundle's own brackets immutable.
+  std::shared_ptr<const ParsedFilmProfile> fitted_prof;
   double time_ms = 0.0;
 };
 
@@ -512,31 +523,31 @@ bool fit_scene_curves(const CurveFitData& data, const negicc::CurveFitOptions& f
 //      anchor; when the re-metered E leaves the bounds, or the shape still fails, Auto's own result with no curves
 //      (CurveFitResult::fallback). Steps 1 and 2 repeat (up to three fits) while the re-metered roll-off differs
 //      from the one the fit ran with;
-//   3. the bracket's G and B input tables composed with the curves, anchored at the result, in place
-//      (apply_input_curves on bundle.targets[res.target_idx]);
+//   3. a copy of the active profile composed with the curves (and optional CLUT fit), returned in out.fitted_prof
+//      (leaving bundle untouched);
 //   4. record: the export's parameters, losses and neutral statistics, and with tone_head the tone stage's plan
 //      (ToneStagePlan: the heads' predictions and the final render's preview) for the conversion to solve and apply
 //      to the final image.
 // Every step renders the grid as the export renders it (encoding: the export's OutputEncoding, ENCODE_SRGB or
 // ENCODE_SRGB_LINEAR, which is what the fit models), with the roll-off measured as the export measures it.
 // False (reported) on a bundle with a crosstalk matrix, a search without an intent field, or a failed inference.
-bool run_curve_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+bool run_curve_fit(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                    double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                    const ParamSearchResult& res, const negicc::CurveFitOptions& fit_opts,
                    int encoding, const ToneHead* tone_head, CurveFitResult& out,
                    ClutFitResult* clut_fit = nullptr, bool clut_fit_keeps_outside = false);
 // With clut_fit (--fit_clut), between steps 3 and 4: the CLUT fit on the picture the curves make, composed into the
-// bracket's table (scene_clut_fit_at, for an output that keeps what lies outside sRGB with clut_fit_keeps_outside), s
-// from the search's result before the fit and q (the neutral head's p^2 on the fit's cells) where the fit made curves.
-// On a result held at the print's exposure (res.print_exposure, search_scene_at_print) E is held (PIN_E): the fit
-// neither solves it nor re-meters it, and the CLUT fit's colour part is shrunk at kClutFitColourPriorAtPrint (white
-// light; the curve fit is white light's).
+// synthesized profile's table (scene_clut_fit_at, for an output that keeps what lies outside sRGB with
+// clut_fit_keeps_outside), s from the search's result before the fit and q (the neutral head's p^2 on the fit's cells)
+// where the fit made curves. On a result held at the print's exposure (res.print_exposure, search_scene_at_print) E is
+// held (PIN_E): the fit neither solves it nor re-meters it, and the CLUT fit's colour part is shrunk at
+// kClutFitColourPriorAtPrint (white light; the curve fit is white light's).
 
 // The CLUT fit on a scene picture with no curve fit (TriLED, --fit_curves off): on the search's result res at the
-// roll-off x_hi, s and the render from the same preview, no q; composed into the bracket's table for the export's
-// picture (encoding, the shoulder x_hi; keeps_outside as scene_clut_fit_at's). False (said) on a bad bracket, a
-// field that does not match, or no cell.
-bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+// roll-off x_hi, s and the render from the same preview, no q; composed into a copy of the active profile for the
+// export's picture (encoding, the shoulder x_hi; keeps_outside as scene_clut_fit_at's) and returned in
+// out.fitted_prof without mutating bundle. False (said) on a bad bracket, a field that does not match, or no cell.
+bool run_scene_clut_fit(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                         double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                         const ParamSearchResult& res, int encoding, float x_hi, ClutFitResult& out,
                         bool keeps_outside = false);
@@ -545,12 +556,12 @@ bool run_scene_clut_fit(ProfileBundle& bundle, DinoV3Engine& engine, const negic
 // (keeps_outside; ClutFit::apply_linear_srgb). False (said) when it has no cell or prof no table to take it.
 bool compose_clut_fit(const ClutFitCells& cells, const float* mu, const float* sigma, float x_hi, int encoding,
                       bool keeps_outside, ParsedFilmProfile& prof, ClutFit& m);
-// The CLUT fit on a scene picture, composed into the bracket's table prof (run_curve_fit's and
-// run_scene_clut_fit's; fit_clut.cc), its colour part shrunk at colour_prior cells (ClutFitCells::colour_prior; both
+// The CLUT fit on a scene picture, composed into prof's table (run_curve_fit's and run_scene_clut_fit's; fit_clut.cc)
+// and stored on out.fitted_prof, its colour part shrunk at colour_prior cells (ClutFitCells::colour_prior; both
 // callers give kClutFitColourPriorAtPrint on a white-light result held at the print's exposure,
 // ParamSearchResult::print_exposure). keeps_outside: the output keeps what lies outside sRGB (-P clay, -P large, an ICC
 // profile; ClutFit::apply_linear_srgb), recorded in out.
-bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, int idx, const std::vector<double>& cells0,
+bool scene_clut_fit_at(SearchFrame& fr, ParsedFilmProfile& prof, const std::vector<double>& cells0,
                        const ConversionParams& p1, const std::vector<float>& mu_in, const std::vector<float>& sigma_in,
                        const std::vector<double>& q, int encoding, Clock::time_point t0, ClutFitResult& out,
                        double colour_prior = kClutFitPrior, bool keeps_outside = false);
