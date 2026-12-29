@@ -141,7 +141,7 @@ bool search_print_continuous(const ProfileBundle& bundle, const PrintMaterialSea
 // do not rise give A no place, and a given bracket without an A_mid gives it no exposure: the
 // scene's own search runs (search_conversion_params), said, and out.print_exposure stays null. False when a search
 // fails.
-bool search_scene_at_print_search(ProfileBundle& bundle, const PrintMaterialSearch& print, DinoV3Engine& engine,
+bool search_scene_at_print_search(const ProfileBundle& bundle, const PrintMaterialSearch& print, DinoV3Engine& engine,
                                   const negicc::RgbView& frame, double scan_shutter_s, double scan_iso,
                                   const ParamSearchOptions& print_opts, const ParamSearchOptions& scene_opts,
                                   ParamSearchResult& out);

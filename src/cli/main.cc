@@ -13,11 +13,12 @@
 
 // neg_process, the program: converts film negative RAW scans with the profiles and intent adapters built into it.
 // This file holds main, which reads the command line (parse_options, options.cc) and runs the pipeline's stages
-// (pipeline.cc) in turn. The declarations of its print and film base are parts of negicc.h, those
-// of its options, output and pipeline are cli/options.h, output/image_writer.h, output/sidecar.h and cli/pipeline.h;
-// their code is density.cc, print_material.cc, print_icc.cc, print_clf.cc, raw_input.cc (the film base),
-// options.cc, image_writer.cc, sidecar.cc and pipeline.cc. Its inputs (raw_input.cc and rgb_input.cc) and the library
-// the companion application also links (libnegicc_dinov3.a) are apart.
+// (prepare.cc, analyse.cc, decode.cc, export.cc, virtual.cc) in turn. The declarations of its print and film base are
+// parts of negicc.h, those of its options, output and pipeline are cli/options.h, output/image_writer.h,
+// output/sidecar.h and cli/pipeline.h; their code is density.cc, print_material.cc, print_icc.cc, print_clf.cc,
+// raw_input.cc (the film base), options.cc, image_writer.cc, sidecar.cc, prepare.cc, analyse.cc, decode.cc, export.cc
+// and virtual.cc. Its inputs (raw_input.cc and rgb_input.cc) and the library the companion application also links
+// (libnegicc_dinov3.a) are apart.
 
 #include <sys/resource.h>
 #ifdef __GLIBC__
@@ -104,8 +105,8 @@ int main(int ac, char* av[]) {
     if (finish_search_passes(o, s)) return 1;
     Conversion c;
     if (begin_conversion(o, s, c)) return 1;
-    const std::unique_ptr<Backend> backend_owner = make_backend(o);
-    Backend& backend = *backend_owner;
+    const std::unique_ptr<negicc::Backend> backend_owner = make_backend(o);
+    negicc::Backend& backend = *backend_owner;
     if (render(o, s, scan, backend)) return 1;
     if (solve(o, s, scan, c)) return 1;
     if (convert(o, s, scan, c, backend)) return 1;

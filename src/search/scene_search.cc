@@ -1361,7 +1361,7 @@ bool print_exposure_at_bracket(const std::vector<double>& a_mid, double a, int i
   return std::isfinite(e) && e > 0.0f;
 }
 
-bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+bool search_scene_at_print(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                            double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                            const PrintExposure& px, const FrameStats* stats_in, ParamSearchResult& out) {
   const AuditScope audit_scope;  // PassAudit (neg_process --check_renderer)
@@ -1482,20 +1482,19 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   held->t = t;
   const int lo = std::min((int)std::floor(t) - 1, n - 2);
   const double w = t - 1.0 - lo;
-  if (w > 0.0 && w < 1.0) {   // bracket_profile_at's split; the brackets as the bundle gave them, before the slot
+  if (w > 0.0 && w < 1.0) {   // bracket_profile_at's split; the brackets as the bundle gave them
     held->lo = std::make_shared<const ParsedFilmProfile>(bundle.targets[lo].film_prof);
     held->hi = std::make_shared<const ParsedFilmProfile>(bundle.targets[lo + 1].film_prof);
     held->w = w;
   }
   // The shade's grey, after the search: the search ran on the brackets' own mix, the picture is made with the shade's
-  // grey of the brackets at home there (scene_profile_at), and so are the fits after the search. At a whole t the
-  // slot's own bracket is kept, as lo and hi are between two, for a search on this bundle again.
+  // grey of the brackets at home there (scene_profile_at), and so are the fits after the search.
   ShadeGrey shade;
   held->shade_grey = shade_grey_from_brackets(bundle, t, prof, &shade);
   if (held->shade_grey && !(w > 0.0 && w < 1.0))
     held->whole = std::make_shared<const ParsedFilmProfile>(bundle.targets[idx].film_prof);
   out.print_exposure = held;
-  bundle.targets[idx].film_prof = prof;   // the profile at t, which the search rendered through
+  out.synthesized_prof = std::make_shared<const ParsedFilmProfile>(prof);
   fr.write_timings();
   out.total_time = Clock::now() - t_start;
   if (opts.verbose) {
@@ -1512,7 +1511,7 @@ bool search_scene_at_print(ProfileBundle& bundle, DinoV3Engine& engine, const ne
   return true;
 }
 
-bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+bool search_scene_balance_at(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                              double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
                              const ParamSearchResult& res, float e, ParamSearchResult& out) {
   if (!res.print_exposure) {
@@ -1521,21 +1520,18 @@ bool search_scene_balance_at(ProfileBundle& bundle, DinoV3Engine& engine, const 
   }
   const PrintExposure& held = *res.print_exposure;
   const int n = (int)bundle.targets.size();
-  if (held.lo && held.hi) {   // between two brackets: the slot of the one nearest t holds the profile at t
+  if (held.lo && held.hi) {
     const int lo = std::min((int)std::floor(held.t) - 1, n - 2);
     if (lo < 0) {
       std::cerr << "ERROR! The scene's place between the brackets is outside this bundle" << std::endl;
       return false;
     }
-    bundle.targets[lo].film_prof = *held.lo;
-    bundle.targets[lo + 1].film_prof = *held.hi;
-  } else if (held.whole) {   // at a whole t whose slot holds the shade's grey: the bracket's own profile
+  } else if (held.whole) {
     const int idx = (int)std::lround(held.t) - 1;
     if (idx < 0 || idx >= n) {
       std::cerr << "ERROR! The scene's bracket is outside this bundle" << std::endl;
       return false;
     }
-    bundle.targets[idx].film_prof = *held.whole;
   }
   PrintExposure px;
   px.a = held.a;

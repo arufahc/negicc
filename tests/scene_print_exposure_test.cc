@@ -358,7 +358,7 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
   const struct { double t; float e; int idx; } cases[] = {{3.4, 1.0f, 2}, {(double)n, 1.6f, n - 1}};
   for (const auto& c : cases) {
     const std::string at = " (" + light + ", t " + std::to_string(c.t) + ", E " + std::to_string(c.e) + ")";
-    ProfileBundle b = bundle;
+    const ProfileBundle& b = bundle;
     PrintExposure px;
     px.a = 0.7;
     px.t = c.t;
@@ -374,8 +374,8 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     ParsedFilmProfile want;
     ShadeGrey shade_said;
     check(scene_profile_at(bundle, c.t, want, &shade_said), "held: the scene's profile at t" + at);
-    check(r.target_idx == c.idx && same_profile(b.targets[c.idx].film_prof, want),
-          "held: the bracket nearest t holds the scene's profile at t" + at);
+    check(r.target_idx == c.idx && r.synthesized_prof && same_profile(*r.synthesized_prof, want),
+          "held: synthesized_prof holds the scene's profile at t" + at);
     check(shade_said.nodes > 0, "held: the shade's grey is in the scene's profile" + at);
     check(r.params.e == c.e, "held: E held (" + std::to_string(r.params.e) + ")" + at);
     const float e_search = bundle.has_crosstalk ? c.e * r.e_norm : c.e;
@@ -396,7 +396,7 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     check(held && held->t == c.t && held->e == c.e && held->a == px.a, "held: print_exposure holds A, t and E" + at);
     check(held && held->bracket_given == px.bracket_given,
           "held: print_exposure says whether the bracket was given" + at);
-    check(held && held->shade_grey, "held: print_exposure says the slot holds the shade's grey" + at);
+    check(held && held->shade_grey, "held: print_exposure says synthesized_prof holds the shade's grey" + at);
     if (!held) continue;
     if (c.t == 3.4) {
       check(held->lo && held->hi && same_profile(*held->lo, bundle.targets[2].film_prof) &&
@@ -406,9 +406,9 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     } else {
       check(!held->lo && !held->hi, "held: no mix at a whole t" + at);
       check(held->whole && same_profile(*held->whole, bundle.targets[c.idx].film_prof),
-            "held: at a whole t the bracket's own profile is kept, the slot holding the shade's grey" + at);
+            "held: at a whole t the bracket's own profile is kept alongside the shade's grey" + at);
     }
-    // The balance searched again at another E (3c).
+    // The balance searched again at another E (3c), directly on the immutable bundle.
     const float e2 = 0.8f * c.e;
     ParamSearchResult again, fresh;
     if (!search_scene_balance_at(b, engine, frame, 0.125, 100.0, opts, r, e2, again)) {
@@ -417,15 +417,15 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     }
     check(again.params.e == e2 && again.target_idx == c.idx, "again: the new E held, on the same bracket (" +
                                                                std::to_string(again.params.e) + ")" + at);
-    check(same_profile(b.targets[c.idx].film_prof, want), "again: the slot holds the scene's profile at t again" + at);
+    check(again.synthesized_prof && same_profile(*again.synthesized_prof, want),
+          "again: synthesized_prof holds the scene's profile at t again" + at);
     const PrintExposure* held2 = again.print_exposure.get();
     check(held2 && held2->t == c.t && held2->e == e2 && held2->a == px.a, "again: print_exposure holds A, t and the "
                                                                            "new E" + at);
     check(held2 && held2->bracket_given == px.bracket_given, "again: whether the bracket was given is kept" + at);
-    ProfileBundle b2 = bundle;
     PrintExposure px2 = px;
     px2.e = e2;
-    check(search_scene_at_print(b2, engine, frame, 0.125, 100.0, opts, px2, nullptr, fresh) &&
+    check(search_scene_at_print(b, engine, frame, 0.125, 100.0, opts, px2, nullptr, fresh) &&
               again.params.g == fresh.params.g && again.params.b == fresh.params.b &&
               again.residual == fresh.residual,
           "again: g, b and the score as on the bundle as loaded (g " + std::to_string(again.params.g) + " and " +
@@ -435,23 +435,19 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
     check(!search_scene_balance_at(b, engine, frame, 0.125, 100.0, opts, not_held, e2, none),
           "again: a result not held at the print's exposure gives none" + at);
     if (bundle.has_crosstalk) continue;
-    // The fits made again at the new E (3d, white light): the curve fit and the CLUT fit on the result, composed into
-    // its slot; the slot put back as the search left it, the balance searched again at e2 and the fits made again
-    // there; as the fits on a fresh search at e2.
-    ProfileBundle b3 = bundle, b4 = bundle;
+    // The fits made again at the new E (3d, white light), reusing the same immutable bundle without restoring slots.
     ParamSearchResult r3, again3, fresh4;
     negicc::CurveFitResult f0, f1, f2;
     negicc::ClutFitResult m0, m1, m2;
     const negicc::CurveFitOptions fo;
-    bool ran = search_scene_at_print(b3, engine, frame, 0.125, 100.0, opts, px, nullptr, r3);
-    const ParsedFilmProfile slot0 = b3.targets[c.idx].film_prof;
-    ran = ran && run_curve_fit(b3, engine, frame, 0.125, 100.0, opts, r3, fo, ENCODE_SRGB, nullptr, f0, &m0);
-    check(ran && !same_profile(b3.targets[c.idx].film_prof, slot0), "refit: the fits compose into the slot" + at);
-    b3.targets[c.idx].film_prof = slot0;
-    ran = ran && search_scene_balance_at(b3, engine, frame, 0.125, 100.0, opts, r3, e2, again3) &&
-          run_curve_fit(b3, engine, frame, 0.125, 100.0, opts, again3, fo, ENCODE_SRGB, nullptr, f1, &m1) &&
-          search_scene_at_print(b4, engine, frame, 0.125, 100.0, opts, px2, nullptr, fresh4) &&
-          run_curve_fit(b4, engine, frame, 0.125, 100.0, opts, fresh4, fo, ENCODE_SRGB, nullptr, f2, &m2);
+    bool ran = search_scene_at_print(b, engine, frame, 0.125, 100.0, opts, px, nullptr, r3);
+    ran = ran && run_curve_fit(b, engine, frame, 0.125, 100.0, opts, r3, fo, ENCODE_SRGB, nullptr, f0, &m0);
+    check(ran && r3.synthesized_prof && f0.fitted_prof && !same_profile(*f0.fitted_prof, *r3.synthesized_prof),
+          "refit: the fits return a synthesized fitted_prof without mutating the bundle" + at);
+    ran = ran && search_scene_balance_at(b, engine, frame, 0.125, 100.0, opts, r3, e2, again3) &&
+          run_curve_fit(b, engine, frame, 0.125, 100.0, opts, again3, fo, ENCODE_SRGB, nullptr, f1, &m1) &&
+          search_scene_at_print(b, engine, frame, 0.125, 100.0, opts, px2, nullptr, fresh4) &&
+          run_curve_fit(b, engine, frame, 0.125, 100.0, opts, fresh4, fo, ENCODE_SRGB, nullptr, f2, &m2);
     if (!ran) {
       check(false, "refit: the searches and the fits run" + at);
       continue;
@@ -463,8 +459,9 @@ static void scene_held(const ProfileBundle& bundle, DinoV3Engine& engine, const 
           "refit: g, b and the curves as after a fresh search at the new E (g " + std::to_string(f1.params.g) +
               " and " + std::to_string(f2.params.g) + ", G a " + std::to_string(c1.a[0]) + " and " +
               std::to_string(c2.a[0]) + ")" + at);
-    check(m1.cells && m2.cells && same_profile(b3.targets[c.idx].film_prof, b4.targets[c.idx].film_prof),
-          "refit: the slot holds the fresh run's curves and CLUT fit" + at);
+    check(m1.cells && m2.cells && f1.fitted_prof && f2.fitted_prof && same_profile(*f1.fitted_prof, *f2.fitted_prof) &&
+              m1.fitted_prof && m2.fitted_prof && same_profile(*m1.fitted_prof, *m2.fitted_prof),
+          "refit: fitted_prof holds the fresh run's curves and CLUT fit" + at);
     check(f0.params.g != f1.params.g || f0.params.b != f1.params.b, "refit: the balance moves with E (g " +
                                                                         std::to_string(f0.params.g) + " to " +
                                                                         std::to_string(f1.params.g) + ")" + at);
@@ -545,12 +542,13 @@ static void clut_fit_units(const ProfileBundle& bundle, DinoV3Engine& engine, co
   };
   const float e_search = bundle.has_crosstalk ? r.params.e * r.e_norm : r.params.e;
   const std::vector<double> want = cells_at(e_search), frame_units = cells_at(r.params.e);
-  ProfileBundle b = bundle;
+  const ProfileBundle& b = bundle;
   ClutFitResult out;
   if (!run_scene_clut_fit(b, engine, frame, shutter, iso, opts, r, ENCODE_SRGB, 1.0f, out) || !out.cells) {
     check(false, "CLUT fit units: the CLUT fit runs and has cells" + at);
     return;
   }
+  check(out.fitted_prof != nullptr, "CLUT fit units: fitted_prof is returned on ClutFitResult" + at);
   check(out.cells->lab == want, "CLUT fit units: the cells are the preview at E in the search's units" + at);
   if (bundle.has_crosstalk)
     check(want != frame_units, "CLUT fit units: E in the frame's units would read other cells" + at);

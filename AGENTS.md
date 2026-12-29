@@ -127,7 +127,7 @@ Rules for any OpenMP parallel region added to this repository:
   0.30 s on 4, 0.20 s on 6), so it takes the program's thread count with no cap; identical text at 1 to 192 threads,
   and no race in the same ThreadSanitizer build at 4 and 16.
 - **Measured so far (TODO(#633)):** the row-kernel passes (`cpu_render` and `cpu_highlight_clip` in `render_cpu.cc`,
-  `CpuBackend::convert` in `pipeline.cc`, with runtime-dispatched x86-64 AVX2 without FMA and wide-gamut
+  `CpuBackend::convert` in `full_converter.cc`, with runtime-dispatched x86-64 AVX2 without FMA and wide-gamut
   `PowerCodes`), the row-based grain-aware debayer and pixel-shift merge (`grain_aware_rows_cpu` and
   `pixel_shift_rows_cpu` in `debayer.cc`), `FlatField::apply` (`flat_field.cc`), `subtract_cfa_black_in_place`
   (`raw_input.cc`), and LibRaw's parallel decoders and post-processing (`sony_arw2_load_raw` via

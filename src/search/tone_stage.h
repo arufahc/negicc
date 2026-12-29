@@ -218,12 +218,14 @@ void plan_tone_on_render(SearchFrame& fr, const ProfileData& pd, const Conversio
                          const ToneHead* tone_head, int encoding, std::vector<float>& features, ToneStagePlan& tp);
 
 // The tone stage's plan after a search with no curve fit (TriLED bundles, and white light with --fit_curves off): the
-// heads' predictions and the preview of the search's own result, res.params on the bracket's profile at the roll-off
-// the conversion measures there. Nothing of the search's result changes. False (reported) on a bad bracket; a plan
-// that could not be made says why in out.skipped.
-bool plan_auto_tone_stage(ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
+// heads' predictions and the preview of the search's own result, res.params on active_prof (or the result's
+// synthesized profile / bracket profile when null) at the roll-off the conversion measures there. Nothing of the
+// bundle or the search's result changes. False (reported) on a bad bracket; a plan that could not be made says why
+// in out.skipped.
+bool plan_auto_tone_stage(const ProfileBundle& bundle, DinoV3Engine& engine, const negicc::RgbView& frame,
                           double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts,
-                          const ParamSearchResult& res, int encoding, const ToneHead& tone_head, ToneStagePlan& out);
+                          const ParamSearchResult& res, int encoding, const ToneHead& tone_head, ToneStagePlan& out,
+                          const ProfileData* active_prof = nullptr);
 
 }  // namespace negicc
 

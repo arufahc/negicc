@@ -645,9 +645,9 @@ std::vector<float> SearchFrame::patch_lab(const std::vector<uint8_t>& preview) c
   return lab;
 }
 
-std::vector<float> SearchFrame::optimiser_lab(int target_idx, const ConversionParams& cp) const {
+std::vector<float> SearchFrame::optimiser_lab(const ProfileData& pd, const ConversionParams& cp) const {
   SolverConfig cfg;
-  cfg.prof = &bundle_.targets[target_idx].film_prof.data;
+  cfg.prof = &pd;
   cfg.knee = AUTO_KNEE;
   cfg.shoulder = cp.shoulder;
   cfg.gain_curves = gain_curves_;
@@ -656,6 +656,10 @@ std::vector<float> SearchFrame::optimiser_lab(int target_idx, const ConversionPa
   std::vector<float> lab((size_t)n * 3);
   intent_cells(cfg, input_matrix_, stats_.grid.data(), n, {cp.e, cp.g, cp.b}, lab.data());
   return lab;
+}
+
+std::vector<float> SearchFrame::optimiser_lab(int target_idx, const ConversionParams& cp) const {
+  return optimiser_lab(bundle_.targets[target_idx].film_prof.data, cp);
 }
 
 void SearchFrame::update_correction(int target_idx, const ConversionParams& params,
@@ -683,12 +687,12 @@ void SearchFrame::restore_corrections(const std::map<int, std::vector<float>>& s
   for (const auto& [target_idx, c] : saved) correction_[target_idx] = c;
 }
 
-void SearchFrame::render_preview(int target_idx, const ConversionParams& params, std::vector<uint8_t>& out) {
+void SearchFrame::render_preview(const ProfileData& pd, const ConversionParams& params, std::vector<uint8_t>& out) {
   ++preview_gen_;  // a new preview: the cells kept from the last one are not reused
   const Clock::time_point t0 = Clock::now();
   // input_matrix_ with its rows scaled by E, E g and E b (with gain curves: by E, and g and b in the curves)
   SolverConfig sc;
-  sc.prof = &bundle_.targets[target_idx].film_prof.data;
+  sc.prof = &pd;
   sc.knee = AUTO_KNEE;
   sc.shoulder = shoulder_of(params);
   sc.gain_curves = gain_curves_;
@@ -707,6 +711,10 @@ void SearchFrame::render_preview(int target_idx, const ConversionParams& params,
   ra.out = out.data();
   render(ra);
   render_time_ += Clock::now() - t0;
+}
+
+void SearchFrame::render_preview(int target_idx, const ConversionParams& params, std::vector<uint8_t>& out) {
+  render_preview(bundle_.targets[target_idx].film_prof.data, params, out);
 }
 
 bool SearchFrame::predict(const std::vector<uint8_t>& preview, std::vector<float>& mu, std::vector<float>& sigma) {

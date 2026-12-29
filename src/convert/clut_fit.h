@@ -123,15 +123,19 @@ double clut_fit_chroma_scale(int n, const double* lab, const float* mu, const fl
 bool clut_fit_profile_table(const ClutFit& m, const negicc::ProfileData& p, std::vector<float>& clut,
                             const PipelineConfig* shown = nullptr, bool keeps_outside = false);
 
+struct ParsedFilmProfile;
+
 // What a CLUT fit did (--fit_clut), on a print or a scene picture; cells null: it did not run. The cells and the
 // field as recorded (the sidecar's fit_clut block and intent_field), the CLUT fit built from them, and on a scene the
 // shoulder and encoding of the picture it was composed for (x_hi 1: none, a print's) and whether its output keeps
 // what lies outside sRGB (ClutFit::apply_linear_srgb). no_cell: it ran and found no
 // usable cell, so nothing was composed (the caller warns under --fit_clut auto, refuses under on).
+// fitted_prof: the profile with the CLUT fit composed into its table (null when nothing was composed).
 struct ClutFitResult {
   std::shared_ptr<const ClutFitCells> cells;
   bool no_cell = false;
   std::shared_ptr<const ClutFit> clut_fit;
+  std::shared_ptr<const ParsedFilmProfile> fitted_prof;
   std::vector<float> mu, sigma;
   float x_hi = 1.0f, q995 = 0.0f;
   int encoding = 0;

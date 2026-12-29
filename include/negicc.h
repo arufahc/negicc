@@ -45,6 +45,7 @@
 //   ---- analysis and search layer (strictly above profiles/, convert/ and print/) ----
 //   search/dinov3_engine.h        the DINOv3 intent model
 //   convert/preview_renderer.h    the renderers the bundle search's passes run through
+//   convert/full_converter.h      full-resolution mosaic debayer/merge and pixel-pipeline conversion backends
 //   search/fit_curves.h           the white-light input curves joint fit solver
 //   search/fit_clut.h             the CLUT fit header forwarding convert/clut_fit.h
 //   search/tone_stage.h           the tone stage and its plan
@@ -101,7 +102,6 @@
 #include "profiles/embedded_data.h"
 #include "input/camera_anchor.h"
 #include "input/virtual_negative.h"
-
 #include "input/raw_input.h"
 #include "input/rgb_input.h"
 #include "profiles/profile_bundle.h"
@@ -112,9 +112,9 @@
 #include "print/print_icc.h"
 #include "print/density.h"
 #include "print/print_clf.h"
-
 #include "search/dinov3_engine.h"
 #include "convert/preview_renderer.h"
+#include "convert/full_converter.h"
 #include "search/fit_curves.h"
 #include "search/fit_clut.h"
 #include "search/tone_stage.h"
