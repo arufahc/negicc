@@ -871,6 +871,18 @@ int main() {
     move_tests();
     portra_tests();
     head_tests();
+    {
+        SkinMask bad;
+        bad.width = 16;
+        bad.height = 16;
+        bad.weight = {0.5f};
+        std::vector<uint8_t> rgb(16 * 16 * 3, 128);
+        CHECK(skin_overlay(rgb.data(), bad).empty(), "skin_overlay rejects mismatched mask.weight size");
+        CHECK(skin_overlay(nullptr, bad).empty(), "skin_overlay rejects null rgb");
+        const std::vector<float> cells = skin_mask_cells(bad, 4, 4);
+        CHECK(cells.size() == 16 && cells[0] == 0.0f && cells[15] == 0.0f,
+              "skin_mask_cells returns zeroes for mismatched mask.weight size");
+    }
     if (failures) {
         std::printf("skin_stage_test: %d check(s) failed\n", failures);
         return 1;

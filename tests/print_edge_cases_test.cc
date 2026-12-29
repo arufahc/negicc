@@ -280,6 +280,54 @@ int main() {
             "external profile CLF description");
     }
   }
+  // 4. Guards for empty continuums/materials, singular m_apd, ICC fixed-point bounds, and curve length mismatches
+  //    (#687, #688, #690).
+  {
+    PrintContinuum empty_pc;
+    check(empty_pc.a_lo() == 0.0 && empty_pc.a_hi() == 0.0, "empty PrintContinuum a_lo/a_hi return 0");
+    check(on_grid({}, 0.0, 0.1, 0.5) == 0.0, "on_grid empty vector returns 0");
+    check(on_grid({2.5, 3.5}, 0.0, 0.0, 1.0) == 2.5, "on_grid zero step returns front");
+
+    PrintMaterial empty_mat;
+    double xyz[3] = {1.0, 1.0, 1.0};
+    print_paper_xyz(empty_mat, xyz);
+    check(std::isfinite(xyz[0]) && std::isfinite(xyz[1]) && std::isfinite(xyz[2]),
+          "print_paper_xyz handles empty material curves");
+
+    const double ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const double singular[9] = {1, 2, 3, 2, 4, 6, 3, 6, 9};
+    PrintCurves dummy_paper;
+    for (int c = 0; c < 3; ++c) dummy_paper[c].assign(kPaperAlphaPoints, 0.5);
+    check(print_table(empty_mat, ident, singular, dummy_paper).empty(), "print_table rejects singular m_apd");
+
+    PrintProfile pp;
+    if (make_print(bundle, pp)) {
+      std::vector<uint8_t> icc = pp.icc;
+      const double bad_wtpt[3] = {40000.0, 1.0, 1.0};
+      const double nan_wtpt[3] = {NAN, 1.0, 1.0};
+      check(!set_icc_wtpt(icc, bad_wtpt), "set_icc_wtpt rejects out-of-range s15Fixed16Number");
+      check(!set_icc_wtpt(icc, nan_wtpt), "set_icc_wtpt rejects NaN");
+
+      const double huge_k[3] = {1e20, 1e20, 1e20};
+      std::vector<uint8_t> scaled = pp.icc;
+      check(scale_print_icc_table(scaled, huge_k), "scale_print_icc_table succeeds with large finite k");
+      // Bright entries must saturate to 0xFFFF rather than overflowing std::lround to 0x0000.
+      size_t ff_count = 0;
+      for (size_t i = 0; i + 1 < scaled.size(); i += 2)
+        if (scaled[i] == 0xff && scaled[i + 1] == 0xff) ++ff_count;
+      check(ff_count > 1000, "scale_print_icc_table saturates large k to 65535");
+
+      std::vector<float> nan_tbl = pp.prof.clut;
+      nan_tbl[0] = NAN;
+      check(!set_print_table(pp, nan_tbl), "set_print_table rejects NaN table values");
+
+      PrintCurves bad_curves = pp.continuum.curves_at(pp.continuum.a_lo());
+      bad_curves[1].resize(bad_curves[0].size() + 100, 0.5);
+      std::vector<uint8_t> icc2 = pp.icc;
+      check(!set_print_icc_curves(icc2, bad_curves), "set_print_icc_curves rejects mismatched channel lengths");
+      check(icc2 == pp.icc, "set_print_icc_curves leaves icc untouched on failure");
+    }
+  }
   std::printf(g_fail ? "print_edge_cases_test: FAIL\n" : "print_edge_cases_test: PASS\n");
   return g_fail;
 }

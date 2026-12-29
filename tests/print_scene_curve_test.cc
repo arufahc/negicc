@@ -237,11 +237,12 @@ struct SyntheticPrint {
   int w = 16, h = 12;
   SyntheticPrint(int w_in, int h_in) : w(w_in), h(h_in) {
     prof.has_profile = 1;
+    prof.has_matrix = 1;
     // The profile's matrix and offset make the curves' value a dye amount: XYZ = 1 - value, so a higher A (a lower
     // value) prints darker, as a real print does.
     for (int i = 0; i < 9; ++i) prof.matrix[i] = i % 4 == 0 ? -1.0f : 0.0f;
     for (int c = 0; c < 3; ++c) prof.offset[c] = 1.0f;
-    // A 2 x 2 x 2 table that passes the matrix's output on (apply_profile takes the matrix only with a table).
+    // A 2 x 2 x 2 identity table after the matrix.
     for (int r = 0; r < 2; ++r)
       for (int g = 0; g < 2; ++g)
         for (int b = 0; b < 2; ++b) clut.insert(clut.end(), {(float)r, (float)g, (float)b});

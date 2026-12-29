@@ -81,6 +81,8 @@ struct VirtualFilm {
 
   // A curve of the grid read at h, linear, its end values outside it.
   float curve(const std::vector<float>& y, float h) const {
+    if (y.empty()) return 0.0f;
+    if (y.size() == 1 || !(h_step > 0.0)) return y.front();
     const float t = (h - (float)h_first) / (float)h_step;
     if (!(t > 0.0f)) return y.front();
     const size_t last = y.size() - 1;
@@ -98,7 +100,7 @@ struct VirtualFilm {
     const float z = m[6] * rgb[0] + m[7] * rgb[1] + m[8] * rgb[2];
     const float s = x + y + z;
     float h[3] = {-10.0f, -10.0f, -10.0f};
-    if (s > 0.0f) {
+    if (s > 0.0f && grey_sum > 0.0f && size >= 2 && table.size() >= (size_t)size * (size_t)size * 3) {
       // The table's coordinates (layer_response.coordinates): u = (1 - cx)^2, v = cy / (1 - cx), held to 0..1.
       const float cx = x / s, cy = y / s;
       const float u = std::min(1.0f, std::max(0.0f, (1.0f - cx) * (1.0f - cx)));
@@ -169,10 +171,16 @@ inline bool make_virtual_film(const ProfileBundle& bundle, VirtualFilm& out, std
   if (!fm.layers.present)
     return err = "the profile bundle's film_model has no layer_response (the film's response to a scene's colours)",
            false;
+  if (fm.layers.size < 2 || fm.layers.table.size() != (size_t)fm.layers.size * (size_t)fm.layers.size * 3)
+    return err = "film_model.layer_response table size does not match grid dimension", false;
   if (!g.present || !bundle.density_matrix[kDensityApd].present)
     return err = "the profile bundle has no grey_balance_curves or no density matrices", false;
   const std::vector<double>& le = fm.log_exposure;
   const size_t n = le.size();
+  if (n < 2) return err = "film_model.log_exposure has fewer than two samples", false;
+  for (int c = 0; c < 3; ++c)
+    if (fm.neutral[c].size() != n)
+      return err = "film_model.neutral does not match log_exposure length", false;
   const double step = (le.back() - le.front()) / (double)(n - 1);
   if (!(step > 0.0)) return err = "film_model.log_exposure does not rise", false;
   for (size_t i = 0; i < n; ++i)

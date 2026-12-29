@@ -834,7 +834,7 @@ release_notices: $(if $(ORT_DIR),,$(ORT_STATIC_LIB))
 TEST_OUT = bin_out/tests
 TEST_CXXFLAGS_NOSAN = -std=c++17 -O2 $(OPENMP_CFLAGS) -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude \
                       -I3rd_party $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC)
-TEST_CXXFLAGS = $(TEST_CXXFLAGS_NOSAN) -fsanitize=address,undefined
+TEST_CXXFLAGS = $(TEST_CXXFLAGS_NOSAN) -fsanitize=address,undefined,float-cast-overflow
 TEST_SRCS = $(filter-out src/cli/main.cc,$(wildcard src/*/*.cc))
 TEST_OBJS = $(patsubst %.cc,$(TEST_OUT)/obj/%.o,$(notdir $(TEST_SRCS)))
 TEST_LIB = $(TEST_OUT)/libnegicc_asan.a
@@ -876,7 +876,7 @@ TEST_DECODE_SRCS = src/search/dinov3_engine.cc src/search/search_common.cc src/s
                    src/search/fit_curves.cc src/search/fit_clut.cc src/search/print_search.cc \
                    src/profiles/profile_bundle.cc src/convert/preview_renderer.cc src/search/tone_stage.cc
 $(TEST_OUT)/decode_inputs_test: tests/decode_inputs_test.cc $(TEST_DECODE_SRCS) $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
-	$(CXX) $(TEST_CXXFLAGS) -fsanitize=float-cast-overflow $(TIFF_INC) $(JPEG_INC) $< $(TEST_DECODE_SRCS) $(TEST_LIB) \
+	$(CXX) $(TEST_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) $< $(TEST_DECODE_SRCS) $(TEST_LIB) \
 	    $(TEST_LDFLAGS) -o $@
 
 # ONNX Runtime's workers reserved before its session: built without the sanitizers, whose shadow memory does not fit

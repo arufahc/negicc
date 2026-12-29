@@ -70,16 +70,16 @@ enum OutputEncoding : int {
 // Parsed ICC AToB0 pipeline. Pointers refer to host or device memory depending on the backend that runs the
 // stages; the layout is identical. A null pointer / zero size skips that element.
 struct ProfileData {
-    int has_profile;
-    const float* in_trc[3];
-    int in_trc_size[3];
-    const float* out_trc[3];
-    int out_trc_size[3];
-    int has_matrix;
-    float matrix[9];
-    float offset[3];
-    const float* clut;       // [dim_r][dim_g][dim_b][3]
-    int clut_dim[3];
+    int has_profile = 0;
+    const float* in_trc[3] = {nullptr, nullptr, nullptr};
+    int in_trc_size[3] = {0, 0, 0};
+    const float* out_trc[3] = {nullptr, nullptr, nullptr};
+    int out_trc_size[3] = {0, 0, 0};
+    int has_matrix = 0;
+    float matrix[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    float offset[3] = {0, 0, 0};
+    const float* clut = nullptr;       // [dim_r][dim_g][dim_b][3]
+    int clut_dim[3] = {0, 0, 0};
 };
 
 // Everything a conversion needs apart from the per-candidate 3x3 input matrix.
@@ -182,8 +182,10 @@ NEGICC_HD float apply_trc(float val, const float* curve, int size) {
     if (size <= 0 || !curve) return val;
     if (size == 1) return curve[0];
     const float scaled = val * (size - 1);
-    int k = (int)scaled;
-    k = k < 0 ? 0 : (k > size - 2 ? size - 2 : k);
+    const float max_kf = (float)(size - 2);
+    const float clamped = !(scaled > 0.0f) ? 0.0f : (scaled > max_kf ? max_kf : scaled);
+    int k = (int)clamped;
+    if (k > size - 2) k = size - 2;
     const float delta = scaled - k;
     return curve[k] * (1.0f - delta) + curve[k + 1] * delta;
 }
@@ -198,10 +200,15 @@ NEGICC_HD Rgb interpolate_clut(float r, float g, float b, const float* clut, int
     const float sg = g * (dim_g - 1);
     const float sb = b * (dim_b - 1);
     // The lower corner inside the grid, then the upper one from it, so a coordinate outside [0, 1] reads the edge cell.
-    int rf = (int)sr, gf = (int)sg, bf = (int)sb;
-    rf = rf < 0 ? 0 : (rf > dim_r - 1 ? dim_r - 1 : rf);
-    gf = gf < 0 ? 0 : (gf > dim_g - 1 ? dim_g - 1 : gf);
-    bf = bf < 0 ? 0 : (bf > dim_b - 1 ? dim_b - 1 : bf);
+    const float max_rf = (float)(dim_r - 1);
+    const float max_gf = (float)(dim_g - 1);
+    const float max_bf = (float)(dim_b - 1);
+    int rf = (int)(!(sr > 0.0f) ? 0.0f : (sr > max_rf ? max_rf : sr));
+    int gf = (int)(!(sg > 0.0f) ? 0.0f : (sg > max_gf ? max_gf : sg));
+    int bf = (int)(!(sb > 0.0f) ? 0.0f : (sb > max_bf ? max_bf : sb));
+    if (rf > dim_r - 1) rf = dim_r - 1;
+    if (gf > dim_g - 1) gf = dim_g - 1;
+    if (bf > dim_b - 1) bf = dim_b - 1;
     const int rc = (rf + 1 < dim_r - 1) ? rf + 1 : dim_r - 1;
     const int gc = (gf + 1 < dim_g - 1) ? gf + 1 : dim_g - 1;
     const int bc = (bf + 1 < dim_b - 1) ? bf + 1 : dim_b - 1;
@@ -240,13 +247,18 @@ NEGICC_HD Rgb apply_profile(const ProfileData& p, Rgb v) {
     v.g = apply_trc(v.g, p.in_trc[1], p.in_trc_size[1]);
     v.b = apply_trc(v.b, p.in_trc[2], p.in_trc_size[2]);
 
-    const float* m = p.matrix;
-    const float* o = p.offset;
-    const Rgb t = { clamp01(v.r * m[0] + v.g * m[1] + v.b * m[2] + o[0]),
-                    clamp01(v.r * m[3] + v.g * m[4] + v.b * m[5] + o[1]),
-                    clamp01(v.r * m[6] + v.g * m[7] + v.b * m[8] + o[2]) };
-    if (p.clut && p.clut_dim[0] > 0 && p.clut_dim[1] > 0 && p.clut_dim[2] > 0) {
-        v = interpolate_clut(t.r, t.g, t.b, p.clut, p.clut_dim[0], p.clut_dim[1], p.clut_dim[2]);
+    const bool has_clut = p.clut && p.clut_dim[0] > 0 && p.clut_dim[1] > 0 && p.clut_dim[2] > 0;
+    if (p.has_matrix) {
+        const float* m = p.matrix;
+        const float* o = p.offset;
+        v = { clamp01(v.r * m[0] + v.g * m[1] + v.b * m[2] + o[0]),
+              clamp01(v.r * m[3] + v.g * m[4] + v.b * m[5] + o[1]),
+              clamp01(v.r * m[6] + v.g * m[7] + v.b * m[8] + o[2]) };
+    } else if (has_clut) {
+        v = { clamp01(v.r), clamp01(v.g), clamp01(v.b) };
+    }
+    if (has_clut) {
+        v = interpolate_clut(v.r, v.g, v.b, p.clut, p.clut_dim[0], p.clut_dim[1], p.clut_dim[2]);
     }
     v.r = apply_trc(v.r, p.out_trc[0], p.out_trc_size[0]) * kPcsScale;
     v.g = apply_trc(v.g, p.out_trc[1], p.out_trc_size[1]) * kPcsScale;
