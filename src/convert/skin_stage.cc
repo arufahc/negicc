@@ -934,11 +934,13 @@ SkinMask build_skin_mask(const uint8_t* rgb, int width, int height, std::vector<
 }
 
 std::vector<uint8_t> skin_overlay(const uint8_t* rgb, const SkinMask& mask) {
+    if (!rgb || mask.width < 1 || mask.height < 1) return {};
     const size_t n = (size_t)mask.width * mask.height;
+    if (mask.weight.size() != n) return {};
     std::vector<uint8_t> out(n * 3);
     const float green[3] = {0.0f, 255.0f, 0.0f};
     for (size_t i = 0; i < n; ++i) {
-        const float t = kSkinOverlayTint * mask.weight[i];
+        const float t = kSkinOverlayTint * clamp01f(mask.weight[i]);
         for (int c = 0; c < 3; ++c) {
             const float p = (float)rgb[i * 3 + c];
             out[i * 3 + c] = (uint8_t)std::lround(p + t * (green[c] - p));
@@ -1133,7 +1135,9 @@ SkinEdits read_skin_overlay(const uint8_t* rgb, const SkinMask& own, const uint8
 
 std::vector<float> skin_mask_cells(const SkinMask& mask, int grid_w, int grid_h) {
     std::vector<float> cells((size_t)std::max(grid_w, 0) * std::max(grid_h, 0), 0.0f);
-    if (grid_w < 1 || grid_h < 1 || mask.width < 1 || mask.height < 1) return cells;
+    if (grid_w < 1 || grid_h < 1 || mask.width < 1 || mask.height < 1 ||
+        mask.weight.size() != (size_t)mask.width * mask.height)
+        return cells;
     for (int gy = 0; gy < grid_h; ++gy) {
         const int y0 = (int)((long long)gy * mask.height / grid_h);
         const int y1 = std::max(y0 + 1, (int)((long long)(gy + 1) * mask.height / grid_h));

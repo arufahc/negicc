@@ -242,6 +242,35 @@ int main() {
     check(lighter && black_l < 12.0 && white_l > 95.0, w + "the print gets lighter as the scene does, black to white");
   }
 
+  // 6. Malformed bundle / default VirtualFilm bounds guards (#690).
+  {
+    VirtualFilm def_vf;
+    const float rgb[3] = {0.5f, 0.5f, 0.5f};
+    float out[3] = {0, 0, 0};
+    def_vf.expose(rgb, out);
+    check(std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]),
+          "default VirtualFilm::expose returns finite values");
+
+    ProfileBundle bad = bundle;
+    VirtualFilm vf;
+    std::string berr;
+    bad.film_model.log_exposure.clear();
+    check(!make_virtual_film(bad, vf, berr), "make_virtual_film rejects empty log_exposure");
+
+    bad = bundle;
+    bad.film_model.neutral[0].resize(1);
+    check(!make_virtual_film(bad, vf, berr), "make_virtual_film rejects short neutral curve");
+
+    bad = bundle;
+    bad.film_model.layers.size = 1;
+    bad.film_model.layers.table = {1.0f, 1.0f, 1.0f};
+    check(!make_virtual_film(bad, vf, berr), "make_virtual_film rejects layers.size < 2");
+
+    bad = bundle;
+    bad.film_model.layers.table.pop_back();
+    check(!make_virtual_film(bad, vf, berr), "make_virtual_film rejects short layer_response table");
+  }
+
   if (!g_fail) std::printf("virtual_negative_test: all assertions passed\n");
   return g_fail;
 }

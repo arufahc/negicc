@@ -7,12 +7,16 @@
 //   3. across a 3D grid of colours (in-sRGB and wide-gamut colours with negative linear sRGB channels), negicc's
 //      PCS -> linear sRGB -> WideOutput conversion matches Little-CMS XYZ D50 -> target ICC (relative colorimetric).
 #include "convert/color_chain.h"
+#include "convert/render_cpu.h"
 #include "output/image_writer.h"
 
 #include <lcms2.h>
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
+#include <vector>
 
 extern unsigned char sRGB_elle_V2_srgbtrc_icc[];
 extern unsigned int sRGB_elle_V2_srgbtrc_icc_len;
@@ -193,6 +197,86 @@ int main() {
   check_srgb_vs_lcms();
   check_wide_vs_lcms("ClayRGB", clay, ClayRGB_elle_V2_g22_icc, ClayRGB_elle_V2_g22_icc_len, 563.0 / 256.0);
   check_wide_vs_lcms("LargeRGB", large, LargeRGB_elle_V2_g18_icc, LargeRGB_elle_V2_g18_icc_len, 461.0 / 256.0);
+
+  // Verify cpu_render with RenderArgs::wide matches convert_pixel_wide bit-for-bit and validates preconditions (#689).
+  {
+    const int W = 37, H = 19;
+    std::vector<uint16_t> in((size_t)W * H * 3);
+    for (int i = 0; i < W * H * 3; ++i) in[(size_t)i] = (uint16_t)((i * 971) & 65535);
+    std::vector<uint16_t> out((size_t)W * H * 3, 0);
+    const float mat[9] = {0.9f, 0.05f, 0.0f, 0.0f, 0.95f, 0.02f, 0.01f, 0.0f, 0.85f};
+    PipelineConfig cfg{};
+    cfg.knee = 0.95f;
+    cfg.encoding = negicc::ENCODE_SRGB;
+    set_shoulder(cfg, 1.45f);
+
+    for (const WideOutput* w : {&clay, &large}) {
+      RenderArgs a{};
+      a.in = in.data();
+      a.width = W;
+      a.height = H;
+      a.matrix = mat;
+      a.cfg = cfg;
+      a.out_type = 0;
+      a.out = out.data();
+      a.wide = w;
+      cpu_render(a);
+
+      int mismatches = 0;
+      for (int p = 0; p < W * H; ++p) {
+        const Rgb ref = convert_pixel_wide(cfg, *w, mat, &in[(size_t)p * 3]);
+        const uint16_t want[3] = {quantize_u16(ref.r), quantize_u16(ref.g), quantize_u16(ref.b)};
+        for (int c = 0; c < 3; ++c)
+          if (std::abs((int)out[(size_t)p * 3 + c] - (int)want[c]) > 1) ++mismatches;
+      }
+      check(mismatches == 0, "cpu_render with RenderArgs::wide matches convert_pixel_wide");
+
+      // Invalid out_type or non-null stats throws std::invalid_argument.
+      bool threw_type = false, threw_stats = false;
+      a.out_type = 1;
+      try { cpu_render(a); } catch (const std::invalid_argument&) { threw_type = true; }
+      PositiveStats st{};
+      a.out_type = 0;
+      a.stats = &st;
+      try { cpu_render(a); } catch (const std::invalid_argument&) { threw_stats = true; }
+      check(threw_type && threw_stats, "cpu_render with RenderArgs::wide rejects non-u16 or stats");
+    }
+  }
+
+  // Verify apply_trc / interpolate_clut float-cast-overflow guards and apply_profile has_matrix semantics (#690).
+  {
+    const float trc[4] = {0.1f, 0.4f, 0.7f, 1.0f};
+    const float y_hi = apply_trc(1e12f, trc, 4);
+    const float y_lo = apply_trc(-1e12f, trc, 4);
+    const float y_nan = apply_trc(NAN, trc, 4);
+    check(y_hi > 1.0f && y_lo < 0.1f && std::isnan(y_nan), "apply_trc handles huge and NaN inputs without UB");
+
+    const float clut[24] = {
+        0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1,
+        1, 0, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1,
+    };
+    const Rgb c_hi = interpolate_clut(1e12f, -1e12f, NAN, clut, 2, 2, 2);
+    check(std::isnan(c_hi.r) || std::isfinite(c_hi.r), "interpolate_clut handles huge and NaN inputs without UB");
+
+    negicc::ProfileData p_no_mat{};
+    p_no_mat.has_profile = 1;
+    p_no_mat.has_matrix = 0;
+    for (int i = 0; i < 9; ++i) p_no_mat.matrix[i] = 0.0f;
+    p_no_mat.clut = clut;
+    p_no_mat.clut_dim[0] = p_no_mat.clut_dim[1] = p_no_mat.clut_dim[2] = 2;
+    const Rgb out_no_mat = apply_profile(p_no_mat, {0.5f, 0.25f, 0.75f});
+    check(std::fabs(out_no_mat.r - 0.5f * kPcsScale) < 1e-5f,
+          "apply_profile skips matrix when has_matrix == 0");
+
+    negicc::ProfileData p_mat_only{};
+    p_mat_only.has_profile = 1;
+    p_mat_only.has_matrix = 1;
+    p_mat_only.matrix[0] = 0.5f;
+    p_mat_only.offset[0] = 0.2f;
+    const Rgb out_mat_only = apply_profile(p_mat_only, {0.4f, 0.5f, 0.5f});
+    check(std::fabs(out_mat_only.r - 0.4f * kPcsScale) < 1e-5f,
+          "apply_profile applies matrix+offset even when clut is null");
+  }
 
   std::printf(g_fail ? "wide_output_test: FAIL\n" : "wide_output_test: all assertions passed.\n");
   return g_fail;

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 #include "preprocess/gpu_common.h"
@@ -40,6 +41,24 @@ struct CandAccum {
     uint64_t exc_r = 0, exc_g = 0, exc_b = 0, wc = 0, bk = 0;
     uint32_t hist_L[kLabBins] = {};
 };
+
+NEGICC_ROW_INLINE void render_row_wide(const RenderArgs& a, bool use_view, const PowerCodes& ptable, int y) {
+    alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
+    alignas(32) float r[kRowChunk], g[kRowChunk], b[kRowChunk];
+    const size_t row_off = (size_t)y * (size_t)a.width * 3;
+    uint16_t* row_out = static_cast<uint16_t*>(a.out) + row_off;
+    for (int x0 = 0; x0 < a.width; x0 += kRowChunk) {
+        const int len = std::min(kRowChunk, a.width - x0);
+        if (use_view) {
+            row_load(*a.in_view, x0, y, len, ur, ug, ub);
+        } else {
+            row_load(a.in + row_off + (size_t)x0 * 3, 3, len, ur, ug, ub);
+        }
+        row_convert_pcs(a.cfg, a.matrix, ur, ug, ub, r, g, b, len);
+        row_pcs_to_linear_unclamped(r, g, b, len);
+        row_wide_tail(a.cfg, *a.wide, ptable, r, g, b, len, row_out + (size_t)x0 * 3, 3);
+    }
+}
 
 NEGICC_ROW_INLINE void render_row_nostats(const RenderArgs& a, bool use_view, bool tone, int y) {
     alignas(32) uint16_t ur[kRowChunk], ug[kRowChunk], ub[kRowChunk];
@@ -239,6 +258,11 @@ NEGICC_ROW_INLINE void clip_row(const HighlightClipArgs& a, bool use_view, bool 
 
 #if NEGICC_ROW_AVX2
 __attribute__((noinline, target("avx2")))
+void render_row_wide_avx2(const RenderArgs& a, bool use_view, const PowerCodes& ptable, int y) {
+    render_row_wide(a, use_view, ptable, y);
+}
+
+__attribute__((noinline, target("avx2")))
 void render_row_nostats_avx2(const RenderArgs& a, bool use_view, bool tone, int y) {
     render_row_nostats(a, use_view, tone, y);
 }
@@ -285,10 +309,31 @@ void cpu_render(const RenderArgs& a) {
     const long long n = (long long)a.width * a.height;
     const bool use_view = (a.in_view != nullptr && a.in_view->valid());
     const bool tone = a.cfg.encoding == ENCODE_SRGB && a.cfg.tone.lut && a.cfg.tone.n > 0;
-    if (a.cfg.encoding == ENCODE_SRGB && a.out_type != 2) (void)srgb_codes();
 #if NEGICC_ROW_AVX2
     const bool use_avx2 = row_kernel_use_avx2();
 #endif
+
+    if (a.wide) {
+        if (a.out_type != 0 || a.stats)
+            throw std::invalid_argument("the wide-gamut render writes 16-bit codes without statistics");
+        if (a.width <= 0 || a.height <= 0) return;
+        const auto ptable = power_codes(a.wide->inv_gamma);
+        // Rows are independent and write 16-bit codes to their own slice. Uses the program's thread count with no cap
+        // (static schedule over rows; byte-identical at 1, 2, 4 and 8 threads). TODO(#633): measure on many-core host
+        // and Jetson Orin Nano.
+        #pragma omp parallel for schedule(static) if (n > 8192)
+        for (int y = 0; y < a.height; ++y) {
+#if NEGICC_ROW_AVX2
+            if (use_avx2) render_row_wide_avx2(a, use_view, *ptable, y);
+            else render_row_wide(a, use_view, *ptable, y);
+#else
+            render_row_wide(a, use_view, *ptable, y);
+#endif
+        }
+        return;
+    }
+
+    if (a.cfg.encoding == ENCODE_SRGB && a.out_type != 2) (void)srgb_codes();
 
     if (!a.stats) {
         if (a.width <= 0 || a.height <= 0) return;

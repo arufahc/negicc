@@ -582,10 +582,11 @@ NEGICC_ROW_INLINE void row_trc(float* __restrict v, int n, const float* __restri
     alignas(32) float c1[kRowChunk];
     const float scale = (float)(size - 1);
     const int max_k = size - 2;
+    const float max_kf = (float)max_k;
     for (int i = 0; i < n; ++i) {
         const float scaled = v[i] * scale;
-        int k = (int)scaled;
-        if (k < 0) k = 0;
+        const float clamped = !(scaled > 0.0f) ? 0.0f : (scaled > max_kf ? max_kf : scaled);
+        int k = (int)clamped;
         if (k > max_k) k = max_k;
         idx[i] = k;
         delta[i] = scaled - (float)k;
@@ -636,14 +637,11 @@ NEGICC_ROW_INLINE void row_clut(float* __restrict r, float* __restrict g, float*
         const float sg = g[i] * scale_g;
         const float sb = b[i] * scale_b;
 
-        int rf = (int)sr;
-        int gf = (int)sg;
-        int bf = (int)sb;
-        if (rf < 0) rf = 0;
+        int rf = (int)(!(sr > 0.0f) ? 0.0f : (sr > scale_r ? scale_r : sr));
+        int gf = (int)(!(sg > 0.0f) ? 0.0f : (sg > scale_g ? scale_g : sg));
+        int bf = (int)(!(sb > 0.0f) ? 0.0f : (sb > scale_b ? scale_b : sb));
         if (rf > max_r) rf = max_r;
-        if (gf < 0) gf = 0;
         if (gf > max_g) gf = max_g;
-        if (bf < 0) bf = 0;
         if (bf > max_b) bf = max_b;
         const int rc = (rf + 1 < max_r) ? rf + 1 : max_r;
         const int gc = (gf + 1 < max_g) ? gf + 1 : max_g;
@@ -748,7 +746,8 @@ NEGICC_ROW_INLINE void row_convert_pcs(const PipelineConfig& cfg, const float* _
     row_trc(g, n, p.in_trc[1], p.in_trc_size[1], 1.0f);
     row_trc(b, n, p.in_trc[2], p.in_trc_size[2], 1.0f);
 
-    if (p.clut && p.clut_dim[0] > 0 && p.clut_dim[1] > 0 && p.clut_dim[2] > 0) {
+    const bool has_clut = p.clut && p.clut_dim[0] > 0 && p.clut_dim[1] > 0 && p.clut_dim[2] > 0;
+    if (p.has_matrix) {
         const float pm0 = p.matrix[0], pm1 = p.matrix[1], pm2 = p.matrix[2], po0 = p.offset[0];
         const float pm3 = p.matrix[3], pm4 = p.matrix[4], pm5 = p.matrix[5], po1 = p.offset[1];
         const float pm6 = p.matrix[6], pm7 = p.matrix[7], pm8 = p.matrix[8], po2 = p.offset[2];
@@ -761,6 +760,12 @@ NEGICC_ROW_INLINE void row_convert_pcs(const PipelineConfig& cfg, const float* _
         row_clamp01(r, n);
         row_clamp01(g, n);
         row_clamp01(b, n);
+    } else if (has_clut) {
+        row_clamp01(r, n);
+        row_clamp01(g, n);
+        row_clamp01(b, n);
+    }
+    if (has_clut) {
         row_clut(r, g, b, n, p.clut, p.clut_dim[0], p.clut_dim[1], p.clut_dim[2]);
     }
 

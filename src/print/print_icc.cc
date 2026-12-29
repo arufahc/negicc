@@ -39,6 +39,8 @@ namespace negicc {
 // The value of a table on start + step i at x, linear, the end values outside it (numpy.interp on a uniform grid). A
 // NaN, which no index holds, is given back as interp gives it.
 double on_grid(const std::vector<double>& ys, double start, double step, double x) {
+  if (ys.empty()) return 0.0;
+  if (ys.size() == 1 || !(step > 0.0)) return ys.front();
   const double t = (x - start) / step;
   if (std::isnan(t)) return t;
   if (t <= 0.0) return ys.front();
@@ -517,19 +519,10 @@ std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], c
                                 const PrintCurves& paper, const PrintNeutral* neutral) {
   // Q L = P M and w = M^-1 (1, 1, 1).
   double ql[9], inv[9], w[3];
+  if (!invert3(m_apd, inv)) return {};
   for (int r = 0; r < 3; ++r)
     for (int c = 0; c < 3; ++c)
       ql[r * 3 + c] = p_apd[r * 3] * m_apd[c] + p_apd[r * 3 + 1] * m_apd[3 + c] + p_apd[r * 3 + 2] * m_apd[6 + c];
-  {
-    const double* a = m_apd;
-    const double det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) +
-                       a[2] * (a[3] * a[7] - a[4] * a[6]);
-    inv[0] = (a[4] * a[8] - a[5] * a[7]) / det;  inv[1] = (a[2] * a[7] - a[1] * a[8]) / det;
-    inv[2] = (a[1] * a[5] - a[2] * a[4]) / det;  inv[3] = (a[5] * a[6] - a[3] * a[8]) / det;
-    inv[4] = (a[0] * a[8] - a[2] * a[6]) / det;  inv[5] = (a[2] * a[3] - a[0] * a[5]) / det;
-    inv[6] = (a[3] * a[7] - a[4] * a[6]) / det;  inv[7] = (a[1] * a[6] - a[0] * a[7]) / det;
-    inv[8] = (a[0] * a[4] - a[1] * a[3]) / det;
-  }
   for (int r = 0; r < 3; ++r) w[r] = inv[r * 3] + inv[r * 3 + 1] + inv[r * 3 + 2];
   // The PCS: the identity for a paper (D50), Bradford (kBradford) from the light's white to D50 for a print film. D50 is
   // the PCS white as an ICC profile stores it (kPcsWhite), which the table's wtpt and the header's illuminant carry too.
@@ -537,10 +530,13 @@ std::vector<double> print_table(const PrintMaterial& m, const double p_apd[9], c
   if (m.viewing_illuminant != "D50") {
     const double* B = kBradford;
     const double* d50 = negicc::kPcsWhite;
+    if (!(m.white[1] > 0.0) || !std::isfinite(m.white[0]) || !std::isfinite(m.white[1]) || !std::isfinite(m.white[2]))
+      return {};
     double src[3] = {m.white[0] / m.white[1], 1.0, m.white[2] / m.white[1]}, gain[3];
     for (int r = 0; r < 3; ++r) {
       const double to = B[r * 3] * d50[0] + B[r * 3 + 1] * d50[1] + B[r * 3 + 2] * d50[2];
       const double from = B[r * 3] * src[0] + B[r * 3 + 1] * src[1] + B[r * 3 + 2] * src[2];
+      if (!std::isfinite(from) || from == 0.0) return {};
       gain[r] = to / from;
     }
     // inv(B) diag(gain) B, with inv(B) computed exactly rather than taken from the rounded table above.
@@ -710,13 +706,16 @@ std::vector<uint8_t> write_print_icc(const PrintCurves& curves, const std::vecto
 
 bool set_icc_wtpt(std::vector<uint8_t>& icc, const double xyz[3]) {
   if (icc.size() < 132) return false;
+  for (int c = 0; c < 3; ++c)
+    if (!std::isfinite(xyz[c]) || xyz[c] < -32768.0 || xyz[c] > 32767.99998474121) return false;
   const uint32_t n = get_u32(icc, 128);
   for (uint32_t i = 0; i < n && 144 + 12 * i <= icc.size(); ++i) {
     if (std::memcmp(icc.data() + 132 + 12 * i, "wtpt", 4) != 0) continue;
     const size_t off = get_u32(icc, 136 + 12 * i);
     if (off + 20 > icc.size() || std::memcmp(icc.data() + off, "XYZ ", 4) != 0) return false;
     for (int c = 0; c < 3; ++c) {
-      const int32_t v = (int32_t)std::lround(xyz[c] * 65536.0);
+      const double scaled = std::clamp(xyz[c] * 65536.0, -2147483648.0, 2147483647.0);
+      const int32_t v = (int32_t)std::lround(scaled);
       const uint32_t u = (uint32_t)v;
       icc[off + 8 + 4 * c] = (uint8_t)(u >> 24);
       icc[off + 9 + 4 * c] = (uint8_t)(u >> 16);
@@ -729,8 +728,9 @@ bool set_icc_wtpt(std::vector<uint8_t>& icc, const double xyz[3]) {
 }
 
 void print_paper_xyz(const PrintMaterial& m, double xyz[3]) {
-  double least[3];
-  for (int c = 0; c < 3; ++c) least[c] = *std::min_element(m.curves[c].begin(), m.curves[c].end());
+  double least[3] = {0.0, 0.0, 0.0};
+  for (int c = 0; c < 3; ++c)
+    if (!m.curves[c].empty()) least[c] = *std::min_element(m.curves[c].begin(), m.curves[c].end());
   amounts_to_xyz(m, least, xyz);
 }
 
@@ -747,7 +747,7 @@ bool scale_print_icc_table(std::vector<uint8_t>& icc, const double k[3]) {
   for (size_t i = 0; i < count; ++i) {
     const size_t p = at + 2 * i;
     const long code = (long)icc[p] << 8 | icc[p + 1];
-    const long q = std::min(65535L, std::lround(code * k[i % 3]));
+    const long q = std::lround(std::min(65535.0, (double)code * k[i % 3]));
     icc[p] = (uint8_t)(q >> 8);
     icc[p + 1] = (uint8_t)(q & 0xff);
   }
@@ -756,6 +756,8 @@ bool scale_print_icc_table(std::vector<uint8_t>& icc, const double k[3]) {
 
 bool set_print_table(PrintProfile& p, const std::vector<float>& table) {
   if (table.size() != p.prof.clut.size()) return false;
+  for (float v : table)
+    if (!std::isfinite(v)) return false;
   const size_t off = a2b0_lut16(p.icc);
   if (off) {
     const size_t n_in = (size_t)p.icc[off + 48] << 8 | p.icc[off + 49];
@@ -780,8 +782,10 @@ bool set_print_icc_curves(std::vector<uint8_t>& icc, const PrintCurves& curves) 
   const size_t off = a2b0_lut16(icc);
   if (!off) return false;
   const size_t n = (size_t)icc[off + 48] << 8 | icc[off + 49];
-  if (n != curves[0].size() || off + 52 + 6 * n > icc.size()) return false;
+  if (n != curves[0].size() || n != curves[1].size() || n != curves[2].size() || off + 52 + 6 * n > icc.size())
+    return false;
   std::vector<uint8_t> codes;
+  codes.reserve(6 * n);
   for (int c = 0; c < 3; ++c)
     for (double v : curves[c]) put_u16(codes, v);
   std::copy(codes.begin(), codes.end(), icc.begin() + (long)(off + 52));
@@ -1051,11 +1055,13 @@ void PrintContinuum::apply_trc_at(double a, const double gains[3], const Rgb* in
     for (size_t i = 1; i < gc.size() && rising; ++i) rising = gc[i] >= gc[i - 1];
     for (size_t i = 1; i < pc.size() && rising; ++i) rising = pc[i] <= pc[i - 1];
     if (rising) {
+      const float max_kf = (float)(n - 2);
       for (int p = 0; p < count; ++p) {
         const float val = c == 0 ? in[p].r : (c == 1 ? in[p].g : in[p].b);
         const float scaled = val * scale_n;
-        int k = (int)scaled;
-        k = k < 0 ? 0 : (k > n - 2 ? n - 2 : k);
+        const float clamped = !(scaled > 0.0f) ? 0.0f : (scaled > max_kf ? max_kf : scaled);
+        int k = (int)clamped;
+        if (k > n - 2) k = n - 2;
         const float delta = scaled - (float)k;
         const float y0 = print_trc_float(
             print_curve_entry_cached(g, paper, a, n0, t[c], gain, dl_shift, dl_max, c, k, n, &scene, cache) +
@@ -1182,6 +1188,7 @@ void PrintTrcEvaluator::apply(double a, const Rgb* in, Rgb* out, int count) cons
   if (paper_falling_[1] && paper_falling_[2] && 1.0 + t[1] >= 0.0 && 1.0 + t[2] >= 0.0) {
     pc_plain_.apply_trc_at(a, gains_, in, out, count, points_);
     const float scale_n = (float)(points_ - 1);
+    const float max_kf = (float)(points_ - 2);
     const double ramp = print_curve_ramp(points_);
     for (int c = 1; c < 3; ++c) {
       const std::vector<double>& paper = pc_->paper[c];
@@ -1190,8 +1197,9 @@ void PrintTrcEvaluator::apply(double a, const Rgb* in, Rgb* out, int count) cons
       for (int p = 0; p < count; ++p) {
         const float val = c == 1 ? in[p].g : in[p].b;
         const float scaled = val * scale_n;
-        int k = (int)scaled;
-        k = k < 0 ? 0 : (k > points_ - 2 ? points_ - 2 : k);
+        const float clamped = !(scaled > 0.0f) ? 0.0f : (scaled > max_kf ? max_kf : scaled);
+        int k = (int)clamped;
+        if (k > points_ - 2) k = points_ - 2;
         const float delta = scaled - (float)k;
         const float y0 = print_trc_float(
             on_grid(paper, kPaperAlphaStart, kPaperAlphaStep, (xmin[(size_t)k] - a) * slope) + ramp * k);
@@ -1213,8 +1221,12 @@ void PrintContinuum::set_curves_at(double a, ParsedFilmProfile& prof, const doub
   prof.rebind_pointers();
 }
 
-double PrintContinuum::a_lo() const { return *std::min_element(g.apd[1].begin(), g.apd[1].end()); }
-double PrintContinuum::a_hi() const { return *std::max_element(g.apd[1].begin(), g.apd[1].end()); }
+double PrintContinuum::a_lo() const {
+  return g.apd[1].empty() ? 0.0 : *std::min_element(g.apd[1].begin(), g.apd[1].end());
+}
+double PrintContinuum::a_hi() const {
+  return g.apd[1].empty() ? 0.0 : *std::max_element(g.apd[1].begin(), g.apd[1].end());
+}
 
 double print_a_showing(PrintProfile& p, const double d[3], double y, double* shown, bool* at_end) {
   const PrintContinuum& pc = p.continuum;

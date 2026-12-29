@@ -288,6 +288,9 @@ void amounts_to_xyz(const PrintMaterial& m, const double amount[3], double xyz[3
   // the observer is sized so, and a profile whose columns do not match its wavelengths is refused before
   // (load_spektrafilm_print: "a field of the spektrafilm print profile is missing or malformed").
   const size_t n = kSpectralSamples;
+  if (m.base.size() < n || m.dye[0].size() < n || m.dye[1].size() < n || m.dye[2].size() < n ||
+      m.observer[0].size() < n || m.observer[1].size() < n || m.observer[2].size() < n)
+    return;
   double d[kSpectralSamples], t[kSpectralSamples];
   for (size_t w = 0; w < n; ++w) {
     const double v = amount[0] * m.dye[0][w] + amount[1] * m.dye[1][w] + amount[2] * m.dye[2][w] + m.base[w];
