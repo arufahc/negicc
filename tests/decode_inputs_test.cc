@@ -429,6 +429,139 @@ static void test_xmp_look() {
   assert(describe_nonlinear_xmp(head + "<crs:Look><crs:Name>Linear Look</crs:Name></crs:Look>" + tail).empty());
 }
 
+// #684: explicit two-phase RawInputSession and RgbInputSession match load_raw and load_rgb_input bit-for-bit without
+// HalfSizeAnalysis / ChannelBalance callbacks, release their half-size buffers before full decode/crop, and reject
+// out-of-bounds ROIs before half-size preparation.
+static void test_input_sessions() {
+  char dir[] = "/tmp/decode_sessions_test_XXXXXX";
+  assert(mkdtemp(dir));
+
+  // 1. RawInputSession (white-light with channel balance and ROI) vs load_raw.
+  static const uint8_t bayer[4] = {0, 1, 1, 2};
+  const auto val = [](int x, int y, int c) {
+    return 1800 + c * 600 + ((x * 53 + y * 97 + c * 31) % 900);
+  };
+  const std::string dng_path = std::string(dir) + "/bayer.dng";
+  write_cfa_dng(dng_path, 96, 64, 2, bayer, val);
+  const int roi[4] = {12, 8, 48, 32};
+  const float k_bal[3] = {0.9f, 1.0f, 0.75f};
+
+  std::vector<uint16_t> cb_half;
+  std::unique_ptr<LibRaw> cb_full(load_raw(
+      dng_path, true, 0, false, RawDecode::kWhiteLight, roi,
+      [&](const LibRaw& h) {
+        const size_t npix = (size_t)h.imgdata.sizes.iwidth * h.imgdata.sizes.iheight;
+        cb_half.resize(npix * 4);
+        for (size_t p = 0; p < npix; ++p)
+          for (int c = 0; c < 4; ++c) cb_half[p * 4 + c] = h.imgdata.image[p][c];
+        return true;
+      },
+      [&](const LibRaw&, float k[3]) {
+        for (int c = 0; c < 3; ++c) k[c] = k_bal[c];
+      }));
+  assert(cb_full != nullptr);
+
+  negicc::RawInputSession raw_sess;
+  assert(raw_sess.open(dng_path, true, RawDecode::kWhiteLight));
+  assert(raw_sess.is_open() && raw_sess.is_white_light());
+  const int bad_roi[4] = {200, 0, 16, 16};
+  assert(!raw_sess.set_roi(bad_roi, false));
+  assert(raw_sess.set_roi(roi, false));
+  assert(raw_sess.prepare_half_size());
+  assert(raw_sess.has_half_size());
+  assert(raw_sess.apply_white_light_balance(k_bal));
+  const LibRaw& sess_half = raw_sess.half_size();
+  const size_t hnpix = (size_t)sess_half.imgdata.sizes.iwidth * sess_half.imgdata.sizes.iheight;
+  assert(hnpix * 4 == cb_half.size());
+  for (size_t p = 0; p < hnpix; ++p)
+    for (int c = 0; c < 4; ++c) assert(sess_half.imgdata.image[p][c] == cb_half[p * 4 + c]);
+  assert(raw_sess.release_half_size());
+  assert(!raw_sess.has_half_size());
+  std::unique_ptr<LibRaw> sess_full = raw_sess.decode_full(0);
+  assert(sess_full != nullptr);
+  assert(sess_full->imgdata.sizes.iwidth == cb_full->imgdata.sizes.iwidth);
+  assert(sess_full->imgdata.sizes.iheight == cb_full->imgdata.sizes.iheight);
+  const size_t fn = (size_t)cb_full->imgdata.sizes.iwidth * cb_full->imgdata.sizes.iheight * 3;
+  for (size_t i = 0; i < fn / 3; ++i)
+    for (int c = 0; c < 3; ++c) assert(sess_full->imgdata.image[i][c] == cb_full->imgdata.image[i][c]);
+
+  // 2. RgbInputSession (16-bit linear RGB TIFF with ROI) vs load_rgb_input.
+  const std::string tif_path = std::string(dir) + "/rgb.tif";
+  {
+    std::vector<uint16_t> rgb(64 * 48 * 3);
+    for (int y = 0; y < 48; ++y)
+      for (int x = 0; x < 64; ++x)
+        for (int c = 0; c < 3; ++c)
+          rgb[((size_t)y * 64 + x) * 3 + c] = (uint16_t)(4000 + x * 400 + y * 200 + c * 1500);
+    std::FILE* f = std::fopen(tif_path.c_str(), "wb");
+    assert(f != nullptr);
+    // Minimal uncompressed 16-bit RGB baseline TIFF.
+    const uint32_t pix_bytes = (uint32_t)(rgb.size() * 2);
+    const uint32_t bps_off = 8 + pix_bytes;
+    const uint32_t ifd_off = bps_off + 6;
+    auto w16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+    auto w32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+    auto tag = [&](uint16_t t, uint16_t ty, uint32_t cnt, uint32_t v) { w16(t); w16(ty); w32(cnt); w32(v); };
+    std::fwrite("II", 1, 2, f);
+    w16(42);
+    w32(ifd_off);
+    std::fwrite(rgb.data(), 2, rgb.size(), f);
+    w16(16); w16(16); w16(16);
+    w16(8);
+    tag(256, 4, 1, 64);
+    tag(257, 4, 1, 48);
+    tag(258, 3, 3, bps_off);
+    tag(259, 3, 1, 1);
+    tag(262, 3, 1, 2);
+    tag(273, 4, 1, 8);
+    tag(277, 3, 1, 3);
+    tag(279, 4, 1, pix_bytes);
+    w32(0);
+    std::fclose(f);
+  }
+  const int tif_roi[4] = {8, 6, 32, 24};
+  std::string cb_src, sess_src;
+  std::vector<uint16_t> cb_rgb_half;
+  FrameDetectionParams det_p;
+  std::unique_ptr<LibRaw> cb_rgb(load_rgb_input(
+      {tif_path}, InputMode::kRgbFile, true, -1, false, tif_roi,
+      [&](const LibRaw& h) {
+        const size_t npix = (size_t)h.imgdata.sizes.iwidth * h.imgdata.sizes.iheight;
+        cb_rgb_half.resize(npix * 4);
+        for (size_t p = 0; p < npix; ++p)
+          for (int c = 0; c < 4; ++c) cb_rgb_half[p * 4 + c] = h.imgdata.image[p][c];
+        return true;
+      },
+      nullptr, det_p, cb_src));
+  assert(cb_rgb != nullptr);
+
+  negicc::RgbInputSession rgb_sess;
+  assert(rgb_sess.open({tif_path}, InputMode::kRgbFile, true, -1, false, true, sess_src));
+  assert(rgb_sess.is_open() && rgb_sess.width() == 64 && rgb_sess.height() == 48);
+  assert(sess_src == cb_src);
+  assert(!rgb_sess.resolve_region(bad_roi, nullptr, det_p));
+  assert(rgb_sess.resolve_region(tif_roi, nullptr, det_p));
+  assert(rgb_sess.prepare_half_size());
+  assert(rgb_sess.has_half_size());
+  const LibRaw& rh = rgb_sess.half_size();
+  const size_t rhnpix = (size_t)rh.imgdata.sizes.iwidth * rh.imgdata.sizes.iheight;
+  assert(rhnpix * 4 == cb_rgb_half.size());
+  for (size_t p = 0; p < rhnpix; ++p)
+    for (int c = 0; c < 4; ++c) assert(rh.imgdata.image[p][c] == cb_rgb_half[p * 4 + c]);
+  rgb_sess.release_half_size();
+  assert(!rgb_sess.has_half_size());
+  std::unique_ptr<LibRaw> sess_rgb = rgb_sess.take_full();
+  assert(sess_rgb != nullptr);
+  assert(sess_rgb->imgdata.sizes.iwidth == cb_rgb->imgdata.sizes.iwidth);
+  assert(sess_rgb->imgdata.sizes.iheight == cb_rgb->imgdata.sizes.iheight);
+  for (size_t i = 0; i < (size_t)32 * 24; ++i)
+    for (int c = 0; c < 3; ++c) assert(sess_rgb->imgdata.image[i][c] == cb_rgb->imgdata.image[i][c]);
+
+  std::remove(dng_path.c_str());
+  std::remove(tif_path.c_str());
+  rmdir(dir);
+}
+
 int main(int argc, char** argv) {
   // The white-light bundle the knob and fit tests load (the built-in Portra 400 D65 one); argv[1]
   // runs one test by name.
@@ -444,6 +577,7 @@ int main(int argc, char** argv) {
   if (t.empty() || t == "roi") test_roi_decode_independent_of_roi();
   if (t.empty() || t == "xtrans_repeatable") test_xtrans_decode_repeatable();
   if (t.empty() || t == "xmp_look") test_xmp_look();
+  if (t.empty() || t == "sessions") test_input_sessions();
   std::printf("decode_inputs_test%s%s: all assertions passed.\n", t.empty() ? "" : " ", t.c_str());
   return 0;
 }

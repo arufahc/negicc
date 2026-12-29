@@ -620,7 +620,7 @@ static std::array<uint8_t, 36> col3_of(LibRaw& proc) {
   return col3;
 }
 
-static bool read_half_size(LibRaw* proc, const HalfSizeAnalysis& analyse) {
+static bool begin_half_size_read(LibRaw* proc) {
   const unsigned filters = proc->imgdata.idata.filters;
   const bool xtrans = filters == 9;
   if (!proc->imgdata.rawdata.raw_image || (filters <= 1000 && !xtrans) || proc->imgdata.idata.colors != 3) {
@@ -638,12 +638,13 @@ static bool read_half_size(LibRaw* proc, const HalfSizeAnalysis& analyse) {
     proc->raw2image_start();
     return false;
   }
-  const bool ok = analyse(*proc);
+  return true;
+}
 
+static void end_half_size_read(LibRaw* proc) {
   // raw2image_ex subtracted the black level from imgdata.color and resized imgdata.sizes; put back what unpack() read.
   proc->free_image();
   proc->raw2image_start();
-  return ok;
 }
 
 
@@ -1003,133 +1004,151 @@ static LibRaw* open_raw_for_decode(const std::string& fn, LibRaw* unpacked_proc)
   return proc;
 }
 
-// The region decoded (out_roi): the finder's, the inset crop or the ROI given, checked and clamped to the sensor into
-// roi_box; NULL for the whole image.
-static bool resolve_decode_roi(LibRaw* proc, bool debayer, bool crop, const RawRegionFinder& find_region,
-                               const int* roi, int roi_box[4], const int*& out_roi) {
-  int found_roi[4] = {0, 0, 0, 0};
-  if (find_region) {
-    if (!find_region(*proc, found_roi)) {
-      return false;
-    }
-    // A finder that only looked at the mosaic (the film base's frame detection with a given --roi) leaves the region
-    // empty: the given roi, or the whole image, stays.
-    if (found_roi[2] > 0 && found_roi[3] > 0) roi = found_roi;
-  }
+RawInputSession::~RawInputSession() = default;
+
+bool RawInputSession::open(const std::string& fn, bool debayer, RawDecode decode, const negicc::FlatField* flat,
+                           LibRaw* unpacked_proc) {
+  proc_.reset();
+  fn_ = fn;
+  debayer_ = debayer;
+  decode_ = decode;
+  white_light_ = debayer && decode == RawDecode::kWhiteLight;
+  flat_ = flat;
+  has_roi_ = false;
+  std::memset(roi_box_, 0, sizeof(roi_box_));
+  white_light_prepared_ = false;
+  cfa_prepared_ = false;
+  half_before_flat_ = false;
+  half_size_active_ = false;
+  maximum_overridden_ = false;
+  flat_white_ = 0.0f;
+  recorded_maximum_ = 0;
+
+  LibRaw* proc = open_raw_for_decode(fn, unpacked_proc);
+  if (!proc) return false;
+  proc_.reset(proc);
+  return true;
+}
+
+bool RawInputSession::set_roi(const int* roi, bool crop) {
+  if (!proc_) return false;
+  has_roi_ = false;
   // A debayered decode's inset crop (with |crop| and no ROI) is decoded as an ROI is, so that its edge pixels are
   // interpolated from their neighbours outside it.
   int inset[4];
-  const bool is_inset = !roi && debayer && crop && inset_crop(*proc, inset);
+  const bool is_inset = !roi && debayer_ && crop && inset_crop(*proc_, inset);
   if (is_inset) roi = inset;
   // The ROI is checked and clamped to the sensor before the analysis read, which runs the whole bracket search, so
   // that an ROI outside the sensor fails before the DINOv3 inferences.
   if (roi) {
-    const int w = proc->imgdata.sizes.width, h = proc->imgdata.sizes.height;
+    const int w = proc_->imgdata.sizes.width, h = proc_->imgdata.sizes.height;
     if (roi[0] < 0 || roi[1] < 0 || roi[0] >= w || roi[1] >= h || roi[2] <= 0 || roi[3] <= 0) {
       log_error("%s [%d, %d, %d, %d] is outside sensor boundaries (%dx%d)\n", is_inset ? "The inset crop" : "ROI",
-              roi[0], roi[1], roi[2], roi[3], w, h);
+                roi[0], roi[1], roi[2], roi[3], w, h);
       return false;
     }
-    roi_box[0] = roi[0];
-    roi_box[1] = roi[1];
-    roi_box[2] = std::min(roi[2], w - roi[0]);
-    roi_box[3] = std::min(roi[3], h - roi[1]);
-    roi = roi_box;
+    roi_box_[0] = roi[0];
+    roi_box_[1] = roi[1];
+    roi_box_[2] = std::min(roi[2], w - roi[0]);
+    roi_box_[3] = std::min(roi[3], h - roi[1]);
+    has_roi_ = true;
   }
-  out_roi = roi;
   return true;
 }
 
-// The white-light decode's mosaic, and its half-size read for the analysis, balanced on the film base.
-static bool analyse_white_light(LibRaw* proc, const HalfSizeAnalysis& analyse, const ChannelBalance& balance,
-                                const negicc::FlatField* flat) {
-  double clip_fraction = 0.0;
-  if (!prepare_white_light_mosaic(proc, clip_fraction, flat)) {
+bool RawInputSession::apply_cfa_flat() {
+  const auto& S = proc_->imgdata.sizes;
+  const size_t pitch = S.raw_pitch / 2;
+  try {
+    flat_->apply_cfa(proc_->imgdata.rawdata.raw_image + (size_t)S.top_margin * pitch + S.left_margin, pitch, S.width,
+                     S.height, col3_of(*proc_).data());
+  } catch (const std::exception& e) {
+    log_error("%s\n", control_escaped(e.what()).c_str());
     return false;
   }
-  log_info("White-light decode (linear Rec.2020): %.4f%% of photosites clipped\n", clip_fraction * 100.0);
-  // Frees a half-size decode and puts back what unpack() read, with the black level the mosaic no longer has.
-  auto free_half = [proc]() {
-    proc->free_image();
-    proc->raw2image_start();
-    proc->imgdata.color.black = 0;
-    std::memset(proc->imgdata.color.cblack, 0, sizeof(proc->imgdata.color.cblack));
-  };
-  if (analyse) {
-    if (!decode_white_light(proc, true, 0)) {
-      return false;
+  return true;
+}
+
+void RawInputSession::free_white_light_half() {
+  proc_->free_image();
+  proc_->raw2image_start();
+  proc_->imgdata.color.black = 0;
+  std::memset(proc_->imgdata.color.cblack, 0, sizeof(proc_->imgdata.color.cblack));
+}
+
+bool RawInputSession::prepare_half_size() {
+  if (!proc_) return false;
+  if (half_size_active_) return true;
+  if (white_light_) {
+    if (!white_light_prepared_) {
+      double clip_fraction = 0.0;
+      if (!prepare_white_light_mosaic(proc_.get(), clip_fraction, flat_)) return false;
+      log_info("White-light decode (linear Rec.2020): %.4f%% of photosites clipped\n", clip_fraction * 100.0);
+      white_light_prepared_ = true;
     }
-    // Balance the camera channels on the film base, then decode the half size again from the balanced mosaic, which
-    // the analysis and the output both see.
-    float k[3] = {1, 1, 1};
-    if (balance) balance(*proc, k);
-    if (k[0] != 1 || k[1] != 1 || k[2] != 1) {
-      free_half();
-      negicc::scale_white_light_mosaic(proc, k);
-      if (!decode_white_light(proc, true, 0)) {
+    if (!decode_white_light(proc_.get(), true, 0)) return false;
+    half_size_active_ = true;
+    return true;
+  }
+  if (!cfa_prepared_) {
+    if (flat_) {
+      if (!proc_->imgdata.idata.filters || proc_->imgdata.idata.colors != 3 ||
+          !subtract_cfa_black_in_place(proc_.get(), flat_white_)) {
+        log_error("--flat requires a 3-colour CFA RAW file with valid sensor margins\n");
         return false;
       }
+      proc_->imgdata.params.user_black = 0;
+      for (int i = 0; i < 4; ++i) proc_->imgdata.params.user_cblack[i] = 0;
     }
-    if (!analyse(*proc)) {
-      proc->free_image();
-      return false;
-    }
-    free_half();
+    // The flat divides the mosaic in place, for the output. The half-size image the analysis reads is decoded before
+    // it, when its size is the flat's half size (an even mosaic), and the analysis then reads it through the flat
+    // (flat_after_half_size): the film base's clip test sees the levels as recorded, as on the CFA path, not divided
+    // by gains below 1 to above the clip.
+    half_before_flat_ = flat_ && flat_after_half_size(*proc_);
+    if (flat_ && !half_before_flat_ && !apply_cfa_flat()) return false;
+    cfa_prepared_ = true;
   }
-  return true;
-}
-
-// The CFA decode's black and flat, and its half-size read for the analysis.
-static bool analyse_and_flat(LibRaw* proc, const HalfSizeAnalysis& analyse, const negicc::FlatField* flat) {
-  float flat_white = 0.0f;   // the white level less the black subtract_cfa_black_in_place took off
-  if (flat) {
-    if (!proc->imgdata.idata.filters || proc->imgdata.idata.colors != 3 ||
-        !subtract_cfa_black_in_place(proc, flat_white)) {
-      log_error("--flat requires a 3-colour CFA RAW file with valid sensor margins\n");
-      return false;
-    }
-    proc->imgdata.params.user_black = 0;
-    for (int i = 0; i < 4; ++i) proc->imgdata.params.user_cblack[i] = 0;
-  }
-  // The flat divides the mosaic in place, for the output. The half-size image the analysis reads is decoded before
-  // it, when its size is the flat's half size (an even mosaic), and the analysis then reads it through the flat
-  // (flat_after_half_size): the film base's clip test sees the levels as recorded, as on the CFA path, not divided
-  // by gains below 1 to above the clip.
-  const auto& S = proc->imgdata.sizes;
-  const bool half_before_flat = flat && analyse && flat_after_half_size(*proc);
-  auto apply_flat = [&]() {
-    const size_t pitch = S.raw_pitch / 2;
-    try {
-      flat->apply_cfa(proc->imgdata.rawdata.raw_image + (size_t)S.top_margin * pitch + S.left_margin,
-                      pitch, S.width, S.height, col3_of(*proc).data());
-    } catch (const std::exception& e) {
-      log_error("%s\n", control_escaped(e.what()).c_str());
-      return false;
-    }
-    return true;
-  };
-  if (flat && !half_before_flat && !apply_flat()) {
-    return false;
-  }
+  if (!begin_half_size_read(proc_.get())) return false;
   // The black was subtracted above, before the flat: the half-size image's clip is the white level less it, which
   // LibRaw's maximum (restored as recorded, with no black left to take off) does not say. Given to the analysis
   // (the film base's clip test) for its duration only, so the decode is as before.
-  const HalfSizeAnalysis analyse_flat = [&](const LibRaw& r) {   // r is *proc (read_half_size)
-    const unsigned recorded = proc->imgdata.color.maximum;
-    proc->imgdata.color.maximum = (unsigned)flat_white;
-    const bool ok = analyse(r);
-    proc->imgdata.color.maximum = recorded;
-    return ok;
-  };
-  if (analyse && !read_half_size(proc, flat ? analyse_flat : analyse)) {
+  if (flat_) {
+    recorded_maximum_ = proc_->imgdata.color.maximum;
+    proc_->imgdata.color.maximum = (unsigned)flat_white_;
+    maximum_overridden_ = true;
+  }
+  half_size_active_ = true;
+  return true;
+}
+
+bool RawInputSession::apply_white_light_balance(const float k[3]) {
+  if (!proc_ || !white_light_ || !half_size_active_) return true;
+  if (k[0] == 1 && k[1] == 1 && k[2] == 1) return true;
+  free_white_light_half();
+  negicc::scale_white_light_mosaic(proc_.get(), k);
+  if (!decode_white_light(proc_.get(), true, 0)) {
+    half_size_active_ = false;
     return false;
   }
-  if (half_before_flat && !apply_flat()) {
-    return false;
+  return true;
+}
+
+bool RawInputSession::release_half_size() {
+  if (!proc_ || !half_size_active_) return true;
+  half_size_active_ = false;
+  if (white_light_) {
+    free_white_light_half();
+    return true;
   }
-  if (flat) {
-    proc->imgdata.color.black = 0;
-    std::memset(proc->imgdata.color.cblack, 0, sizeof(proc->imgdata.color.cblack));
+  if (maximum_overridden_) {
+    proc_->imgdata.color.maximum = recorded_maximum_;
+    maximum_overridden_ = false;
+  }
+  end_half_size_read(proc_.get());
+  if (half_before_flat_ && !apply_cfa_flat()) return false;
+  if (flat_) {
+    proc_->imgdata.color.black = 0;
+    std::memset(proc_->imgdata.color.cblack, 0, sizeof(proc_->imgdata.color.cblack));
   }
   return true;
 }
@@ -1256,24 +1275,60 @@ static bool decode_to_rgb(LibRaw* proc, const std::string& fn, bool debayer, int
   return true;
 }
 
+std::unique_ptr<LibRaw> RawInputSession::decode_full(int qual) {
+  if (!proc_) return nullptr;
+  if (half_size_active_ && !release_half_size()) return nullptr;
+  if (white_light_ && !white_light_prepared_) {
+    double clip_fraction = 0.0;
+    if (!prepare_white_light_mosaic(proc_.get(), clip_fraction, flat_)) return nullptr;
+    log_info("White-light decode (linear Rec.2020): %.4f%% of photosites clipped\n", clip_fraction * 100.0);
+    white_light_prepared_ = true;
+  } else if (!white_light_ && !cfa_prepared_ && flat_) {
+    if (!proc_->imgdata.idata.filters || proc_->imgdata.idata.colors != 3 ||
+        !subtract_cfa_black_in_place(proc_.get(), flat_white_)) {
+      log_error("--flat requires a 3-colour CFA RAW file with valid sensor margins\n");
+      return nullptr;
+    }
+    proc_->imgdata.params.user_black = 0;
+    for (int i = 0; i < 4; ++i) proc_->imgdata.params.user_cblack[i] = 0;
+    if (!apply_cfa_flat()) return nullptr;
+    proc_->imgdata.color.black = 0;
+    std::memset(proc_->imgdata.color.cblack, 0, sizeof(proc_->imgdata.color.cblack));
+    cfa_prepared_ = true;
+  }
+  if (!decode_to_rgb(proc_.get(), fn_, debayer_, qual, decode_, white_light_, has_roi_ ? roi_box_ : nullptr)) {
+    return nullptr;
+  }
+  log_info("Processed image size: %dx%d\n", proc_->imgdata.sizes.iwidth, proc_->imgdata.sizes.iheight);
+  return std::move(proc_);
+}
+
 LibRaw* load_raw(const std::string& fn, bool debayer, int qual, bool crop,
                  RawDecode decode, const int* roi,
                  const HalfSizeAnalysis& analyse, const ChannelBalance& balance,
                  const RawRegionFinder& find_region,
                  const negicc::FlatField* flat,
                  LibRaw* unpacked_proc) {
-  const bool white_light = debayer && decode == RawDecode::kWhiteLight;
-  LibRaw* proc = open_raw_for_decode(fn, unpacked_proc);
-  if (!proc) return NULL;
-  int roi_box[4];
-  if (!resolve_decode_roi(proc, debayer, crop, find_region, roi, roi_box, roi) ||
-      !(white_light ? analyse_white_light(proc, analyse, balance, flat) : analyse_and_flat(proc, analyse, flat)) ||
-      !decode_to_rgb(proc, fn, debayer, qual, decode, white_light, roi)) {
-    delete proc;
-    return NULL;
+  RawInputSession session;
+  if (!session.open(fn, debayer, decode, flat, unpacked_proc)) return NULL;
+  int found_roi[4] = {0, 0, 0, 0};
+  if (find_region) {
+    if (!find_region(session.raw(), found_roi)) return NULL;
+    // A finder that only looked at the mosaic (the film base's frame detection with a given --roi) leaves the region
+    // empty: the given roi, or the whole image, stays.
+    if (found_roi[2] > 0 && found_roi[3] > 0) roi = found_roi;
   }
-  log_info("Processed image size: %dx%d\n", proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight);
-  return proc;
+  if (!session.set_roi(roi, crop)) return NULL;
+  if (analyse) {
+    if (!session.prepare_half_size()) return NULL;
+    if (session.is_white_light() && balance) {
+      float k[3] = {1, 1, 1};
+      balance(session.half_size(), k);
+      if (!session.apply_white_light_balance(k)) return NULL;
+    }
+    if (!analyse(session.half_size())) return NULL;
+  }
+  return session.decode_full(qual).release();
 }
 
 LibRaw* load_scene_raw(const std::string& fn, int qual, std::vector<float>* jpeg_luminance, std::string* jpeg_why) {
@@ -1469,17 +1524,15 @@ bool read_white_light_film_base_capture(const std::string& path, const int* roi,
   std::vector<uint16_t> recorded;
   int rec_w = 0, rec_h = 0;
   float white = 0.0f;
-  const HalfSizeAnalysis keep = [&](const LibRaw& r) {
-    rec_w = r.imgdata.sizes.iwidth;
-    rec_h = r.imgdata.sizes.iheight;
-    white = (float)r.imgdata.color.maximum;
-    recorded.assign(&r.imgdata.image[0][0], &r.imgdata.image[0][0] + (size_t)rec_w * rec_h * 4);
-    return true;
-  };
-  if (!read_half_size(raw.get(), keep)) {
+  if (!begin_half_size_read(raw.get())) {
     err = control_escaped(path) + " is not a 3-colour Bayer or X-Trans RAW whose half-size image can be read";
     return false;
   }
+  rec_w = raw->imgdata.sizes.iwidth;
+  rec_h = raw->imgdata.sizes.iheight;
+  white = (float)raw->imgdata.color.maximum;
+  recorded.assign(&raw->imgdata.image[0][0], &raw->imgdata.image[0][0] + (size_t)rec_w * rec_h * 4);
+  end_half_size_read(raw.get());
   const negicc::RgbView recorded_view = negicc::RgbView::from_interleaved_rgb(recorded.data(), rec_w, rec_h, 4,
                                                                               (ptrdiff_t)rec_w * 4);
   // 1. The white-light decode's first half size (black subtracted, white-balanced, flat field), on which the base that

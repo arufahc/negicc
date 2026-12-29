@@ -717,7 +717,7 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
 // Three captures, one per light: each a channel of the image, scaled to the first capture's exposure, with each
 // channel's half-size image for the analysis.
 static LibRaw* read_three_captures(const std::vector<std::string>& files, int qual, bool crop,
-                                   const HalfSizeAnalysis& analyse, int& w, int& h, float& white,
+                                   bool want_half_size, int& w, int& h, float& white,
                                    std::vector<uint16_t> half_planes[3], int half_w[3], int half_h[3], int inset[4],
                                    std::string& source) {
   LibRaw* proc = nullptr;
@@ -728,20 +728,21 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
     std::vector<uint16_t> channel;
     int cw = 0, ch = 0;
     if (libraw_opens(files[k])) {
-      // The analysis reads a RAW's own half-size readout, as it does for one RAW (load_raw), so the RAW given three
-      // times is analysed (the search, the film base) as the RAW given once. The RAW is read whole, as its
+      // The analysis reads a RAW's own half-size readout, as it does for one RAW (RawInputSession), so the RAW given
+      // three times is analysed (the search, the film base) as the RAW given once. The RAW is read whole, as its
       // half-size readout is; its inset crop, like --roi, is cut after the analysis.
-      HalfSizeAnalysis take_half;
-      if (analyse) {
-        take_half = [&half_planes, &half_w, &half_h, k](const LibRaw& r) {
-          half_w[k] = r.imgdata.sizes.iwidth;
-          half_h[k] = r.imgdata.sizes.iheight;
-          half_planes[k].resize((size_t)half_w[k] * half_h[k]);
-          for (size_t i = 0; i < half_planes[k].size(); ++i) half_planes[k][i] = r.imgdata.image[i][k];
-          return true;
-        };
+      RawInputSession raw_sess;
+      if (!raw_sess.open(files[k], true, RawDecode::kCameraRgb)) return delete proc, nullptr;
+      if (!raw_sess.set_roi(nullptr, false)) return delete proc, nullptr;
+      if (want_half_size) {
+        if (!raw_sess.prepare_half_size()) return delete proc, nullptr;
+        const LibRaw& r = raw_sess.half_size();
+        half_w[k] = r.imgdata.sizes.iwidth;
+        half_h[k] = r.imgdata.sizes.iheight;
+        half_planes[k].resize((size_t)half_w[k] * half_h[k]);
+        for (size_t i = 0; i < half_planes[k].size(); ++i) half_planes[k][i] = r.imgdata.image[i][k];
       }
-      LibRaw* raw = load_raw(files[k], true, qual, false, RawDecode::kCameraRgb, nullptr, take_half);
+      std::unique_ptr<LibRaw> raw = raw_sess.decode_full(qual);
       if (!raw) return delete proc, nullptr;
       if (k == 0 && crop) inset_crop(*raw, inset);
       cw = raw->imgdata.sizes.iwidth;
@@ -756,7 +757,6 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
       if (k == 0) {  // the first capture's metadata (camera, exposure) describes the result
         if (!(proc = new_image_proc(cw, ch))) {
           log_error("%s: cannot hold a %dx%d image\n", control_escaped(files[k]).c_str(), cw, ch);
-          delete raw;
           return nullptr;
         }
         // Plain fields only: idata also owns the RAW's XMP buffer.
@@ -768,7 +768,6 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
         proc->imgdata.other.timestamp = raw->imgdata.other.timestamp;
       }
       raw->free_image();
-      delete raw;
       kinds += k ? ",raw" : "raw";
     } else {
       negicc::RgbImage img;
@@ -791,7 +790,7 @@ static LibRaw* read_three_captures(const std::vector<std::string>& files, int qu
       const int src = img.channels == 3 ? k : 0;
       channel.resize((size_t)cw * ch);
       for (size_t i = 0; i < channel.size(); ++i) channel[i] = img.pixels[i * img.channels + src];
-      if (analyse) {  // a TIFF's half-size image: the mean of each 2x2 block
+      if (want_half_size) {  // a TIFF's half-size image: the mean of each 2x2 block
         half_w[k] = cw / 2;
         half_h[k] = ch / 2;
         half_planes[k].resize((size_t)half_w[k] * half_h[k]);
@@ -857,51 +856,128 @@ static bool frame_region(LibRaw* proc, int w, int h, float white, const int* roi
   return true;
 }
 
-// The analysis of the whole image at half size, with the frame placed in it.
-static bool analyse_at_half_size(LibRaw* proc, int w, int h, float white, InputMode mode, const int* roi,
-                                 const FrameDetection* frame_det, const int inset[4], const int region[4],
-                                 const std::vector<uint16_t> half_planes[3], const int half_w[3],
-                                 const int half_h[3], const HalfSizeAnalysis& analyse) {
-  const int hw = w / 2, hh = h / 2;
+RgbInputSession::~RgbInputSession() = default;
+
+bool RgbInputSession::open(const std::vector<std::string>& files, InputMode mode, bool camera_rgb, int qual, bool crop,
+                           bool want_half_size, std::string& source) {
+  proc_.reset();
+  half_.reset();
+  mode_ = mode;
+  w_ = 0;
+  h_ = 0;
+  white_ = 65535.0f;
+  for (int k = 0; k < 3; ++k) {
+    half_planes_[k].clear();
+    half_w_[k] = 0;
+    half_h_[k] = 0;
+  }
+  std::memset(inset_, 0, sizeof(inset_));
+  std::memset(region_, 0, sizeof(region_));
+  roi_given_ = false;
+  frame_det_given_ = false;
+
+  LibRaw* proc = mode == InputMode::kRgbFile
+                     ? read_rgb_file(files, camera_rgb, w_, h_, source)
+                     : read_three_captures(files, qual, crop, want_half_size, w_, h_, white_, half_planes_, half_w_,
+                                           half_h_, inset_, source);
+  if (!proc) return false;
+  proc_.reset(proc);
+
+  // The analysis reads the image at half size (below), which an image one pixel wide or high does not have.
+  if (want_half_size && (w_ < 2 || h_ < 2)) {
+    log_error("%s is %dx%d: the analysis needs an image at least 2 pixels wide and high\n",
+              control_escaped(files[0]).c_str(), w_, h_);
+    proc_.reset();
+    return false;
+  }
+  region_[0] = 0;
+  region_[1] = 0;
+  region_[2] = w_;
+  region_[3] = h_;
+  return true;
+}
+
+bool RgbInputSession::resolve_region(const int* roi, FrameDetection* frame_det,
+                                     const FrameDetectionParams& det_params) {
+  if (!proc_) return false;
+  region_[0] = 0;
+  region_[1] = 0;
+  region_[2] = w_;
+  region_[3] = h_;
+  roi_given_ = (roi != nullptr);
+  frame_det_given_ = (frame_det != nullptr);
+  return frame_region(proc_.get(), w_, h_, white_, roi, inset_, frame_det, det_params, region_);
+}
+
+void RgbInputSession::detect_base_frame(FrameDetection& base_det,
+                                        const FrameDetectionParams* base_det_params) const {
+  if (!proc_ || mode_ != InputMode::kRgbFile) return;
+  const FilmImage fi = film_image_from_interleaved(&proc_->imgdata.image[0][0], w_, h_, 4, 0, white_);
+  const FrameDetectionParams params = base_det_params ? *base_det_params : FrameDetectionParams{};
+  detect_film_frame(fi, params, base_det);
+}
+
+bool RgbInputSession::prepare_half_size() {
+  if (!proc_) return false;
+  if (half_) return true;
+  if (w_ < 2 || h_ < 2) return false;
+  const int hw = w_ / 2, hh = h_ / 2;
   std::unique_ptr<LibRaw> half(new_image_proc(hw, hh));
   if (!half) return false;
-  half->imgdata.other.shutter = proc->imgdata.other.shutter;
-  half->imgdata.other.iso_speed = proc->imgdata.other.iso_speed;
-  half->imgdata.color.maximum = (unsigned)white;   // the image's clip, as a RAW's half-size image carries it
+  half->imgdata.other.shutter = proc_->imgdata.other.shutter;
+  half->imgdata.other.iso_speed = proc_->imgdata.other.iso_speed;
+  half->imgdata.color.maximum = (unsigned)white_;   // the image's clip, as a RAW's half-size image carries it
   // The full image's size, for the analysis to place --roi auto's detected frame (its crop is in those pixels), and
   // the first RAW capture's inset crop in those pixels when it is the frame, for the analysis to search it as it
   // does --roi (and as one RAW's CFA path does): a zero size when it is not.
-  half->imgdata.rawdata.sizes.width = (ushort)w;
-  half->imgdata.rawdata.sizes.height = (ushort)h;
+  half->imgdata.rawdata.sizes.width = (ushort)w_;
+  half->imgdata.rawdata.sizes.height = (ushort)h_;
   auto& frame_crop = half->imgdata.rawdata.sizes.raw_inset_crops[0];
   frame_crop = {};
-  if (!roi && !frame_det && inset[2] > 0) {
-    frame_crop.cleft = (ushort)region[0];
-    frame_crop.ctop = (ushort)region[1];
-    frame_crop.cwidth = (ushort)region[2];
-    frame_crop.cheight = (ushort)region[3];
+  if (!roi_given_ && !frame_det_given_ && inset_[2] > 0) {
+    frame_crop.cleft = (ushort)region_[0];
+    frame_crop.ctop = (ushort)region_[1];
+    frame_crop.cwidth = (ushort)region_[2];
+    frame_crop.cheight = (ushort)region_[3];
   }
   // Three captures: each channel's own half-size image (above), when all three have the image's half size. They are
   // the whole image whatever the frame (--roi, --roi auto's or the inset crop), which is cut after the analysis.
-  bool planes = mode == InputMode::kThreeShot;
-  for (int k = 0; k < 3 && planes; ++k) planes = half_w[k] == hw && half_h[k] == hh && !half_planes[k].empty();
+  bool planes = mode_ == InputMode::kThreeShot;
+  for (int k = 0; k < 3 && planes; ++k) planes = half_w_[k] == hw && half_h_[k] == hh && !half_planes_[k].empty();
   if (planes) {
     for (size_t i = 0; i < (size_t)hw * hh; ++i)
-      for (int k = 0; k < 3; ++k) half->imgdata.image[i][k] = half_planes[k][i];
+      for (int k = 0; k < 3; ++k) half->imgdata.image[i][k] = half_planes_[k][i];
   }
 #pragma omp parallel for schedule(static)
   for (int y = 0; y < (planes ? 0 : hh); ++y) {
     for (int x = 0; x < hw; ++x) {
-      const ushort* a = proc->imgdata.image[(size_t)(2 * y) * w + 2 * x];
-      const ushort* b = proc->imgdata.image[(size_t)(2 * y) * w + 2 * x + 1];
-      const ushort* c = proc->imgdata.image[(size_t)(2 * y + 1) * w + 2 * x];
-      const ushort* d = proc->imgdata.image[(size_t)(2 * y + 1) * w + 2 * x + 1];
+      const ushort* a = proc_->imgdata.image[(size_t)(2 * y) * w_ + 2 * x];
+      const ushort* b = proc_->imgdata.image[(size_t)(2 * y) * w_ + 2 * x + 1];
+      const ushort* c = proc_->imgdata.image[(size_t)(2 * y + 1) * w_ + 2 * x];
+      const ushort* d = proc_->imgdata.image[(size_t)(2 * y + 1) * w_ + 2 * x + 1];
       for (int k = 0; k < 3; ++k)
         half->imgdata.image[(size_t)y * hw + x][k] = (ushort)((a[k] + b[k] + c[k] + d[k] + 2) / 4);
     }
   }
-  if (!analyse(*half)) return false;
+  for (int k = 0; k < 3; ++k) half_planes_[k].clear();
+  half_ = std::move(half);
   return true;
+}
+
+void RgbInputSession::release_half_size() { half_.reset(); }
+
+std::unique_ptr<LibRaw> RgbInputSession::take_full() {
+  if (!proc_) return nullptr;
+  release_half_size();
+  if (region_[0] || region_[1] || region_[2] != w_ || region_[3] != h_) {
+    if (!extract_roi_and_transform(proc_.get(), region_[0], region_[1], region_[2], region_[3], 0, false, false)) {
+      proc_->free_image();
+      proc_.reset();
+      return nullptr;
+    }
+  }
+  log_info("Processed image size: %dx%d\n", proc_->imgdata.sizes.iwidth, proc_->imgdata.sizes.iheight);
+  return std::move(proc_);
 }
 
 LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bool camera_rgb, int qual,
@@ -909,46 +985,17 @@ LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bo
                        const HalfSizeAnalysis& analyse, FrameDetection* frame_det,
                        const FrameDetectionParams& det_params, std::string& source,
                        FrameDetection* base_det, const FrameDetectionParams* base_det_params) {
-  int w = 0, h = 0;
-  float white = 65535.0f;     // the image's clipping level, for the frame detector
-  std::vector<uint16_t> half_planes[3];  // three captures: each channel's half-size image, for the analysis
-  int half_w[3] = {0, 0, 0}, half_h[3] = {0, 0, 0};
-  int inset[4] = {0, 0, 0, 0};           // three RAW captures: the first one's inset crop, when cropped
-  LibRaw* proc = mode == InputMode::kRgbFile
-                     ? read_rgb_file(files, camera_rgb, w, h, source)
-                     : read_three_captures(files, qual, crop, analyse, w, h, white, half_planes, half_w, half_h,
-                                           inset, source);
-  if (!proc) return nullptr;
-
-  // The analysis reads the image at half size (below), which an image one pixel wide or high does not have.
-  if (analyse && (w < 2 || h < 2)) {
-    log_error("%s is %dx%d: the analysis needs an image at least 2 pixels wide and high\n",
-              control_escaped(files[0]).c_str(), w, h);
-    return delete proc, nullptr;
-  }
-  int region[4] = {0, 0, w, h};
-  if (!frame_region(proc, w, h, white, roi, inset, frame_det, det_params, region)) return delete proc, nullptr;
-  if (mode == InputMode::kRgbFile && base_det) {
-    const FilmImage fi = film_image_from_interleaved(&proc->imgdata.image[0][0], w, h, 4, 0, white);
-    const FrameDetectionParams params = base_det_params ? *base_det_params : FrameDetectionParams{};
-    detect_film_frame(fi, params, *base_det);
-  }
+  RgbInputSession session;
+  if (!session.open(files, mode, camera_rgb, qual, crop, static_cast<bool>(analyse), source)) return nullptr;
+  if (!session.resolve_region(roi, frame_det, det_params)) return nullptr;
+  if (mode == InputMode::kRgbFile && base_det) session.detect_base_frame(*base_det, base_det_params);
   // As load_raw: the analysis sees the whole image at half size (the film base's statistics read the rebate and the
   // gaps around the frame, not only the picture), and places the frame in it (--roi halved, --roi auto's detected
   // crop, or the inset crop halved); the frame is cut from the full image after it.
-  if (analyse && !analyse_at_half_size(proc, w, h, white, mode, roi, frame_det, inset, region, half_planes, half_w,
-                                       half_h, analyse)) {
-    return delete proc, nullptr;
+  if (analyse) {
+    if (!session.prepare_half_size() || !analyse(session.half_size())) return nullptr;
   }
-  if (region[0] || region[1] || region[2] != w || region[3] != h) {
-    if (!extract_roi_and_transform(proc, region[0], region[1], region[2], region[3], 0, false, false)) {
-      proc->free_image();
-      delete proc;
-      return nullptr;
-    }
-  }
-  log_info("Processed image size: %dx%d\n", proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight);
-  return proc;
+  return session.take_full().release();
 }
 
 }  // namespace negicc

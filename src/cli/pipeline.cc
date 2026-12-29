@@ -3687,27 +3687,10 @@ static int decode_cfa(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
   return 0;
 }
 
-// The half-size analysis (a bundle's only) wrapped to record a failure: an analysis that fails has logged why, and
-// sets analysis_failed; the decode then returns nothing, which is not the file failing to open.
-static void note_analysis_failure(HalfSizeAnalysis& analyse, bool& analysis_failed) {
-  if (analyse) {
-    analyse = [&analysis_failed, run = std::move(analyse)](const LibRaw& raw) {
-      if (run(raw)) return true;
-      analysis_failed = true;
-      return false;
-    };
-  }
-}
-
 // An RGB TIFF or JPEG (InputMode::kRgbFile), or three captures, one per light (InputMode::kThreeShot):
-// load_rgb_input. Sets proc (null on failure). Returns decode's exit code.
+// driven explicitly through RgbInputSession so analysis and synthesis run directly in pipeline control flow.
+// Sets proc (null on failure). Returns decode's exit code.
 static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared& d, LibRaw*& proc) {
-  HalfSizeAnalysis analyse;
-  if (s.is_bundle) {
-    analyse = [&](const LibRaw& raw) { return ::analyse(o, s, scan, d, raw); };
-  }
-  bool analysis_failed = false;
-  note_analysis_failure(analyse, analysis_failed);
   // Mirror decode_raw's film-base frame detection on white-light RGB files (TIFF/JPEG): with --roi auto without an
   // axis hint, frame_det itself serves as the base detection; with a given --roi, no --roi, or an axis hint, run a
   // dedicated detection without the axis hint so replays with the explicit --roi read the same rebate patch.
@@ -3730,15 +3713,29 @@ static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared&
       scan.base_det_format = base_det_params.format;
     }
   }
-  proc = load_rgb_input(o.files, o.input_mode, s.camera_rgb_input, o.quality,
-                        !o.no_crop && !scan.has_roi && !o.roi_auto,
-                        (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr, analyse,
-                        o.roi_auto ? &scan.frame_det : nullptr, d.det_params, scan.input_source,
-                        base_det, base_det ? &base_det_params : nullptr);
-  if (!proc) {
-    if (!analysis_failed) log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+  negicc::RgbInputSession session;
+  if (!session.open(o.files, o.input_mode, s.camera_rgb_input, o.quality,
+                    !o.no_crop && !scan.has_roi && !o.roi_auto, s.is_bundle, scan.input_source) ||
+      !session.resolve_region((!o.roi_auto && scan.has_roi) ? scan.roi : nullptr,
+                              o.roi_auto ? &scan.frame_det : nullptr, d.det_params)) {
+    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
     return 1;
   }
+  if (base_det) session.detect_base_frame(*base_det, &base_det_params);
+  if (s.is_bundle) {
+    if (!session.prepare_half_size()) {
+      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      return 1;
+    }
+    if (!::analyse(o, s, scan, d, session.half_size())) return 1;
+    session.release_half_size();
+  }
+  std::unique_ptr<LibRaw> decoded = session.take_full();
+  if (!decoded) {
+    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    return 1;
+  }
+  proc = decoded.release();
   if (o.roi_auto) {
     const auto& rs = proc->imgdata.rawdata.sizes;
     const auto& is = proc->imgdata.sizes;
@@ -3748,47 +3745,67 @@ static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared&
 }
 
 // A RAW or DNG through LibRaw's processing (InputMode::kRaw off the CFA pipeline: white light, -q, a camera without
-// the Sony CFA geometry), or a linear DNG (InputMode::kLinearDng): load_raw, with the white-light channel balance and
-// the frame finder. Sets proc (null on failure). Returns decode's exit code.
+// the Sony CFA geometry), or a linear DNG (InputMode::kLinearDng): driven explicitly through RawInputSession so frame
+// detection, white-light channel balance, analysis, and full decode happen in linear pipeline order.
+// Sets proc (null on failure). Returns decode's exit code.
 static int decode_raw(const Options& o, Setup& s, Scan& scan, DecodeShared& d, LibRaw* unpacked_probe,
                       LibRaw*& proc) {
-  ChannelBalance balance;
-  if (s.white_light && s.bundle.has_film_base_colour()) {
-    balance = [&](const LibRaw& raw, float k[3]) { ::balance(o, s, scan, d, raw, k); };
-  }
-  HalfSizeAnalysis analyse;
-  if (s.is_bundle) {
-    analyse = [&](const LibRaw& raw) { return ::analyse(o, s, scan, d, raw); };
-  }
-  bool analysis_failed = false;
-  note_analysis_failure(analyse, analysis_failed);
-  RawRegionFinder find_frame;
-  // The film base's frame detection when the frame is given (--roi x y w h, or none): the companion application's
-  // white-light decode runs the detector on every scan's mosaic as unpacked, with the default parameters, and reads the
-  // base from its rebate patch; neg_process does the same, with
-  // --film_format when given (every format otherwise, as the station), so both read the same base. With --roi auto
-  // the detection that found the frame serves, or, with its axis given (--roi auto h|v), one more without the axis
-  // (find_frame_auto).
-  // A linear DNG too: --roi auto detects on it (film_image_from_raw reads its RGB), so its replay with the recorded
-  // --roi must as well.
-  if (!o.roi_auto && s.is_bundle && o.files.size() == 1 &&
-      (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)) {
-    find_frame = [&](LibRaw& raw, int roi[4]) { return find_frame_given(o, scan, d, raw, roi); };
-  }
-  if (o.roi_auto && o.files.size() != 4) {
-    find_frame = [&](LibRaw& raw, int roi[4]) { return find_frame_auto(scan, d, raw, roi); };
-  }
-  proc = load_raw(o.files[0], true,
-                  o.quality,
-                  !o.no_crop && !scan.has_roi && !o.roi_auto,
-                  s.raw_decode,
-                  (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr,
-                  analyse, balance, find_frame, s.flat_field.get(),
-                  unpacked_probe);
-  if (!proc) {
-    if (!analysis_failed) log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+  negicc::RawInputSession session;
+  if (!session.open(o.files[0], true, s.raw_decode, s.flat_field.get(), unpacked_probe)) {
+    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
     return 1;
   }
+  // The film base's frame detection when the frame is given (--roi x y w h, or none): the companion application's
+  // white-light decode runs the detector on every scan's mosaic as unpacked, with the default parameters, and reads the
+  // base from its rebate patch; neg_process does the same, with --film_format when given (every format otherwise, as
+  // the station), so both read the same base. With --roi auto the detection that found the frame serves, or, with its
+  // axis given (--roi auto h|v), one more without the axis (find_frame_auto). A linear DNG too: --roi auto detects on
+  // it (film_image_from_raw reads its RGB), so its replay with the recorded --roi must as well.
+  int found_roi[4] = {0, 0, 0, 0};
+  const int* effective_roi = (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr;
+  if (o.roi_auto && o.files.size() != 4) {
+    if (!find_frame_auto(scan, d, session.raw(), found_roi)) {
+      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      return 1;
+    }
+    if (found_roi[2] > 0 && found_roi[3] > 0) effective_roi = found_roi;
+  } else if (!o.roi_auto && s.is_bundle && o.files.size() == 1 &&
+             (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)) {
+    if (!find_frame_given(o, scan, d, session.raw(), found_roi)) {
+      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      return 1;
+    }
+    if (found_roi[2] > 0 && found_roi[3] > 0) effective_roi = found_roi;
+  }
+  if (!session.set_roi(effective_roi, !o.no_crop && !scan.has_roi && !o.roi_auto)) {
+    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    return 1;
+  }
+  if (s.is_bundle) {
+    if (!session.prepare_half_size()) {
+      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      return 1;
+    }
+    if (s.white_light && s.bundle.has_film_base_colour()) {
+      float k[3] = {1, 1, 1};
+      ::balance(o, s, scan, d, session.half_size(), k);
+      if (!session.apply_white_light_balance(k)) {
+        log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+        return 1;
+      }
+    }
+    if (!::analyse(o, s, scan, d, session.half_size())) return 1;
+    if (!session.release_half_size()) {
+      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      return 1;
+    }
+  }
+  std::unique_ptr<LibRaw> decoded = session.decode_full(o.quality);
+  if (!decoded) {
+    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    return 1;
+  }
+  proc = decoded.release();
   return 0;
 }
 
