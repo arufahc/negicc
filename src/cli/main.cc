@@ -112,11 +112,11 @@ int main(int ac, char* av[]) {
     if (skin(o, s, scan, c)) return 1;
     return write(o, s, scan, c);
   } catch (const negicc::GpuError& e) {
-    log_error("%s (a step on the GPU failed: --dino_backend cpu keeps everything on the CPU)\n",
-              control_escaped(e.what()).c_str());
+    negicc::log_error("%s (a step on the GPU failed: --dino_backend cpu keeps everything on the CPU)\n",
+                      negicc::control_escaped(e.what()).c_str());
     return 1;
   } catch (const std::exception& e) {
-    log_error("%s\n", control_escaped(e.what()).c_str());
+    negicc::log_error("%s\n", negicc::control_escaped(e.what()).c_str());
     return 1;
   }
 }

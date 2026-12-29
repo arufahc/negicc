@@ -25,8 +25,8 @@
 
 #include "convert/color_chain.h"
 #include "print/print_material.h"
+#include "profiles/input_curves.h"
 #include "profiles/profile_bundle.h"
-#include "search/fit_curves.h"
 
 namespace negicc {
 

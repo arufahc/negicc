@@ -39,8 +39,19 @@
 #include <vector>
 
 #include "libraw/libraw.h"
-#include "negicc.h"
+#include "common.h"
+#include "convert/render_cpu.h"
+#include "convert/render_gpu.h"
 #include "convert/row_kernel.h"
+#include "input/camera_anchor.h"
+#include "input/virtual_negative.h"
+#include "preprocess/debayer.h"
+#include "print/film_stock.h"
+#include "print/grey_balance.h"
+#include "print/light_adapt.h"
+#include "print/print_clf.h"
+#include "print/print_material.h"
+#include "profiles/embedded_data.h"
 #include "cli/options.h"
 #include "output/image_writer.h"
 #include "output/sidecar.h"
@@ -50,7 +61,7 @@
 // What the conversion used, logged once and written to the sidecar as "used", and the search's shadow alternative with
 // the choice between the two candidates, as the sidecar records them (defined in sidecar.cc).
 nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const Scan& scan, const Conversion& c);
-nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, const ShadowChoice& ch);
+nlohmann::ordered_json shadow_alternative_json(const negicc::ShadowAlternative& sa, const ShadowChoice& ch);
 
 // ====================================================================================================================
 // Pipeline: code
@@ -71,14 +82,14 @@ void Scan::scan_exposure(const LibRaw& r, double& shutter_out, double& iso_out) 
   const bool have_iso = (has_exif_exp && exif_iso_d > 0.0) || r.imgdata.other.iso_speed > 0;
   shutter_out = (has_exif_exp && exif_shutter_d > 0.0)
                     ? exif_shutter_d
-                    : (r.imgdata.other.shutter > 0 ? (double)r.imgdata.other.shutter : kDefaultScanShutterS);
+                    : (r.imgdata.other.shutter > 0 ? (double)r.imgdata.other.shutter : negicc::kDefaultScanShutterS);
   iso_out = (has_exif_exp && exif_iso_d > 0.0)
                 ? std::round(exif_iso_d)
-                : (r.imgdata.other.iso_speed > 0 ? std::round((double)r.imgdata.other.iso_speed) : kDefaultScanIso);
+                : (r.imgdata.other.iso_speed > 0 ? std::round((double)r.imgdata.other.iso_speed) : negicc::kDefaultScanIso);
   if ((!have_shutter || !have_iso) && !warned_default_exposure) {
     warned_default_exposure = true;
-    log_warn("Missing EXIF exposure metadata in %s; falling back to %.4g s, ISO %.0f\n",
-            control_escaped(exposure_file).c_str(), shutter_out, iso_out);
+    negicc::log_warn("Missing EXIF exposure metadata in %s; falling back to %.4g s, ISO %.0f\n",
+            negicc::control_escaped(exposure_file).c_str(), shutter_out, iso_out);
   }
 }
 
@@ -227,13 +238,13 @@ void GpuBackend::render(const MosaicInput& in, const Region& region, int dst_w, 
   render_ran = "gpu";
 }
 
-static bool is_wide_encoding(OutputEncoding e) { return e == ENCODE_LARGE || e == ENCODE_CLAY; }
+static bool is_wide_encoding(negicc::OutputEncoding e) { return e == negicc::ENCODE_LARGE || e == negicc::ENCODE_CLAY; }
 
 void GpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc, const float merged_matrix[9],
                          const RgbInput& img) {
   // The CPU's for an encoding or a layout the device's render does not make, and when no device runs this build's
   // kernels (asked for last, so that a conversion the device would not run anyway does not start it).
-  if ((out.encoding != ENCODE_SRGB && out.encoding != ENCODE_SRGB_LINEAR && !is_wide_encoding(out.encoding)) ||
+  if ((out.encoding != negicc::ENCODE_SRGB && out.encoding != negicc::ENCODE_SRGB_LINEAR && !is_wide_encoding(out.encoding)) ||
       img.channels != 3 ||
       !negicc::gpu_device_available()) {
     CpuBackend::convert(out, pc, merged_matrix, img);
@@ -241,7 +252,7 @@ void GpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
   }
   // The picture is copied to the device and read there, so the result may be copied back over it.
   const negicc::RgbView frame = negicc::RgbView::from_interleaved_rgb(img.pixels, img.width, img.height);
-  GpuRenderer renderer;
+  negicc::GpuRenderer renderer;
   renderer.render_over_frame = true;   // the device holds the picture once: the render replaces its copy
   renderer.bind_frame(frame);
   negicc::RenderArgs a{};
@@ -281,7 +292,7 @@ NEGICC_ROW_INLINE void convert_srgb_row(const negicc::PipelineConfig& pc, const 
     negicc::row_to_display(pc, r, g, b, len);
     if (tone) {
       for (int i = 0; i < len; ++i) {
-        const Rgb tv = negicc::apply_tone(pc.tone, Rgb{r[i], g[i], b[i]});
+        const negicc::Rgb tv = negicc::apply_tone(pc.tone, negicc::Rgb{r[i], g[i], b[i]});
         r[i] = tv.r;
         g[i] = tv.g;
         b[i] = tv.b;
@@ -356,9 +367,9 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
   const bool use_avx2 = negicc::row_kernel_use_avx2();
 #endif
 
-  if (out.encoding == ENCODE_SRGB || out.encoding == ENCODE_SRGB_LINEAR) {
-    const bool tone = pc.encoding == ENCODE_SRGB && pc.tone.lut && pc.tone.n > 0;
-    if (pc.encoding == ENCODE_SRGB) (void)negicc::srgb_codes();
+  if (out.encoding == negicc::ENCODE_SRGB || out.encoding == negicc::ENCODE_SRGB_LINEAR) {
+    const bool tone = pc.encoding == negicc::ENCODE_SRGB && pc.tone.lut && pc.tone.n > 0;
+    if (pc.encoding == negicc::ENCODE_SRGB) (void)negicc::srgb_codes();
     // Rows are independent and write 16-bit codes in place. Uses the program's thread count with no cap (static
     // schedule over rows; byte-identical at 1, 2, 4 and 8 threads).
     // TODO(#633): Measure scaling at 1, 8, 32, 96 and 192 threads on a many-core host and at 1, 4 and 6 threads
@@ -389,7 +400,7 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
       convert_wide_row(pc, w, *ptable, merged_matrix, width, ch, row);
 #endif
     }
-  } else if (out.encoding == ENCODE_CUSTOM) {
+  } else if (out.encoding == negicc::ENCODE_CUSTOM) {
     // Through Little-CMS from XYZ, a row at a time, into the image's own layout (3 samples, or LibRaw's 4).
     // Uses the program's thread count with no cap (TODO(#633): measure on many-core host and Jetson Orin Nano).
     #pragma omp parallel
@@ -417,7 +428,7 @@ void CpuBackend::convert(const OutputSpec& out, const negicc::PipelineConfig& pc
     for (int j = 0; j < height; ++j) {
       for (int i = 0; i < width; ++i) {
         uint16_t* px = &pixels[((size_t)j * width + i) * ch];
-        const Rgb v = negicc::convert_pixel_corrected(pc, merged_matrix, px);
+        const negicc::Rgb v = negicc::convert_pixel_corrected(pc, merged_matrix, px);
         px[0] = negicc::quantize_u16(v.r);
         px[1] = negicc::quantize_u16(v.g);
         px[2] = negicc::quantize_u16(v.b);
@@ -447,9 +458,9 @@ static bool keeps_outside_srgb(const Options& o, const Setup& s) {
 // XYZ into it (CpuBackend::convert), which LittleCMS cannot build for a Gray or CMYK profile, or for one without a
 // transform from the PCS. False, with the error logged, for one it cannot.
 static bool output_profile_ok(const std::string& arg) {
-  cmsHPROFILE prof = cmsOpenProfileFromFile(resolve_profile_path(arg).c_str(), "r");
+  cmsHPROFILE prof = cmsOpenProfileFromFile(negicc::resolve_profile_path(arg).c_str(), "r");
   if (!prof) {
-    log_error("Cannot read output ICC profile: %s\n", control_escaped(arg).c_str());
+    negicc::log_error("Cannot read output ICC profile: %s\n", negicc::control_escaped(arg).c_str());
     return false;
   }
   cmsHPROFILE xyz = cmsCreateXYZProfile();
@@ -461,8 +472,8 @@ static bool output_profile_ok(const std::string& arg) {
   cmsCloseProfile(xyz);
   cmsCloseProfile(prof);
   if (!probe) {
-    log_error("Output ICC profile %s is not an RGB profile that can be converted to from PCS XYZ\n",
-              control_escaped(arg).c_str());
+    negicc::log_error("Output ICC profile %s is not an RGB profile that can be converted to from PCS XYZ\n",
+              negicc::control_escaped(arg).c_str());
   }
   return probe != nullptr;
 }
@@ -472,8 +483,8 @@ static bool output_profile_ok(const std::string& arg) {
 bool search_runs_on_gpu(const Options& o) { return device_allowed(o) && negicc::gpu_device_available(); }
 
 // --check_renderer's renderer (negicc.h PassThroughRenderer).
-static PassThroughRenderer& pass_through_renderer() {
-  static PassThroughRenderer r;
+static negicc::PassThroughRenderer& pass_through_renderer() {
+  static negicc::PassThroughRenderer r;
   return r;
 }
 
@@ -484,7 +495,7 @@ static const char kRowsNotInvertible[] =
 
 // The renderer of the search's passes: --check_renderer's (counting, and comparing with the GPU's where a device runs
 // its kernels), the GPU's (search_runs_on_gpu), or null (the CPU's).
-static PreviewRenderer* search_renderer(const Options& o, const Setup& s) {
+static negicc::PreviewRenderer* search_renderer(const Options& o, const Setup& s) {
   if (o.check_renderer && !s.renderer) return &pass_through_renderer();
   return s.renderer.get();
 }
@@ -497,12 +508,12 @@ static PreviewRenderer* search_renderer(const Options& o, const Setup& s) {
 // The film profile: a profile bundle (-p, or the built-in one of --film_stock and --light_source) or an ICC profile;
 // a --target bracket. Sets bundle, is_bundle, film_prof_arg, has_profile and manual_target_idx.
 static int prepare_profile(const Options& o, Setup& s) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   // The profile: -p, else the built-in bundle of --film_stock and --light_source (or the light the input implies).
   if (!o.light_source.empty() && o.implied_light && o.light_source != o.implied_light && !o.tiff_input) {
-    log_error("--light_source %s does not fit %s, which takes %s\n", control_escaped(o.light_source).c_str(),
-            o.input_mode == InputMode::kLinearDng ? "a linear DNG"
-            : o.input_mode == InputMode::kThreeShot ? "three captures, one per light"
+    negicc::log_error("--light_source %s does not fit %s, which takes %s\n", negicc::control_escaped(o.light_source).c_str(),
+            o.input_mode == negicc::InputMode::kLinearDng ? "a linear DNG"
+            : o.input_mode == negicc::InputMode::kThreeShot ? "three captures, one per light"
                                                     : "a JPEG, converted from sRGB to linear Rec.2020",
             o.implied_light);
     return 1;
@@ -510,43 +521,43 @@ static int prepare_profile(const Options& o, Setup& s) {
   // The light names the built-in bundle with --film_stock; its settings alone (tri,<key>=<value>) also describe the
   // scan for a bundle given with -p.
   if (!o.light_source.empty() && o.film_stock.empty() && !(o.tri_light_given && !o.film_profile.empty())) {
-    log_error("--light_source requires --film_stock\n");
+    negicc::log_error("--light_source requires --film_stock\n");
     return 1;
   }
   if (!o.film_profile.empty()) {
     s.film_prof_arg = o.film_profile;
     try {
-      s.is_bundle = load_bundle_arg(s.film_prof_arg, bundle);
+      s.is_bundle = negicc::load_bundle_arg(s.film_prof_arg, bundle);
     } catch (const std::exception& e) {
-      log_error("%s\n", control_escaped(e.what()).c_str());
+      negicc::log_error("%s\n", negicc::control_escaped(e.what()).c_str());
       return 1;
     }
-    if (!s.is_bundle && !is_regular_file(resolve_profile_path(s.film_prof_arg))) {
-      log_error("No profile bundle JSON or ICC profile '%s'\n", control_escaped(s.film_prof_arg).c_str());
+    if (!s.is_bundle && !negicc::is_regular_file(negicc::resolve_profile_path(s.film_prof_arg))) {
+      negicc::log_error("No profile bundle JSON or ICC profile '%s'\n", negicc::control_escaped(s.film_prof_arg).c_str());
       return 1;
     }
   } else if (!o.film_stock.empty()) {
     if (o.light_source.empty() && !o.implied_light) {
-      log_error("--film_stock requires --light_source (tri or d65)\n");
+      negicc::log_error("--film_stock requires --light_source (tri or d65)\n");
       return 1;
     }
     const std::string light = !o.light_source.empty() ? o.light_source : std::string(o.implied_light);
-    if (o.light_source.empty()) log_info("Light source: %s, from the input\n", light.c_str());
-    const std::string stock_label = control_escaped(o.film_stock);
-    auto load_donor = [&](ProfileBundle& donor) -> bool {
+    if (o.light_source.empty()) negicc::log_info("Light source: %s, from the input\n", light.c_str());
+    const std::string stock_label = negicc::control_escaped(o.film_stock);
+    auto load_donor = [&](negicc::ProfileBundle& donor) -> bool {
       std::string donor_err;
-      const std::string donor_key = embedded_bundle_key("portra400", light, donor_err);
+      const std::string donor_key = negicc::embedded_bundle_key("portra400", light, donor_err);
       if (donor_key.empty()) {
-        log_error("%s\n", donor_err.c_str());
+        negicc::log_error("%s\n", donor_err.c_str());
         return false;
       }
       try {
-        if (!load_embedded_bundle(donor_key, donor)) {
-          log_error("Cannot load reference profile bundle %s\n", donor_key.c_str());
+        if (!negicc::load_embedded_bundle(donor_key, donor)) {
+          negicc::log_error("Cannot load reference profile bundle %s\n", donor_key.c_str());
           return false;
         }
       } catch (const std::exception& e) {
-        log_error("%s\n", control_escaped(e.what()).c_str());
+        negicc::log_error("%s\n", negicc::control_escaped(e.what()).c_str());
         return false;
       }
       return true;
@@ -554,50 +565,50 @@ static int prepare_profile(const Options& o, Setup& s) {
     if (negicc::is_film_stock_file(o.film_stock)) {
       std::string json_text, stem, err;
       if (!negicc::read_film_stock_file(o.film_stock, json_text, stem, err)) {
-        log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
+        negicc::log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
         return 1;
       }
-      ProfileBundle donor;
+      negicc::ProfileBundle donor;
       if (!load_donor(donor)) return 1;
       if (!negicc::load_spektrafilm_film(json_text, stem, o.film_stock, donor, bundle, err)) {
-        log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
+        negicc::log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
         return 1;
       }
       s.is_bundle = true;
     } else if (negicc::is_generic_c41_stock(o.film_stock)) {
-      ProfileBundle donor;
+      negicc::ProfileBundle donor;
       if (!load_donor(donor)) return 1;
       std::string err;
       if (!negicc::make_generic_c41_bundle(donor, bundle, err)) {
-        log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
+        negicc::log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
         return 1;
       }
       s.is_bundle = true;
-    } else if (std::string canon_id; const EmbeddedFile* ef = negicc::find_builtin_film_stock(o.film_stock, &canon_id)) {
-      ProfileBundle donor;
+    } else if (std::string canon_id; const negicc::EmbeddedFile* ef = negicc::find_builtin_film_stock(o.film_stock, &canon_id)) {
+      negicc::ProfileBundle donor;
       if (!load_donor(donor)) return 1;
       const std::string text(reinterpret_cast<const char*>(ef->data), ef->size);
       const std::string src = std::string("[built-in] ") + ef->name;
       std::string err;
       if (!negicc::load_spektrafilm_film(text, canon_id, src, donor, bundle, err)) {
-        log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
+        negicc::log_error("--film_stock '%s': %s\n", stock_label.c_str(), err.c_str());
         return 1;
       }
       s.is_bundle = true;
     } else {
       std::string error;
-      const std::string key = embedded_bundle_key(o.film_stock, light, error);
+      const std::string key = negicc::embedded_bundle_key(o.film_stock, light, error);
       if (key.empty()) {
-        log_error("%s (--list_profiles lists them)\n", error.c_str());
+        negicc::log_error("%s (--list_profiles lists them)\n", error.c_str());
         return 1;
       }
       try {
-        if (!load_embedded_bundle(key, bundle)) {
-          log_error("Cannot load built-in profile bundle %s\n", key.c_str());
+        if (!negicc::load_embedded_bundle(key, bundle)) {
+          negicc::log_error("Cannot load built-in profile bundle %s\n", key.c_str());
           return 1;
         }
       } catch (const std::exception& e) {
-        log_error("%s\n", control_escaped(e.what()).c_str());
+        negicc::log_error("%s\n", negicc::control_escaped(e.what()).c_str());
         return 1;
       }
       s.is_bundle = true;
@@ -606,45 +617,45 @@ static int prepare_profile(const Options& o, Setup& s) {
   const std::string stock_ref = !o.film_stock.empty() ? o.film_stock : bundle.key;
   if (s.is_bundle) {
     if (!bundle.has_scene_profiles) {
-      log_info("Profile bundle: %s (%s, print-only, bracketless; camera/light donor: %s; grey balance synthesised "
+      negicc::log_info("Profile bundle: %s (%s, print-only, bracketless; camera/light donor: %s; grey balance synthesised "
                "from film_model)\n",
-               control_escaped(bundle.key).c_str(), control_escaped(bundle.path).c_str(),
-               control_escaped(bundle.donor_bundle_key.empty() ? "none" : bundle.donor_bundle_key).c_str());
+               negicc::control_escaped(bundle.key).c_str(), negicc::control_escaped(bundle.path).c_str(),
+               negicc::control_escaped(bundle.donor_bundle_key.empty() ? "none" : bundle.donor_bundle_key).c_str());
     } else {
-      log_info("Profile bundle: %s (%s, %zu brackets)\n", control_escaped(bundle.key).c_str(),
-               control_escaped(bundle.path).c_str(), bundle.targets.size());
+      negicc::log_info("Profile bundle: %s (%s, %zu brackets)\n", negicc::control_escaped(bundle.key).c_str(),
+               negicc::control_escaped(bundle.path).c_str(), bundle.targets.size());
     }
   }
   if (s.is_bundle && !bundle.has_scene_profiles) {
     if (o.scene) {
-      log_error("--scene requires a profiled film stock with measured scene ICCs: film stock '%s' is a datasheet "
+      negicc::log_error("--scene requires a profiled film stock with measured scene ICCs: film stock '%s' is a datasheet "
                 "model for print emulation only\n",
-                control_escaped(stock_ref).c_str());
+                negicc::control_escaped(stock_ref).c_str());
       return 1;
     }
     if (o.target_given) {
-      log_error("--target requires a profiled film stock with measured scene brackets: film stock '%s' is a datasheet "
+      negicc::log_error("--target requires a profiled film stock with measured scene brackets: film stock '%s' is a datasheet "
                 "model for print emulation only\n",
-                control_escaped(stock_ref).c_str());
+                negicc::control_escaped(stock_ref).c_str());
       return 1;
     }
     if (o.colorspace.empty()) {
-      log_error("Film stock '%s' is a datasheet model with no scene ICC profile to attach: give -P srgb (or clay, "
+      negicc::log_error("Film stock '%s' is a datasheet model with no scene ICC profile to attach: give -P srgb (or clay, "
                 "large, srgb-g10, or an output ICC profile) for a print\n",
-                control_escaped(stock_ref).c_str());
+                negicc::control_escaped(stock_ref).c_str());
       return 1;
     }
   }
   s.has_profile = s.is_bundle || !s.film_prof_arg.empty();
   if (o.knobs_given && !s.has_profile) {
-    log_error("--brightness, --tint and --warmth require a film profile (--film_stock and --light_source, or "
+    negicc::log_error("--brightness, --tint and --warmth require a film profile (--film_stock and --light_source, or "
               "--film_profile)\n");
     return 1;
   }
 
   if (o.target_given) {
     if (!s.is_bundle) {
-      log_error("--target requires a JSON profile bundle\n");
+      negicc::log_error("--target requires a JSON profile bundle\n");
       return 1;
     }
     const std::string& tgt_str = o.target;
@@ -661,7 +672,7 @@ static int prepare_profile(const Options& o, Setup& s) {
       }
     }
     if (s.manual_target_idx < 0) {
-      log_error("Target '%s' not found in bundle\n", control_escaped(tgt_str).c_str());
+      negicc::log_error("Target '%s' not found in bundle\n", negicc::control_escaped(tgt_str).c_str());
       return 1;
     }
   }
@@ -672,48 +683,48 @@ static int prepare_profile(const Options& o, Setup& s) {
 // The light the bundle is for and what that implies: the crosstalk rows given, white light or camera RGB, and
 // a film base capture's need for a bundle.
 static int prepare_light(const Options& o, Setup& s) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   // The crosstalk correction: the bundle's, with any rows -r, -g and -b give in place of its own (for the search too).
   s.r_coeff = o.r_coeff;
   s.g_coeff = o.g_coeff;
   s.b_coeff = o.b_coeff;
   // A rec2020_linear (white-light) bundle takes the white-light decode, which has no crosstalk to correct and, as in
   // the companion application, decodes single-shot captures only.
-  s.white_light = s.is_bundle && bundle.input_space == InputSpace::kRec2020Linear;
+  s.white_light = s.is_bundle && bundle.input_space == negicc::InputSpace::kRec2020Linear;
   s.camera_rgb_input = o.tiff_input && s.is_bundle && !s.white_light;
   // A film base capture is read as the bundle's scan is: on TriLED as its mosaic, camera RGB through the bundle's
   // crosstalk correction; on white light through the white-light decode (read_white_light_film_base_capture).
   if (!o.film_base_file.empty() && !s.is_bundle) {
-    log_error("--film_base with a capture needs a profile bundle: the capture is read as the bundle's scan is\n");
+    negicc::log_error("--film_base with a capture needs a profile bundle: the capture is read as the bundle's scan is\n");
     return 1;
   }
   // --light_source tri,<key>=<value>,...: the matrix from the scan's light's densities to the profile's, from the
   // bundle's film model and its light's LEDs.
   if (o.tri_light_given) {
     if (!s.is_bundle || s.white_light) {
-      log_error("--light_source tri,%s gives the RGB light of a TriLED scan: it needs a TriLED (camera_raw_rgb) "
+      negicc::log_error("--light_source tri,%s gives the RGB light of a TriLED scan: it needs a TriLED (camera_raw_rgb) "
                 "profile bundle (--film_stock with --light_source tri, or -p such a bundle)%s\n",
                 negicc::tri_light_settings(o.tri_light).c_str(), s.white_light ? ", not a white-light one" : "");
       return 1;
     }
     std::string why;
     if (!negicc::make_light_adaptation(bundle, o.tri_light, s.light_adapt, why)) {
-      log_error("--light_source tri,%s: %s\n", negicc::tri_light_settings(o.tri_light).c_str(),
-                control_escaped(why).c_str());
+      negicc::log_error("--light_source tri,%s: %s\n", negicc::tri_light_settings(o.tri_light).c_str(),
+                negicc::control_escaped(why).c_str());
       return 1;
     }
     const negicc::LightAdaptation& a = s.light_adapt;
-    log_info("Scanning light (--light_source tri,%s): LEDs at %.4g, %.4g and %.4g nm, %.3g, %.3g and %.3g nm wide; "
+    negicc::log_info("Scanning light (--light_source tri,%s): LEDs at %.4g, %.4g and %.4g nm, %.3g, %.3g and %.3g nm wide; "
              "the profile's at %.4g, %.4g and %.4g nm\n", negicc::tri_light_settings(a.light).c_str(), a.peak_nm[0],
              a.peak_nm[1], a.peak_nm[2], a.fwhm_nm[0], a.fwhm_nm[1], a.fwhm_nm[2], a.profile_peak_nm[0],
              a.profile_peak_nm[1], a.profile_peak_nm[2]);
     if (a.identity) {
-      log_info("  It is the profile's light: the scan is read as it is\n");
+      negicc::log_info("  It is the profile's light: the scan is read as it is\n");
     } else {
-      log_info("  Density above the film base, the profile's light from the scan's: R [%.4f %.4f %.4f] G [%.4f %.4f "
+      negicc::log_info("  Density above the film base, the profile's light from the scan's: R [%.4f %.4f %.4f] G [%.4f %.4f "
                "%.4f] B [%.4f %.4f %.4f]\n", a.c[0], a.c[1], a.c[2], a.c[3], a.c[4], a.c[5], a.c[6], a.c[7], a.c[8]);
     }
-    if (!a.note.empty()) log_warn("--light_source tri,%s: %s\n", negicc::tri_light_settings(a.light).c_str(),
+    if (!a.note.empty()) negicc::log_warn("--light_source tri,%s: %s\n", negicc::tri_light_settings(a.light).c_str(),
                                   a.note.c_str());
   }
   return 0;
@@ -733,30 +744,30 @@ static void adapt_scan_light(const Setup& s, uint16_t* pixels, size_t count, int
 
 // A density output (-P statusm, rp180 or apd): the bundle's density matrix for the measure.
 static int prepare_density(const Options& o, Setup& s) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   // The density output: the bundle's matrix for the measure, on either light.
   if (o.density) {
     if (!s.is_bundle) {
-      log_error("-P %s needs a profile bundle (--film_stock and --light_source, or -p a bundle): the density "
+      negicc::log_error("-P %s needs a profile bundle (--film_stock and --light_source, or -p a bundle): the density "
                 "matrices are the bundle's\n", o.colorspace.c_str());
       return 1;
     }
     if (!bundle.has_standard_density) {
       const std::string stock_ref = !o.film_stock.empty() ? o.film_stock : bundle.key;
-      log_error("-P %s requires a profiled bundle with standard density matrices: film stock '%s' is a datasheet "
-                "model for print emulation only\n", o.colorspace.c_str(), control_escaped(stock_ref).c_str());
+      negicc::log_error("-P %s requires a profiled bundle with standard density matrices: film stock '%s' is a datasheet "
+                "model for print emulation only\n", o.colorspace.c_str(), negicc::control_escaped(stock_ref).c_str());
       return 1;
     }
     if (!bundle.density_matrix[o.density_measure].present) {
-      log_error("The profile bundle %s has no density_matrices.%s: rebuild the bundle with the companion application, "
+      negicc::log_error("The profile bundle %s has no density_matrices.%s: rebuild the bundle with the companion application, "
                 "which fits the matrix from the light's spectrum\n",
-                control_escaped(bundle.path).c_str(), density_measure_key(o.density_measure));
+                negicc::control_escaped(bundle.path).c_str(), negicc::density_measure_key(o.density_measure));
       return 1;
     }
     // The curve fit is white light's: on a TriLED bundle the curves are the measured ones, and an explicit
     // --fit_curves is refused rather than ignored.
     if (!s.white_light && o.fit_curves != Options::kFitCurvesAuto) {
-      log_error("--fit_curves does not apply to a density output from a TriLED bundle (-P %s): its curves are the "
+      negicc::log_error("--fit_curves does not apply to a density output from a TriLED bundle (-P %s): its curves are the "
                 "measured ones and are not fitted\n", o.colorspace.c_str());
       return 1;
     }
@@ -768,7 +779,7 @@ static int prepare_density(const Options& o, Setup& s) {
 // A picture's print, s.print as print_profile made it: its search's view and what the sidecar records of it.
 static void set_picture_print(Setup& s) {
   s.print_a = NAN;   // the print's search sets it (or a reused run's)
-  s.print_in = continuous_print(s.print.continuum, s.print.gains_held);
+  s.print_in = negicc::continuous_print(s.print.continuum, s.print.gains_held);
   s.print_id = s.print.id;
   s.print_name = s.print.name;
   s.print_file = s.print.file;
@@ -777,24 +788,24 @@ static void set_picture_print(Setup& s) {
   s.print_settings = s.print.settings;
   if (s.print.neutral) s.print_greys_not_held = s.print.neutral->not_held;
   s.print_greys_own = s.print.own_greys;
-  log_info("Print: %s (%s), the print ICC computed for the bundle: with a picture output the print's own search "
+  negicc::log_info("Print: %s (%s), the print ICC computed for the bundle: with a picture output the print's own search "
            "runs on the print profile (no chart profile) and the conversion renders the print\n",
-           control_escaped(s.print.name).c_str(), control_escaped(s.print.id).c_str());
+           negicc::control_escaped(s.print.name).c_str(), negicc::control_escaped(s.print.id).c_str());
 }
 
 // --print, or the default print of a picture output: the print's profiles and ICCs, made relative to the paper's
 // white, and the print's continuum.
 static int prepare_print(const Options& o, Setup& s) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   const bool want_print = !o.print.material.empty() || o.print_default;
   if (want_print && s.is_bundle && !bundle.grey_balance.present && bundle.film_model.present) {
     std::string synth_err;
     if (negicc::synthesize_bundle_grey_balance(bundle, synth_err)) {
-      log_info("Grey balance curves: synthesised from film_model (bundle %s has no measured grey_balance_curves)\n",
-               control_escaped(bundle.key).c_str());
+      negicc::log_info("Grey balance curves: synthesised from film_model (bundle %s has no measured grey_balance_curves)\n",
+               negicc::control_escaped(bundle.key).c_str());
     } else {
-      log_warn("Could not synthesise grey_balance_curves from film_model of %s: %s\n",
-               control_escaped(bundle.key).c_str(), synth_err.c_str());
+      negicc::log_warn("Could not synthesise grey_balance_curves from film_model of %s: %s\n",
+               negicc::control_escaped(bundle.key).c_str(), synth_err.c_str());
     }
   }
   // --print. With a picture output the print's own search (A, g, b) runs on the print profile, with no chart profile,
@@ -806,27 +817,27 @@ static int prepare_print(const Options& o, Setup& s) {
   if (!o.print.material.empty()) {
     // On a density output the knobs move the print's search, which needs the film's grey balance curve.
     if (s.density && o.knobs_given && !bundle.grey_balance.present) {
-      log_error("--brightness, --tint and --warmth on a density output move the print's search, which needs the "
+      negicc::log_error("--brightness, --tint and --warmth on a density output move the print's search, which needs the "
                 "profile bundle's grey_balance_curves\n");
       return 1;
     }
     if (!s.is_bundle) {
-      log_error("--print needs a profile bundle (--film_stock and --light_source, or -p a bundle): the print is "
+      negicc::log_error("--print needs a profile bundle (--film_stock and --light_source, or -p a bundle): the print is "
                 "computed for the bundle's film\n");
       return 1;
     }
     // Recorded curves replay a scene conversion at its recorded bracket, E and gains, which a print does not take:
     // a print is made by its own search, and its replay fits its curves again.
     if (o.input_curves_given) {
-      log_error("--fit_curves with recorded curves does not apply with --print: the print is made by its own search "
+      negicc::log_error("--fit_curves with recorded curves does not apply with --print: the print is made by its own search "
                 "and fits its own curves, which a replay fits again (--fit_curves auto, on or off)\n");
       return 1;
     }
     if (!s.density) {
       const std::string& print = o.print.material;
       std::string why;
-      if (!print_profile(bundle, o.print, s.print, why)) {
-        log_error("--print %s: %s\n", control_escaped(print).c_str(), why.c_str());
+      if (!negicc::print_profile(bundle, o.print, s.print, why)) {
+        negicc::log_error("--print %s: %s\n", negicc::control_escaped(print).c_str(), why.c_str());
         return 1;
       }
       set_picture_print(s);
@@ -840,18 +851,18 @@ static int prepare_print(const Options& o, Setup& s) {
     if (!s.is_bundle) {
       why = s.has_profile ? "a single ICC profile (-p) cannot print: a print is computed for a profile bundle's film"
                           : "there is no film profile to print from (--film_stock and --light_source, or -p a bundle)";
-    } else if (!print_profile(bundle, o.default_print, s.print, why)) {
-      s.print = PrintProfile();
+    } else if (!negicc::print_profile(bundle, o.default_print, s.print, why)) {
+      s.print = negicc::PrintProfile();
     }
     if (!why.empty()) {
       if (s.is_bundle && !bundle.has_scene_profiles) {
         const std::string stock_ref = !o.film_stock.empty() ? o.film_stock : bundle.key;
-        log_error("Film stock '%s' cannot print on %s: %s (no profiled scene ICC to fall back to)\n",
-                  control_escaped(stock_ref).c_str(), kDefaultPrintMaterial, why.c_str());
+        negicc::log_error("Film stock '%s' cannot print on %s: %s (no profiled scene ICC to fall back to)\n",
+                  negicc::control_escaped(stock_ref).c_str(), kDefaultPrintMaterial, why.c_str());
         return 1;
       }
-      log_warn("this profile cannot print on %s, the default print with -P %s: %s. The scene picture is written; "
-               "--scene states that choice\n", kDefaultPrintMaterial, control_escaped(o.colorspace).c_str(),
+      negicc::log_warn("this profile cannot print on %s, the default print with -P %s: %s. The scene picture is written; "
+               "--scene states that choice\n", kDefaultPrintMaterial, negicc::control_escaped(o.colorspace).c_str(),
                why.c_str());
       s.print_not_made = why;
       return 0;
@@ -866,10 +877,10 @@ static int prepare_print(const Options& o, Setup& s) {
                               o.input_curves_given || o.tone_replay_given;
   if (o.scene && picture && s.is_bundle && !settings_given) {
     std::string why;
-    if (!print_profile(bundle, o.default_print, s.scene_print, why)) {
-      s.scene_print = PrintProfile();
+    if (!negicc::print_profile(bundle, o.default_print, s.scene_print, why)) {
+      s.scene_print = negicc::PrintProfile();
       s.scene_print_not = why;
-      log_info("Scene: the scene's own search sets its exposure, as this profile cannot print on %s: %s\n",
+      negicc::log_info("Scene: the scene's own search sets its exposure, as this profile cannot print on %s: %s\n",
                kDefaultPrintMaterial, why.c_str());
     }
   }
@@ -879,29 +890,29 @@ static int prepare_print(const Options& o, Setup& s) {
 // The crosstalk correction as it applies (given rows, the bundle's, or the identity) and the input kinds it allows;
 // sets raw_decode.
 static int prepare_crosstalk(const Options& o, Setup& s) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   const bool* row_given = o.row_given;
   std::vector<float>* rows[3] = {&s.r_coeff, &s.g_coeff, &s.b_coeff};
   if (s.white_light) {
     if (row_given[0] || row_given[1] || row_given[2]) {
-      log_error("-r, -g and -b cannot be used with the rec2020_linear profile bundle %s: its white-light "
-                      "decode has no crosstalk to correct\n", control_escaped(bundle.key).c_str());
+      negicc::log_error("-r, -g and -b cannot be used with the rec2020_linear profile bundle %s: its white-light "
+                      "decode has no crosstalk to correct\n", negicc::control_escaped(bundle.key).c_str());
       return 1;
     }
     if (o.files.size() == 4) {
-      log_error("The rec2020_linear profile bundle %s converts single-shot captures only, not pixel "
-                      "shift\n", control_escaped(bundle.key).c_str());
+      negicc::log_error("The rec2020_linear profile bundle %s converts single-shot captures only, not pixel "
+                      "shift\n", negicc::control_escaped(bundle.key).c_str());
       return 1;
     }
-    if (o.input_mode == InputMode::kThreeShot) {
-      log_error("The rec2020_linear profile bundle %s is for white light; three captures, one per "
-                      "light, take a camera_raw_rgb (tri) bundle\n", control_escaped(bundle.key).c_str());
+    if (o.input_mode == negicc::InputMode::kThreeShot) {
+      negicc::log_error("The rec2020_linear profile bundle %s is for white light; three captures, one per "
+                      "light, take a camera_raw_rgb (tri) bundle\n", negicc::control_escaped(bundle.key).c_str());
       return 1;
     }
   }
   // Three captures, one per light, have no crosstalk between the lights to correct: each channel comes from the
   // capture under its own light, so the correction is the identity unless -r, -g or -b give one.
-  if (o.input_mode == InputMode::kThreeShot && s.is_bundle) {
+  if (o.input_mode == negicc::InputMode::kThreeShot && s.is_bundle) {
     for (int r = 0; r < 3; ++r) {
       if (row_given[r]) continue;
       for (int c = 0; c < 3; ++c) {
@@ -926,7 +937,7 @@ static int prepare_crosstalk(const Options& o, Setup& s) {
   s.has_crosstalk = row_given[0] || row_given[1] || row_given[2] || (s.is_bundle && bundle.has_crosstalk);
   for (int r = 0; s.has_crosstalk && r < 3; ++r) {
     s.crosstalk_row_source[r] = row_given[r] ? "given"
-                                : (s.is_bundle && o.input_mode != InputMode::kThreeShot && bundle.has_crosstalk)
+                                : (s.is_bundle && o.input_mode != negicc::InputMode::kThreeShot && bundle.has_crosstalk)
                                     ? "bundle"
                                     : "identity";
   }
@@ -937,36 +948,36 @@ static int prepare_crosstalk(const Options& o, Setup& s) {
   if (!s.is_bundle && s.has_crosstalk && (row_given[0] || row_given[1] || row_given[2])) {
     float x[9];
     for (int i = 0; i < 9; ++i) x[i] = (*rows[i / 3])[i % 3];
-    if (!crosstalk_matrix_invertible(x)) {
-      log_error("%s", kRowsNotInvertible);
+    if (!negicc::crosstalk_matrix_invertible(x)) {
+      negicc::log_error("%s", kRowsNotInvertible);
       return 1;
     }
   }
   // An RGB TIFF or JPEG is colour-managed RGB, converted to linear Rec.2020: not the camera RGB a crosstalk
   // correction (a camera_raw_rgb bundle) needs.
-  if (o.input_mode == InputMode::kRgbFile && !s.camera_rgb_input && s.has_crosstalk) {
-    log_error("%s is an RGB TIFF or JPEG, converted to linear Rec.2020: give a rec2020_linear (d65) "
+  if (o.input_mode == negicc::InputMode::kRgbFile && !s.camera_rgb_input && s.has_crosstalk) {
+    negicc::log_error("%s is an RGB TIFF or JPEG, converted to linear Rec.2020: give a rec2020_linear (d65) "
                     "profile bundle, not one with a crosstalk correction (a TIFF of linear camera RGB takes "
-                    "--light_source tri)\n", control_escaped(o.files[0]).c_str());
+                    "--light_source tri)\n", negicc::control_escaped(o.files[0]).c_str());
     return 1;
   }
-  if (o.input_mode == InputMode::kLinearDng && s.is_bundle && !s.white_light) {
-    log_error("A linear DNG is converted to linear Rec.2020 with its own colour data: give a "
+  if (o.input_mode == negicc::InputMode::kLinearDng && s.is_bundle && !s.white_light) {
+    negicc::log_error("A linear DNG is converted to linear Rec.2020 with its own colour data: give a "
                     "rec2020_linear (d65) profile bundle\n");
     return 1;
   }
-  s.raw_decode = s.white_light ? RawDecode::kWhiteLight
-                 : s.has_crosstalk ? RawDecode::kCameraRgb
-                                   : RawDecode::kRec2020;
+  s.raw_decode = s.white_light ? negicc::RawDecode::kWhiteLight
+                 : s.has_crosstalk ? negicc::RawDecode::kCameraRgb
+                                   : negicc::RawDecode::kRec2020;
   // Pixel shift merges the four captures' CFA as camera RGB (no LibRaw decode): a profile or an output encoding it
   // goes through must read camera RGB; without either the merge is written as camera-linear. It takes no -q.
-  if (o.files.size() == 4 && (s.has_profile || !o.colorspace.empty()) && s.raw_decode != RawDecode::kCameraRgb) {
-    log_error("4-shot pixel shift merges the captures' camera RGB: it needs a TriLED (camera_raw_rgb) profile bundle, "
+  if (o.files.size() == 4 && (s.has_profile || !o.colorspace.empty()) && s.raw_decode != negicc::RawDecode::kCameraRgb) {
+    negicc::log_error("4-shot pixel shift merges the captures' camera RGB: it needs a TriLED (camera_raw_rgb) profile bundle, "
               "or -r, -g or -b with -p (a profile of the corrected camera RGB)\n");
     return 1;
   }
   if (o.files.size() == 4 && o.quality >= 0) {
-    log_error("-q does not apply to 4-shot pixel shift: the four captures fill each pixel's colours, with no "
+    negicc::log_error("-q does not apply to 4-shot pixel shift: the four captures fill each pixel's colours, with no "
               "demosaicing\n");
     return 1;
   }
@@ -993,19 +1004,19 @@ static int plan_search(const Options& o, Setup& s) {
   // Where no fit can run, an explicit --fit_curves, off included, is refused rather than ignored (as on a density
   // output from a TriLED bundle, and with --print).
   if (o.fit_curves == Options::kFitCurvesOff && (!s.is_bundle || !s.white_light || s.has_crosstalk)) {
-    log_error("--fit_curves off does not apply: the curve fit is a white-light bundle's (d65, rec2020_linear), and a "
+    negicc::log_error("--fit_curves off does not apply: the curve fit is a white-light bundle's (d65, rec2020_linear), and a "
               "TriLED bundle or an ICC profile converts through its measured curves, which are not fitted\n");
     return 1;
   }
   if (fit_on || o.input_curves_given) {
     const char* opt = fit_on ? "--fit_curves on" : "--fit_curves with recorded curves";
     if (!s.is_bundle || !s.white_light || s.has_crosstalk) {
-      log_error("%s needs a white-light (d65, rec2020_linear) profile bundle: a TriLED bundle converts through its "
+      negicc::log_error("%s needs a white-light (d65, rec2020_linear) profile bundle: a TriLED bundle converts through its "
                 "measured curves, which are not fitted\n", opt);
       return 1;
     }
     if (o.colorspace.empty()) {
-      log_error("%s needs -P (e.g. -P srgb): without it the output is the corrected camera RGB with the bracket's ICC "
+      negicc::log_error("%s needs -P (e.g. -P srgb): without it the output is the corrected camera RGB with the bracket's ICC "
                 "profile, which does not carry the curves\n", opt);
       return 1;
     }
@@ -1033,7 +1044,7 @@ static int plan_search(const Options& o, Setup& s) {
                            decides_as_srgb(o.colorspace) &&
                            s.print_id.empty();
   if ((tone_on || o.tone_replay_given) && !s.print_id.empty()) {
-    log_error("--tone_stage does not apply with --print: the print material's curve gives the print its tone\n");
+    negicc::log_error("--tone_stage does not apply with --print: the print material's curve gives the print its tone\n");
     return 1;
   }
 
@@ -1064,40 +1075,40 @@ static int plan_search(const Options& o, Setup& s) {
   if (!o.probe_intent.empty()) {
     // The probe is written by the bundle search: without it there would be no file and nothing said.
     if (!s.bundle_search) {
-      log_error("--probe_intent needs the bundle search: a profile bundle, no recorded curves or tone curve, and not "
+      negicc::log_error("--probe_intent needs the bundle search: a profile bundle, no recorded curves or tone curve, and not "
                 "all of --target, -E and the gains given unless the curve fit or the tone stage runs\n");
       return 1;
     }
     for (const std::array<float, 4>& p : o.probe_params) {
       if (p[0] < 0.0f || p[0] >= (float)s.bundle.targets.size()) {
-        log_error("--probe_params: target %d is not a bracket of this bundle (0 to %zu)\n", (int)p[0],
+        negicc::log_error("--probe_params: target %d is not a bracket of this bundle (0 to %zu)\n", (int)p[0],
                   s.bundle.targets.size() - 1);
         return 1;
       }
     }
   }
   if ((!o.dino_adapter.empty() || !o.neutral_head_file.empty() || !o.tone_head_file.empty()) && !s.use_dino) {
-    log_error("--dino requires the parameter search: a profile bundle, unless --target, -E and both gains are given "
+    negicc::log_error("--dino requires the parameter search: a profile bundle, unless --target, -E and both gains are given "
               "with neither the curve fit nor the tone stage running, or recorded values; or an ICC profile without "
               "--gain_g or --gain_b\n");
     return 1;
   }
   if (fit_on && !fit_encoding_ok) {
-    log_error("--fit_curves on needs -P srgb, clay, large or srgb-g10: the fit scores the frame through linear sRGB, "
+    negicc::log_error("--fit_curves on needs -P srgb, clay, large or srgb-g10: the fit scores the frame through linear sRGB, "
               "not through a custom output profile\n");
     return 1;
   }
   if (fit_on && !s.bundle_search) {
-    log_error("--fit_curves on fits after the bundle search, which did not run for these arguments\n");
+    negicc::log_error("--fit_curves on fits after the bundle search, which did not run for these arguments\n");
     return 1;
   }
   if ((tone_on || o.tone_replay_given) && !decides_as_srgb(o.colorspace)) {
-    log_error("--tone_stage %s needs -P srgb, clay or large: the stage is a lightness curve planned on the sRGB render\n",
+    negicc::log_error("--tone_stage %s needs -P srgb, clay or large: the stage is a lightness curve planned on the sRGB render\n",
               tone_on ? "on" : "curve:");
     return 1;
   }
   if (tone_on && !(s.is_bundle && s.bundle_search)) {
-    log_error("--tone_stage on runs after the bundle search, which did not run for these arguments\n");
+    negicc::log_error("--tone_stage on runs after the bundle search, which did not run for these arguments\n");
     return 1;
   }
   // --fit_curves auto or on: the curve fit wherever it applies (on has checked above that it does), nothing
@@ -1115,13 +1126,13 @@ static int plan_search(const Options& o, Setup& s) {
   // refused rather than ignored.
   s.scene_picture = s.is_bundle && !printing && !s.density && !o.colorspace.empty();
   if (o.fit_clut == Options::kFitClutOn && !printing && !s.scene_picture) {
-    log_error("--fit_clut on needs a picture: the CLUT fit is composed into the picture's colour table, and %s "
+    negicc::log_error("--fit_clut on needs a picture: the CLUT fit is composed into the picture's colour table, and %s "
               "has none\n",
               s.density ? "a density output without --print" : "this conversion (no profile bundle or no -P)");
     return 1;
   }
   if (o.fit_clut == Options::kFitClutOn && !s.bundle_search) {
-    log_error("--fit_clut on runs after the search, which does not run for these arguments (it gives the intent field "
+    negicc::log_error("--fit_clut on runs after the search, which does not run for these arguments (it gives the intent field "
               "the CLUT fit moves the colours toward)\n");
     return 1;
   }
@@ -1139,20 +1150,20 @@ static int plan_search(const Options& o, Setup& s) {
 
 // A recorded result replayed: recorded curves on the --target bracket, or a recorded tone curve.
 static int prepare_replay(const Options& o, Setup& s) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   if (o.input_curves_given) {
     // Recorded curves replay a recorded result (a sidecar's cli_equivalent): its bracket and its E, g and b on the
     // combined profile. Without all four values a search would run on the combined profile, which the curves were not
     // fitted with, and give other values.
     if (s.manual_target_idx < 0 || !o.exposure_given || !o.gain_g_given || !o.gain_b_given) {
-      log_error("--fit_curves with recorded curves needs --target, -E, --gain_g and --gain_b: the curves belong to "
+      negicc::log_error("--fit_curves with recorded curves needs --target, -E, --gain_g and --gain_b: the curves belong to "
                 "one bracket's profile at the recorded E, g and b (the sidecar's cli_equivalent gives all of them)\n");
       return 1;
     }
     // The shape the fit holds every curve to (recorded_curve_off_shape).
     const int off = recorded_curve_off_shape(o.input_curves, bundle.targets[s.manual_target_idx].film_prof.data);
     if (off >= 0) {
-      log_error("--fit_curves: the recorded %s curve is held above ref (u_lo above 0), is not monotonic, or departs "
+      negicc::log_error("--fit_curves: the recorded %s curve is held above ref (u_lo above 0), is not monotonic, or departs "
                 "more than %g stops from the bracket's input TRC, over its input table\n", off == 0 ? "G" : "B",
                 negicc::CurveFitOptions().max_dev_stops);
       return 1;
@@ -1161,7 +1172,7 @@ static int prepare_replay(const Options& o, Setup& s) {
     // tables kept for the knobs).
     s.curves_base_idx = s.manual_target_idx;
     s.curves_base_prof = bundle.targets[s.manual_target_idx].film_prof;
-    apply_input_curves(bundle.targets[s.manual_target_idx].film_prof, o.input_curves);
+    negicc::apply_input_curves(bundle.targets[s.manual_target_idx].film_prof, o.input_curves);
     s.input_curves = o.input_curves;
     s.input_curves_source = "cli";
   }
@@ -1171,16 +1182,16 @@ static int prepare_replay(const Options& o, Setup& s) {
   if (o.input_curves_given || o.tone_replay_given) s.replay_source = "cli";
   if (o.tone_replay_given) {
     if (!s.is_bundle || s.manual_target_idx < 0 || !o.exposure_given || !o.gain_g_given || !o.gain_b_given) {
-      log_error("--tone_stage curve:... replays a recorded result: it needs a profile bundle, --target, -E, --gain_g "
+      negicc::log_error("--tone_stage curve:... replays a recorded result: it needs a profile bundle, --target, -E, --gain_g "
                 "and --gain_b (the sidecar's cli_equivalent gives all of them)\n");
       return 1;
     }
     const double* q = o.tone_replay;
     s.tone_curve = {q[0], q[1], q[2], q[3]};
-    if (!tone_curve_ok(s.tone_curve)) {
-      log_error("--tone_stage curve:%g,%g,%g,%g is not a curve the tone stage makes (black %g to %g, white %g to %g, "
-                "gamma %g to %g, contrast %g to %g)\n", q[0], q[1], q[2], q[3], kToneLo[0], kToneHi[0], kToneLo[1],
-                kToneHi[1], kToneLo[2], kToneHi[2], kToneLo[3], kToneHi[3]);
+    if (!negicc::tone_curve_ok(s.tone_curve)) {
+      negicc::log_error("--tone_stage curve:%g,%g,%g,%g is not a curve the tone stage makes (black %g to %g, white %g to %g, "
+                "gamma %g to %g, contrast %g to %g)\n", q[0], q[1], q[2], q[3], negicc::kToneLo[0], negicc::kToneHi[0], negicc::kToneLo[1],
+                negicc::kToneHi[1], negicc::kToneLo[2], negicc::kToneHi[2], negicc::kToneLo[3], negicc::kToneHi[3]);
       return 1;
     }
     s.has_tone = true;
@@ -1188,7 +1199,7 @@ static int prepare_replay(const Options& o, Setup& s) {
   // On a bundle the search is always the bundle search: the single-bracket solver is an ICC profile's alone. With the
   // recorded curves' and tone curve's refusals above, no command line reaches the opposite.
   if (s.is_bundle && s.use_dino && !s.bundle_search) {
-    log_error("Internal error: a bundle's search is not the bundle search\n");
+    negicc::log_error("Internal error: a bundle's search is not the bundle search\n");
     return 1;
   }
   return 0;
@@ -1196,7 +1207,7 @@ static int prepare_replay(const Options& o, Setup& s) {
 
 // A print's recorded curves on its light signal (PrintSceneCurve): anchored at the recorded E, g and b
 // (input_curves.remeter; the print's E is 1 on white light), so k_c = E g_c. Inactive curves: none.
-static void set_print_curves(PrintContinuum& pc, const negicc::InputCurves& c, float e, float g, float b) {
+static void set_print_curves(negicc::PrintContinuum& pc, const negicc::InputCurves& c, float e, float g, float b) {
   pc.scene = negicc::PrintSceneCurve{};
   if (!c.active()) return;
   pc.scene.curves = c;
@@ -1211,13 +1222,13 @@ static bool keep_clut_fit(Setup& s, const negicc::ClutFitCells& cells, const std
                           const std::vector<float>& sigma, double ms) {
   auto m = std::make_shared<negicc::ClutFit>();
   if (mu.size() != (size_t)cells.n * 3 || sigma.size() != mu.size() || !m->build(cells, mu.data(), sigma.data())) {
-    log_error("The CLUT fit has no usable cell (--fit_clut off converts without it)\n");
+    negicc::log_error("The CLUT fit has no usable cell (--fit_clut off converts without it)\n");
     return false;
   }
   s.clut_fit_cells = std::make_shared<const negicc::ClutFitCells>(cells);
   s.clut_fit = m;
   s.clut_fit_ms = ms;
-  log_info("CLUT fit: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; %.0f ms\n",
+  negicc::log_info("CLUT fit: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; %.0f ms\n",
            m->cells(), cells.s, m->s_used, m->rbar[0], m->rbar[1], m->q_sum,
            cells.q.empty() ? " (no curve fit: none)" : "", ms);
   return true;
@@ -1239,7 +1250,7 @@ static bool brightness_searches_balance(const Options& o, const Setup& s) {
 // The search's inputs: a previous run's result for the knobs, or the DINOv3 backbone, the intent adapter and the
 // heads the curve fit and the tone stage read.
 static int load_search_networks(const Options& o, Setup& s) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   // --brightness, --tint and --warmth on a previous run's output (<output>.json): its Auto or DINOv3 result is the
   // base the knobs move, so neither the backbone nor the search runs again; its fitted curves are replayed on its
   // bracket. Likewise --skin, which runs on the finished picture and is not matched (a run that changes only --skin,
@@ -1250,9 +1261,9 @@ static int load_search_networks(const Options& o, Setup& s) {
     const std::string target_note = !s.is_bundle ? std::string()
                                     : s.cached_sidecar.target_name.empty()
                                         ? std::string(", bracketless")
-                                        : ", target " + control_escaped(s.cached_sidecar.target_name);
-    log_info("Reusing cached metadata from %s (base E %.4f g %.4f b %.4f%s%s)\n",
-             control_escaped(o.output + ".json").c_str(),
+                                        : ", target " + negicc::control_escaped(s.cached_sidecar.target_name);
+    negicc::log_info("Reusing cached metadata from %s (base E %.4f g %.4f b %.4f%s%s)\n",
+             negicc::control_escaped(o.output + ".json").c_str(),
              s.cached_sidecar.base_e, s.cached_sidecar.base_g, s.cached_sidecar.base_b,
              target_note.c_str(),
              s.cached_sidecar.has_curves ? ", fitted curves replayed" : "");
@@ -1262,7 +1273,7 @@ static int load_search_networks(const Options& o, Setup& s) {
       const CachedSidecar& cs = s.cached_sidecar;
       if (cs.target_idx < 0 || cs.target_idx >= (int)bundle.targets.size() ||
           !scene_profile_at(bundle, cs.print_exposure->t, bundle.targets[cs.target_idx].film_prof)) {
-        log_error("The reused scene's profile between the brackets cannot be made\n");
+        negicc::log_error("The reused scene's profile between the brackets cannot be made\n");
         return 1;
       }
     }
@@ -1282,14 +1293,14 @@ static int load_search_networks(const Options& o, Setup& s) {
           !m.build(*cs.clut_fit_cells, cs.clut_fit_mu.data(), cs.clut_fit_sigma.data()) ||
           !negicc::clut_fit_profile_table(m, s.print.prof.data, table) || !set_print_table(s.print, table) ||
           !keep_clut_fit(s, *cs.clut_fit_cells, cs.clut_fit_mu, cs.clut_fit_sigma, 0.0)) {
-        log_error("The reused CLUT fit cannot be built\n");
+        negicc::log_error("The reused CLUT fit cannot be built\n");
         return 1;
       }
     }
     if (s.cached_sidecar.has_curves && s.print_id.empty() && s.input_curves_source.empty()) {
       s.curves_base_idx = s.cached_sidecar.target_idx;
       s.curves_base_prof = bundle.targets[s.cached_sidecar.target_idx].film_prof;
-      apply_input_curves(bundle.targets[s.cached_sidecar.target_idx].film_prof, s.cached_sidecar.curves);
+      negicc::apply_input_curves(bundle.targets[s.cached_sidecar.target_idx].film_prof, s.cached_sidecar.curves);
       s.input_curves = s.cached_sidecar.curves;
       s.input_curves_source = s.cached_sidecar.curves_source;
     }
@@ -1305,7 +1316,7 @@ static int load_search_networks(const Options& o, Setup& s) {
                                     cs.clut_fit_x_hi, cs.clut_fit_encoding, cs.clut_fit_keeps_outside,
                                     bundle.targets[cs.target_idx].film_prof, m) ||
           !keep_clut_fit(s, *cs.clut_fit_cells, cs.clut_fit_mu, cs.clut_fit_sigma, 0.0)) {
-        log_error("The reused CLUT fit cannot be built\n");
+        negicc::log_error("The reused CLUT fit cannot be built\n");
         return 1;
       }
       s.clut_fit_x_hi = cs.clut_fit_x_hi;
@@ -1320,13 +1331,13 @@ static int load_search_networks(const Options& o, Setup& s) {
       s.tone_curve = s.cached_sidecar.tone_curve;
     }
   } else if (s.use_dino) {
-    const EmbeddedFile* trt = find_embedded_backbone(true);
-    const EmbeddedFile* onnx = find_embedded_backbone(false);
-    const EmbeddedFile* backbone = trt ? trt : onnx;
+    const negicc::EmbeddedFile* trt = negicc::find_embedded_backbone(true);
+    const negicc::EmbeddedFile* onnx = negicc::find_embedded_backbone(false);
+    const negicc::EmbeddedFile* backbone = trt ? trt : onnx;
     if (!backbone) {
       // A bundle holds given gains in its search (pinned_search), so they alone do not turn it off. A print and a
       // density output are made by the search and take no given values: they need the backbone.
-      log_error("This neg_process was built without the DINOv3 backbone of the parameter search (make "
+      negicc::log_error("This neg_process was built without the DINOv3 backbone of the parameter search (make "
                 "dinov3_model, or make dinov3_engine for USE_CUDA=1, then rebuild)%s\n",
                 !s.print_id.empty() || s.density
                     ? ": a print and a density output are made by the search and need it"
@@ -1339,8 +1350,8 @@ static int load_search_networks(const Options& o, Setup& s) {
       return 1;
     }
     s.dino_path = std::string("[built-in] ") + backbone->name;
-    log_info("Loading DINOv3 backbone %s (backend: %s)...\n", control_escaped(s.dino_path).c_str(),
-             control_escaped(o.dino_backend).c_str());
+    negicc::log_info("Loading DINOv3 backbone %s (backend: %s)...\n", negicc::control_escaped(s.dino_path).c_str(),
+             negicc::control_escaped(o.dino_backend).c_str());
     try {
       s.engine.load_memory(trt ? trt->data : nullptr, trt ? trt->size : 0, onnx ? onnx->data : nullptr,
                            onnx ? onnx->size : 0, o.dino_backend);
@@ -1351,13 +1362,13 @@ static int load_search_networks(const Options& o, Setup& s) {
       // A model's file named by --dino, read whole (an error names the head).
       // A model's file named by --dino, read whole (an error names the head): a regular file read to its end.
       auto read_file = [](const std::string& path, const char* head) {
-        if (!is_regular_file(path))
-          throw std::runtime_error(std::string("--dino ") + head + ": " + control_escaped(path) + " is not a file");
+        if (!negicc::is_regular_file(path))
+          throw std::runtime_error(std::string("--dino ") + head + ": " + negicc::control_escaped(path) + " is not a file");
         std::ifstream in(path, std::ios::binary);
-        if (!in) throw std::runtime_error(std::string("--dino ") + head + ": cannot read " + control_escaped(path));
+        if (!in) throw std::runtime_error(std::string("--dino ") + head + ": cannot read " + negicc::control_escaped(path));
         std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (in.bad())
-          throw std::runtime_error(std::string("--dino ") + head + ": cannot read all of " + control_escaped(path));
+          throw std::runtime_error(std::string("--dino ") + head + ": cannot read all of " + negicc::control_escaped(path));
         return bytes;
       };
       if (!o.dino_adapter.empty()) {
@@ -1373,25 +1384,25 @@ static int load_search_networks(const Options& o, Setup& s) {
                                          : s.is_bundle        ? bundle.key
                                                               : s.film_prof_arg;
         bool fell_back = false;
-        const EmbeddedFile* a = find_embedded_adapter(profile_name, adapter_dir, &fell_back);
+        const negicc::EmbeddedFile* a = negicc::find_embedded_adapter(profile_name, adapter_dir, &fell_back);
         if (!a) {
-          log_error("No intent adapter for profile '%s'\n", control_escaped(profile_name).c_str());
+          negicc::log_error("No intent adapter for profile '%s'\n", negicc::control_escaped(profile_name).c_str());
           return 1;
         }
         if (using_donor) {
-          log_info("Intent adapter: using donor %s's adapter (%s) for unprofiled stock %s\n",
-                   control_escaped(bundle.donor_bundle_key).c_str(), adapter_dir.c_str(),
-                   control_escaped(bundle.key).c_str());
+          negicc::log_info("Intent adapter: using donor %s's adapter (%s) for unprofiled stock %s\n",
+                   negicc::control_escaped(bundle.donor_bundle_key).c_str(), adapter_dir.c_str(),
+                   negicc::control_escaped(bundle.key).c_str());
         } else if (fell_back) {
-          log_warn("no intent adapter matches profile '%s'; using %s (--dino gives another)\n",
-                   control_escaped(profile_name).c_str(), adapter_dir.c_str());
+          negicc::log_warn("no intent adapter matches profile '%s'; using %s (--dino gives another)\n",
+                   negicc::control_escaped(profile_name).c_str(), adapter_dir.c_str());
         }
         // USE_CUDA=1 builds carry the adapter's TensorRT engine beside it (make dinov3_engine).
-        const EmbeddedFile* ae = find_embedded_file(adapter_dir + "/adapter.engine");
+        const negicc::EmbeddedFile* ae = negicc::find_embedded_file(adapter_dir + "/adapter.engine");
         // 0: the program's thread count, as the backbone.
         s.engine.set_adapter(a->data, a->size, adapter_dir, 0, ae ? ae->data : nullptr, ae ? ae->size : 0);
         // The record names what ran: the engine on the GPU, the .onnx on the CPU.
-        const EmbeddedFile* ran = s.engine.adapter_on_device() ? ae : a;
+        const negicc::EmbeddedFile* ran = s.engine.adapter_on_device() ? ae : a;
         s.head_path[0] = std::string("[built-in] ") + ran->name;
         s.head_fp[0] = memory_fingerprint(ran->data, ran->size);
       }
@@ -1403,7 +1414,7 @@ static int load_search_networks(const Options& o, Setup& s) {
         size_t size = 0;
         std::string name = "[built-in] models/neutral_head/neutral_head.bin";
         if (o.neutral_head_file.empty()) {
-          const EmbeddedFile* f = find_embedded_file("models/neutral_head/neutral_head.bin");
+          const negicc::EmbeddedFile* f = negicc::find_embedded_file("models/neutral_head/neutral_head.bin");
           if (f) {
             data = f->data;
             size = f->size;
@@ -1419,12 +1430,12 @@ static int load_search_networks(const Options& o, Setup& s) {
             s.engine.set_neutral_head(data, size);
           } catch (const std::exception& e) {  // not a neutral head file: say which file
             if (o.neutral_head_file.empty()) throw;
-            throw std::runtime_error("--dino neutral: " + control_escaped(o.neutral_head_file) + ": " + e.what());
+            throw std::runtime_error("--dino neutral: " + negicc::control_escaped(o.neutral_head_file) + ": " + e.what());
           }
           s.neutral_head = name;
           s.head_path[1] = name;
           s.head_fp[1] = memory_fingerprint(data, size);
-          log_info("Neutral head %s\n", control_escaped(name).c_str());
+          negicc::log_info("Neutral head %s\n", negicc::control_escaped(name).c_str());
         }
       }
       // The tone heads read the pooled features and the tokens' spread of one inference (only where the tone stage
@@ -1432,7 +1443,7 @@ static int load_search_networks(const Options& o, Setup& s) {
       if (s.tone_active && s.engine.needs_adapter()) {
         std::string err;
         if (o.tone_head_file.empty()) {
-          const EmbeddedFile* f = find_embedded_file("models/tone_head/tone_head.bin");
+          const negicc::EmbeddedFile* f = negicc::find_embedded_file("models/tone_head/tone_head.bin");
           if (!f || !s.tone_head.load(f->data, f->size, err)) {
             throw std::runtime_error("the built-in tone heads (models/tone_head/tone_head.bin) " +
                                      (f ? err : std::string("are missing")));
@@ -1442,19 +1453,19 @@ static int load_search_networks(const Options& o, Setup& s) {
         } else {
           const std::vector<char> file = read_file(o.tone_head_file, "tone");
           if (!s.tone_head.load(file.data(), file.size(), err))
-            throw std::runtime_error("--dino tone: " + control_escaped(o.tone_head_file) + ": " + err);
+            throw std::runtime_error("--dino tone: " + negicc::control_escaped(o.tone_head_file) + ": " + err);
           s.head_path[2] = o.tone_head_file;
           s.head_fp[2] = memory_fingerprint(file.data(), file.size());
         }
         s.engine.set_token_spread(true);
-        log_info("Tone heads %s\n", control_escaped(s.head_path[2]).c_str());
+        negicc::log_info("Tone heads %s\n", negicc::control_escaped(s.head_path[2]).c_str());
       }
     } catch (const std::exception& e) {
-      log_error("%s\n", control_escaped(e.what()).c_str());
+      negicc::log_error("%s\n", negicc::control_escaped(e.what()).c_str());
       return 1;
     }
-    log_info("DINOv3 engine loaded [%s] adapter %s (memory: %.1f MB)\n", s.engine.backend_name(),
-           control_escaped(s.engine.adapter_name()).c_str(), (double)s.engine.memory_bytes() / (1024.0 * 1024.0));
+    negicc::log_info("DINOv3 engine loaded [%s] adapter %s (memory: %.1f MB)\n", s.engine.backend_name(),
+           negicc::control_escaped(s.engine.adapter_name()).c_str(), (double)s.engine.memory_bytes() / (1024.0 * 1024.0));
   }
   return 0;
 }
@@ -1464,7 +1475,7 @@ static int prepare_renderer(const Options& o, Setup& s) {
   // --check_renderer checks the bundle search's passes (the scene's or the print's, with the curve fit and the tone
   // plan after it): refused before anything is written where none runs.
   if (o.check_renderer && (!s.bundle_search || !s.replay_source.empty())) {
-    log_error("--check_renderer needs the bundle search to run: not with given values, recorded curves or a recorded "
+    negicc::log_error("--check_renderer needs the bundle search to run: not with given values, recorded curves or a recorded "
               "tone curve, or a single ICC profile\n");
     return 1;
   }
@@ -1472,9 +1483,9 @@ static int prepare_renderer(const Options& o, Setup& s) {
   // a device runs this build's kernels (else the pass-through renderer alone), else the GPU's.
   if (s.bundle_search && s.replay_source.empty()) {
     if (o.check_renderer) {
-      if (negicc::gpu_device_available()) s.renderer = std::make_unique<CompareRenderer>();
+      if (negicc::gpu_device_available()) s.renderer = std::make_unique<negicc::CompareRenderer>();
     } else if (search_runs_on_gpu(o)) {
-      s.renderer = std::make_unique<GpuRenderer>();
+      s.renderer = std::make_unique<negicc::GpuRenderer>();
     }
   }
   return 0;
@@ -1484,33 +1495,33 @@ static int prepare_renderer(const Options& o, Setup& s) {
 static int prepare_skin(const Options& o, const Setup& s) {
   if (!o.skin) return 0;
   if (s.density) {
-    log_error("--skin adjusts a picture's skin; a density output (-P statusm, rp180 or apd) is not a picture\n");
+    negicc::log_error("--skin adjusts a picture's skin; a density output (-P statusm, rp180 or apd) is not a picture\n");
     return 1;
   }
   if (o.colorspace != "srgb" && o.colorspace != "srgb-g10" && o.colorspace != "srgb-linear" &&
       o.colorspace != "clay" && o.colorspace != "large") {
-    log_error("--skin needs -P srgb, srgb-g10, clay or large: it reads the finished picture in one of these "
+    negicc::log_error("--skin needs -P srgb, srgb-g10, clay or large: it reads the finished picture in one of these "
               "encodings (not an ICC output profile, and not a conversion without -P)\n");
     return 1;
   }
-  if (!find_embedded_backbone(true) && !find_embedded_backbone(false)) {
-    log_error("--skin finds the skin with the DINOv3 backbone, which this neg_process was built without (make "
+  if (!negicc::find_embedded_backbone(true) && !negicc::find_embedded_backbone(false)) {
+    negicc::log_error("--skin finds the skin with the DINOv3 backbone, which this neg_process was built without (make "
               "dinov3_model, or make dinov3_engine for USE_CUDA=1, then rebuild)\n");
     return 1;
   }
-  if (!find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.onnx")) {
-    log_error("--skin runs the backbone with the Portra 400 intent adapter (%s), which this neg_process was built "
+  if (!negicc::find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.onnx")) {
+    negicc::log_error("--skin runs the backbone with the Portra 400 intent adapter (%s), which this neg_process was built "
               "without\n", kSkinAdapterDir);
     return 1;
   }
   // The stage loads the backbone after the conversion where the search did not load it: a backend it would refuse is
   // refused here.
   if (o.dino_backend != "auto" && o.dino_backend != "cpu" && o.dino_backend != "gpu") {
-    log_error("--dino_backend: '%s' is not auto, cpu or gpu\n", control_escaped(o.dino_backend).c_str());
+    negicc::log_error("--dino_backend: '%s' is not auto, cpu or gpu\n", negicc::control_escaped(o.dino_backend).c_str());
     return 1;
   }
-  if (o.skin_head_file.empty() && !find_embedded_file(kSkinHeadFile)) {
-    log_error("--skin needs the skin head (%s), which this neg_process was built without; --dino skin:<file> gives "
+  if (o.skin_head_file.empty() && !negicc::find_embedded_file(kSkinHeadFile)) {
+    negicc::log_error("--skin needs the skin head (%s), which this neg_process was built without; --dino skin:<file> gives "
               "one\n", kSkinHeadFile);
     return 1;
   }
@@ -1519,10 +1530,10 @@ static int prepare_skin(const Options& o, const Setup& s) {
   if (!o.skin_head_file.empty()) {
     std::ifstream in(o.skin_head_file, std::ios::binary);
     const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    SkinHead head;
+    negicc::SkinHead head;
     std::string why;
     if (!in || in.bad() || !head.load(bytes.data(), bytes.size(), why) || head.in_dim() != 768) {
-      log_error("--dino skin: %s: %s\n", control_escaped(o.skin_head_file).c_str(),
+      negicc::log_error("--dino skin: %s: %s\n", negicc::control_escaped(o.skin_head_file).c_str(),
                 why.empty() ? "cannot be read as a skin head of 768-D tokens" : why.c_str());
       return 1;
     }
@@ -1531,24 +1542,24 @@ static int prepare_skin(const Options& o, const Setup& s) {
 }
 
 int prepare(const Options& o, Setup& s) {
-  if (o.check_renderer) negicc::cpu_pass_hook = audit_cpu_pass;
+  if (o.check_renderer) negicc::cpu_pass_hook = negicc::audit_cpu_pass;
   if (!o.flat.empty()) {
     std::string err;
     s.flat_field = negicc::read_flat_field(o.flat, s.flat_measured, err);
     if (!s.flat_field) {
-      log_error("%s\n", control_escaped(err).c_str());
+      negicc::log_error("%s\n", negicc::control_escaped(err).c_str());
       return 1;
     }
     if (const auto& m = s.flat_measured) {
-      log_info("Flat field measured from %s: gate x %d-%d, y %d-%d (half-size px), measured x %d-%d, y %d-%d; centre "
+      negicc::log_info("Flat field measured from %s: gate x %d-%d, y %d-%d (half-size px), measured x %d-%d, y %d-%d; centre "
                "R=%.0f G=%.0f B=%.0f (%.0f%% of the clip at the brightest); vignetting %.2f EV; roughness %.2f%%\n",
-               control_escaped(o.flat).c_str(), m->gate_x0, m->gate_x1, m->gate_y0, m->gate_y1, m->interior_x0,
+               negicc::control_escaped(o.flat).c_str(), m->gate_x0, m->gate_x1, m->gate_y0, m->gate_y1, m->interior_x0,
                m->interior_x1, m->interior_y0, m->interior_y1, m->centre_level[0], m->centre_level[1],
                m->centre_level[2],
                100.0 * std::max({m->centre_level[0], m->centre_level[1], m->centre_level[2]}) / m->clip_level,
                m->vignetting_ev, 100.0 * m->roughness);
       if (m->clipped_fraction > 0)
-        log_warn("The flat field image clips in %.2f%% of a block's samples: expose it darker\n",
+        negicc::log_warn("The flat field image clips in %.2f%% of a block's samples: expose it darker\n",
                  100.0 * m->clipped_fraction);
     }
   }
@@ -1569,38 +1580,38 @@ int prepare(const Options& o, Setup& s) {
 // ---- finish_search_passes: after the search's last pass -------------------------------------------------------------
 
 int finish_search_passes(const Options& o, Setup& s) {
-  if (auto* g = dynamic_cast<GpuRenderer*>(s.renderer.get())) {
+  if (auto* g = dynamic_cast<negicc::GpuRenderer*>(s.renderer.get())) {
     if (g->binds + g->renders + g->clips > 0) {
-      log_info("GPU renderer: %ld binds, %ld renders and %ld clip passes on the device\n", g->binds, g->renders,
+      negicc::log_info("GPU renderer: %ld binds, %ld renders and %ld clip passes on the device\n", g->binds, g->renders,
                g->clips);
     }
     g->release_frame();
   }
-  if (auto* cmp = dynamic_cast<CompareRenderer*>(s.renderer.get())) {
-    log_info("Renderer comparison, GPU against CPU: %s\n", cmp->summary().c_str());
+  if (auto* cmp = dynamic_cast<negicc::CompareRenderer*>(s.renderer.get())) {
+    negicc::log_info("Renderer comparison, GPU against CPU: %s\n", cmp->summary().c_str());
     cmp->gpu.release_frame();
     if (!cmp->within_tolerance()) {
-      log_error("Renderer comparison: a GPU pass is outside the tolerance (a render's mean change in L* or a zone "
+      negicc::log_error("Renderer comparison: a GPU pass is outside the tolerance (a render's mean change in L* or a zone "
                 "mean %g, a share or a histogram bin %g %%, a median %g L*), a value is not finite, or no pass ran; "
-                "nothing is written\n", CompareRenderer::kCompareMeanDL, CompareRenderer::kCompareShare,
-                CompareRenderer::kCompareMedianL);
+                "nothing is written\n", negicc::CompareRenderer::kCompareMeanDL, negicc::CompareRenderer::kCompareShare,
+                negicc::CompareRenderer::kCompareMedianL);
       return 1;
     }
   }
   if (o.check_renderer) {
-    const PassAudit& pa = pass_audit();
-    log_info("Renderer check: %ld binds, %ld previews and %ld clip passes through the renderer; %ld passes of the "
+    const negicc::PassAudit& pa = negicc::pass_audit();
+    negicc::log_info("Renderer check: %ld binds, %ld previews and %ld clip passes through the renderer; %ld passes of the "
              "search outside it\n", pa.binds, pa.renders, pa.clips, pa.outside);
     if (pa.outside > 0) {
-      log_error("Renderer check: %ld passes of the search ran outside the renderer\n", pa.outside);
+      negicc::log_error("Renderer check: %ld passes of the search ran outside the renderer\n", pa.outside);
       return 1;
     }
     if (pa.binds + pa.renders + pa.clips == 0) {
-      log_error("Renderer check: no pass of the search ran, so nothing was checked\n");
+      negicc::log_error("Renderer check: no pass of the search ran, so nothing was checked\n");
       return 1;
     }
-    if (!dynamic_cast<CompareRenderer*>(s.renderer.get()))
-      log_info("Renderer check: no CUDA device that runs this build's GPU passes, so none was compared with the GPU\n");
+    if (!dynamic_cast<negicc::CompareRenderer*>(s.renderer.get()))
+      negicc::log_info("Renderer check: no CUDA device that runs this build's GPU passes, so none was compared with the GPU\n");
   }
   return 0;
 }
@@ -1611,12 +1622,12 @@ int finish_search_passes(const Options& o, Setup& s) {
 
 // --target, -E, --gain_g and --gain_b on a pinned search (Setup::pinned_search): held by the search and the curve
 // fit, which solve the rest.
-static void set_search_pins(const Options& o, const Setup& s, ParamSearchOptions& opts) {
+static void set_search_pins(const Options& o, const Setup& s, negicc::ParamSearchOptions& opts) {
   if (!s.pinned_search) return;
   opts.pin_target = s.manual_target_idx;
-  if (o.exposure_given) opts.pin_mask |= PIN_E;
-  if (o.gain_g_given) opts.pin_mask |= PIN_G;
-  if (o.gain_b_given) opts.pin_mask |= PIN_B;
+  if (o.exposure_given) opts.pin_mask |= negicc::PIN_E;
+  if (o.gain_g_given) opts.pin_mask |= negicc::PIN_G;
+  if (o.gain_b_given) opts.pin_mask |= negicc::PIN_B;
   opts.pin_e = o.exposure_comp;
   opts.pin_g = o.gain_g;
   opts.pin_b = o.gain_b;
@@ -1627,7 +1638,7 @@ static void set_search_pins(const Options& o, const Setup& s, ParamSearchOptions
 // (--film_base), which parse_options takes with a single CFA RAW or a pixel shift capture alone (prepare refuses it on
 // white light).
 static const char* triled_base_remedy(const Options& o) {
-  return o.input_mode == InputMode::kRaw ? "give --film_base <capture of this roll's unexposed film>"
+  return o.input_mode == negicc::InputMode::kRaw ? "give --film_base <capture of this roll's unexposed film>"
                                          : "a capture of this roll's unexposed film (--film_base) needs the frame as "
                                            "a single CFA RAW or a pixel shift capture";
 }
@@ -1635,10 +1646,10 @@ static const char* triled_base_remedy(const Options& o) {
 // The same on white light: a capture (--film_base) on a single CFA RAW, or the rebate the frame detector finds on the
 // whole scan (whatever --roi crops), which it looks for on a single RAW, linear DNG or RGB file (read_base).
 static const char* white_base_remedy(const Options& o) {
-  if (o.input_mode == InputMode::kRaw)
+  if (o.input_mode == negicc::InputMode::kRaw)
     return "give --film_base <capture of this roll's unexposed film>, or scan with unexposed film (the rebate) in view "
            "beside the frame";
-  if (o.files.size() == 1 && (o.input_mode == InputMode::kLinearDng || o.input_mode == InputMode::kRgbFile))
+  if (o.files.size() == 1 && (o.input_mode == negicc::InputMode::kLinearDng || o.input_mode == negicc::InputMode::kRgbFile))
     return "scan with unexposed film (the rebate) in view beside the frame (a capture of unexposed film, --film_base, "
            "needs the frame as a single CFA RAW)";
   return "a capture of unexposed film (--film_base) needs the frame as a single CFA RAW, and a base read from the "
@@ -1724,7 +1735,7 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
       FileFingerprint& fp = s.input_fingerprints[i];
       if (!fp.ok) fp.ok = file_fingerprint(o.files[i], fp.size, fp.crc);
       const auto& st = stats[i];
-      if (!files[i].is_string() || !paths_match(files[i].get<std::string>(), o.files[i])) {
+      if (!files[i].is_string() || !negicc::paths_match(files[i].get<std::string>(), o.files[i])) {
         why = "it converted other files";
       } else if (!st.is_object() || !st.contains("size") || !st["size"].is_number_unsigned() ||
                  !st.contains("crc32") || !st["crc32"].is_number_unsigned() || !fp.ok ||
@@ -1754,19 +1765,19 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
     const auto was = cap.at("read_with");
     if (!space.is_string() || space.get<std::string>() != now_space) {
       mismatch = "it was read under another light (input space " +
-                 (space.is_string() ? control_escaped(space.get<std::string>()) : std::string("not recorded")) +
+                 (space.is_string() ? negicc::control_escaped(space.get<std::string>()) : std::string("not recorded")) +
                  ", this run " + now_space + ")";
     } else if (s.white_light && (!was.contains("bundle") || !was["bundle"].is_string() ||
                                  was["bundle"].get<std::string>() != s.bundle.key)) {
       mismatch = "it was read with another white-light bundle (" +
                  (was.contains("bundle") && was["bundle"].is_string()
-                      ? control_escaped(was["bundle"].get<std::string>())
+                      ? negicc::control_escaped(was["bundle"].get<std::string>())
                       : std::string("not recorded")) +
-                 ", this run " + control_escaped(s.bundle.key) + "), whose film base it was balanced to";
+                 ", this run " + negicc::control_escaped(s.bundle.key) + "), whose film base it was balanced to";
     }
   }
   if (!mismatch.empty()) {
-    log_warn("not taking the film base of %s: %s; reading it from the scan\n", control_escaped(sidecar_path).c_str(),
+    negicc::log_warn("not taking the film base of %s: %s; reading it from the scan\n", negicc::control_escaped(sidecar_path).c_str(),
              mismatch.c_str());
     return;
   }
@@ -1778,8 +1789,8 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
     }
   }
   if (!why.empty()) {
-    log_info("Not taking the film base of %s: %s; reading it from the scan\n", control_escaped(sidecar_path).c_str(),
-             control_escaped(why).c_str());
+    negicc::log_info("Not taking the film base of %s: %s; reading it from the scan\n", negicc::control_escaped(sidecar_path).c_str(),
+             negicc::control_escaped(why).c_str());
     return;
   }
   scan.has_given_base = true;
@@ -1806,14 +1817,14 @@ static void load_sidecar_film_base_checked(const Options& o, Setup& s, Scan& sca
     for (int c = 0; c < 3; ++c) scan.detector_base[c] = unflat[c].get<double>() * cap_scale.get<double>();
   }
   scan.base_capture_json = cap.dump();
-  log_info("Film base (a previous run's capture, from %s; --film_base scan reads the scan's own): R=%.1f G=%.1f "
-           "B=%.1f\n", control_escaped(sidecar_path).c_str(), scan.given_base.rgb[0], scan.given_base.rgb[1],
+  negicc::log_info("Film base (a previous run's capture, from %s; --film_base scan reads the scan's own): R=%.1f G=%.1f "
+           "B=%.1f\n", negicc::control_escaped(sidecar_path).c_str(), scan.given_base.rgb[0], scan.given_base.rgb[1],
            scan.given_base.rgb[2]);
 }
 
 static void load_sidecar_film_base(const Options& o, Setup& s, Scan& scan) {
   const std::string sidecar_path = o.output + ".json";
-  if (!is_regular_file(sidecar_path)) return;
+  if (!negicc::is_regular_file(sidecar_path)) return;
   std::ifstream ifs(sidecar_path);
   if (!ifs.is_open()) return;
   const nlohmann::ordered_json j = nlohmann::ordered_json::parse(ifs, nullptr, false);
@@ -1823,8 +1834,8 @@ static void load_sidecar_film_base(const Options& o, Setup& s, Scan& scan) {
     scan.has_given_base = false;
     scan.has_detector_base = false;
     scan.base_capture_json.clear();
-    log_info("Not taking the film base of %s: it cannot be read (%s); reading it from the scan\n",
-             control_escaped(sidecar_path).c_str(), control_escaped(e.what()).c_str());
+    negicc::log_info("Not taking the film base of %s: it cannot be read (%s); reading it from the scan\n",
+             negicc::control_escaped(sidecar_path).c_str(), negicc::control_escaped(e.what()).c_str());
   }
 }
 
@@ -1833,7 +1844,7 @@ static void load_sidecar_film_base(const Options& o, Setup& s, Scan& scan) {
 // The state the stages after the search leave for one candidate (ShadowCandidate), and putting it back.
 static void capture_candidate(const Setup& s, const Scan& scan, ShadowCandidate& k) {
   static_cast<CandidateState&>(k) = scan.cand;
-  k.auto_res.shadow = ShadowAlternative{};
+  k.auto_res.shadow = negicc::ShadowAlternative{};
   k.prof_idx = scan.cand.auto_res.target_idx;
   k.prof = s.bundle.targets[k.prof_idx].film_prof;
 }
@@ -1856,8 +1867,8 @@ static int given_target_idx(const Setup& s) { return s.is_bundle ? s.manual_targ
 // auto's fallback records it, so that its replay fits the same): the grid may hold rebate, bare light or holder,
 // which the curve fit and its re-anchoring leave out (ParamSearchOptions::fallback_crop). A base given on white light
 // (a capture, or a previous run's) is unexposed film as a rebate is, so cells at its level are left out too.
-static void set_fit_frame(const Options& o, const Setup& s, const Scan& scan, ParamSearchOptions& p) {
-  p.fallback_crop = o.roi_auto ? scan.frame_det.conf < kLowFrameConfidence : scan.has_roi && scan.frame_is_whole;
+static void set_fit_frame(const Options& o, const Setup& s, const Scan& scan, negicc::ParamSearchOptions& p) {
+  p.fallback_crop = o.roi_auto ? scan.frame_det.conf < negicc::kLowFrameConfidence : scan.has_roi && scan.frame_is_whole;
   p.film_base_is_rebate = scan.film_base.is_rebate() || (s.white_light && scan.has_given_base);
 }
 
@@ -1875,7 +1886,7 @@ static void restore_cached_auto(Setup& s, Scan& scan) {
 // What the warnings about a film base read from a clipped scan offer: a shorter scan, and a capture of unexposed film
 // where it is taken (a single CFA RAW, on either light).
 static const char* clipped_base_remedy(const Options& o) {
-  return o.input_mode == InputMode::kRaw ? "give --film_base <capture of unexposed film> or scan at a shorter exposure"
+  return o.input_mode == negicc::InputMode::kRaw ? "give --film_base <capture of unexposed film> or scan at a shorter exposure"
                                          : "scan at a shorter exposure";
 }
 
@@ -1887,7 +1898,7 @@ static const char* clipped_base_remedy(const Options& o) {
 static void warn_base_from_clipped_light(const Options& o, const Scan& scan) {
   const negicc::FilmBaseDetection& fb = scan.film_base;
   if (scan.has_given_base || !fb.is_rebate() || !fb.light_clipped) return;
-  log_warn("the light around the frame is clipped, so the film base read from the scan (the rebate) may be wrong; "
+  negicc::log_warn("the light around the frame is clipped, so the film base read from the scan (the rebate) may be wrong; "
            "%s\n", clipped_base_remedy(o));
 }
 
@@ -1901,7 +1912,7 @@ static void warn_base_from_clipped_light(const Options& o, const Scan& scan) {
 // is.
 // |white|: the clipping level of half's samples before its flat field (the film base detector part of negicc.h).
 static void detect_base(const Options& o, const Setup& s, Scan& scan, const negicc::RgbView& half,
-                        const FrameDetection* det, int sensor_w, int sensor_h, float white) {
+                        const negicc::FrameDetection* det, int sensor_w, int sensor_h, float white) {
   if (!s.is_bundle) return;
   if (scan.has_given_base) {  // --film_base's capture, or a previous run's: logged where it was read
     scan.film_base = scan.given_base;
@@ -1918,7 +1929,7 @@ static void detect_base(const Options& o, const Setup& s, Scan& scan, const negi
         fb.rgb[c] = adapted[c];
         fb.decode_rgb[c] = back[c * 3] * adapted[0] + back[c * 3 + 1] * adapted[1] + back[c * 3 + 2] * adapted[2];
       }
-      log_info("Film base (capture) under the profile's light (--light_source tri,...): R=%.1f G=%.1f B=%.1f\n",
+      negicc::log_info("Film base (capture) under the profile's light (--light_source tri,...): R=%.1f G=%.1f B=%.1f\n",
                fb.rgb[0], fb.rgb[1], fb.rgb[2]);
     }
     return;
@@ -1931,24 +1942,24 @@ static void detect_base(const Options& o, const Setup& s, Scan& scan, const negi
   const bool from_thinnest = found && fb.source == negicc::kFilmBaseSourceStatistics;
   const char* clip_remedy = clipped_base_remedy(o);
   if (from_thinnest && fb.thinnest_clipped) {
-    log_warn("the scan clips its film base (%s at the sensor's clip): the base read from it is the clip, below the "
+    negicc::log_warn("the scan clips its film base (%s at the sensor's clip): the base read from it is the clip, below the "
              "true base; %s\n",
              fb.rebate_clipped ? "the rebate and the thinnest film are" : "the thinnest film is", clip_remedy);
   } else if (fb.rebate_clipped) {
-    log_warn("the scan clips its film base (the rebate is at the sensor's clip): the base is read from %s instead, "
+    negicc::log_warn("the scan clips its film base (the rebate is at the sensor's clip): the base is read from %s instead, "
              "below the true base; %s\n",
              found ? "the thinnest film" : "the profile bundle", clip_remedy);
   }
   if (found) {
-    log_info("Film base (%s): R=%.1f G=%.1f B=%.1f\n", fb.source.c_str(), fb.rgb[0], fb.rgb[1], fb.rgb[2]);
+    negicc::log_info("Film base (%s): R=%.1f G=%.1f B=%.1f\n", fb.source.c_str(), fb.rgb[0], fb.rgb[1], fb.rgb[2]);
   } else {
-    log_info("Film base: none read from the scan; the bundle's\n");
+    negicc::log_info("Film base: none read from the scan; the bundle's\n");
   }
 }
 
 // --roi auto's frame: the detected crop, or the whole full_w x full_h image when the detection is not confident.
 static void take_detected_frame(Scan& scan, int full_w, int full_h) {
-  if (scan.frame_det.conf < kLowFrameConfidence) {
+  if (scan.frame_det.conf < negicc::kLowFrameConfidence) {
     scan.roi[0] = 0;
     scan.roi[1] = 0;
     scan.roi[2] = full_w;
@@ -1961,21 +1972,21 @@ static void take_detected_frame(Scan& scan, int full_w, int full_h) {
 
 static void solve_tone_plan(Scan& scan, bool verbose) {
   // The descriptors of the final render's preview, and the curve between them and the heads' predictions.
-  scan.cand.tone_plan = TonePlanCurve{};
+  scan.cand.tone_plan = negicc::TonePlanCurve{};
   scan.cand.tone_stage_ran = true;
-  ToneStagePlan& tp = scan.cand.tone_stage;
+  negicc::ToneStagePlan& tp = scan.cand.tone_stage;
   if (tp.skipped || tp.preview.empty()) return;
   const size_t npx = tp.preview.size() / 3;
-  scan.cand.tone_plan.render = tone_descriptors(tp.preview.data(), npx);
-  scan.cand.tone_plan.curve = tone_plan(scan.cand.tone_plan.render, tp.pred_mean[ToneHead::kL2],
-                                        tp.pred_mean[ToneHead::kL98], tp.pred_mean[ToneHead::kR9010], 1.0,
+  scan.cand.tone_plan.render = negicc::tone_descriptors(tp.preview.data(), npx);
+  scan.cand.tone_plan.curve = tone_plan(scan.cand.tone_plan.render, tp.pred_mean[negicc::ToneHead::kL2],
+                                        tp.pred_mean[negicc::ToneHead::kL98], tp.pred_mean[negicc::ToneHead::kR9010], 1.0,
                                         &scan.cand.tone_plan.targets);
   tp.planned = true;
   scan.cand.has_tone = true;
   scan.cand.tone_curve = scan.cand.tone_plan.curve;
   if (verbose) {
-    const TonePlanCurve& t = scan.cand.tone_plan;
-    log_info("Tone: L2 %.1f -> %.1f, L98 %.1f -> %.1f, L90-L10 %.1f -> %.1f; curve black %.2f white %.2f "
+    const negicc::TonePlanCurve& t = scan.cand.tone_plan;
+    negicc::log_info("Tone: L2 %.1f -> %.1f, L98 %.1f -> %.1f, L90-L10 %.1f -> %.1f; curve black %.2f white %.2f "
              "gamma %.3f contrast %.3f\n",
              (float)t.render.L2, (float)t.targets.L2, (float)t.render.L98, (float)t.targets.L98,
              (float)t.render.range(), (float)t.targets.range, (float)t.curve.black, (float)t.curve.white,
@@ -1985,30 +1996,30 @@ static void solve_tone_plan(Scan& scan, bool verbose) {
 
 // Logs --roi auto's detection, and warns when it fell back or the frame is vertical and not turned.
 static void print_frame_detection(const Setup& s, const Scan& scan) {
-  const FrameDetection& det = scan.frame_det;
+  const negicc::FrameDetection& det = scan.frame_det;
   const char* axis_name = det.axis == 'h' ? "h" : (det.axis == 'v' ? "v" : "undecided");
-  log_info("Film frame: axis=%s format=%s orientation=%s rotation=%.2f deg gaps=%d frames=%d conf=%.2f%s%s\n",
-         axis_name, film_format_name(det.format), det.orientation.c_str(), det.rotation_deg,
+  negicc::log_info("Film frame: axis=%s format=%s orientation=%s rotation=%.2f deg gaps=%d frames=%d conf=%.2f%s%s\n",
+         axis_name, negicc::film_format_name(det.format), det.orientation.c_str(), det.rotation_deg,
          det.n_gaps, 1 + (int)det.secondaries.size(), det.conf,
          det.reason.empty() ? "" : " reason: ", det.reason.c_str());
   if (det.n_gaps > 0) {
-    log_info("  Gaps (sensor px):");
+    negicc::log_info("  Gaps (sensor px):");
     for (int g = 0; g < 2; ++g)
-      if (det.gaps[g][0] >= 0) log_info(" [%d, %d]", det.gaps[g][0], det.gaps[g][1]);
-    log_info("\n");
+      if (det.gaps[g][0] >= 0) negicc::log_info(" [%d, %d]", det.gaps[g][0], det.gaps[g][1]);
+    negicc::log_info("\n");
   }
-  log_info("  Frame (sensor px): x=%d y=%d w=%d h=%d (frame centre %.1f, %.1f, size %.1f x %.1f, %.1f px/mm)\n",
+  negicc::log_info("  Frame (sensor px): x=%d y=%d w=%d h=%d (frame centre %.1f, %.1f, size %.1f x %.1f, %.1f px/mm)\n",
          scan.roi[0], scan.roi[1], scan.roi[2], scan.roi[3], det.primary.rect.cx,
          det.primary.rect.cy, det.primary.rect.w, det.primary.rect.h, det.px_per_mm);
-  for (const FilmFrame& f : det.secondaries)
-    log_info("  Frame %+d (sensor px): visible x=%d y=%d w=%d h=%d (%.0f%% of a frame)\n", f.index, f.visible[0],
+  for (const negicc::FilmFrame& f : det.secondaries)
+    negicc::log_info("  Frame %+d (sensor px): visible x=%d y=%d w=%d h=%d (%.0f%% of a frame)\n", f.index, f.visible[0],
            f.visible[1], f.visible[2], f.visible[3], 100.0f * f.visible_fraction);
-  if (det.conf < kLowFrameConfidence) {
-    log_warn("low detection confidence (conf=%.2f%s%s); falling back to the full sensor frame\n",
+  if (det.conf < negicc::kLowFrameConfidence) {
+    negicc::log_warn("low detection confidence (conf=%.2f%s%s); falling back to the full sensor frame\n",
              det.conf, det.reason.empty() ? "" : ", reason: ", det.reason.c_str());
   }
   if (s.use_dino && det.axis == 'v' && scan.rot_cw == 0) {
-    log_warn("axis=v, rot=0 (vertical frame without rotation may degrade DINOv3 intent accuracy)\n");
+    negicc::log_warn("axis=v, rot=0 (vertical frame without rotation may degrade DINOv3 intent accuracy)\n");
   }
 }
 
@@ -2018,14 +2029,14 @@ namespace {
 // decode and passed to them.
 struct DecodeShared {
   // The frame detection the film base reads with a given --roi on the white-light decode (find_frame, below).
-  FrameDetection base_det;
+  negicc::FrameDetection base_det;
   bool has_base_det = false;
   // The size of the mosaic the frame detector ran on (its boxes are in those pixels), for the base patch's scale.
   int det_sensor_w = 0, det_sensor_h = 0;
   // Whether the search looks for a shadow alternative (decode sets it before the search).
   bool shadow_possible = false;
   // --roi auto's frame detection parameters (decode sets them).
-  FrameDetectionParams det_params;
+  negicc::FrameDetectionParams det_params;
   // The scan's own light (tri,...): the half-size image of analyse is under the profile's light, its flat field divided
   // already, and the clipping level it was converted against, which the decoded image is converted against too (the two
   // are in the same units: the film base read from the one applies to the other).
@@ -2057,12 +2068,12 @@ static negicc::CurveFitOptions curve_fit_options_for(const Scan& scan) {
 // slot before them to curves_base_prof (where the knobs re-anchor them); the record keeps the run's fits without the
 // knobs (input_curves, curve_fit, clut_fit), which a run of --tint or --warmth alone on it reuses.
 static bool refit_after_balance(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
-                                double scan_shutter_s, double scan_iso, const ParamSearchOptions& search_opts,
-                                const ParamSearchResult& again, ConversionParams& fitted) {
-  ProfileBundle& bundle = s.bundle;
+                                double scan_shutter_s, double scan_iso, const negicc::ParamSearchOptions& search_opts,
+                                const negicc::ParamSearchResult& again, negicc::ConversionParams& fitted) {
+  negicc::ProfileBundle& bundle = s.bundle;
   const double t0 = omp_get_wtime();
-  const int encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
-  ParamSearchOptions opts = search_opts;
+  const int encoding = (decides_as_srgb(o.colorspace) || s.density) ? negicc::ENCODE_SRGB : negicc::ENCODE_SRGB_LINEAR;
+  negicc::ParamSearchOptions opts = search_opts;
   set_search_pins(o, s, opts);
   negicc::ClutFitResult clut;
   fitted = again.params;
@@ -2071,10 +2082,10 @@ static bool refit_after_balance(const Options& o, Setup& s, Scan& scan, const ne
     scan.cand.curves_base_idx = again.target_idx;
     scan.cand.curves_base_prof = bundle.targets[again.target_idx].film_prof;
     set_fit_frame(o, s, scan, opts);
-    CurveFitResult fit;
-    if (!run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, again, curve_fit_options_for(scan),
+    negicc::CurveFitResult fit;
+    if (!negicc::run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, again, curve_fit_options_for(scan),
                        encoding, nullptr, fit, s.fit_clut_active ? &clut : nullptr, keeps_outside_srgb(o, s))) {
-      log_error("Fitting the input curves again at the exposure --brightness gives failed\n");
+      negicc::log_error("Fitting the input curves again at the exposure --brightness gives failed\n");
       return false;
     }
     if (s.fit_clut_active && !scene_clut_fit_done(o, clut)) return false;
@@ -2082,20 +2093,20 @@ static bool refit_after_balance(const Options& o, Setup& s, Scan& scan, const ne
     scan.cand.knob_curves = fit.fit.curves;
   } else {
     // The CLUT fit alone, at the roll-off measured on the search's result (scene_clut_fit_unfitted).
-    const float x_hi = encoding == ENCODE_SRGB
-                           ? measure_rolloff_x_hi(bundle, again.target_idx, frame, scan_shutter_s, scan_iso,
+    const float x_hi = encoding == negicc::ENCODE_SRGB
+                           ? negicc::measure_rolloff_x_hi(bundle, again.target_idx, frame, scan_shutter_s, scan_iso,
                                                   again.params.e, again.params.g, again.params.b,
-                                                  ParamSearchOptions{}.crop_ratio, nullptr, scan.film_base_rgb(),
+                                                  negicc::ParamSearchOptions{}.crop_ratio, nullptr, scan.film_base_rgb(),
                                                   search_renderer(o, s))
                            : 1.0f;
     if (!run_scene_clut_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, again, encoding, x_hi, clut,
                             keeps_outside_srgb(o, s))) {
-      log_error("The CLUT fit failed\n");
+      negicc::log_error("The CLUT fit failed\n");
       return false;
     }
     if (!scene_clut_fit_done(o, clut)) return false;
   }
-  log_info("Fits made again at the brightness's E %.4f: g %.4f b %.4f (%.0f ms)\n", fitted.e, fitted.g, fitted.b,
+  negicc::log_info("Fits made again at the brightness's E %.4f: g %.4f b %.4f (%.0f ms)\n", fitted.e, fitted.g, fitted.b,
            (omp_get_wtime() - t0) * 1000.0);
   return true;
 }
@@ -2105,21 +2116,21 @@ static bool refit_after_balance(const Options& o, Setup& s, Scan& scan, const ne
 // highlight roll-off measured at them, on the bracket as it renders (its curves and its CLUT fit composed).
 static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
                                     double scan_shutter_s, double scan_iso) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   const int target_idx = scan.has_auto_res ? scan.cand.auto_res.target_idx : given_target_idx(s);
   const float base_e = scan.has_auto_res ? scan.cand.params().e : o.exposure_comp;
   const float base_g = scan.has_auto_res ? scan.cand.params().g : o.gain_g;
   const float base_b = scan.has_auto_res ? scan.cand.params().b : o.gain_b;
   float e = base_e, g = base_g, b = base_b;
   // Why solve_grey_knobs failed on bracket target_idx's profile (combined: with the fitted input curves).
-  auto knob_failure = [&](const KnobSolveResult& r, bool combined) {
-    const std::string name = control_escaped(bundle.targets[target_idx].name);
+  auto knob_failure = [&](const negicc::KnobSolveResult& r, bool combined) {
+    const std::string name = negicc::control_escaped(bundle.targets[target_idx].name);
     if (!(base_e > 0.0f) || !(base_g > 0.0f) || !(base_b > 0.0f)) {
-      log_error("--brightness, --tint and --warmth move E, g and b from the bracket's, and %s's are not all positive "
+      negicc::log_error("--brightness, --tint and --warmth move E, g and b from the bracket's, and %s's are not all positive "
                 "(E %g g %g b %g)\n", name.c_str(), base_e, base_g, base_b);
       return;
     }
-    log_error("--brightness, --tint and --warmth move the grey that %s renders as neutral L* 50, and none was found "
+    negicc::log_error("--brightness, --tint and --warmth move the grey that %s renders as neutral L* 50, and none was found "
               "on its profile%s: the grey-point solve ended %.2f dE76 from L* 50 a* 0 b* 0. Convert without the "
               "knobs%s\n", name.c_str(), combined ? " combined with the fitted input curves" : "", r.grey_miss,
               combined ? ", or with --fit_curves off" : "");
@@ -2133,9 +2144,9 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     scan.cand.knob_base[1] = base_g;
     scan.cand.knob_base[2] = base_b;
     scan.cand.knob_base_a = s.print_a;
-    PrintKnobResult pk;
-    if (!solve_print_knobs(s.print, s.print_a, base_g, base_b, o.brightness, o.tint, o.warmth, pk)) {
-      log_error("Failed to solve the knobs on the print\n");
+    negicc::PrintKnobResult pk;
+    if (!negicc::solve_print_knobs(s.print, s.print_a, base_g, base_b, o.brightness, o.tint, o.warmth, pk)) {
+      negicc::log_error("Failed to solve the knobs on the print\n");
       return false;
     }
     s.print_a = pk.a;
@@ -2146,7 +2157,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     for (int i = 0; i < 3; ++i) scan.cand.knob_res.grey_lab[i] = pk.grey_lab[i];
     scan.cand.has_knob_res = true;
     scan.cand.has_plain = s.tone_active && !s.has_cached_sidecar;  // the print without them: knob_base_a, base g, b
-    log_info("Knobs on the print: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f (E %.4f held); the grey L* %.3f "
+    negicc::log_info("Knobs on the print: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f (E %.4f held); the grey L* %.3f "
              "a* %.3f b* %.3f%s\n", scan.cand.knob_base_a, pk.a, base_g, pk.g, base_b, pk.b, base_e, pk.grey_lab[0],
              pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
     return true;
@@ -2160,8 +2171,8 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
         scan.cand.plain_x_hi = scan.cand.curve_fit.x_hi;
         scan.cand.plain_q995 = scan.cand.curve_fit.x_hi_q995;
       } else {
-        scan.cand.plain_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, base_e, base_g,
-                                               base_b, ParamSearchOptions{}.crop_ratio, &scan.cand.plain_q995,
+        scan.cand.plain_x_hi = negicc::measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, base_e, base_g,
+                                               base_b, negicc::ParamSearchOptions{}.crop_ratio, &scan.cand.plain_q995,
                                                scan.film_base_rgb(), search_renderer(o, s));
       }
       scan.cand.has_plain_prof = target_idx == scan.cand.curves_base_idx && scan.cand.input_curves.active();
@@ -2190,10 +2201,10 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     const negicc::InputCurves* moved_curves = &scan.cand.input_curves;
     float from[3] = {base_e, base_g, base_b};
     float knob_brightness = o.brightness;
-    ParsedFilmProfile plain_slot;   // with refit: the slot as the picture without the knobs renders through it
+    negicc::ParsedFilmProfile plain_slot;   // with refit: the slot as the picture without the knobs renders through it
     if (balance_again) {
       const double t0 = omp_get_wtime();
-      ParsedFilmProfile& slot = bundle.targets[target_idx].film_prof;
+      negicc::ParsedFilmProfile& slot = bundle.targets[target_idx].film_prof;
       if (refit) {
         plain_slot = slot;
         // The tone stage's check is made on the picture without the knobs, through its own fits (Scan::has_plain).
@@ -2203,21 +2214,21 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
         }
       }
       slot = scan.scene_searched_prof;   // the profile at t as the search rendered through it, nothing composed
-      const ConversionParams& sp = scan.cand.auto_res.params;   // the search's own result
-      KnobSolveResult at;
-      if (!solve_grey_knobs(slot.data, sp.e, sp.g, sp.b, o.brightness, 0.0f, 0.0f, at)) {
+      const negicc::ConversionParams& sp = scan.cand.auto_res.params;   // the search's own result
+      negicc::KnobSolveResult at;
+      if (!negicc::solve_grey_knobs(slot.data, sp.e, sp.g, sp.b, o.brightness, 0.0f, 0.0f, at)) {
         knob_failure(at, false);
         return false;
       }
-      ParamSearchOptions so;
+      negicc::ParamSearchOptions so;
       so.renderer = search_renderer(o, s);
       if (o.dino_iters_given) so.max_steps = so.print_max_steps = o.dino_iters;
       so.film_base_rgb_d = scan.film_base_rgb();
       so.film_base_from_scan = so.film_base_rgb_d != nullptr;
-      ParamSearchResult again;
+      negicc::ParamSearchResult again;
       if (!search_scene_balance_at(bundle, s.engine, frame, scan_shutter_s, scan_iso, so, scan.cand.auto_res, at.e,
                                    again)) {
-        log_error("The scene's balance could not be searched again at the exposure --brightness gives\n");
+        negicc::log_error("The scene's balance could not be searched again at the exposure --brightness gives\n");
         return false;
       }
       scan.cand.has_knob_searched = true;
@@ -2225,19 +2236,19 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       scan.cand.knob_searched[1] = again.params.g;
       scan.cand.knob_searched[2] = again.params.b;
       scan.cand.knob_searched_residual = again.residual;
-      log_info("Brightness on the scene at the print's exposure: E %.4f -> %.4f held, and the balance searched again "
+      negicc::log_info("Brightness on the scene at the print's exposure: E %.4f -> %.4f held, and the balance searched again "
                "there: g %.4f -> %.4f, b %.4f -> %.4f, residual %.4f (%.0f ms)\n", sp.e, at.e, sp.g,
                again.params.g, sp.b, again.params.b, again.residual, (omp_get_wtime() - t0) * 1000.0);
-      ConversionParams fitted = again.params;   // the result the fits make (E held by both), or the search's
+      negicc::ConversionParams fitted = again.params;   // the result the fits make (E held by both), or the search's
       if (refit && !refit_after_balance(o, s, scan, frame, scan_shutter_s, scan_iso, so, again, fitted)) return false;
-      const ::ProfileData& prof = slot.data;   // the profile at t, with the fits made again composed into it
+      const negicc::ProfileData& prof = slot.data;   // the profile at t, with the fits made again composed into it
       if (refit && o.tint == 0.0f && o.warmth == 0.0f) {
         // Nothing moves the fits' result: the picture is theirs.
-        scan.cand.knob_res = KnobSolveResult{};
+        scan.cand.knob_res = negicc::KnobSolveResult{};
         scan.cand.knob_res.e = fitted.e;
         scan.cand.knob_res.g = fitted.g;
         scan.cand.knob_res.b = fitted.b;
-      } else if (!solve_grey_knobs(prof, fitted.e, fitted.g, fitted.b, 0.0f, o.tint, o.warmth, scan.cand.knob_res)) {
+      } else if (!negicc::solve_grey_knobs(prof, fitted.e, fitted.g, fitted.b, 0.0f, o.tint, o.warmth, scan.cand.knob_res)) {
         knob_failure(scan.cand.knob_res, refit && scan.cand.knob_curves.active());
         return false;
       }
@@ -2245,7 +2256,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
       // The record's grey: the one the base renders as neutral L* 50, through the final E, g and b (with refit, the
       // base through its own fits, the final through the fits made again; set again after tint and warmth below).
       const float to[3] = {scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b};
-      knob_grey_lab(refit ? plain_slot.data : prof, prof, from, to, scan.cand.knob_res.grey_lab);
+      negicc::knob_grey_lab(refit ? plain_slot.data : prof, prof, from, to, scan.cand.knob_res.grey_lab);
       if (refit) {
         // tint and warmth move the fits' result, on their curves (re-anchored below): the brightness is in it.
         moved_curves = &scan.cand.knob_curves;
@@ -2255,7 +2266,7 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
         knob_brightness = 0.0f;
         scan.cand.has_knob_curves = scan.cand.knob_curves.active();
       }
-    } else if (!solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness,
+    } else if (!negicc::solve_grey_knobs(bundle.targets[target_idx].film_prof.data, base_e, base_g, base_b, o.brightness,
                                  o.tint, o.warmth, scan.cand.knob_res)) {
       // The bracket the curves apply to renders through its combined profile here.
       knob_failure(scan.cand.knob_res, target_idx == scan.cand.curves_base_idx && scan.cand.input_curves.active());
@@ -2280,32 +2291,32 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     if (curves_here) {
       constexpr int kMaxKnobPasses = 8;
       constexpr float kKnobTol = 1e-4f;
-      ParsedFilmProfile& prof = bundle.targets[target_idx].film_prof;
-      ParsedFilmProfile grey_prof = prof;  // at the base's anchor: its neutral L* 50 is the grey
-      ParamSearchOptions ro;
+      negicc::ParsedFilmProfile& prof = bundle.targets[target_idx].film_prof;
+      negicc::ParsedFilmProfile grey_prof = prof;  // at the base's anchor: its neutral L* 50 is the grey
+      negicc::ParamSearchOptions ro;
       ro.film_base_rgb_d = scan.film_base_rgb();
       ro.film_base_from_scan = ro.film_base_rgb_d != nullptr;
       set_fit_frame(o, s, scan, ro);
       const negicc::InputCurves curves0 = *moved_curves;   // knob_curves takes each pass's
       float scale[2] = {1.0f, 1.0f};
       auto reanchor_at = [&](const float to[3]) {
-        if (!reanchor_input_curves(bundle, s.engine, target_idx, frame, scan_shutter_s, scan_iso, ro,
+        if (!negicc::reanchor_input_curves(bundle, s.engine, target_idx, frame, scan_shutter_s, scan_iso, ro,
                                    curves0, from, to, negicc::CurveFitOptions().max_dev_stops,
                                    scan.cand.knob_curves, scale)) {
           return false;
         }
-        apply_input_curves(prof, scan.cand.curves_base_prof, scan.cand.knob_curves);
+        negicc::apply_input_curves(prof, scan.cand.curves_base_prof, scan.cand.knob_curves);
         return true;
       };
       const float to1[3] = {e, g, b};
       if (!reanchor_at(to1)) return false;
       float lab1[3];
-      knob_grey_lab(grey_prof.data, prof.data, from, to1, lab1);
-      KnobSolveResult k2 = scan.cand.knob_res;
+      negicc::knob_grey_lab(grey_prof.data, prof.data, from, to1, lab1);
+      negicc::KnobSolveResult k2 = scan.cand.knob_res;
       int passes = 0;
       for (bool moved = true; moved && passes < kMaxKnobPasses; ++passes) {
         const float prev[3] = {k2.e, k2.g, k2.b};
-        if (!solve_grey_knobs(prof.data, from[0], from[1], from[2], knob_brightness, o.tint, o.warmth, k2,
+        if (!negicc::solve_grey_knobs(prof.data, from[0], from[1], from[2], knob_brightness, o.tint, o.warmth, k2,
                               &grey_prof.data)) {
           knob_failure(k2, true);
           return false;
@@ -2316,22 +2327,22 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
         for (int i = 0; i < 3; ++i) moved = moved || std::fabs(to2[i] - prev[i]) > kKnobTol * prev[i];
       }
       const float to2[3] = {k2.e, k2.g, k2.b};
-      knob_grey_lab(grey_prof.data, prof.data, from, to2, k2.grey_lab);
+      negicc::knob_grey_lab(grey_prof.data, prof.data, from, to2, k2.grey_lab);
       scan.cand.knob_res = k2;
       e = k2.e;
       g = k2.g;
       b = k2.b;
       scan.cand.has_knob_curves = true;
-      log_info("Input tables re-anchored at the knobs' E %.4f g %.4f b %.4f (refG %.6g refB %.6g%s); the grey "
+      negicc::log_info("Input tables re-anchored at the knobs' E %.4f g %.4f b %.4f (refG %.6g refB %.6g%s); the grey "
                "L* %.3f a* %.3f b* %.3f, %+.4f stop from the target after %d more solves (L* %.3f a* %.3f b* %.3f, "
                "%+.4f stop, before them)\n",
                e, g, b, scan.cand.knob_curves.ref[0], scan.cand.knob_curves.ref[1],
                scale[0] < 1.0f || scale[1] < 1.0f ? ", scaled to keep the shape" : "", k2.grey_lab[0],
-               k2.grey_lab[1], k2.grey_lab[2], knob_grey_miss_stops(knob_brightness, k2.grey_lab[0]), passes, lab1[0],
-               lab1[1], lab1[2], knob_grey_miss_stops(knob_brightness, lab1[0]));
+               k2.grey_lab[1], k2.grey_lab[2], negicc::knob_grey_miss_stops(knob_brightness, k2.grey_lab[0]), passes, lab1[0],
+               lab1[1], lab1[2], negicc::knob_grey_miss_stops(knob_brightness, lab1[0]));
       if (refit) {   // the record's grey, as above: the base's through its own fits
         const float base[3] = {base_e, base_g, base_b};
-        knob_grey_lab(plain_slot.data, prof.data, base, to2, scan.cand.knob_res.grey_lab);
+        negicc::knob_grey_lab(plain_slot.data, prof.data, base, to2, scan.cand.knob_res.grey_lab);
       }
     }
   }
@@ -2344,8 +2355,8 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
     scan.cand.rolloff_x_hi = scan.cand.curve_fit.x_hi;
     scan.cand.rolloff_q995 = scan.cand.curve_fit.x_hi_q995;
   } else {
-    scan.cand.rolloff_x_hi = measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, e, g, b,
-                                             ParamSearchOptions{}.crop_ratio, &scan.cand.rolloff_q995,
+    scan.cand.rolloff_x_hi = negicc::measure_rolloff_x_hi(bundle, target_idx, frame, scan_shutter_s, scan_iso, e, g, b,
+                                             negicc::ParamSearchOptions{}.crop_ratio, &scan.cand.rolloff_q995,
                                              scan.film_base_rgb(), search_renderer(o, s));
   }
   scan.cand.has_rolloff = true;
@@ -2353,16 +2364,16 @@ static bool solve_knobs_and_rolloff(const Options& o, Setup& s, Scan& scan, cons
 }
 
 // What the print's own curve fit did (ContinuousPrintResult::fit; nothing when it did not run).
-static void log_print_fit(const ContinuousPrintResult& cr) {
+static void log_print_fit(const negicc::ContinuousPrintResult& cr) {
   if (!cr.fit) return;
-  const CurveFitResult& f = *cr.fit;
+  const negicc::CurveFitResult& f = *cr.fit;
   const negicc::JointCurveFit& j = f.fit;
   if (f.fallback) {
-    log_info("Print curves: none, the search's print (fallback: %s; %d steps, %s)\n", f.fallback, j.iterations,
+    negicc::log_info("Print curves: none, the search's print (fallback: %s; %d steps, %s)\n", f.fallback, j.iterations,
              j.converged ? "converged" : "not converged");
     return;
   }
-  log_info("Print curves: G a %.4f, B a %.4f; g %.4f -> %.4f, b %.4f -> %.4f, A re-metered to %.4f (grid median L* "
+  negicc::log_info("Print curves: G a %.4f, B a %.4f; g %.4f -> %.4f, b %.4f -> %.4f, A re-metered to %.4f (grid median L* "
            "%.2f, the search's %.2f); %d steps, converged; evidence %.1f, shrink %.3f\n", j.curves.a[0], j.curves.a[1],
            f.params_before.g, f.params.g, f.params_before.b, f.params.b, cr.a, f.median_L, f.target_median_L,
            j.iterations, j.evidence, j.shrink);
@@ -2373,33 +2384,33 @@ static void log_print_fit(const ContinuousPrintResult& cr) {
 // balance; on white light the print fits its own curves as the picture's print does (print_fit_curves), and its CLF
 // carries them.
 static bool search_density_print(const Options& o, Setup& s, const Scan& scan, const negicc::RgbView& frame,
-                                 double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
-  ProfileBundle& bundle = s.bundle;
+                                 double scan_shutter_s, double scan_iso, const negicc::ParamSearchOptions& opts) {
+  negicc::ProfileBundle& bundle = s.bundle;
   const std::string& id = o.print.material;
   // A bundle without the film's grey balance curve has no print search: its CLF takes the scene search's bracket
   // and slopes (frame_print). Any other failure is the material's, and fails the run as on a picture output.
   if (!bundle.grey_balance.present) {
-    log_warn("No print search for the CLF: the profile bundle has no grey_balance_curves; it takes the scene "
+    negicc::log_warn("No print search for the CLF: the profile bundle has no grey_balance_curves; it takes the scene "
              "search's bracket\n");
     return true;
   }
   // The material's print profile and continuum, then its search (search_print_continuous), then its record.
-  PrintProfile prints;
+  negicc::PrintProfile prints;
   std::string why;
-  if (!print_profile(bundle, o.print, prints, why)) {
-    log_error("--print %s: %s\n", control_escaped(id).c_str(), why.c_str());
+  if (!negicc::print_profile(bundle, o.print, prints, why)) {
+    negicc::log_error("--print %s: %s\n", negicc::control_escaped(id).c_str(), why.c_str());
     return false;
   }
-  const ParsedFilmProfile& prof = prints.prof;
-  const PrintContinuum& pc = prints.continuum;
-  ContinuousPrint in = continuous_print(pc, prints.gains_held);
+  const negicc::ParsedFilmProfile& prof = prints.prof;
+  const negicc::PrintContinuum& pc = prints.continuum;
+  negicc::ContinuousPrint in = negicc::continuous_print(pc, prints.gains_held);
   in.fit_curves = s.print_fit_curves;
   in.curve_fit_options = curve_fit_options_for(scan);
   in.fit_clut = s.fit_clut_active;
   in.fit_clut_required = !fit_clut_skips_no_cell(o.fit_clut);
-  ParamSearchResult res;
-  ContinuousPrintResult cr;
-  if (!search_print_continuous(bundle, {&prof, &in, &res, &cr}, s.engine, frame, scan_shutter_s, scan_iso, opts))
+  negicc::ParamSearchResult res;
+  negicc::ContinuousPrintResult cr;
+  if (!negicc::search_print_continuous(bundle, {&prof, &in, &res, &cr}, s.engine, frame, scan_shutter_s, scan_iso, opts))
     return false;
   // The print's own curves, which its knobs and its CLF print with, and its CLUT fit, in its table (the knobs) and
   // in its CLF's.
@@ -2414,7 +2425,7 @@ static bool search_density_print(const Options& o, Setup& s, const Scan& scan, c
         !keep_clut_fit(s, *cr.clut_fit_cells, cr.clut_fit_mu, cr.clut_fit_sigma, cr.clut_fit_ms))
       return false;
   }
-  DensityRecord::PrintSearch ps;
+  negicc::DensityRecord::PrintSearch ps;
   ps.a = cr.a;
   ps.e = res.params.e;
   ps.g = res.params.g;
@@ -2437,9 +2448,9 @@ static bool search_density_print(const Options& o, Setup& s, const Scan& scan, c
   }
   if (o.knobs_given) {
     // The knobs on this print as on the picture (solve_knobs_and_rolloff): A, g and b moved on its profile, E held.
-    PrintKnobResult pk;
-    if (!solve_print_knobs(prints, cr.a, res.params.g, res.params.b, o.brightness, o.tint, o.warmth, pk)) {
-      log_error("Failed to solve the knobs on the print %s\n", control_escaped(prints.id).c_str());
+    negicc::PrintKnobResult pk;
+    if (!negicc::solve_print_knobs(prints, cr.a, res.params.g, res.params.b, o.brightness, o.tint, o.warmth, pk)) {
+      negicc::log_error("Failed to solve the knobs on the print %s\n", negicc::control_escaped(prints.id).c_str());
       return false;
     }
     ps.knobs = true;
@@ -2457,17 +2468,17 @@ static bool search_density_print(const Options& o, Setup& s, const Scan& scan, c
     // The bracket is the one nearest the moved A, as the search names the one nearest its own (the CLF is computed
     // at A from the curve; the bracket only names it).
     ps.bracket = (!pc.a_mid.empty() && !bundle.targets.empty())
-                     ? bundle.targets[nearest_bracket(pc.a_mid, ps.a)].name
+                     ? bundle.targets[negicc::nearest_bracket(pc.a_mid, ps.a)].name
                      : std::string();
-    log_info("Knobs on %s's CLF: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f; the grey L* %.3f a* %.3f "
+    negicc::log_info("Knobs on %s's CLF: A %.4f -> %.4f, g %.4f -> %.4f, b %.4f -> %.4f; the grey L* %.3f a* %.3f "
              "b* %.3f%s\n",
-             control_escaped(prints.id).c_str(), ps.knob_base_a, ps.a, ps.knob_base_g, ps.g, ps.knob_base_b, ps.b,
+             negicc::control_escaped(prints.id).c_str(), ps.knob_base_a, ps.a, ps.knob_base_g, ps.g, ps.knob_base_b, ps.b,
              pk.grey_lab[0], pk.grey_lab[1], pk.grey_lab[2], pk.limited ? " (limited)" : "");
   }
   s.density_print_search = ps;
   const std::string bracket_note =
-      ps.bracket.empty() ? std::string("bracketless") : "nearest " + control_escaped(ps.bracket);
-  log_info("Print for %s's CLF: A %.4f (%s), g %.4f, b %.4f%s\n", control_escaped(prints.id).c_str(), ps.a,
+      ps.bracket.empty() ? std::string("bracketless") : "nearest " + negicc::control_escaped(ps.bracket);
+  negicc::log_info("Print for %s's CLF: A %.4f (%s), g %.4f, b %.4f%s\n", negicc::control_escaped(prints.id).c_str(), ps.a,
            bracket_note.c_str(), ps.g, ps.b, ps.knobs ? ", the search's moved by the knobs" : "");
   return true;
 }
@@ -2476,55 +2487,55 @@ static bool search_density_print(const Options& o, Setup& s, const Scan& scan, c
 // print's own search on the frame, its curve fit where the scene's curve fit would run (it moves A) and no CLUT fit, on
 // the base a print takes (scene_print_floor), making no print; then the scene held at its A, with its own g and b.
 static bool search_scene_at_default_print(Setup& s, Scan& scan, const negicc::RgbView& frame, double scan_shutter_s,
-                                          double scan_iso, const ParamSearchOptions& opts) {
+                                          double scan_iso, const negicc::ParamSearchOptions& opts) {
   const double t0 = omp_get_wtime();
-  ContinuousPrint in = continuous_print(s.scene_print.continuum, s.scene_print.gains_held);
+  negicc::ContinuousPrint in = negicc::continuous_print(s.scene_print.continuum, s.scene_print.gains_held);
   in.fit_curves = s.fit_curves_active;
   in.curve_fit_options = curve_fit_options_for(scan);
   in.fit_clut = false;
-  ParamSearchOptions popts = opts;
+  negicc::ParamSearchOptions popts = opts;
   popts.film_base_rgb_d = scan.has_scene_print_base ? scan.scene_print_base : nullptr;
   popts.film_base_from_scan = popts.film_base_rgb_d != nullptr;
   popts.shadow_alternative = false;
   popts.pin_target = -1;   // a given bracket is the scene's; the print's search is its own
   popts.pin_mask = 0;
-  ParamSearchResult pres;
-  ContinuousPrintResult cr;
-  if (!search_scene_at_print_search(s.bundle, {&s.scene_print.prof, &in, &pres, &cr}, s.engine, frame,
+  negicc::ParamSearchResult pres;
+  negicc::ContinuousPrintResult cr;
+  if (!negicc::search_scene_at_print_search(s.bundle, {&s.scene_print.prof, &in, &pres, &cr}, s.engine, frame,
                                     scan_shutter_s, scan_iso, popts, opts, scan.cand.auto_res))
     return false;
-  const ParamSearchResult& r = scan.cand.auto_res;
+  const negicc::ParamSearchResult& r = scan.cand.auto_res;
   if (!r.print_exposure) return true;   // the scene's own search ran (said)
-  const PrintExposure& px = *r.print_exposure;
+  const negicc::PrintExposure& px = *r.print_exposure;
   const double print_ms = std::chrono::duration<double, std::milli>(pres.total_time).count();
   if (px.bracket_given) {
-    log_info("Scene at the print's exposure: %s's search A %.4f (%.0f ms); on the given bracket %s, E %.4f held (A "
+    negicc::log_info("Scene at the print's exposure: %s's search A %.4f (%.0f ms); on the given bracket %s, E %.4f held (A "
              "at its mid grey); the scene's search g %.4f, b %.4f, residual %.4f, roll-off %.4f (%.0f ms)\n",
-             control_escaped(s.scene_print.id).c_str(), px.a, print_ms, control_escaped(r.target_name).c_str(), px.e,
+             negicc::control_escaped(s.scene_print.id).c_str(), px.a, print_ms, negicc::control_escaped(r.target_name).c_str(), px.e,
              r.params.g, r.params.b, r.residual, r.params.shoulder, (omp_get_wtime() - t0) * 1000.0 - print_ms);
     return true;
   }
-  log_info("Scene at the print's exposure: %s's search A %.4f (%.0f ms); t %.4f between the brackets (%s holds the "
+  negicc::log_info("Scene at the print's exposure: %s's search A %.4f (%.0f ms); t %.4f between the brackets (%s holds the "
            "profile there), E %.4f held; the scene's search g %.4f, b %.4f, residual %.4f, roll-off %.4f (%.0f ms)\n",
-           control_escaped(s.scene_print.id).c_str(), px.a, print_ms, px.t, control_escaped(r.target_name).c_str(),
+           negicc::control_escaped(s.scene_print.id).c_str(), px.a, print_ms, px.t, negicc::control_escaped(r.target_name).c_str(),
            px.e, r.params.g, r.params.b, r.residual, r.params.shoulder, (omp_get_wtime() - t0) * 1000.0 - print_ms);
   return true;
 }
 
 // The bundle search: on a print (--print with a picture output) the print's own search, the scene's otherwise.
 static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame, double scan_shutter_s,
-                          double scan_iso, const ParamSearchOptions& opts) {
-  ProfileBundle& bundle = s.bundle;
+                          double scan_iso, const negicc::ParamSearchOptions& opts) {
+  negicc::ProfileBundle& bundle = s.bundle;
   if (s.print_id.empty()) {   // a density output's print searches after the curve fit (analyse_frame)
     if (s.scene_at_print) return search_scene_at_default_print(s, scan, frame, scan_shutter_s, scan_iso, opts);
-    return search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res);
+    return negicc::search_conversion_params(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res);
   }
   s.print_in.fit_curves = s.print_fit_curves;
   s.print_in.curve_fit_options = curve_fit_options_for(scan);
   s.print_in.fit_clut = s.fit_clut_active;
   s.print_in.fit_clut_required = !fit_clut_skips_no_cell(o.fit_clut);
-  const PrintMaterialSearch print_search{&s.print.prof, &s.print_in, &scan.cand.auto_res, &s.print_res};
-  if (!search_print_continuous(bundle, print_search, s.engine, frame, scan_shutter_s, scan_iso, opts)) {
+  const negicc::PrintMaterialSearch print_search{&s.print.prof, &s.print_in, &scan.cand.auto_res, &s.print_res};
+  if (!negicc::search_print_continuous(bundle, print_search, s.engine, frame, scan_shutter_s, scan_iso, opts)) {
     return false;
   }
   // The print's own curves (inactive: none), which every later render of the print reads (its continuum's curves).
@@ -2584,7 +2595,7 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
                       : scan.frame_is_whole ? "search's crop (the whole scan)"
                                             : "search's crop (the RAW's inset crop)",
                       cut, name);
-      log_warn("the print's level is relative to the film base, and this one is %s%s%s; %s\n", base.c_str(), raised,
+      negicc::log_warn("the print's level is relative to the film base, and this one is %s%s%s; %s\n", base.c_str(), raised,
                shares, remedy);
     } else {
       // The base was read (a rebate, or a capture on TriLED), so a crop does not help: the cause these two name is a
@@ -2593,11 +2604,11 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
       const char* read_remedy = s.white_light ? "scan with a shorter exposure, so that unexposed film does not clip"
                                               : triled_base_remedy(o);
       if (raised[0]) {   // a rebate read and raised: a rebate on clipped film reads darker than the film
-        log_warn("the print's film base is the scan's %s%s: the film reads thinner than it in places, so it is not "
+        negicc::log_warn("the print's film base is the scan's %s%s: the film reads thinner than it in places, so it is not "
                  "the base (a long scan clips unexposed film); %s\n",
                  scan.film_base.source.c_str(), raised, read_remedy);
       } else if (scan.has_roi && s.print_res.past_cut[c] >= kPrintCutWarnShare) {
-        log_warn("%.2f %% of the crop is past the cut (no detail kept) in %s at the print's settings, with the film "
+        negicc::log_warn("%.2f %% of the crop is past the cut (no detail kept) in %s at the print's settings, with the film "
                  "base from %s: a rebate read on a scan long enough to clip unexposed film is not the base; if this "
                  "one is not, %s\n",
                  100.0 * s.print_res.past_cut[c], name, scan.film_base.source.c_str(), read_remedy);
@@ -2606,8 +2617,8 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
   }
   const std::string bracket_note = scan.cand.auto_res.target_name.empty()
                                        ? std::string("bracketless")
-                                       : "nearest " + control_escaped(scan.cand.auto_res.target_name);
-  log_info("Print search: A0 %.4f -> A %.4f (%s), g %.4f, b %.4f, %d steps%s; lightness target L* %.2f; "
+                                       : "nearest " + negicc::control_escaped(scan.cand.auto_res.target_name);
+  negicc::log_info("Print search: A0 %.4f -> A %.4f (%s), g %.4f, b %.4f, %d steps%s; lightness target L* %.2f; "
            "%.2f %% of the crop above the knee at E = 1\n", s.print_res.a0, s.print_res.a,
            bracket_note.c_str(), scan.cand.auto_res.params.g,
            scan.cand.auto_res.params.b, s.print_res.steps, s.print_res.converged ? "" : ", not converged",
@@ -2619,12 +2630,12 @@ static bool bundle_search(const Options& o, Setup& s, Scan& scan, const negicc::
 // The frame the print's floor reads (apply_print_floor), its name and the detection's confidence where the detection
 // decided it (else -1).
 static negicc::RgbView print_floor_view(const Options& o, const Scan& scan, const negicc::RgbView& frame,
-                                        const negicc::RgbView& half, const FrameDetection* det, int sensor_w,
+                                        const negicc::RgbView& half, const negicc::FrameDetection* det, int sensor_w,
                                         int sensor_h, std::string& name, float& conf) {
   negicc::RgbView floor_frame = frame;
   conf = -1.0f;
   if (scan.has_roi) {
-    const bool fell_back = o.roi_auto && scan.frame_det.conf < kLowFrameConfidence;
+    const bool fell_back = o.roi_auto && scan.frame_det.conf < negicc::kLowFrameConfidence;
     name = fell_back ? "whole_scan" : "roi";
     if (fell_back) conf = scan.frame_det.conf;
   } else {
@@ -2637,7 +2648,7 @@ static negicc::RgbView print_floor_view(const Options& o, const Scan& scan, cons
       const int x0 = (int)(det->crop[0] * sx), y0 = (int)(det->crop[1] * sy);
       int b[4] = {x0, y0, std::max(1, (int)((det->crop[0] + det->crop[2]) * sx) - x0),
                   std::max(1, (int)((det->crop[1] + det->crop[3]) * sy) - y0)};
-      clamp_rect(b, half.width, half.height);
+      negicc::clamp_rect(b, half.width, half.height);
       floor_frame = half.crop_and_orient(b[0], b[1], b[2], b[3], scan.rot_cw, scan.hflip, scan.vflip);
       name = "detected";
     }
@@ -2648,7 +2659,7 @@ static negicc::RgbView print_floor_view(const Options& o, const Scan& scan, cons
 // The scene at the print's exposure (Setup::scene_at_print): the base the print's search there takes, raised as a
 // print's is (apply_print_floor, on the same frame) but kept apart, since the scene converts on its own base.
 static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, const negicc::RgbView& frame,
-                              const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
+                              const negicc::RgbView& half, const negicc::FrameDetection* det, int sensor_w, int sensor_h,
                               double scan_shutter_s, double scan_iso) {
   scan.scene_print_base_k = 1.0f;
   scan.has_scene_print_base = scan.film_base.found;
@@ -2658,14 +2669,14 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
   float conf = -1.0f;
   const negicc::RgbView floor_frame = print_floor_view(o, scan, frame, half, det, sensor_w, sensor_h, name, conf);
   double fb[3], raised_rgb[3];
-  const float k = raise_base_to_print_floor(s.bundle, floor_frame, ParamSearchOptions{}.crop_ratio,
+  const float k = negicc::raise_base_to_print_floor(s.bundle, floor_frame, negicc::ParamSearchOptions{}.crop_ratio,
                                             scan.film_base.found ? scan.film_base.rgb : nullptr, scan_shutter_s,
                                             scan_iso, fb, raised_rgb);
   if (k > 1.0f) {
     scan.scene_print_base_k = k;
     scan.has_scene_print_base = true;
     for (int c = 0; c < 3; ++c) scan.scene_print_base[c] = raised_rgb[c];
-    log_info("Film base for the print's search the scene takes its exposure from: %s, raised %.4fx to be no darker "
+    negicc::log_info("Film base for the print's search the scene takes its exposure from: %s, raised %.4fx to be no darker "
              "than the picture's thinnest film (the scene keeps its own)\n",
              scan.film_base.found ? scan.film_base.source.c_str() : "bundle", k);
     // Film is no thinner than its base, so a base raised by a stop or more was raised to something that is not film:
@@ -2674,7 +2685,7 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
     // density: by k 7 a picture with nothing in it. The print says its base was raised; the scene says this.
     constexpr float kNotFilmRaise = 2.0f;
     if (k >= kNotFilmRaise) {
-      log_warn("the %s holds light %.1fx brighter than the film base (%s): bare light beside the film, or a base read "
+      negicc::log_warn("the %s holds light %.1fx brighter than the film base (%s): bare light beside the film, or a base read "
                "too dark. The scene takes its exposure from a print's search on a base raised to that light and keeps "
                "its own base, so it comes out darker than that print, by %.2f of film density; keep bare light out of "
                "the crop (--roi), or give the exposure (-E)\n",
@@ -2705,13 +2716,13 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
 // against the sensor does not map). A --roi auto that fell back to the whole image is the whole scan. frame_conf is
 // written only where the detection decided the frame.
 static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
-                              const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
+                              const negicc::RgbView& half, const negicc::FrameDetection* det, int sensor_w, int sensor_h,
                               double scan_shutter_s, double scan_iso) {
   const bool print = !s.print_id.empty() || (s.density && !o.print.material.empty());
   // A print without --roi: its search reads the RAW's inset crop, or the whole scan (whatever the base, a capture
   // included). Said once.
   if (print && s.is_bundle && !scan.has_roi && !scan.print_floor_applied)
-    log_warn("no --roi: the print's search reads %s; give --roi or --roi auto\n",
+    negicc::log_warn("no --roi: the print's search reads %s; give --roi or --roi auto\n",
              scan.frame_is_whole ? "the whole scan" : "the RAW's inset crop");
   // white light too (crosstalk: identity)
   if (!s.is_bundle || !print || scan.has_given_base || scan.print_floor_applied)
@@ -2720,7 +2731,7 @@ static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negi
                                                        scan.print_floor_frame, scan.print_floor_frame_conf);
   double fb[3], raised_rgb[3];
   const std::string src = scan.film_base.found ? scan.film_base.source : "bundle";
-  const float k = raise_base_to_print_floor(s.bundle, floor_frame, ParamSearchOptions{}.crop_ratio,
+  const float k = negicc::raise_base_to_print_floor(s.bundle, floor_frame, negicc::ParamSearchOptions{}.crop_ratio,
                                             scan.film_base.found ? scan.film_base.rgb : nullptr, scan_shutter_s,
                                             scan_iso, fb, raised_rgb);
   scan.print_floor_applied = true;
@@ -2734,7 +2745,7 @@ static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negi
       scan.film_base.source = "bundle";
     }
     for (int c = 0; c < 3; ++c) scan.film_base.rgb[c] = raised_rgb[c];
-    log_info("Film base for the print: %s, raised %.4fx to be no darker than the picture's thinnest film "
+    negicc::log_info("Film base for the print: %s, raised %.4fx to be no darker than the picture's thinnest film "
              "(R=%.1f G=%.1f B=%.1f)\n", src.c_str(), k, scan.film_base.rgb[0], scan.film_base.rgb[1],
              scan.film_base.rgb[2]);
   }
@@ -2742,7 +2753,7 @@ static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negi
 
 // The film base read from a half-size image (detect_base); gives the image as a view.
 static negicc::RgbView read_base(const Options& o, Setup& s, Scan& scan, DecodeShared& d, const LibRaw& raw) {
-  FrameDetection& base_det = d.base_det;
+  negicc::FrameDetection& base_det = d.base_det;
   bool& has_base_det = d.has_base_det;
   int& det_sensor_w = d.det_sensor_w;
   int& det_sensor_h = d.det_sensor_h;
@@ -2750,7 +2761,7 @@ static negicc::RgbView read_base(const Options& o, Setup& s, Scan& scan, DecodeS
   // A RAW decoded through LibRaw with a flat field: the half-size image is the mosaic as recorded (the flat divides
   // it after this analysis, flat_after_half_size), read through the flat as on the CFA path.
   std::shared_ptr<const negicc::FlatTables> half_flat;
-  if (s.flat_field && !s.white_light && o.input_mode == InputMode::kRaw && flat_after_half_size(raw) &&
+  if (s.flat_field && !s.white_light && o.input_mode == negicc::InputMode::kRaw && negicc::flat_after_half_size(raw) &&
       !d.half_adapted)   // the scan's own light divided it already (adapt_half_size)
     half_flat = s.flat_field->tables(half_w, half_h, true);
   negicc::RgbView half_view = negicc::RgbView::from_interleaved_rgb(
@@ -2763,16 +2774,16 @@ static negicc::RgbView read_base(const Options& o, Setup& s, Scan& scan, DecodeS
   // --roi too so the replay reads the same base. TriLED RGB files and three captures stay on the statistics, with no
   // detection recorded for the base.
   const bool det_eligible = o.files.size() == 1 &&
-                            (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng ||
-                             (o.input_mode == InputMode::kRgbFile && s.white_light));
+                            (o.input_mode == negicc::InputMode::kRaw || o.input_mode == negicc::InputMode::kLinearDng ||
+                             (o.input_mode == negicc::InputMode::kRgbFile && s.white_light));
   // The half-size image is black-subtracted (LibRaw's raw2image_ex, or the reader's for an RGB file or three
   // captures), and its clip is imgdata.color.maximum; a flat field, where given, divided the mosaic before it.
-  const FrameDetection* det =
+  const negicc::FrameDetection* det =
       !det_eligible ? nullptr : has_base_det ? &base_det : o.roi_auto ? &scan.frame_det : nullptr;
   // On a white-light RGB file (which may already be cropped with no film border), require physical non-picture strip
   // bounds and a complete frame (rgb_rebate_detection_trusted) before sampling a rebate patch.
-  FrameDetection rgb_det;
-  if (o.input_mode == InputMode::kRgbFile && det && det->has_base && !negicc::rgb_rebate_detection_trusted(*det)) {
+  negicc::FrameDetection rgb_det;
+  if (o.input_mode == negicc::InputMode::kRgbFile && det && det->has_base && !negicc::rgb_rebate_detection_trusted(*det)) {
     rgb_det = *det;
     rgb_det.has_base = false;
     if (!rgb_det.reason.empty()) rgb_det.reason += ',';
@@ -2794,7 +2805,7 @@ static void balance(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   else if (scan.film_base.found)
     negicc::film_base_balance_gains(raw, scan.film_base.rgb, s.bundle.profile_film_base_rgb, k);
   std::copy(k, k + 3, scan.balance_gains);
-  log_info("Film-base balance before the camera matrix: camera channel gains %.6f %.6f %.6f\n", k[0], k[1], k[2]);
+  negicc::log_info("Film-base balance before the camera matrix: camera channel gains %.6f %.6f %.6f\n", k[0], k[1], k[2]);
 }
 
 // A scene picture's CLUT fit, said in the log. One that found no usable cell leaves the picture as it is: a warning
@@ -2802,14 +2813,14 @@ static void balance(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
 static bool scene_clut_fit_done(const Options& o, const negicc::ClutFitResult& m) {
   if (m.no_cell) {
     if (!fit_clut_skips_no_cell(o.fit_clut)) {
-      log_error("The CLUT fit has no usable cell (--fit_clut off converts without it)\n");
+      negicc::log_error("The CLUT fit has no usable cell (--fit_clut off converts without it)\n");
       return false;
     }
-    log_warn("the CLUT fit has no usable cell; the picture is written without it\n");
+    negicc::log_warn("the CLUT fit has no usable cell; the picture is written without it\n");
     return true;
   }
   if (!m.cells || !m.clut_fit) return true;
-  log_info("CLUT fit: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; composed "
+  negicc::log_info("CLUT fit: %d cells, s %.4f (used %.4f), picture mean a* %.3f b* %.3f, neutral q sum %.2f%s; composed "
            "for the roll-off %.4f; %.0f ms\n",
            m.clut_fit->cells(), m.cells->s, m.clut_fit->s_used, m.clut_fit->rbar[0], m.clut_fit->rbar[1],
            m.clut_fit->q_sum, m.cells->q.empty() ? " (no curve fit: none)" : "", m.x_hi, m.ms);
@@ -2820,21 +2831,21 @@ static bool scene_clut_fit_done(const Options& o, const negicc::ClutFitResult& m
 // measured there before the CLUT fit (the sRGB encoding's; 1 otherwise), composed into the bracket's table for it
 // before the tone stage's plan. The export's roll-off is measured after it (solve_knobs_and_rolloff).
 static bool scene_clut_fit_unfitted(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
-                                    double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
-  const ParamSearchResult& res = scan.cand.auto_res;
-  const int encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+                                    double scan_shutter_s, double scan_iso, const negicc::ParamSearchOptions& opts) {
+  const negicc::ParamSearchResult& res = scan.cand.auto_res;
+  const int encoding = (decides_as_srgb(o.colorspace) || s.density) ? negicc::ENCODE_SRGB : negicc::ENCODE_SRGB_LINEAR;
   // Only the sRGB encoding applies a roll-off (as the curve fit and plan_auto_tone_stage render it): the CLUT fit of
   // a picture written without one is read and composed without one.
   float q995 = 0.0f;
-  const float x_hi = encoding == ENCODE_SRGB
-                         ? measure_rolloff_x_hi(s.bundle, res.target_idx, frame, scan_shutter_s, scan_iso,
+  const float x_hi = encoding == negicc::ENCODE_SRGB
+                         ? negicc::measure_rolloff_x_hi(s.bundle, res.target_idx, frame, scan_shutter_s, scan_iso,
                                                 res.params.e, res.params.g, res.params.b,
-                                                ParamSearchOptions{}.crop_ratio, &q995, scan.film_base_rgb(),
+                                                negicc::ParamSearchOptions{}.crop_ratio, &q995, scan.film_base_rgb(),
                                                 search_renderer(o, s))
                          : 1.0f;
   if (!run_scene_clut_fit(s.bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, res, encoding, x_hi,
                           scan.cand.clut_fit, keeps_outside_srgb(o, s))) {
-    log_error("The CLUT fit failed\n");
+    negicc::log_error("The CLUT fit failed\n");
     return false;
   }
   scan.cand.clut_fit.q995 = q995;
@@ -2844,32 +2855,32 @@ static bool scene_clut_fit_unfitted(const Options& o, Setup& s, Scan& scan, cons
 // What follows a finished bundle search, on either decode path: on white light the curve fit (with the tone stage's
 // plan on its result), elsewhere the tone stage's plan on the search's own result; the CLUT fit before the plan.
 static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
-                                double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
-  ProfileBundle& bundle = s.bundle;
-  const ToneHead* tone_head = s.tone_active && s.tone_head.loaded() ? &s.tone_head : nullptr;
+                                double scan_shutter_s, double scan_iso, const negicc::ParamSearchOptions& opts) {
+  negicc::ProfileBundle& bundle = s.bundle;
+  const negicc::ToneHead* tone_head = s.tone_active && s.tone_head.loaded() ? &s.tone_head : nullptr;
   if (s.fit_curves_active) {
     // The curves on the bracket the search chose, then E re-metered on its combined profile to Auto's median
     // L* (the station's Fit curves toggle); the conversion takes those (Scan::params). Auto: the same on every
     // white-light bundle search.
     const negicc::CurveFitOptions fit_opts = curve_fit_options_for(scan);  // the defaults on calibrated RAWs
     // The fit and the re-meter render the grid as the export will: -P's encoding (srgb or srgb-g10, prepare).
-    const int export_encoding = (decides_as_srgb(o.colorspace) || s.density) ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+    const int export_encoding = (decides_as_srgb(o.colorspace) || s.density) ? negicc::ENCODE_SRGB : negicc::ENCODE_SRGB_LINEAR;
     scan.cand.curves_base_idx = scan.cand.auto_res.target_idx;  // the fit composes the curves into it in place
     scan.cand.curves_base_prof = bundle.targets[scan.cand.curves_base_idx].film_prof;
-    ParamSearchOptions fit_search_opts = opts;
+    negicc::ParamSearchOptions fit_search_opts = opts;
     set_fit_frame(o, s, scan, fit_search_opts);
     const bool clut_fit = s.fit_clut_active && s.scene_picture;
-    if (!run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
+    if (!negicc::run_curve_fit(bundle, s.engine, frame, scan_shutter_s, scan_iso, fit_search_opts, scan.cand.auto_res,
                        fit_opts, export_encoding, tone_head, scan.cand.curve_fit,
                        clut_fit ? &scan.cand.clut_fit : nullptr, keeps_outside_srgb(o, s))) {
-      log_error("Fitting the input curves failed\n");
+      negicc::log_error("Fitting the input curves failed\n");
       return false;
     }
     if (clut_fit && !scene_clut_fit_done(o, scan.cand.clut_fit)) return false;
     scan.cand.tone_stage = std::move(scan.cand.curve_fit.tone);
     solve_tone_plan(scan, fit_search_opts.verbose);
     if (!scan.cand.curve_fit.neutral_anchors) {
-      log_info("Curves: %s; no scene-neutral anchors, the fit keeps Auto's colour\n",
+      negicc::log_info("Curves: %s; no scene-neutral anchors, the fit keeps Auto's colour\n",
                s.neutral_head.empty() ? "no neutral head" : "no neutral evidence from the head");
     }
     scan.cand.input_curves = scan.cand.curve_fit.fit.curves;
@@ -2883,9 +2894,9 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
   if (!s.fit_curves_active && tone_head) {
     // No curve fit (TriLED, whose curves are the measured ones, or --fit_curves off): the search's result stands
     // and the tone stage is planned on its render (-P srgb, prepare).
-    if (!plan_auto_tone_stage(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res, ENCODE_SRGB,
+    if (!negicc::plan_auto_tone_stage(bundle, s.engine, frame, scan_shutter_s, scan_iso, opts, scan.cand.auto_res, negicc::ENCODE_SRGB,
                               *tone_head, scan.cand.tone_stage)) {
-      log_error("Planning the tone stage failed\n");
+      negicc::log_error("Planning the tone stage failed\n");
       return false;
     }
     solve_tone_plan(scan, opts.verbose);
@@ -2897,17 +2908,17 @@ static bool stages_after_search(const Options& o, Setup& s, Scan& scan, const ne
 // fit on white light, the tone plan) and its roll-off, from the same state as the result's, kept in
 // scan.shadow_candidate for solve; the state is then the result's again, whose roll-off the caller measures.
 static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negicc::RgbView& frame,
-                              double scan_shutter_s, double scan_iso, const ParamSearchOptions& opts) {
-  ProfileBundle& bundle = s.bundle;
+                              double scan_shutter_s, double scan_iso, const negicc::ParamSearchOptions& opts) {
+  negicc::ProfileBundle& bundle = s.bundle;
   scan.shadow_search = scan.cand.auto_res.shadow;
   scan.shadow_candidate.reset();
   scan.shadow_choice = ShadowChoice{};
-  const std::shared_ptr<ParamSearchResult> alt = scan.shadow_search.result;
-  scan.cand.auto_res.shadow = ShadowAlternative{};
+  const std::shared_ptr<negicc::ParamSearchResult> alt = scan.shadow_search.result;
+  scan.cand.auto_res.shadow = negicc::ShadowAlternative{};
   if (!alt) return stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts);
   const double t0 = omp_get_wtime();
   auto prof_of = [&](int idx) {
-    ParsedFilmProfile p = bundle.targets[idx].film_prof;
+    negicc::ParsedFilmProfile p = bundle.targets[idx].film_prof;
     return p;
   };
   const int ia = scan.cand.auto_res.target_idx, ib = alt->target_idx;
@@ -2917,13 +2928,13 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   if (!stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) return false;
   capture_candidate(s, scan, a);
   bundle.targets[ia].film_prof = a.prof0;
-  scan.cand.curve_fit = CurveFitResult{};
+  scan.cand.curve_fit = negicc::CurveFitResult{};
   scan.cand.clut_fit = negicc::ClutFitResult{};
-  scan.cand.tone_stage = ToneStagePlan{};
+  scan.cand.tone_stage = negicc::ToneStagePlan{};
   scan.cand.tone_stage_ran = false;
-  scan.cand.tone_plan = TonePlanCurve{};
+  scan.cand.tone_plan = negicc::TonePlanCurve{};
   scan.cand.has_tone = false;
-  scan.cand.tone_curve = ToneCurve{};
+  scan.cand.tone_curve = negicc::ToneCurve{};
   scan.cand.input_curves = negicc::InputCurves{};
   scan.cand.input_curves_source.clear();
   scan.cand.curves_base_idx = -1;
@@ -2931,19 +2942,19 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
   scan.cand.has_rolloff = false;
   scan.cand.has_knob_res = false;
   scan.cand.has_knob_curves = false;
-  scan.cand.knob_res = KnobSolveResult{};
+  scan.cand.knob_res = negicc::KnobSolveResult{};
   scan.cand.has_plain = false;
   scan.cand.has_plain_prof = false;
   scan.cand.auto_res = *alt;
-  log_info("The shadow alternative (%s): its stages after the search, the knobs and the roll-off:\n",
-           control_escaped(alt->target_name).c_str());
+  negicc::log_info("The shadow alternative (%s): its stages after the search, the knobs and the roll-off:\n",
+           negicc::control_escaped(alt->target_name).c_str());
   const bool ok = stages_after_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts) &&
                   solve_knobs_and_rolloff(o, s, scan, frame, scan_shutter_s, scan_iso);
   if (ok) {
     capture_candidate(s, scan, b);
     b.result_prof0 = a.prof0;
   } else {
-    log_warn("the shadow alternative's stages after the search failed; the search's result stands\n");
+    negicc::log_warn("the shadow alternative's stages after the search failed; the search's result stands\n");
   }
   bundle.targets[ib].film_prof = b.prof0;  // the alternative's bracket as it was, then the result's state
   restore_candidate(s, scan, a);
@@ -2959,7 +2970,7 @@ static bool stages_and_shadow(const Options& o, Setup& s, Scan& scan, const negi
 // result or the search (with --probe_intent's exit), the stages after the search, then the knobs and the roll-off.
 // False when a step fails, which has logged why.
 static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeShared& d, const negicc::RgbView& frame,
-                          const negicc::RgbView& half, const FrameDetection* det, int sensor_w, int sensor_h,
+                          const negicc::RgbView& half, const negicc::FrameDetection* det, int sensor_w, int sensor_h,
                           double scan_shutter_s, double scan_iso) {
   apply_print_floor(o, s, scan, frame, half, det, sensor_w, sensor_h, scan_shutter_s, scan_iso);
   if (s.scene_at_print && !(s.has_cached_sidecar && s.cached_sidecar.is_auto))
@@ -2969,7 +2980,7 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
   } else if (s.bundle_search) {
     // Auto's time (the sidecar's auto.time_ms): the search and the curve fit, as on the CFA path.
     const double t_auto_0 = omp_get_wtime();
-    ParamSearchOptions opts;
+    negicc::ParamSearchOptions opts;
     opts.renderer = search_renderer(o, s);
     if (o.dino_iters_given) opts.max_steps = opts.print_max_steps = o.dino_iters;
     opts.film_base_rgb_d = scan.film_base_rgb();
@@ -2980,7 +2991,7 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
     opts.probe_params = o.probe_params;
     opts.probe_stops = o.probe_stops;
     if (!bundle_search(o, s, scan, frame, scan_shutter_s, scan_iso, opts)) {
-      log_error("The conversion parameter search failed\n");
+      negicc::log_error("The conversion parameter search failed\n");
       return false;
     }
     if (scan.cand.auto_res.probed) {  // --probe_intent: the probe file is written and closed; nothing is converted
@@ -3017,7 +3028,7 @@ static bool analyse_frame(const Options& o, Setup& s, Scan& scan, const DecodeSh
 // orange, and is classified.
 static void classify_uncalibrated_rgb(const Options& o, const Setup& s, Scan& scan) {
   scan.uncalibrated_rgb = negicc::UncalibratedRgbInfo{};
-  if (o.input_mode != InputMode::kRgbFile || !s.is_bundle || !s.white_light || scan.has_given_base ||
+  if (o.input_mode != negicc::InputMode::kRgbFile || !s.is_bundle || !s.white_light || scan.has_given_base ||
       !s.bundle.has_film_base_colour()) {
     return;
   }
@@ -3035,7 +3046,7 @@ static void classify_uncalibrated_rgb(const Options& o, const Setup& s, Scan& sc
     if (!reasons.empty()) reasons += "; ";
     reasons += "no bare film rebate detected (statistical base)";
   }
-  log_warn("uncalibrated white-light RGB file (%s): detected base R/G=%.2f B/G=%.2f R/B=%.2f vs bundle "
+  negicc::log_warn("uncalibrated white-light RGB file (%s): detected base R/G=%.2f B/G=%.2f R/B=%.2f vs bundle "
            "R/G=%.2f B/G=%.2f R/B=%.2f; enabling curve-fit safety guards (for full colour accuracy, scan as a "
            "camera RAW or an ICC-tagged linear TIFF with visible film rebate)\n",
            reasons.c_str(), u.base_rg, u.base_bg, u.base_rb, u.bundle_rg, u.bundle_bg, u.bundle_rb);
@@ -3049,7 +3060,7 @@ static void adapt_half_size(const Options& o, const Setup& s, DecodeShared& d, c
   if (!adapts_light(s) || !raw.imgdata.image) return;
   const int w = raw.imgdata.sizes.iwidth, h = raw.imgdata.sizes.iheight;
   uint16_t* image = const_cast<uint16_t*>(&raw.imgdata.image[0][0]);
-  if (s.flat_field && o.input_mode == InputMode::kRaw && flat_after_half_size(raw)) {
+  if (s.flat_field && o.input_mode == negicc::InputMode::kRaw && negicc::flat_after_half_size(raw)) {
     const std::shared_ptr<const negicc::FlatTables> flat = s.flat_field->tables(w, h, true);
     const negicc::RgbView view =
         negicc::RgbView::from_interleaved_rgb(image, w, h, 4, (ptrdiff_t)w * 4, flat->host(), flat);
@@ -3071,17 +3082,17 @@ static void adapt_half_size(const Options& o, const Setup& s, DecodeShared& d, c
 // since every one reads the film base from it (the CFA path does that inline).
 static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, const LibRaw& raw) {
   adapt_half_size(o, s, d, raw);
-  FrameDetection& base_det = d.base_det;
+  negicc::FrameDetection& base_det = d.base_det;
   bool& has_base_det = d.has_base_det;
   int& det_sensor_w = d.det_sensor_w;
   int& det_sensor_h = d.det_sensor_h;
-  double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+  double scan_shutter_s = negicc::kDefaultScanShutterS, scan_iso = negicc::kDefaultScanIso;
   scan.scan_exposure(raw, scan_shutter_s, scan_iso);
   // An RGB file or three captures with --roi auto: the detection ran on the whole image before this analysis,
   // which sees the whole image too, so the frame is placed from it here (the RAW path's find_frame does so before
   // the half-size decode). raw's rawdata sizes are the full image's (load_rgb_input).
   if (o.roi_auto && !scan.has_roi &&
-      (o.input_mode == InputMode::kRgbFile || o.input_mode == InputMode::kThreeShot)) {
+      (o.input_mode == negicc::InputMode::kRgbFile || o.input_mode == negicc::InputMode::kThreeShot)) {
     take_detected_frame(scan, raw.imgdata.rawdata.sizes.width, raw.imgdata.rawdata.sizes.height);
   }
   // The frame the output writes, halved, as the CFA path searches it: --roi (or --roi auto's); else, unless
@@ -3095,11 +3106,11 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   bbox[3] = half_h;
   const auto& inset = raw.imgdata.rawdata.sizes.raw_inset_crops[0];
   int full_frame[4] = {inset.cleft, inset.ctop, inset.cwidth, inset.cheight};
-  bool cropped = o.input_mode == InputMode::kThreeShot && full_frame[2] > 0 && full_frame[3] > 0;
+  bool cropped = o.input_mode == negicc::InputMode::kThreeShot && full_frame[2] > 0 && full_frame[3] > 0;
   if (scan.has_roi)
     std::copy(scan.roi, scan.roi + 4, full_frame);
-  else if (!o.roi_auto && !o.no_crop && (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng))
-    cropped = inset_crop(raw, full_frame);
+  else if (!o.roi_auto && !o.no_crop && (o.input_mode == negicc::InputMode::kRaw || o.input_mode == negicc::InputMode::kLinearDng))
+    cropped = negicc::inset_crop(raw, full_frame);
   if (scan.has_roi || cropped) {
     // A frame past the image's right or bottom edge is cut there and keeps its x and y, as the output's crop is
     // (load_raw, load_rgb_input, and the CFA path's cfa_rw, cfa_rh), so the search reads the frame the output
@@ -3110,11 +3121,11 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
     bbox[1] = full_frame[1] / 2;
     bbox[2] = std::max(1, (full_frame[0] + full_frame[2]) / 2 - bbox[0]);
     bbox[3] = std::max(1, (full_frame[1] + full_frame[3]) / 2 - bbox[1]);
-    clamp_rect(bbox, half_w, half_h);
+    negicc::clamp_rect(bbox, half_w, half_h);
   }
   scan.frame_is_whole = bbox[0] == 0 && bbox[1] == 0 && bbox[2] == half_w && bbox[3] == half_h;
   // Step 3 & Step 4: zero-copy RgbView over the half-size image, cropped and oriented in place.
-  if (o.input_mode == InputMode::kRgbFile && det_sensor_w == 0) {
+  if (o.input_mode == negicc::InputMode::kRgbFile && det_sensor_w == 0) {
     det_sensor_w = raw.imgdata.rawdata.sizes.width;
     det_sensor_h = raw.imgdata.rawdata.sizes.height;
   }
@@ -3129,7 +3140,7 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   // run holds it: on a bundle without measured curves that is the fallback for a scene, and for a print the curve
   // synthesised for it (measured on Portra160-A7R4-D65 without its curves: 0.810, 1, 1.120 and 0.847, 1, 1.227).
   scan.span_precond = negicc::RgbSpanPrecondition{};
-  if (o.input_mode == InputMode::kRgbFile && scan.uncalibrated_rgb.active && scan.uncalibrated_rgb.no_rebate &&
+  if (o.input_mode == negicc::InputMode::kRgbFile && scan.uncalibrated_rgb.active && scan.uncalibrated_rgb.no_rebate &&
       raw.imgdata.image) {
     double ref_ratio[3] = {0.81, 1.0, 1.12};
     negicc::bundle_neutral_density_ratios(s.bundle, ref_ratio);
@@ -3137,7 +3148,7 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
     if (scan.span_precond.applied) {
       uint16_t* half_img = const_cast<uint16_t*>(&raw.imgdata.image[0][0]);
       negicc::apply_rgb_span_precondition(scan.span_precond, half_img, (size_t)half_w * (size_t)half_h, 4);
-      log_info("Uncalibrated RGB span pre-conditioning: span=(%.2f, %.2f, %.2f) stops, ref=(%.3f, %.3f, %.3f), "
+      negicc::log_info("Uncalibrated RGB span pre-conditioning: span=(%.2f, %.2f, %.2f) stops, ref=(%.3f, %.3f, %.3f), "
                "damp=%.2f, alpha=(%.3f, %.3f, %.3f)\n",
                scan.span_precond.span[0], scan.span_precond.span[1], scan.span_precond.span[2],
                scan.span_precond.ref_ratio[0], scan.span_precond.ref_ratio[1], scan.span_precond.ref_ratio[2],
@@ -3145,7 +3156,7 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
                scan.span_precond.alpha[2]);
     } else {
       // A span at or below 0.45 stops, a P95 density above 12 stops (samples at or near zero), or nothing to correct.
-      log_info("Uncalibrated RGB span pre-conditioning: nothing applied (span=(%.2f, %.2f, %.2f) stops, P95 density="
+      negicc::log_info("Uncalibrated RGB span pre-conditioning: nothing applied (span=(%.2f, %.2f, %.2f) stops, P95 density="
                "(%.2f, %.2f, %.2f) stops)\n",
                scan.span_precond.span[0], scan.span_precond.span[1], scan.span_precond.span[2],
                scan.span_precond.d95[0], scan.span_precond.d95[1], scan.span_precond.d95[2]);
@@ -3154,8 +3165,8 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
   // A single RAW's, linear DNG's, or white-light RGB file's base detection serves the floor as on the CFA path; on an
   // RGB file require physical film bounds (rgb_rebate_detection_trusted) so a cropped image does not crop the floor to
   // a false positive.
-  const FrameDetection* floor_det =
-      has_base_det && (o.input_mode != InputMode::kRgbFile ||
+  const negicc::FrameDetection* floor_det =
+      has_base_det && (o.input_mode != negicc::InputMode::kRgbFile ||
                        (s.white_light && negicc::rgb_rebate_detection_trusted(base_det)))
           ? &base_det
           : nullptr;
@@ -3165,24 +3176,24 @@ static bool analyse(const Options& o, Setup& s, Scan& scan, DecodeShared& d, con
 
 // The frame detection of --roi auto, given the capture's base in the detector's units (sample / white of the mosaic it
 // reads) when there is one (detect_film_frame_given_base).
-static void detect_frame_given_base(const Scan& scan, const FilmImage& mosaic, FrameDetectionParams& p,
-                                    FrameDetection& det) {
+static void detect_frame_given_base(const Scan& scan, const negicc::FilmImage& mosaic, negicc::FrameDetectionParams& p,
+                                    negicc::FrameDetection& det) {
   const bool given = scan.has_detector_base && mosaic.white > 0.0f;
   double fb[3] = {0.0, 0.0, 0.0};
   for (int c = 0; c < 3 && given; ++c) fb[c] = scan.detector_base[c] / mosaic.white;
-  detect_frame_or_fallback(mosaic, p, det, given ? fb : nullptr);
+  negicc::detect_frame_or_fallback(mosaic, p, det, given ? fb : nullptr);
 }
 
 static bool find_frame_given(const Options& o, Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
-  FrameDetection& base_det = d.base_det;
+  negicc::FrameDetection& base_det = d.base_det;
   bool& has_base_det = d.has_base_det;
   int& det_sensor_w = d.det_sensor_w;
   int& det_sensor_h = d.det_sensor_h;
-  FilmImage mosaic;
-  if (film_image_from_raw(raw, mosaic)) {
-    FrameDetectionParams base_params;
+  negicc::FilmImage mosaic;
+  if (negicc::film_image_from_raw(raw, mosaic)) {
+    negicc::FrameDetectionParams base_params;
     if (o.film_format_given) base_params.format = o.film_format;  // else every format, as the station
-    detect_film_frame(mosaic, base_params, base_det);
+    negicc::detect_film_frame(mosaic, base_params, base_det);
     has_base_det = true;
     scan.base_det_format = base_params.format;
     det_sensor_w = mosaic.width;
@@ -3195,11 +3206,11 @@ static bool find_frame_given(const Options& o, Scan& scan, DecodeShared& d, LibR
 static bool find_frame_auto(Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]) {
   int& det_sensor_w = d.det_sensor_w;
   int& det_sensor_h = d.det_sensor_h;
-  FrameDetectionParams& det_params = d.det_params;
+  negicc::FrameDetectionParams& det_params = d.det_params;
   const double t_det_0 = omp_get_wtime();
-  FilmImage mosaic;
-  if (!film_image_from_raw(raw, mosaic)) {
-    log_error("--roi auto needs a CFA RAW whose margins lie inside the raw buffer\n");
+  negicc::FilmImage mosaic;
+  if (!negicc::film_image_from_raw(raw, mosaic)) {
+    negicc::log_error("--roi auto needs a CFA RAW whose margins lie inside the raw buffer\n");
     return false;
   }
   det_params.crop_align = mosaic.step;
@@ -3209,9 +3220,9 @@ static bool find_frame_auto(Scan& scan, DecodeShared& d, LibRaw& raw, int roi[4]
   // the format found and without the axis, as the CFA path's does (detect_cfa_film_base): the replay gives the frame
   // and the format, not the axis, and has to read the same base.
   if (det_params.axis_hint) {
-    FrameDetectionParams base_params;
+    negicc::FrameDetectionParams base_params;
     base_params.format = det_params.format;
-    detect_film_frame(mosaic, base_params, d.base_det);
+    negicc::detect_film_frame(mosaic, base_params, d.base_det);
     d.has_base_det = true;
     scan.base_det_format = base_params.format;
   }
@@ -3246,13 +3257,13 @@ static void start_scan(const Options& o, const Setup& s, Scan& scan) {
 // give. A bundle without the list (from before it) is not compared: the bundle's correction applies. Three captures,
 // one per light, take the identity already. Returns decode's exit code.
 static int resolve_camera(const Options& o, Setup& s, Scan& scan) {
-  ProfileBundle& bundle = s.bundle;
-  if (o.input_mode != InputMode::kRgbFile) {
+  negicc::ProfileBundle& bundle = s.bundle;
+  if (o.input_mode != negicc::InputMode::kRgbFile) {
     LibRaw probe;
-    if (open_raw_file(&probe, o.files[0]) == LIBRAW_SUCCESS) {
+    if (negicc::open_raw_file(&probe, o.files[0]) == LIBRAW_SUCCESS) {
       scan.camera_make = probe.imgdata.idata.make;
       scan.camera_model = probe.imgdata.idata.model;
-      scan.has_inset = inset_crop(probe, scan.inset);
+      scan.has_inset = negicc::inset_crop(probe, scan.inset);
     } else {
       negicc::read_tiff_camera(o.files[0], scan.camera_make, scan.camera_model);
     }
@@ -3265,7 +3276,7 @@ static int resolve_camera(const Options& o, Setup& s, Scan& scan) {
       scan.camera_listed = std::find(bundle.camera_models.begin(), bundle.camera_models.end(), scan.camera_model) !=
                            bundle.camera_models.end();
     }
-    if (!scan.camera_listed && bundle.has_crosstalk && o.input_mode != InputMode::kThreeShot) {
+    if (!scan.camera_listed && bundle.has_crosstalk && o.input_mode != negicc::InputMode::kThreeShot) {
       s.crosstalk_off = scan.camera_model.empty()
                             ? "the scan states no camera model"
                             : "the scan's camera " + scan.camera_model + " is not one the bundle lists";
@@ -3279,16 +3290,16 @@ static int resolve_camera(const Options& o, Setup& s, Scan& scan) {
         rows[r]->assign(bundle.crosstalk_matrix + r * 3, bundle.crosstalk_matrix + r * 3 + 3);
         s.crosstalk_row_source[r] = "identity";
       }
-      log_warn("the crosstalk correction of the profile bundle %s is off: %s%s; -r, -g and -b give rows measured on "
-               "this camera\n", control_escaped(bundle.key).c_str(), control_escaped(s.crosstalk_off).c_str(),
+      negicc::log_warn("the crosstalk correction of the profile bundle %s is off: %s%s; -r, -g and -b give rows measured on "
+               "this camera\n", negicc::control_escaped(bundle.key).c_str(), negicc::control_escaped(s.crosstalk_off).c_str(),
                o.row_given[0] || o.row_given[1] || o.row_given[2] ? " (the rows given are applied)" : "");
     }
   }
   // The matrix as it applies, now that the camera check has decided the rows the bundle gives: with rows given it is
   // tested as a bundle's own matrix is when it loads, before anything reads through it.
   if (s.is_bundle && s.has_crosstalk && (o.row_given[0] || o.row_given[1] || o.row_given[2]) &&
-      !crosstalk_matrix_invertible(bundle.crosstalk_matrix)) {
-    log_error("%s", kRowsNotInvertible);
+      !negicc::crosstalk_matrix_invertible(bundle.crosstalk_matrix)) {
+    negicc::log_error("%s", kRowsNotInvertible);
     return 1;
   }
   // Rows given on a camera_raw_rgb bundle without a matrix of its own are its correction from here on, as a bundle's
@@ -3300,7 +3311,7 @@ static int resolve_camera(const Options& o, Setup& s, Scan& scan) {
 
 // The sidecar's record of --film_base's capture (Scan::base_capture_json).
 static std::string base_capture_record(const Options& o, const Setup& s, const Scan& scan) {
-  const FilmBaseCapture& cap = scan.base_capture;
+  const negicc::FilmBaseCapture& cap = scan.base_capture;
   nlohmann::ordered_json cj;
   cj["path"] = o.film_base_file;
   cj["roi"] = {cap.roi[0], cap.roi[1], cap.roi[2], cap.roi[3]};
@@ -3345,32 +3356,32 @@ static int resolve_film_base(const Options& o, Setup& s, Scan& scan) {
     double scan_shutter_s = scan.exif_shutter_d, scan_iso = scan.exif_iso_d;
     if (!scan.has_exif_exp || !(scan_shutter_s > 0.0) || !(scan_iso > 0.0)) {
       LibRaw probe;
-      if (open_raw_file(&probe, o.files[0]) == LIBRAW_SUCCESS) scan.scan_exposure(probe, scan_shutter_s, scan_iso);
+      if (negicc::open_raw_file(&probe, o.files[0]) == LIBRAW_SUCCESS) scan.scan_exposure(probe, scan_shutter_s, scan_iso);
     }
     if (!(scan_shutter_s > 0.0) || !(scan_iso > 0.0)) {
-      log_error("%s records no shutter speed or ISO, which --film_base needs to scale the capture to the scan's "
-                "exposure\n", control_escaped(o.files[0]).c_str());
+      negicc::log_error("%s records no shutter speed or ISO, which --film_base needs to scale the capture to the scan's "
+                "exposure\n", negicc::control_escaped(o.files[0]).c_str());
       return 1;
     }
     const double* xt = s.bundle.has_crosstalk ? s.bundle.crosstalk_matrix_d : nullptr;
     std::string err;
-    log_info("Loading film base capture %s\n", control_escaped(o.film_base_file).c_str());
+    negicc::log_info("Loading film base capture %s\n", negicc::control_escaped(o.film_base_file).c_str());
     const double* expected = s.bundle.has_film_base ? s.bundle.film_base_avg_d : nullptr;
     const int* region = o.film_base_roi_given ? o.film_base_roi : nullptr;
     // On white light the base is read twice, before and after the camera channels are balanced, as the scan's is.
     double balanced_decode[3] = {0.0, 0.0, 0.0}, balanced[3] = {0.0, 0.0, 0.0};
     const bool read = s.white_light
-                          ? read_white_light_film_base_capture(o.film_base_file, region, s.flat_field, expected,
+                          ? negicc::read_white_light_film_base_capture(o.film_base_file, region, s.flat_field, expected,
                                                                s.bundle.profile_film_base_rgb, scan_shutter_s,
                                                                scan_iso, scan.base_capture, balanced_decode, balanced,
                                                                err)
-                          : read_film_base_capture(o.film_base_file, region, s.flat_field, xt, expected,
+                          : negicc::read_film_base_capture(o.film_base_file, region, s.flat_field, xt, expected,
                                                    scan_shutter_s, scan_iso, scan.base_capture, err);
     if (!read) {
-      log_error("--film_base: %s\n", err.c_str());
+      negicc::log_error("--film_base: %s\n", err.c_str());
       return 1;
     }
-    const FilmBaseCapture& cap = scan.base_capture;
+    const negicc::FilmBaseCapture& cap = scan.base_capture;
     scan.has_base_capture = true;
     // The frame detector's base: the capture's region without the flat field, at the scan's exposure (RGB LED only;
     // the white-light capture gives none, and the detector reads its own base there).
@@ -3392,7 +3403,7 @@ static int resolve_film_base(const Options& o, Setup& s, Scan& scan) {
     // A base far from the bundle's own, at the scan's exposure, is probably not a capture of this film's base.
     if (s.bundle.has_film_base) {
       const double base_t =
-          s.bundle.film_base_shutter.empty() ? 0.125 : shutter_to_seconds_d(s.bundle.film_base_shutter);
+          s.bundle.film_base_shutter.empty() ? 0.125 : negicc::shutter_to_seconds_d(s.bundle.film_base_shutter);
       const double ratio = (scan_shutter_s * scan_iso) / (base_t * (double)s.bundle.film_base_iso);
       double worst = 0.0;
       for (int c = 0; c < 3; ++c) {
@@ -3400,12 +3411,12 @@ static int resolve_film_base(const Options& o, Setup& s, Scan& scan) {
         if (want > 0.0) worst = std::max(worst, std::fabs(std::log2(scan.given_base.rgb[c] / want)));
       }
       if (worst > 2.0) {
-        log_warn("the film base read from %s is %.1f stops from the profile bundle's own at this exposure: check that "
+        negicc::log_warn("the film base read from %s is %.1f stops from the profile bundle's own at this exposure: check that "
                  "it is a capture of this film's unexposed base under the same light\n",
-                 control_escaped(o.film_base_file).c_str(), worst);
+                 negicc::control_escaped(o.film_base_file).c_str(), worst);
       }
     }
-    log_info("Film base (capture, %s, region %d,%d,%d,%d%s): R=%.1f G=%.1f B=%.1f (exposure scale %.4f)\n",
+    negicc::log_info("Film base (capture, %s, region %d,%d,%d,%d%s): R=%.1f G=%.1f B=%.1f (exposure scale %.4f)\n",
              cap.roi_source.c_str(), cap.roi[0], cap.roi[1], cap.roi[2], cap.roi[3],
              cap.tiles_total ? (", " + std::to_string(cap.tiles_kept) + " of " + std::to_string(cap.tiles_total) +
                                 " tiles").c_str()
@@ -3422,26 +3433,26 @@ static int resolve_film_base(const Options& o, Setup& s, Scan& scan) {
 // applies, or to unpacked_probe (for load_raw) when it does not. Returns decode's exit code.
 static int probe_cfa_pipeline(const Options& o, const Setup& s, bool& use_cfa_pipeline, LibRaw*& proc,
                               LibRaw*& unpacked_probe) {
-  if ((o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng) &&
-      (o.files.size() == 4 || (s.raw_decode == RawDecode::kCameraRgb && o.quality < 0))) {
+  if ((o.input_mode == negicc::InputMode::kRaw || o.input_mode == negicc::InputMode::kLinearDng) &&
+      (o.files.size() == 4 || (s.raw_decode == negicc::RawDecode::kCameraRgb && o.quality < 0))) {
     LibRaw* probe = new LibRaw();
-    log_info("Loading RAW file %s\n", control_escaped(o.files[0]).c_str());
-    int ret = open_and_unpack_raw_file(probe, o.files[0]);
+    negicc::log_info("Loading RAW file %s\n", negicc::control_escaped(o.files[0]).c_str());
+    int ret = negicc::open_and_unpack_raw_file(probe, o.files[0]);
     if (ret != LIBRAW_SUCCESS) {
-      log_error("Cannot open/unpack %s: %s\n", control_escaped(o.files[0]).c_str(), libraw_strerror(ret));
+      negicc::log_error("Cannot open/unpack %s: %s\n", negicc::control_escaped(o.files[0]).c_str(), libraw_strerror(ret));
       delete probe;
       return 1;
     }
     if (o.files.size() == 4) {
-      if (!is_sony_a7rm4(probe)) {
-        log_error("4-shot pixel shift merge is only available with Sony A7RM4 camera (got %s %s)\n",
-                control_escaped(probe->imgdata.idata.make).c_str(),
-                control_escaped(probe->imgdata.idata.model).c_str());
+      if (!negicc::is_sony_a7rm4(probe)) {
+        negicc::log_error("4-shot pixel shift merge is only available with Sony A7RM4 camera (got %s %s)\n",
+                negicc::control_escaped(probe->imgdata.idata.make).c_str(),
+                negicc::control_escaped(probe->imgdata.idata.model).c_str());
         delete probe;
         return 1;
       }
       use_cfa_pipeline = true;
-    } else if (is_sony_cfa_geometry(probe) && probe->imgdata.rawdata.raw_image) {
+    } else if (negicc::is_sony_cfa_geometry(probe) && probe->imgdata.rawdata.raw_image) {
       use_cfa_pipeline = true;
     }
     if (use_cfa_pipeline) {
@@ -3463,26 +3474,26 @@ static bool load_pixel_shift_frames(const Options& o, Scan& scan, const LibRaw* 
   for (int mi = 1; mi < 4; ++mi) {
     scan.ps_extra[mi - 1].reset(new LibRaw());
     LibRaw* fp = scan.ps_extra[mi - 1].get();
-    log_info("Loading RAW file %s\n", control_escaped(o.files[mi]).c_str());
+    negicc::log_info("Loading RAW file %s\n", negicc::control_escaped(o.files[mi]).c_str());
     int fret = fp->open_file(o.files[mi].c_str());
     if (fret != LIBRAW_SUCCESS || (fret = fp->unpack()) != LIBRAW_SUCCESS) {
-      log_error("Cannot open/unpack %s: %s\n", control_escaped(o.files[mi]).c_str(), libraw_strerror(fret));
+      negicc::log_error("Cannot open/unpack %s: %s\n", negicc::control_escaped(o.files[mi]).c_str(), libraw_strerror(fret));
       return false;
     }
-    if (!raw_levels_valid(*fp, o.files[mi])) return false;
+    if (!negicc::raw_levels_valid(*fp, o.files[mi])) return false;
     const size_t fpitch = fp->imgdata.sizes.raw_pitch / 2;
-    if (!is_sony_a7rm4(fp) || fp->imgdata.sizes.width != src_w || fp->imgdata.sizes.height != src_h ||
+    if (!negicc::is_sony_a7rm4(fp) || fp->imgdata.sizes.width != src_w || fp->imgdata.sizes.height != src_h ||
         fpitch != cfa_pitch || fp->imgdata.idata.filters != filters ||
         fp->imgdata.sizes.top_margin != proc->imgdata.sizes.top_margin ||
         fp->imgdata.sizes.left_margin != proc->imgdata.sizes.left_margin ||
         std::fabs(fp->imgdata.other.iso_speed - proc->imgdata.other.iso_speed) > 1e-3f ||
         std::fabs(fp->imgdata.other.shutter - proc->imgdata.other.shutter) > 1e-6f) {
-      log_error("4-shot pixel shift merge is only available with matching Sony A7RM4 frames\n");
+      negicc::log_error("4-shot pixel shift merge is only available with matching Sony A7RM4 frames\n");
       return false;
     }
     float fw_white = 0.0f;
-    if (!subtract_cfa_black_in_place(fp, fw_white)) {
-      log_error("Invalid CFA mosaic geometry in %s\n", control_escaped(o.files[mi]).c_str());
+    if (!negicc::subtract_cfa_black_in_place(fp, fw_white)) {
+      negicc::log_error("Invalid CFA mosaic geometry in %s\n", negicc::control_escaped(o.files[mi]).c_str());
       return false;
     }
   }
@@ -3494,21 +3505,21 @@ static bool load_pixel_shift_frames(const Options& o, Scan& scan, const LibRaw* 
 // (apply_print_floor), goes to floor_det when there is one.
 static void detect_cfa_film_base(const Options& o, const Setup& s, Scan& scan, const negicc::RgbView& full_half_view,
                                  const uint16_t* cfa_origin, int src_w, int src_h, size_t cfa_pitch,
-                                 unsigned int filters, float cfa_white_level, FrameDetection& floor_det,
+                                 unsigned int filters, float cfa_white_level, negicc::FrameDetection& floor_det,
                                  bool& has_floor_det) {
-  FrameDetection mosaic_det;
-  FilmImage mosaic;
+  negicc::FrameDetection mosaic_det;
+  negicc::FilmImage mosaic;
   const float no_black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   // A Bayer mosaic: LibRaw's filters is a 2x2 bitmask above 1000 (9 is X-Trans).
   const bool has_det =
       filters > 1000 &&
-      film_image_from_cfa(cfa_origin, src_w, src_h, (ptrdiff_t)cfa_pitch, 2,
+      negicc::film_image_from_cfa(cfa_origin, src_w, src_h, (ptrdiff_t)cfa_pitch, 2,
                           [filters](int row, int col) { return negicc::bayer_color_at(row, col, filters); },
                           no_black, cfa_white_level, mosaic);
-  FrameDetectionParams base_params;
+  negicc::FrameDetectionParams base_params;
   if (o.film_format_given) base_params.format = o.film_format;  // else every format, as the station
   if (has_det) {
-    detect_film_frame(mosaic, base_params, mosaic_det);
+    negicc::detect_film_frame(mosaic, base_params, mosaic_det);
     scan.base_det_format = base_params.format;
   }
   detect_base(o, s, scan, full_half_view, has_det ? &mosaic_det : nullptr, src_w, src_h, cfa_white_level);
@@ -3529,11 +3540,11 @@ static bool resolve_roi(const Options& o, const Scan& scan, const LibRaw& proc, 
   rect[3] = src_h;
   int inset[4];
   const int* frame = scan.has_roi ? scan.roi
-                     : (!o.no_crop && o.files.size() == 1 && inset_crop(proc, inset)) ? inset
+                     : (!o.no_crop && o.files.size() == 1 && negicc::inset_crop(proc, inset)) ? inset
                                                                                      : nullptr;
   if (frame) {
     if (frame[0] < 0 || frame[1] < 0 || frame[0] >= src_w || frame[1] >= src_h || frame[2] <= 0 || frame[3] <= 0) {
-      log_error("%s [%d, %d, %d, %d] is outside sensor boundaries (%dx%d)\n", scan.has_roi ? "ROI" : "The inset crop",
+      negicc::log_error("%s [%d, %d, %d, %d] is outside sensor boundaries (%dx%d)\n", scan.has_roi ? "ROI" : "The inset crop",
                 frame[0], frame[1], frame[2], frame[3], src_w, src_h);
       return false;
     }
@@ -3555,14 +3566,14 @@ static int decode_cfa(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
   negicc::RgbView search_half_view;
   negicc::FlatSampleArgs flat_full{};
   // The CFA path's frame detection for the film base (below), kept for the print's floor (apply_print_floor).
-  FrameDetection floor_det;
+  negicc::FrameDetection floor_det;
   bool has_floor_det = false;
 
   if (o.roi_auto) {
     const double t_det_0 = omp_get_wtime();
-    FilmImage mosaic;
-    if (!film_image_from_raw(*proc, mosaic)) {
-      log_error("--roi auto needs a CFA RAW whose margins lie inside the raw buffer\n");
+    negicc::FilmImage mosaic;
+    if (!negicc::film_image_from_raw(*proc, mosaic)) {
+      negicc::log_error("--roi auto needs a CFA RAW whose margins lie inside the raw buffer\n");
       delete proc;
       return 1;
     }
@@ -3572,8 +3583,8 @@ static int decode_cfa(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
   }
 
   // Step 1: Per-channel black subtraction in-place on the unpacked CFA mosaic.
-  if (!subtract_cfa_black_in_place(proc, cfa_white_level)) {
-    log_error("Invalid CFA mosaic geometry in %s\n", control_escaped(o.files[0]).c_str());
+  if (!negicc::subtract_cfa_black_in_place(proc, cfa_white_level)) {
+    negicc::log_error("Invalid CFA mosaic geometry in %s\n", negicc::control_escaped(o.files[0]).c_str());
     delete proc;
     return 1;
   }
@@ -3603,7 +3614,7 @@ static int decode_cfa(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
       scan.flat_full_tables = s.flat_field->tables(src_w, src_h, false);
       flat_full = scan.flat_full_tables->host();
     } catch (const std::exception& e) {
-      log_error("%s\n", control_escaped(e.what()).c_str());
+      negicc::log_error("%s\n", negicc::control_escaped(e.what()).c_str());
       delete proc;
       return 1;
     }
@@ -3648,7 +3659,7 @@ static int decode_cfa(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
       std::max(1, (cfa_rx + cfa_rw) / 2 - cfa_rx / 2),
       std::max(1, (cfa_ry + cfa_rh) / 2 - cfa_ry / 2),
   };
-  clamp_rect(out_half, half_w, half_h);
+  negicc::clamp_rect(out_half, half_w, half_h);
   for (int i = 0; i < 4; ++i) scan.auto_frame_half[i] = out_half[i];
   scan.frame_is_whole = out_half[0] == 0 && out_half[1] == 0 && out_half[2] == half_w && out_half[3] == half_h;
   search_half_view = full_half_view.crop_and_orient(
@@ -3657,7 +3668,7 @@ static int decode_cfa(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
   oriented_half_view = search_half_view;
   // Step 4: the conversion parameter search inline on the zero-copy oriented RgbView, and what follows it
   // (analyse_frame).
-  double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+  double scan_shutter_s = negicc::kDefaultScanShutterS, scan_iso = negicc::kDefaultScanIso;
   scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
   if (s.is_bundle && !analyse_frame(o, s, scan, d, search_half_view, full_half_view,
                                     has_floor_det ? &floor_det : nullptr, src_w, src_h, scan_shutter_s, scan_iso)) {
@@ -3695,9 +3706,9 @@ static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared&
   // axis hint, frame_det itself serves as the base detection; with a given --roi, no --roi, or an axis hint, run a
   // dedicated detection without the axis hint so replays with the explicit --roi read the same rebate patch.
   // TriLED RGB files stay untouched (no rebate detection, matching master).
-  FrameDetection* base_det = nullptr;
-  FrameDetectionParams base_det_params;
-  if (o.input_mode == InputMode::kRgbFile && s.is_bundle && s.white_light) {
+  negicc::FrameDetection* base_det = nullptr;
+  negicc::FrameDetectionParams base_det_params;
+  if (o.input_mode == negicc::InputMode::kRgbFile && s.is_bundle && s.white_light) {
     if (o.roi_auto) {
       scan.base_det_format = d.det_params.format;
       if (d.det_params.axis_hint) {
@@ -3718,13 +3729,13 @@ static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared&
                     !o.no_crop && !scan.has_roi && !o.roi_auto, s.is_bundle, scan.input_source) ||
       !session.resolve_region((!o.roi_auto && scan.has_roi) ? scan.roi : nullptr,
                               o.roi_auto ? &scan.frame_det : nullptr, d.det_params)) {
-    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
     return 1;
   }
   if (base_det) session.detect_base_frame(*base_det, &base_det_params);
   if (s.is_bundle) {
     if (!session.prepare_half_size()) {
-      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
       return 1;
     }
     if (!::analyse(o, s, scan, d, session.half_size())) return 1;
@@ -3732,7 +3743,7 @@ static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared&
   }
   std::unique_ptr<LibRaw> decoded = session.take_full();
   if (!decoded) {
-    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
     return 1;
   }
   proc = decoded.release();
@@ -3752,7 +3763,7 @@ static int decode_raw(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
                       LibRaw*& proc) {
   negicc::RawInputSession session;
   if (!session.open(o.files[0], true, s.raw_decode, s.flat_field.get(), unpacked_probe)) {
-    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
     return 1;
   }
   // The film base's frame detection when the frame is given (--roi x y w h, or none): the companion application's
@@ -3765,44 +3776,44 @@ static int decode_raw(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
   const int* effective_roi = (!o.roi_auto && scan.has_roi) ? scan.roi : nullptr;
   if (o.roi_auto && o.files.size() != 4) {
     if (!find_frame_auto(scan, d, session.raw(), found_roi)) {
-      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
       return 1;
     }
     if (found_roi[2] > 0 && found_roi[3] > 0) effective_roi = found_roi;
   } else if (!o.roi_auto && s.is_bundle && o.files.size() == 1 &&
-             (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)) {
+             (o.input_mode == negicc::InputMode::kRaw || o.input_mode == negicc::InputMode::kLinearDng)) {
     if (!find_frame_given(o, scan, d, session.raw(), found_roi)) {
-      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
       return 1;
     }
     if (found_roi[2] > 0 && found_roi[3] > 0) effective_roi = found_roi;
   }
   if (!session.set_roi(effective_roi, !o.no_crop && !scan.has_roi && !o.roi_auto)) {
-    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
     return 1;
   }
   if (s.is_bundle) {
     if (!session.prepare_half_size()) {
-      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
       return 1;
     }
     if (s.white_light && s.bundle.has_film_base_colour()) {
       float k[3] = {1, 1, 1};
       ::balance(o, s, scan, d, session.half_size(), k);
       if (!session.apply_white_light_balance(k)) {
-        log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+        negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
         return 1;
       }
     }
     if (!::analyse(o, s, scan, d, session.half_size())) return 1;
     if (!session.release_half_size()) {
-      log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+      negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
       return 1;
     }
   }
   std::unique_ptr<LibRaw> decoded = session.decode_full(o.quality);
   if (!decoded) {
-    log_error("Cannot open %s\n", control_escaped(o.files[0]).c_str());
+    negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());
     return 1;
   }
   proc = decoded.release();
@@ -3814,13 +3825,13 @@ static int decode_raw(const Options& o, Setup& s, Scan& scan, DecodeShared& d, L
 static int orient_decoded(const Options& o, const Setup& s, Scan& scan, LibRaw* proc) {
   if (o.roi_auto) print_frame_detection(s, scan);
   if (scan.rot_cw != 0 || scan.hflip || scan.vflip) {
-    if (!extract_roi_and_transform(proc, 0, 0, proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight,
+    if (!negicc::extract_roi_and_transform(proc, 0, 0, proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight,
                                    scan.rot_cw, scan.hflip, scan.vflip)) {
       proc->free_image();
       delete proc;
       return 1;
     }
-    log_info("Transformed subrect: %dx%d (rot=%d, hflip=%d, vflip=%d)\n",
+    negicc::log_info("Transformed subrect: %dx%d (rot=%d, hflip=%d, vflip=%d)\n",
            proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight, scan.rot_cw, scan.hflip ? 1 : 0,
            scan.vflip ? 1 : 0);
   }
@@ -3834,7 +3845,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   if (resolve_camera(o, s, scan)) return 1;
 
   scan.exposure_file = o.files[0];
-  scan.has_exif_exp = read_exif_exposure_d(o.files[0], scan.exif_shutter_d, scan.exif_iso_d);
+  scan.has_exif_exp = negicc::read_exif_exposure_d(o.files[0], scan.exif_shutter_d, scan.exif_iso_d);
   if (resolve_film_base(o, s, scan)) return 1;
 
   // decode's locals that its functions share (DecodeShared, above).
@@ -3856,7 +3867,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   if (use_cfa_pipeline) {
     if (decode_cfa(o, s, scan, d, proc)) return 1;
   } else {
-    const int ret = o.input_mode == InputMode::kRgbFile || o.input_mode == InputMode::kThreeShot
+    const int ret = o.input_mode == negicc::InputMode::kRgbFile || o.input_mode == negicc::InputMode::kThreeShot
                         ? decode_rgb_file(o, s, scan, d, proc)
                         : decode_raw(o, s, scan, d, unpacked_probe, proc);
     if (ret) return 1;
@@ -3864,7 +3875,7 @@ int decode(const Options& o, Setup& s, Scan& scan) {
     // read its half size (adapt_half_size).
     if (adapts_light(s)) {
       if (!proc->imgdata.image || !(d.half_white > 0.0)) {
-        log_error("--light_source tri with a light of its own: the decoded image has no clipping level to convert it "
+        negicc::log_error("--light_source tri with a light of its own: the decoded image has no clipping level to convert it "
                   "against\n");
         proc->free_image();
         delete proc;
@@ -3889,8 +3900,8 @@ int decode(const Options& o, Setup& s, Scan& scan) {
   scan.cfa = use_cfa_pipeline;
   scan.orig_w = orig_w;
   scan.orig_h = orig_h;
-  log_info("ISO Speed: %f\n", proc->imgdata.other.iso_speed);
-  log_info("Shutter Speed: %f\n", proc->imgdata.other.shutter);
+  negicc::log_info("ISO Speed: %f\n", proc->imgdata.other.iso_speed);
+  negicc::log_info("Shutter Speed: %f\n", proc->imgdata.other.shutter);
   return 0;
 }
 
@@ -3901,7 +3912,7 @@ int begin_conversion(const Options& o, const Setup& s, Conversion& c) {
   c.exposure_comp = o.exposure_comp;
   c.gain_g = o.gain_g;
   c.gain_b = o.gain_b;
-  c.knee = kKnee;
+  c.knee = negicc::kKnee;
 
   // The sidecar records the bundle's film base. The film base scale of the input matrix is 1: a bundle conversion's
   // film base (the scan's, else the bundle's) is in the station's merged matrix (solve).
@@ -3919,11 +3930,11 @@ int begin_conversion(const Options& o, const Setup& s, Conversion& c) {
     c.film_base_source = "bundle";
   }
 
-  if (o.exposure_given) c.pin_mask |= PIN_E;
-  if (o.gain_g_given) c.pin_mask |= PIN_G;
-  if (o.gain_b_given) c.pin_mask |= PIN_B;
+  if (o.exposure_given) c.pin_mask |= negicc::PIN_E;
+  if (o.gain_g_given) c.pin_mask |= negicc::PIN_G;
+  if (o.gain_b_given) c.pin_mask |= negicc::PIN_B;
 
-  adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff,
+  negicc::adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff,
                            c.exposure_comp,
                            c.gain_g, c.gain_b,
                            c.profile_film_base_rgb,
@@ -3940,11 +3951,11 @@ int render(const Options& o, const Setup& s, Scan& scan, Backend& backend) {
   const Region& r = scan.cfa_region;
   int norm_rot = r.rot_cw;
   bool norm_hf = r.hflip, norm_vf = r.vflip;
-  normalize_rotation(norm_rot, norm_hf, norm_vf);
+  negicc::normalize_rotation(norm_rot, norm_hf, norm_vf);
   const bool swap_dims = (norm_rot == 90 || norm_rot == 270);
   const int dst_w = swap_dims ? r.h : r.w;
   const int dst_h = swap_dims ? r.w : r.h;
-  log_info(scan.mosaic.n_frames == 1 ? "Debayer quality: grain-aware\n" : "Merging 4 images...\n");
+  negicc::log_info(scan.mosaic.n_frames == 1 ? "Debayer quality: grain-aware\n" : "Merging 4 images...\n");
   // A mosaic is freed once it is not needed any more: after the render, or as soon as the backend has its own copy of
   // it. Frame 0 is LibRaw's raw buffer (proc keeps its metadata); a pixel shift's other three are their own.
   bool freed[4] = {false, false, false, false};
@@ -3977,7 +3988,7 @@ int render(const Options& o, const Setup& s, Scan& scan, Backend& backend) {
   proc->imgdata.sizes.iheight = dst_h;
   proc->imgdata.idata.colors = 3;
   proc->imgdata.params.output_bps = 16;
-  log_info("Processed image size: %dx%d\n", dst_w, dst_h);
+  negicc::log_info("Processed image size: %dx%d\n", dst_w, dst_h);
   scan.t_raw_decode_ms += (omp_get_wtime() - t_step5_debayer_0) * 1000.0;
   return 0;
 }
@@ -3992,12 +4003,12 @@ int render(const Options& o, const Setup& s, Scan& scan, Backend& backend) {
 // turns them into the absolute exposure and gains on the crosstalk (the sidecar's matrix.*) and back.
 // station_base is that merged matrix and row_scale its rows' scales; both are left as they are without a bundle.
 static void bundle_station_base(Setup& s, Scan& scan, float station_base[9], double row_scale[3]) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   LibRaw* proc = scan.proc.get();
   if (s.is_bundle) {
-    double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+    double scan_shutter_s = negicc::kDefaultScanShutterS, scan_iso = negicc::kDefaultScanIso;
     scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
-    compute_station_merged_matrix(bundle, scan_shutter_s, scan_iso, scan.film_base_rgb(),
+    negicc::compute_station_merged_matrix(bundle, scan_shutter_s, scan_iso, scan.film_base_rgb(),
                                   scan.film_base_rgb() != nullptr, station_base, nullptr, row_scale);
   }
 }
@@ -4019,12 +4030,12 @@ static bool check_solve_inputs(Setup& s, Conversion& c) {
     // Without the search a bundle converts with the given values: prepare runs the search unless --target, -E and
     // both gains are all given.
     if (s.manual_target_idx < 0 || !s.exposure_given) {
-      log_error("Internal error: a bundle conversion without the search lacks --target or -E\n");
+      negicc::log_error("Internal error: a bundle conversion without the search lacks --target or -E\n");
       return false;
     }
   } else if (!s.is_bundle) {
-    if (!s.film_prof_arg.empty() && !load_film_profile(s.film_prof_arg, c.film_prof)) {
-      log_error("Cannot load film profile %s\n", control_escaped(s.film_prof_arg).c_str());
+    if (!s.film_prof_arg.empty() && !negicc::load_film_profile(s.film_prof_arg, c.film_prof)) {
+      negicc::log_error("Cannot load film profile %s\n", negicc::control_escaped(s.film_prof_arg).c_str());
       return false;
     }
   }
@@ -4034,7 +4045,7 @@ static bool check_solve_inputs(Setup& s, Conversion& c) {
 // The knobs' result, when they were solved.
 static void log_knobs(const Options& o, const Scan& scan) {
   if (!scan.cand.has_knob_res) return;
-  log_info("Knobs (brightness %+.2f, tint %+.2f, warmth %+.2f%s): grey L*=%.2f a*=%.2f b*=%.2f -> E %.4f g %.4f "
+  negicc::log_info("Knobs (brightness %+.2f, tint %+.2f, warmth %+.2f%s): grey L*=%.2f a*=%.2f b*=%.2f -> E %.4f g %.4f "
            "b %.4f\n",
            o.brightness, o.tint, o.warmth, scan.cand.knob_res.limited ? ", limited" : "",
            scan.cand.knob_res.grey_lab[0], scan.cand.knob_res.grey_lab[1], scan.cand.knob_res.grey_lab[2],
@@ -4045,8 +4056,8 @@ static void log_knobs(const Options& o, const Scan& scan) {
 // conversion without the knobs, for the tone stage's check, which logs nothing.
 static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& c, const float station_base[9],
                             const double row_scale[3], bool quiet) {
-  ProfileBundle& bundle = s.bundle;
-  const ParamSearchResult& res = scan.cand.auto_res;
+  negicc::ProfileBundle& bundle = s.bundle;
+  const negicc::ParamSearchResult& res = scan.cand.auto_res;
   c.bundle_target_idx = res.target_idx;
   c.bundle_target_name = res.target_name;
   if (c.bundle_target_idx >= 0 && (size_t)c.bundle_target_idx < bundle.targets.size()) {
@@ -4054,20 +4065,20 @@ static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& 
   }
   // The search's E, g and b (after the curve fit's re-meter where the fit runs), moved by the knobs when
   // given, converted as the station converts them (the sidecar's cli_equivalent reproduces it).
-  const ConversionParams& p = scan.cand.params();
+  const negicc::ConversionParams& p = scan.cand.params();
   const float fe = scan.cand.has_knob_res ? scan.cand.knob_res.e : p.e;
   const float fg = scan.cand.has_knob_res ? scan.cand.knob_res.g : p.g;
   const float fb = scan.cand.has_knob_res ? scan.cand.knob_res.b : p.b;
   apply_station(c, station_base, row_scale, fe, fg, fb);
   if (!quiet && !(s.has_cached_sidecar && s.cached_sidecar.is_auto)) {
-    const std::string auto_label = res.target_name.empty() ? std::string("print") : control_escaped(res.target_name);
-    log_info("Auto: %s E %.4f g %.4f b %.4f (resid %.4f, %s), %d inferences\n",
+    const std::string auto_label = res.target_name.empty() ? std::string("print") : negicc::control_escaped(res.target_name);
+    negicc::log_info("Auto: %s E %.4f g %.4f b %.4f (resid %.4f, %s), %d inferences\n",
              auto_label.c_str(), res.params.e, res.params.g, res.params.b, res.residual,
              to_string(res.status), res.inferences);
     auto ms = [](std::chrono::steady_clock::duration d) {
       return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
     };
-    log_info("Timings (ms): render %lld, infer %lld, residual %lld, search %lld, total %lld\n",
+    negicc::log_info("Timings (ms): render %lld, infer %lld, residual %lld, search %lld, total %lld\n",
            ms(res.render_time), ms(res.infer_time), ms(res.residual_time), ms(res.search_time),
            ms(res.total_time));
   }
@@ -4075,10 +4086,10 @@ static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& 
     // The conversion without the knobs (Scan::has_plain), for the tone stage's check (solve logs it).
   } else {
     if (scan.cand.has_curve_params && scan.cand.curve_fit.fallback) {
-      log_info("Curve fit fell back (%s): no curves; E %.4f g %.4f b %.4f on the bracket's profile\n",
+      negicc::log_info("Curve fit fell back (%s): no curves; E %.4f g %.4f b %.4f on the bracket's profile\n",
                scan.cand.curve_fit.fallback, p.e, p.g, p.b);
     } else if (scan.cand.has_curve_params) {
-      log_info("Fitted curves: E %.4f g %.4f b %.4f on the combined profile\n", p.e, p.g, p.b);
+      negicc::log_info("Fitted curves: E %.4f g %.4f b %.4f on the combined profile\n", p.e, p.g, p.b);
     }
     log_knobs(o, scan);
     if (!s.print_id.empty()) {
@@ -4087,13 +4098,13 @@ static void solve_from_auto(const Options& o, Setup& s, Scan& scan, Conversion& 
       const bool has_brackets = !s.print.continuum.a_mid.empty() && !bundle.targets.empty();
       const std::string loc =
           has_brackets
-              ? "nearest " + control_escaped(bundle.targets[nearest_bracket(s.print.continuum.a_mid, s.print_a)].name)
+              ? "nearest " + negicc::control_escaped(bundle.targets[negicc::nearest_bracket(s.print.continuum.a_mid, s.print_a)].name)
               : std::string("bracketless, zero tilt");
       const char* unit_note = bundle.has_standard_density ? "" : " [synthetic neutral scale, not APD]";
-      log_info("Print: A %.6g%s g %.9g b %.9g (E held; %s)%s\n\n", s.print_a, unit_note, fg, fb, loc.c_str(),
+      negicc::log_info("Print: A %.6g%s g %.9g b %.9g (E held; %s)%s\n\n", s.print_a, unit_note, fg, fb, loc.c_str(),
                scan.cand.has_knob_res ? ", moved by the knobs" : "");
     } else {
-      log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g --target %d\n\n", fe, fg, fb, c.bundle_target_idx);
+      negicc::log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g --target %d\n\n", fe, fg, fb, c.bundle_target_idx);
     }
   }
 }
@@ -4103,49 +4114,49 @@ static void log_dino_solve(Setup& s, const Conversion& c, int max_iters) {
   std::string pins_str = "none";
   if (c.pin_mask != 0) {
     pins_str = "";
-    if (c.pin_mask & PIN_E) pins_str += "E ";
-    if (c.pin_mask & PIN_G) pins_str += "g ";
-    if (c.pin_mask & PIN_B) pins_str += "b";
+    if (c.pin_mask & negicc::PIN_E) pins_str += "E ";
+    if (c.pin_mask & negicc::PIN_G) pins_str += "g ";
+    if (c.pin_mask & negicc::PIN_B) pins_str += "b";
     if (!pins_str.empty() && pins_str.back() == ' ') pins_str.pop_back();
   }
-  log_info("\nDINOv3 solver: grid %dx%d (%dx%d), backend %s, E_c %.3f, bounds [%.3f, %.3f], max iters %d, "
+  negicc::log_info("\nDINOv3 solver: grid %dx%d (%dx%d), backend %s, E_c %.3f, bounds [%.3f, %.3f], max iters %d, "
            "pins %s\n",
          c.dino_res.grid_w, c.dino_res.grid_h, c.dino_res.target_w, c.dino_res.target_h,
          s.engine.backend_name(), c.dino_res.e_center, c.dino_res.bounds_lo, c.dino_res.bounds_hi,
          max_iters, pins_str.c_str());
   if (c.dino_res.anchor_clamped) {
-    log_warn("ANCHOR_CLAMPED (median L* 50 not reached within E_c 2^[-4, 4])\n");
+    negicc::log_warn("ANCHOR_CLAMPED (median L* 50 not reached within E_c 2^[-4, 4])\n");
   }
-  log_info(" it      E      g      b   resid    L_L    L_a    L_b  clip%%  P_clip  P_anch       J\n");
+  negicc::log_info(" it      E      g      b   resid    L_L    L_a    L_b  clip%%  P_clip  P_anch       J\n");
   for (const auto& it : c.dino_res.iterations) {
     if (it.residual < 0.0f) {
-      log_info("  %c  %5.3f  %5.3f  %5.3f       -  %5.3f  %5.3f  %5.3f  %5.2f  %6.3f  %6.3f  %6.3f\n",
+      negicc::log_info("  %c  %5.3f  %5.3f  %5.3f       -  %5.3f  %5.3f  %5.3f  %5.2f  %6.3f  %6.3f  %6.3f\n",
              it.tag, it.e, it.g, it.b, it.loss_L, it.loss_a, it.loss_b, it.clip_pct,
              it.penalty_clip, it.penalty_anchor, it.objective);
     } else {
-      log_info("  %c  %5.3f  %5.3f  %5.3f  %6.3f  %5.3f  %5.3f  %5.3f  %5.2f  %6.3f  %6.3f  %6.3f\n",
+      negicc::log_info("  %c  %5.3f  %5.3f  %5.3f  %6.3f  %5.3f  %5.3f  %5.3f  %5.2f  %6.3f  %6.3f  %6.3f\n",
              it.tag, it.e, it.g, it.b, it.residual, it.loss_L, it.loss_a, it.loss_b, it.clip_pct,
              it.penalty_clip, it.penalty_anchor, it.objective);
     }
   }
-  log_info("Status: %s after %d inferences (best it %d, resid %.3f)\n",
+  negicc::log_info("Status: %s after %d inferences (best it %d, resid %.3f)\n",
          c.dino_res.status.c_str(), c.dino_res.total_inferences, c.dino_res.best_iteration,
          c.dino_res.best_residual);
-  log_info("Solved (relative): E %.3f g %.3f b %.3f\n",
+  negicc::log_info("Solved (relative): E %.3f g %.3f b %.3f\n",
          c.dino_res.solved_relative.e, c.dino_res.solved_relative.g, c.dino_res.solved_relative.b);
-  log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g\n", c.dino_res.solved_absolute.e,
+  negicc::log_info("Solved: -E %.9g --gain_g %.9g --gain_b %.9g\n", c.dino_res.solved_absolute.e,
            c.dino_res.solved_absolute.g, c.dino_res.solved_absolute.b);
   if (c.dino_res.solved_relative.g < 0.5f || c.dino_res.solved_relative.g > 2.0f ||
       c.dino_res.solved_relative.b < 0.5f || c.dino_res.solved_relative.b > 2.0f) {
-    log_warn("GAIN_RANGE (relative g or b outside [0.5, 2.0])\n");
+    negicc::log_warn("GAIN_RANGE (relative g or b outside [0.5, 2.0])\n");
   }
   if (c.dino_res.best_iteration >= 0 && (size_t)c.dino_res.best_iteration + 1 < c.dino_res.iterations.size()) {
     const auto& bit = c.dino_res.iterations[c.dino_res.best_iteration + 1];
     float log2_ratio = (bit.e > 0.0f) ? std::log2(bit.e) : 0.0f;
-    log_info("Penalties: clip %.3f (%.2f%% %s 2.50%%), anchor %.3f (log2(E/E_c) %+.3f)\n",
+    negicc::log_info("Penalties: clip %.3f (%.2f%% %s 2.50%%), anchor %.3f (log2(E/E_c) %+.3f)\n",
            bit.penalty_clip, bit.clip_pct, bit.clip_pct <= 2.5f ? "<=" : ">", bit.penalty_anchor, log2_ratio);
   }
-  log_info("Timings (ms): views %.1f, render %.1f, infer %.1f, residual %.1f, search %.1f\n\n",
+  negicc::log_info("Timings (ms): views %.1f, render %.1f, infer %.1f, residual %.1f, search %.1f\n\n",
          c.dino_res.timing_views_ms, c.dino_res.timing_render_ms, c.dino_res.timing_infer_ms,
          c.dino_res.timing_residual_ms, c.dino_res.timing_search_ms);
 }
@@ -4157,16 +4168,16 @@ static bool solve_single_profile(const Options& o, Setup& s, Scan& scan, Convers
   const std::vector<int> unit_fb = {1, 1, 1};
   // The single-bracket solver, on an ICC profile (a bundle's search is the bundle search).
   if (!c.film_prof.data.has_profile) {
-    log_error("The parameter search requires a film profile to evaluate intent losses.\n");
+    negicc::log_error("The parameter search requires a film profile to evaluate intent losses.\n");
     return false;
   }
 
-  SolverConfig cfg;
+  negicc::SolverConfig cfg;
   cfg.knee = c.knee;
   cfg.prof = &c.film_prof.data;
 
   const int max_iters = o.dino_iters;
-  const IntentGains user_gains{c.exposure_comp, c.gain_g, c.gain_b};
+  const negicc::IntentGains user_gains{c.exposure_comp, c.gain_g, c.gain_b};
 
   // The base E, g, b: a previous run's (<output>.json, with the knobs) or the solver's absolute ones.
   float base_e = 1.0f, base_g = 1.0f, base_b = 1.0f;
@@ -4178,15 +4189,15 @@ static bool solve_single_profile(const Options& o, Setup& s, Scan& scan, Convers
     // TODO: Run `solve_dinov3_intent` on a half-size view of the frame instead of the full-resolution `scan.rgb3`
     // buffer once single-target solver baselines are updated.
     const bool solve_ok = scan.cfa
-        ? solve_dinov3_intent(s.engine, cfg, c.merged_matrix,
+        ? negicc::solve_dinov3_intent(s.engine, cfg, c.merged_matrix,
                               negicc::RgbView::from_interleaved_rgb(
                                   scan.rgb3.data(), proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight),
                               user_gains, c.pin_mask, max_iters, c.dino_res)
-        : solve_dinov3_intent(s.engine, cfg, c.merged_matrix, (const uint16_t (*)[4])proc->imgdata.image,
+        : negicc::solve_dinov3_intent(s.engine, cfg, c.merged_matrix, (const uint16_t (*)[4])proc->imgdata.image,
                               proc->imgdata.sizes.iwidth, proc->imgdata.sizes.iheight,
                               user_gains, c.pin_mask, max_iters, c.dino_res);
     if (!solve_ok) {
-      log_error("DINOv3 intent solver failed.\n");
+      negicc::log_error("DINOv3 intent solver failed.\n");
       return false;
     }
 
@@ -4201,9 +4212,9 @@ static bool solve_single_profile(const Options& o, Setup& s, Scan& scan, Convers
     scan.cand.knob_base[0] = base_e;
     scan.cand.knob_base[1] = base_g;
     scan.cand.knob_base[2] = base_b;
-    if (!solve_grey_knobs(c.film_prof.data, base_e, base_g, base_b, o.brightness, o.tint, o.warmth,
+    if (!negicc::solve_grey_knobs(c.film_prof.data, base_e, base_g, base_b, o.brightness, o.tint, o.warmth,
                           scan.cand.knob_res)) {
-      log_error("Failed to solve grey-point knobs\n");
+      negicc::log_error("Failed to solve grey-point knobs\n");
       return false;
     }
     scan.cand.has_knob_res = true;
@@ -4215,7 +4226,7 @@ static bool solve_single_profile(const Options& o, Setup& s, Scan& scan, Convers
   c.exposure_comp = final_e;
   c.gain_g = final_g;
   c.gain_b = final_b;
-  adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff, c.exposure_comp, c.gain_g, c.gain_b,
+  negicc::adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff, c.exposure_comp, c.gain_g, c.gain_b,
                            c.profile_film_base_rgb, unit_fb, c.merged_matrix);
   return true;
 }
@@ -4224,14 +4235,14 @@ static bool solve_single_profile(const Options& o, Setup& s, Scan& scan, Convers
 // station's.
 static void solve_given_bundle(const Options& o, Setup& s, Scan& scan, Conversion& c, const float station_base[9],
                                const double row_scale[3]) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   LibRaw* proc = scan.proc.get();
   c.bundle_target_idx = s.manual_target_idx;
-  log_info("Selected target: %s\n", control_escaped(bundle.targets[c.bundle_target_idx].display_name).c_str());
+  negicc::log_info("Selected target: %s\n", negicc::control_escaped(bundle.targets[c.bundle_target_idx].display_name).c_str());
   c.bundle_target_name = bundle.targets[c.bundle_target_idx].name;
   c.film_prof = bundle.targets[c.bundle_target_idx].film_prof;
   // The given values are the station's.
-  double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+  double scan_shutter_s = negicc::kDefaultScanShutterS, scan_iso = negicc::kDefaultScanIso;
   scan.scan_exposure(*proc, scan_shutter_s, scan_iso);
   if (scan.cand.has_knob_res) {
     apply_station(c, station_base, row_scale, scan.cand.knob_res.e, scan.cand.knob_res.g, scan.cand.knob_res.b);
@@ -4247,22 +4258,22 @@ static bool solve_given_knobs(const Options& o, Setup& s, Scan& scan, Conversion
   // A single ICC profile with given gains: the knobs move the given (absolute) E, g and b through that profile, as
   // they move the solver's result above.
   if (!c.film_prof.data.has_profile) {
-    log_error("--brightness, --tint and --warmth need the film profile to solve the grey point\n");
+    negicc::log_error("--brightness, --tint and --warmth need the film profile to solve the grey point\n");
     return false;
   }
   scan.cand.knob_base[0] = c.exposure_comp;
   scan.cand.knob_base[1] = c.gain_g;
   scan.cand.knob_base[2] = c.gain_b;
-  if (!solve_grey_knobs(c.film_prof.data, c.exposure_comp, c.gain_g, c.gain_b, o.brightness, o.tint, o.warmth,
+  if (!negicc::solve_grey_knobs(c.film_prof.data, c.exposure_comp, c.gain_g, c.gain_b, o.brightness, o.tint, o.warmth,
                         scan.cand.knob_res)) {
-    log_error("Failed to solve grey-point knobs\n");
+    negicc::log_error("Failed to solve grey-point knobs\n");
     return false;
   }
   scan.cand.has_knob_res = true;
   c.exposure_comp = scan.cand.knob_res.e;
   c.gain_g = scan.cand.knob_res.g;
   c.gain_b = scan.cand.knob_res.b;
-  adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff, c.exposure_comp, c.gain_g, c.gain_b,
+  negicc::adjust_correction_matrix(s.r_coeff, s.g_coeff, s.b_coeff, c.exposure_comp, c.gain_g, c.gain_b,
                            c.profile_film_base_rgb, unit_fb, c.merged_matrix);
   log_knobs(o, scan);
   return true;
@@ -4274,7 +4285,7 @@ static bool apply_print_conversion(Setup& s, Conversion& c, const float station_
   c.film_prof = s.print.prof;
   c.embedded_icc = s.print.icc;
   if (!std::isfinite(s.print_a) || !c.station_params) {
-    log_error("Internal error: a print without its search's A, g and b\n");
+    negicc::log_error("Internal error: a print without its search's A, g and b\n");
     return false;
   }
   // The print's g and b in its input curves, after the knee (dL_c = -log10(unknee(x) g_c / n0)), and the matrix at E
@@ -4284,7 +4295,7 @@ static bool apply_print_conversion(Setup& s, Conversion& c, const float station_
   const double gains[3] = {1.0, (double)(*c.station_params)[1], (double)(*c.station_params)[2]};
   negicc::candidate_matrix(station_base, (*c.station_params)[0], 1.0f, 1.0f, c.merged_matrix);
   s.print.continuum.set_curves_at(s.print_a, c.film_prof, gains);
-  set_print_icc_curves(c.embedded_icc, s.print.continuum.curves_at(s.print_a, gains, kPrintIccPoints));
+  negicc::set_print_icc_curves(c.embedded_icc, s.print.continuum.curves_at(s.print_a, gains, negicc::kPrintIccPoints));
   return true;
 }
 
@@ -4295,7 +4306,7 @@ static bool set_rolloff_shoulder(Scan& scan, Conversion& c, bool quiet) {
   // half-size frame), so given values (cli_equivalent) reproduce it: Auto's result and given values were measured
   // in decode.
   if (!scan.cand.has_rolloff) {
-    log_error("Internal error: the roll-off was not measured\n");
+    negicc::log_error("Internal error: the roll-off was not measured\n");
     return false;
   }
   c.shoulder.x_hi = scan.cand.rolloff_x_hi;
@@ -4309,12 +4320,12 @@ static bool set_rolloff_shoulder(Scan& scan, Conversion& c, bool quiet) {
     c.shoulder.has_knee = true;
     c.shoulder.knee = pc.shoulder_x_k;
   }
-  if (!quiet) log_info("Roll-off: q995 %.3f, x_hi %.3f (sRGB output only)\n", q995, c.shoulder.x_hi);
+  if (!quiet) negicc::log_info("Roll-off: q995 %.3f, x_hi %.3f (sRGB output only)\n", q995, c.shoulder.x_hi);
   return true;
 }
 
 static int solve_one(const Options& o, Setup& s, Scan& scan, Conversion& c, bool quiet = false) {
-  ProfileBundle& bundle = s.bundle;
+  negicc::ProfileBundle& bundle = s.bundle;
   float station_base[9];
   double row_scale[3] = {1.0, 1.0, 1.0};
   bundle_station_base(s, scan, station_base, row_scale);
@@ -4355,27 +4366,27 @@ static void candidate_tone_check(const Options& o, Scan& scan, const Conversion&
   const uint16_t* rgb = !scan.rgb3.empty() ? scan.rgb3.data() : &tp->imgdata.image[0][0];
   const int stride = !scan.rgb3.empty() ? 3 : 4;
   const int iw = tp->imgdata.sizes.iwidth, ih = tp->imgdata.sizes.iheight;
-  const negicc::PipelineConfig pc = make_pipeline_config(cc.film_prof.data, cc.knee, cc.shoulder.x_hi, ENCODE_SRGB);
-  const std::vector<negicc::Rgb> sample = tone_clip_sample(pc, cc.merged_matrix, rgb, iw, ih, stride);
+  const negicc::PipelineConfig pc = negicc::make_pipeline_config(cc.film_prof.data, cc.knee, cc.shoulder.x_hi, negicc::ENCODE_SRGB);
+  const std::vector<negicc::Rgb> sample = negicc::tone_clip_sample(pc, cc.merged_matrix, rgb, iw, ih, stride);
   t = ToneCheck{};
   t.valid = true;
-  tone_clip_shares(pc, sample, nullptr, &t.white_before, &t.black_before);
+  negicc::tone_clip_shares(pc, sample, nullptr, &t.white_before, &t.black_before);
   t.curve = scan.cand.tone_curve;
   double wa = 0.0, ka = 0.0;
-  const ToneStagePlan& plan = scan.cand.tone_stage;
+  const negicc::ToneStagePlan& plan = scan.cand.tone_stage;
   if (plan.planned && !plan.preview.empty()) {
-    t.curve = tone_plan_for_image(scan.cand.tone_plan.render, plan.pred_mean[ToneHead::kL2],
-                                  plan.pred_mean[ToneHead::kL98], plan.pred_mean[ToneHead::kR9010], pc, sample,
+    t.curve = negicc::tone_plan_for_image(scan.cand.tone_plan.render, plan.pred_mean[negicc::ToneHead::kL2],
+                                  plan.pred_mean[negicc::ToneHead::kL98], plan.pred_mean[negicc::ToneHead::kR9010], pc, sample,
                                   t.white_before, t.black_before, scan.cand.tone_plan.curve,
                                   scan.cand.tone_plan.targets, &t.targets, &t.share, &t.shadow_share, o.tone_fallback,
                                   &t.fell_back, &wa, &ka);
     // Shares that move nothing apply no curve (convert): the sample's shares after the stage are those before it.
-    if (tone_moves_nothing(t.share, t.shadow_share)) {
+    if (negicc::tone_moves_nothing(t.share, t.shadow_share)) {
       wa = t.white_before;
       ka = t.black_before;
     }
   } else {
-    tone_clip_shares(pc, sample, &t.curve, &wa, &ka);
+    negicc::tone_clip_shares(pc, sample, &t.curve, &wa, &ka);
   }
   shares[0] = t.white_before;
   shares[1] = t.black_before;
@@ -4393,8 +4404,8 @@ static bool knob_free_tone_check(const Options& o, Setup& s, Scan& scan, const C
     candidate_tone_check(o, scan, c, t, shares);
     return true;
   }
-  ParsedFilmProfile& prof = s.bundle.targets[c.bundle_target_idx].film_prof;
-  ParsedFilmProfile knob_prof;
+  negicc::ParsedFilmProfile& prof = s.bundle.targets[c.bundle_target_idx].film_prof;
+  negicc::ParsedFilmProfile knob_prof;
   if (scan.cand.has_plain_prof) {
     knob_prof = prof;
     prof = scan.cand.plain_prof;
@@ -4410,7 +4421,7 @@ static bool knob_free_tone_check(const Options& o, Setup& s, Scan& scan, const C
   if (ok) {
     candidate_tone_check(o, scan, cp, t, shares);
     t.without_knobs = true;
-    log_info("Tone stage check without the knobs (-E %.9g --gain_g %.9g --gain_b %.9g --target %d): the knobs act "
+    negicc::log_info("Tone stage check without the knobs (-E %.9g --gain_g %.9g --gain_b %.9g --target %d): the knobs act "
              "under its curve\n", cp.station_params ? (*cp.station_params)[0] : 0.0f,
              cp.station_params ? (*cp.station_params)[1] : 0.0f, cp.station_params ? (*cp.station_params)[2] : 0.0f,
              cp.bundle_target_idx);
@@ -4457,7 +4468,7 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   a.prof0 = bp->result_prof0;
   switch_candidate(s, scan, a, *bp);
   Conversion cb = c0;
-  log_info("The shadow alternative (%s), converted to compare:\n", control_escaped(bp->auto_res.target_name).c_str());
+  negicc::log_info("The shadow alternative (%s), converted to compare:\n", negicc::control_escaped(bp->auto_res.target_name).c_str());
   const bool b_ok = solve_one(o, s, scan, cb) == 0 && knob_free_tone_check(o, s, scan, c0, cb, tb, ch.alternative);
   bool no_higher = b_ok, lower = false;
   for (int i = 0; b_ok && i < 4; ++i) {
@@ -4473,14 +4484,14 @@ int solve(const Options& o, Setup& s, Scan& scan, Conversion& c) {
     switch_candidate(s, scan, *bp, a);
     scan.tone_check = ta;
     if (c.station_params) {   // the conversion is the result's again, not the alternative's solved above
-      log_info("Solved (the result, kept): -E %.9g --gain_g %.9g --gain_b %.9g --target %d\n",
+      negicc::log_info("Solved (the result, kept): -E %.9g --gain_g %.9g --gain_b %.9g --target %d\n",
                (*c.station_params)[0], (*c.station_params)[1], (*c.station_params)[2], c.bundle_target_idx);
     }
   }
   ch.check_ms = (omp_get_wtime() - t0) * 1000.0;
-  log_info("Shadow alternative %s: %s; at white %.4f%% -> %.4f%% and at black %.4f%% -> %.4f%% (the result), "
+  negicc::log_info("Shadow alternative %s: %s; at white %.4f%% -> %.4f%% and at black %.4f%% -> %.4f%% (the result), "
            "%.4f%% -> %.4f%% and %.4f%% -> %.4f%% (the alternative) on the clip check's sample; %.0f ms\n",
-           control_escaped(bp->auto_res.target_name).c_str(), ch.kept_alternative ? "taken" : "not taken",
+           negicc::control_escaped(bp->auto_res.target_name).c_str(), ch.kept_alternative ? "taken" : "not taken",
            100.0 * ch.result[0], 100.0 * ch.result[2], 100.0 * ch.result[1], 100.0 * ch.result[3],
            100.0 * ch.alternative[0], 100.0 * ch.alternative[2], 100.0 * ch.alternative[1], 100.0 * ch.alternative[3],
            ch.check_ms);
@@ -4496,18 +4507,18 @@ static int convert_density(const Options& o, const Setup& s, Scan& scan, Convers
   // The density output (the print part of negicc.h): the film base's merged matrix as the station builds it
   // (crosstalk correction and film base scale, the scan's exposure ratio with the bundle's own base), E = g = b = 1,
   // then the log and the measure's matrix. No knee, no film profile.
-  out.encoding = ENCODE_DENSITY;
+  out.encoding = negicc::ENCODE_DENSITY;
   const double t_start = omp_get_wtime();
-  double scan_shutter_s = kDefaultScanShutterS, scan_iso = kDefaultScanIso;
+  double scan_shutter_s = negicc::kDefaultScanShutterS, scan_iso = negicc::kDefaultScanIso;
   scan.scan_exposure(*scan.proc, scan_shutter_s, scan_iso);
   DensityOutput& d = c.density;
-  compute_station_merged_matrix(s.bundle, scan_shutter_s, scan_iso, scan.film_base_rgb(),
+  negicc::compute_station_merged_matrix(s.bundle, scan_shutter_s, scan_iso, scan.film_base_rgb(),
                                 scan.film_base_rgb() != nullptr, d.merged, nullptr, nullptr);
   d.base_level = s.bundle.normalization_target / 65535.0;
-  d.encoding = density_encoding(o.output_dpx, o.density_measure);
-  const DensityMatrix& dm = s.bundle.density_matrix[o.density_measure];
+  d.encoding = negicc::density_encoding(o.output_dpx, o.density_measure);
+  const negicc::DensityMatrix& dm = s.bundle.density_matrix[o.density_measure];
   const RgbInput img = scan.image();
-  density_encode_in_place(img.pixels, img.width, img.height, img.channels, d.merged, d.base_level, dm.m, d.encoding,
+  negicc::density_encode_in_place(img.pixels, img.width, img.height, img.channels, d.merged, d.base_level, dm.m, d.encoding,
                           d.clip);
   const double px = (double)std::max<uint64_t>(1, d.clip.pixels);
   // The film base is the zero of a density file. Read from a capture or the scan's rebate it is measured; taken from
@@ -4517,15 +4528,15 @@ static int convert_density(const Options& o, const Setup& s, Scan& scan, Convers
   // on white light, which takes no capture, a scan with the rebate in view (white_base_remedy).
   const char* remedy = s.white_light ? white_base_remedy(o) : triled_base_remedy(o);
   if (!scan.film_base.found || scan.film_base.source == "bundle") {
-    log_warn("the film base is the profile bundle's own, not this roll's: the densities are relative to another "
+    negicc::log_warn("the film base is the profile bundle's own, not this roll's: the densities are relative to another "
              "roll's base; %s\n", remedy);
   } else if (scan.film_base.source == "statistics") {
-    log_warn("the film base was estimated from the thinnest film on this frame, as no usable rebate was found%s: the "
+    negicc::log_warn("the film base was estimated from the thinnest film on this frame, as no usable rebate was found%s: the "
              "densities are too low wherever the frame has no unexposed film; %s\n",
              rebate_reason(scan.film_base).c_str(), remedy);
   }
   if (scan.print_floor_applied && scan.print_floor_k > 1.0f) {
-    log_warn("with --print, the density file is written against the film base raised %.3fx (the base as found: %s) "
+    negicc::log_warn("with --print, the density file is written against the film base raised %.3fx (the base as found: %s) "
              "to be no darker than the picture's thinnest film, as the print takes it, so that the CLF prints the "
              "picture's print; the same frame without --print is written against the base as found (the sidecar's "
              "film_base.print_floor)\n",
@@ -4539,25 +4550,25 @@ static int convert_density(const Options& o, const Setup& s, Scan& scan, Convers
       floor = std::max(floor, (double)d.clip.floor[k] / px);
     }
     if (low > 0.05) {
-      log_warn("%.1f%% of the output's pixels are thinner than the film base by more than the encoding holds. The "
+      negicc::log_warn("%.1f%% of the output's pixels are thinner than the film base by more than the encoding holds. The "
                "count is over the whole output: bare light beside the film counts too, so crop to the frame "
                "(--roi) before reading it as the film. If the output is the frame, the film base is probably too "
                "dark (see the sidecar's film_base)\n", 100.0 * low);
     }
     if (floor > 0.05) {
-      log_warn("%.1f%% of the pixels are at the density floor (%.1f): the film base is probably too bright, or the "
-               "scan is underexposed\n", 100.0 * floor, -std::log10(kDensityMinT));
+      negicc::log_warn("%.1f%% of the pixels are at the density floor (%.1f): the film base is probably too bright, or the "
+               "scan is underexposed\n", 100.0 * floor, -std::log10(negicc::kDensityMinT));
     }
   }
-  log_info("Density (%s, %d bits, code = %d + %d k D, k = %.2f %.2f %.2f): clamped below 0 %.3f%% %.3f%% %.3f%%, "
+  negicc::log_info("Density (%s, %d bits, code = %d + %d k D, k = %.2f %.2f %.2f): clamped below 0 %.3f%% %.3f%% %.3f%%, "
            "above %d %.3f%% %.3f%% %.3f%% of the pixels (R G B)\n",
-           density_measure_name(o.density_measure), d.encoding.bits, d.encoding.offset, d.encoding.scale,
+           negicc::density_measure_name(o.density_measure), d.encoding.bits, d.encoding.offset, d.encoding.scale,
            d.encoding.k[0], d.encoding.k[1], d.encoding.k[2],
            100.0 * d.clip.low[0] / px, 100.0 * d.clip.low[1] / px, 100.0 * d.clip.low[2] / px, d.encoding.max_code(),
            100.0 * d.clip.high[0] / px, 100.0 * d.clip.high[1] / px, 100.0 * d.clip.high[2] / px);
   const double t_end = omp_get_wtime();
   scan.t_full_conversion_ms = (t_end - t_start) * 1000.0;
-  log_info("Processing time: %f\n", t_end - t_start);
+  negicc::log_info("Processing time: %f\n", t_end - t_start);
   return 0;
 }
 
@@ -4568,46 +4579,46 @@ static bool choose_output_space(const Options& o, const Setup& s, OutputSpec& ou
   if (!o.colorspace.empty()) {
     const std::string& colorspace_str = o.colorspace;
     if (colorspace_str == "srgb") {
-      out.encoding = ENCODE_SRGB;
+      out.encoding = negicc::ENCODE_SRGB;
       out.attach_profile = "srgb";
-      log_info("Using elle sRGB TRC as output profile\n");
+      negicc::log_info("Using elle sRGB TRC as output profile\n");
     } else if (colorspace_str == "srgb-g10" || colorspace_str == "srgb-linear") {
-      out.encoding = ENCODE_SRGB_LINEAR;
+      out.encoding = negicc::ENCODE_SRGB_LINEAR;
       out.attach_profile = "srgb-g10";
-      log_info("Using elle sRGB Linear (Gamma = 1.0) as output profile\n");
+      negicc::log_info("Using elle sRGB Linear (Gamma = 1.0) as output profile\n");
     } else if (colorspace_str == "clay") {
       // The sRGB render's decisions, written in ClayRGB (D65): export_pc stays sRGB's.
       if (!clay_output(&out.wide)) {
-        log_error("Cannot read the embedded sRGB and ClayRGB profiles' colorants and curve\n");
+        negicc::log_error("Cannot read the embedded sRGB and ClayRGB profiles' colorants and curve\n");
         return false;
       }
-      out.encoding = ENCODE_CLAY;
+      out.encoding = negicc::ENCODE_CLAY;
       out.attach_profile = "clay";
-      log_info("Using elle ClayRGB (D65, gamma %.6f) as output profile\n", 1.0 / out.wide.inv_gamma);
+      negicc::log_info("Using elle ClayRGB (D65, gamma %.6f) as output profile\n", 1.0 / out.wide.inv_gamma);
     } else if (colorspace_str == "large") {
       // The sRGB render's decisions, written in LargeRGB / ROMM RGB (D50): export_pc stays sRGB's.
       if (!large_output(&out.wide)) {
-        log_error("Cannot read the embedded sRGB and LargeRGB profiles' colorants and curve\n");
+        negicc::log_error("Cannot read the embedded sRGB and LargeRGB profiles' colorants and curve\n");
         return false;
       }
-      out.encoding = ENCODE_LARGE;
+      out.encoding = negicc::ENCODE_LARGE;
       out.attach_profile = "large";
-      log_info("Using elle LargeRGB (ROMM RGB primaries, D50, gamma %.6f) as output profile\n",
+      negicc::log_info("Using elle LargeRGB (ROMM RGB primaries, D50, gamma %.6f) as output profile\n",
                1.0 / out.wide.inv_gamma);
     } else {
-      std::string resolved_custom = resolve_profile_path(colorspace_str);
+      std::string resolved_custom = negicc::resolve_profile_path(colorspace_str);
       out.custom = cmsOpenProfileFromFile(resolved_custom.c_str(), "r");
       if (!out.custom) {
-        log_error("Cannot read output ICC profile: %s\n", control_escaped(colorspace_str).c_str());
+        negicc::log_error("Cannot read output ICC profile: %s\n", negicc::control_escaped(colorspace_str).c_str());
         return false;
       }
       out.xyz = cmsCreateXYZProfile();   // an RGB profile with a transform from PCS XYZ (prepare checked it)
-      out.encoding = ENCODE_CUSTOM;
+      out.encoding = negicc::ENCODE_CUSTOM;
       out.attach_profile = resolved_custom;
-      log_info("Reading output ICC profile: %s\n", control_escaped(resolved_custom).c_str());
+      negicc::log_info("Reading output ICC profile: %s\n", negicc::control_escaped(resolved_custom).c_str());
     }
   } else if (s.has_profile) {
-    out.encoding = ENCODE_NONE;
+    out.encoding = negicc::ENCODE_NONE;
     if (!s.is_bundle) out.attach_profile = s.film_prof_arg;
   }
   return true;
@@ -4626,11 +4637,11 @@ static void convert_through_tone_stage(const Options& o, Scan& scan, const Conve
   // the export; a brighter knob gives a brighter result), not re-solved against the knobbed render, which would pull
   // the shadow level back to the prediction and undo the knob.
   scan.tone_applied = false;
-  const bool tone_here = scan.cand.has_tone && (out.encoding == ENCODE_SRGB || is_wide_encoding(out.encoding));
+  const bool tone_here = scan.cand.has_tone && (out.encoding == negicc::ENCODE_SRGB || is_wide_encoding(out.encoding));
   LibRaw* tp = scan.proc.get();
   uint16_t* rgb = !scan.rgb3.empty() ? scan.rgb3.data() : &tp->imgdata.image[0][0];
   const int stride = !scan.rgb3.empty() ? 3 : 4;
-  const ToneStagePlan& plan = scan.cand.tone_stage;
+  const negicc::ToneStagePlan& plan = scan.cand.tone_stage;
   const bool tone_plan_here = tone_here && plan.planned && !plan.preview.empty();
   const int iw = tp->imgdata.sizes.iwidth, ih = tp->imgdata.sizes.iheight;
   if (tone_here) {
@@ -4653,8 +4664,8 @@ static void convert_through_tone_stage(const Options& o, Scan& scan, const Conve
         scan.tone_fell_back = scan.tone_check.fell_back;
       }
     } else {
-      const std::vector<negicc::Rgb> sample = tone_clip_sample(export_pc, c.merged_matrix, rgb, iw, ih, stride);
-      tone_clip_shares(export_pc, sample, nullptr, &scan.tone_clip.white_before, &scan.tone_clip.black_before);
+      const std::vector<negicc::Rgb> sample = negicc::tone_clip_sample(export_pc, c.merged_matrix, rgb, iw, ih, stride);
+      negicc::tone_clip_shares(export_pc, sample, nullptr, &scan.tone_clip.white_before, &scan.tone_clip.black_before);
       if (scan.tone_check.valid) {
         // solve made the check without the knobs (knob_free_tone_check): its curve, under which the knobs act.
         scan.tone_curve = scan.tone_check.curve;
@@ -4666,8 +4677,8 @@ static void convert_through_tone_stage(const Options& o, Scan& scan, const Conve
         }
       } else if (tone_plan_here) {
         // This run's plan: its moves scaled where they would clip this image at either end (tone_plan_for_image).
-        scan.tone_curve = tone_plan_for_image(scan.cand.tone_plan.render, plan.pred_mean[ToneHead::kL2],
-                                              plan.pred_mean[ToneHead::kL98], plan.pred_mean[ToneHead::kR9010],
+        scan.tone_curve = negicc::tone_plan_for_image(scan.cand.tone_plan.render, plan.pred_mean[negicc::ToneHead::kL2],
+                                              plan.pred_mean[negicc::ToneHead::kL98], plan.pred_mean[negicc::ToneHead::kR9010],
                                               export_pc, sample, scan.tone_clip.white_before,
                                               scan.tone_clip.black_before, scan.cand.tone_plan.curve,
                                               scan.cand.tone_plan.targets, &scan.tone_targets, &scan.tone_share,
@@ -4676,21 +4687,21 @@ static void convert_through_tone_stage(const Options& o, Scan& scan, const Conve
       }
     }
     const double t_tone_1 = omp_get_wtime();
-    const ToneCurve& q = scan.tone_curve;
+    const negicc::ToneCurve& q = scan.tone_curve;
     // A plan whose kept shares move nothing applies no curve: the conversion without the stage (tone_moves_nothing).
-    scan.tone_moved_nothing = tone_plan_here && tone_moves_nothing(scan.tone_share, scan.tone_shadow_share);
+    scan.tone_moved_nothing = tone_plan_here && negicc::tone_moves_nothing(scan.tone_share, scan.tone_shadow_share);
     if (scan.tone_moved_nothing) {
       backend.convert(out, export_pc, c.merged_matrix, scan.image());
     } else {
-      const std::vector<float> lut = tone_table(q);
+      const std::vector<float> lut = negicc::tone_table(q);
       negicc::PipelineConfig tone_pc = export_pc;
       tone_pc.tone.lut = lut.data();
-      tone_pc.tone.n = kToneTableSize;
+      tone_pc.tone.n = negicc::kToneTableSize;
       backend.convert(out, tone_pc, c.merged_matrix, scan.image());
     }
     const double t_tone_2 = omp_get_wtime();
     // The shares after the stage on every pixel of the inner crop, as the clip check counts them.
-    const negicc::InnerCrop tic = negicc::compute_inner_crop(iw, ih, kToneClipCrop);
+    const negicc::InnerCrop tic = negicc::compute_inner_crop(iw, ih, negicc::kToneClipCrop);
     long long wa = 0, ka = 0;
 #pragma omp parallel for schedule(static) reduction(+ : wa, ka)
     for (int y = tic.y0; y < tic.y0 + tic.h; ++y) {
@@ -4707,13 +4718,13 @@ static void convert_through_tone_stage(const Options& o, Scan& scan, const Conve
     }
     scan.tone_applied = !scan.tone_moved_nothing;
     if (scan.tone_moved_nothing)
-      log_info("Tone stage: highlight and shadow shares 0, so no curve applied; inner crop at white %.4f%% -> %.4f%%, "
+      negicc::log_info("Tone stage: highlight and shadow shares 0, so no curve applied; inner crop at white %.4f%% -> %.4f%%, "
                "at black %.4f%% -> %.4f%%; %.0f ms checking the clipping, %.0f ms converting\n",
                100.0 * scan.tone_clip.white_before, 100.0 * scan.tone_clip.white_after,
                100.0 * scan.tone_clip.black_before, 100.0 * scan.tone_clip.black_after, 1000.0 * (t_tone_1 - t_tone_0),
                1000.0 * (t_tone_2 - t_tone_1));
     else
-      log_info("Tone stage: black %.3f white %.3f gamma %.4f contrast %.4f (highlight share %.3f); inner crop at "
+      negicc::log_info("Tone stage: black %.3f white %.3f gamma %.4f contrast %.4f (highlight share %.3f); inner crop at "
                "white %.4f%% -> %.4f%%, at black %.4f%% -> %.4f%%; %.0f ms checking the clipping, %.0f ms converting "
                "with the curve\n",
                q.black, q.white, q.gamma, q.contrast, scan.tone_share, 100.0 * scan.tone_clip.white_before,
@@ -4733,18 +4744,18 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
   // The shared pipeline (the colour pipeline part of negicc.h) with the frozen shoulder: the stage every consumer
   // runs. Only the sRGB encoding applies it.
   const negicc::PipelineConfig export_pc =
-      make_pipeline_config(c.film_prof.data, c.knee, c.shoulder.x_hi,
-                           is_wide_encoding(out.encoding) ? ENCODE_SRGB : out.encoding);
+      negicc::make_pipeline_config(c.film_prof.data, c.knee, c.shoulder.x_hi,
+                           is_wide_encoding(out.encoding) ? negicc::ENCODE_SRGB : out.encoding);
   convert_through_tone_stage(o, scan, c, out, export_pc, backend);
   scan.full_size_conversion = backend.convert_ran;
-  if (out.encoding == ENCODE_CUSTOM) {
+  if (out.encoding == negicc::ENCODE_CUSTOM) {
     cmsCloseProfile(out.xyz);
     cmsCloseProfile(out.custom);
     out.xyz = out.custom = nullptr;
   }
   const double t_end = omp_get_wtime();
   scan.t_full_conversion_ms = (t_end - t_start) * 1000.0;
-  log_info("Processing time: %f\n", t_end - t_start);
+  negicc::log_info("Processing time: %f\n", t_end - t_start);
   return 0;
 }
 
@@ -4756,8 +4767,8 @@ int convert(const Options& o, const Setup& s, Scan& scan, Conversion& c, Backend
 // reads again. Throws what the engine throws.
 static void ready_skin_engine(const Options& o, Setup& s, SkinRecord& rec) {
   if (!s.engine.is_loaded()) {
-    const EmbeddedFile* trt = find_embedded_backbone(true);
-    const EmbeddedFile* onnx = find_embedded_backbone(false);
+    const negicc::EmbeddedFile* trt = negicc::find_embedded_backbone(true);
+    const negicc::EmbeddedFile* onnx = negicc::find_embedded_backbone(false);
     s.engine.load_memory(trt ? trt->data : nullptr, trt ? trt->size : 0, onnx ? onnx->data : nullptr,
                          onnx ? onnx->size : 0, o.dino_backend);
   }
@@ -4765,28 +4776,28 @@ static void ready_skin_engine(const Options& o, Setup& s, SkinRecord& rec) {
     throw std::runtime_error("--skin: the skin head reads the backbone's tokens; a fused model has none");
   const bool built_in_portra = s.engine.adapter_name() == kSkinAdapterDir && s.engine.adapter_path().empty();
   if (s.engine.adapter_name().empty() || (o.skin_portra && !built_in_portra)) {
-    const EmbeddedFile* a = find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.onnx");
-    const EmbeddedFile* ae = find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.engine");
+    const negicc::EmbeddedFile* a = negicc::find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.onnx");
+    const negicc::EmbeddedFile* ae = negicc::find_embedded_file(std::string(kSkinAdapterDir) + "/adapter.engine");
     if (!a) throw std::runtime_error(std::string("--skin: the intent adapter ") + kSkinAdapterDir + " is not built in");
     s.engine.set_adapter(a->data, a->size, kSkinAdapterDir, 0, ae ? ae->data : nullptr, ae ? ae->size : 0);
   }
   rec.adapter = s.engine.adapter_path().empty() ? std::string("[built-in] ") + s.engine.adapter_name()
                                                  : s.engine.adapter_path();
   if (o.skin_head_file.empty()) {
-    const EmbeddedFile* f = find_embedded_file(kSkinHeadFile);
+    const negicc::EmbeddedFile* f = negicc::find_embedded_file(kSkinHeadFile);
     if (!f) throw std::runtime_error(std::string("--skin: the skin head ") + kSkinHeadFile + " is not built in");
     s.engine.set_skin_head(f->data, f->size);
     rec.head_path = std::string("[built-in] ") + kSkinHeadFile;
     rec.head_fp = memory_fingerprint(f->data, f->size);
   } else {
     std::ifstream in(o.skin_head_file, std::ios::binary);
-    if (!in) throw std::runtime_error("--dino skin: cannot read " + control_escaped(o.skin_head_file));
+    if (!in) throw std::runtime_error("--dino skin: cannot read " + negicc::control_escaped(o.skin_head_file));
     const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (in.bad()) throw std::runtime_error("--dino skin: cannot read all of " + control_escaped(o.skin_head_file));
+    if (in.bad()) throw std::runtime_error("--dino skin: cannot read all of " + negicc::control_escaped(o.skin_head_file));
     try {
       s.engine.set_skin_head(bytes.data(), bytes.size());
     } catch (const std::exception& e) {
-      throw std::runtime_error("--dino skin: " + control_escaped(o.skin_head_file) + ": " + e.what());
+      throw std::runtime_error("--dino skin: " + negicc::control_escaped(o.skin_head_file) + ": " + e.what());
     }
     rec.head_path = o.skin_head_file;
     rec.head_fp = memory_fingerprint(bytes.data(), bytes.size());
@@ -4797,12 +4808,12 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   if (!o.skin) return 0;
   const double t0 = omp_get_wtime();
   const OutputSpec& out = c.out;
-  if (out.encoding != ENCODE_SRGB && out.encoding != ENCODE_SRGB_LINEAR && !is_wide_encoding(out.encoding)) {
-    log_error("--skin needs a picture with -P srgb, srgb-g10, clay or large\n");
+  if (out.encoding != negicc::ENCODE_SRGB && out.encoding != negicc::ENCODE_SRGB_LINEAR && !is_wide_encoding(out.encoding)) {
+    negicc::log_error("--skin needs a picture with -P srgb, srgb-g10, clay or large\n");
     return 1;
   }
   const negicc::SkinEncoding enc = is_wide_encoding(out.encoding)        ? negicc::kSkinWide
-                                   : out.encoding == ENCODE_SRGB_LINEAR ? negicc::kSkinSrgbLinear
+                                   : out.encoding == negicc::ENCODE_SRGB_LINEAR ? negicc::kSkinSrgbLinear
                                                                         : negicc::kSkinSrgb;
   LibRaw* tp = scan.proc.get();
   uint16_t* rgb = !scan.rgb3.empty() ? scan.rgb3.data() : &tp->imgdata.image[0][0];
@@ -4822,7 +4833,7 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
       negicc::skin_preview(rgb, iw, ih, channels, enc, &out.wide, negicc::kSkinMaskSide, pw, ph);
   // The whole frame, then closer: half-frame tiles, and quarter-frame tiles where a trace of skin is undecided
   // (negicc::skin_field). Each look is one pass of the backbone on a window of the copy.
-  DinoV3InferenceResult res;
+  negicc::DinoV3InferenceResult res;
   negicc::SkinField field;
   try {
     ready_skin_engine(o, s, rec);
@@ -4830,11 +4841,11 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
     res = s.engine.infer(preview.data(), pw, ph, pw * 3);
     if (res.skin_p.size() != (size_t)res.num_patches || res.num_patches < 1) {
       s.engine.set_skin_pass(false);
-      log_error("--skin: the skin head gave no cells\n");
+      negicc::log_error("--skin: the skin head gave no cells\n");
       return 1;
     }
     const negicc::SkinLook look = [&](int x, int y, int w, int h) {
-      DinoV3InferenceResult r = s.engine.infer(preview.data() + ((size_t)y * pw + x) * 3, w, h, pw * 3);
+      negicc::DinoV3InferenceResult r = s.engine.infer(preview.data() + ((size_t)y * pw + x) * 3, w, h, pw * 3);
       negicc::SkinCells cells;
       if (r.skin_p.size() == (size_t)r.num_patches) {
         cells.share = std::move(r.skin_p);
@@ -4847,7 +4858,7 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
     s.engine.set_skin_pass(false);
   } catch (const std::exception& e) {
     s.engine.set_skin_pass(false);
-    log_error("--skin: %s\n", control_escaped(e.what()).c_str());
+    negicc::log_error("--skin: %s\n", negicc::control_escaped(e.what()).c_str());
     return 1;
   }
   rec.grid_w = res.grid_w;
@@ -4869,22 +4880,22 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
       const bool read = negicc::is_jpeg_file(o.skin_mask_in) ? negicc::read_jpeg(o.skin_mask_in, file, err)
                                                              : negicc::read_tiff(o.skin_mask_in, file, err);
       if (!read) {
-        log_error("--skin mask_in: %s\n", control_escaped(err).c_str());
+        negicc::log_error("--skin mask_in: %s\n", negicc::control_escaped(err).c_str());
         return 1;
       }
       // The overlay has the picture's shape, to a hundredth: an editor may have saved it at another size.
       if (std::fabs((double)file.width * ph / ((double)file.height * pw) - 1.0) > 0.01) {
-        log_error("--skin mask_in: '%s' is %d x %d, not the shape of this picture (%d x %d); write its overlay with "
-                  "mask_out\n", control_escaped(o.skin_mask_in).c_str(), file.width, file.height, iw, ih);
+        negicc::log_error("--skin mask_in: '%s' is %d x %d, not the shape of this picture (%d x %d); write its overlay with "
+                  "mask_out\n", negicc::control_escaped(o.skin_mask_in).c_str(), file.width, file.height, iw, ih);
         return 1;
       }
       painted = negicc::skin_overlay_resized(file.pixels.data(), file.width, file.height, file.channels, pw, ph);
     }
     const negicc::SkinEdits edits = negicc::read_skin_overlay(preview.data(), mask, painted.data());
     if (edits.difference > negicc::kSkinOverlayDifferenceMax) {
-      log_error("--skin mask_in: '%s' is not an overlay of this picture as it is converted now (half of its pixels "
+      negicc::log_error("--skin mask_in: '%s' is not an overlay of this picture as it is converted now (half of its pixels "
                 "differ by %.0f of 255 or more); write a new one with mask_out and paint on that\n",
-                control_escaped(o.skin_mask_in).c_str(), edits.difference);
+                negicc::control_escaped(o.skin_mask_in).c_str(), edits.difference);
       return 1;
     }
     rec.mask_in = o.skin_mask_in;
@@ -4902,18 +4913,18 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
       rec.in_skin_taken = taken / (double)mask.weight.size();
       corrected_cells = negicc::skin_mask_cells(mask, res.grid_w, res.grid_h);
     }
-    log_info("Skin stage, mask_in: painted as skin %.2f%% of the picture, of which %.2f%% has the colour of the skin "
+    negicc::log_info("Skin stage, mask_in: painted as skin %.2f%% of the picture, of which %.2f%% has the colour of the skin "
              "there and is in the mask; painted as not skin %.2f%%; kept from the overlay %.2f%%; the mask goes from "
              "%.2f%% to %.2f%% of the picture\n", 100.0 * edits.skin_share, 100.0 * rec.in_skin_taken,
              100.0 * edits.not_skin_share, 100.0 * edits.value_share, 100.0 * rec.mask_share_own, 100.0 * mask.share);
     if (!edits.any())
-      log_warn("--skin mask_in: no correction found in '%s'; paint green where skin was missed and red where the "
-               "mask is wrong\n", control_escaped(o.skin_mask_in).c_str());
+      negicc::log_warn("--skin mask_in: no correction found in '%s'; paint green where skin was missed and red where the "
+               "mask is wrong\n", negicc::control_escaped(o.skin_mask_in).c_str());
     if (edits.unread_share > 0.005)
-      log_warn("--skin mask_in: %.2f%% of the overlay is neither the picture, the mask's green, green paint nor red "
+      negicc::log_warn("--skin mask_in: %.2f%% of the overlay is neither the picture, the mask's green, green paint nor red "
                "paint; the mask is negicc's own there\n", 100.0 * edits.unread_share);
     if (edits.skin_share > 0.0 && rec.in_skin_taken < 0.25 * edits.skin_share)
-      log_warn("--skin mask_in: little of what is painted green has the colour of skin (%.2f%% of the picture out of "
+      negicc::log_warn("--skin mask_in: little of what is painted green has the colour of skin (%.2f%% of the picture out of "
                "%.2f%% painted)\n", 100.0 * rec.in_skin_taken, 100.0 * edits.skin_share);
   }
   // The cells the Portra setting reads the field's skin on: the skin head's of the whole frame, or the corrected
@@ -4931,21 +4942,21 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
                                                   res.num_patches, o.skin_portra_strength, rec.applied,
                                                   rec.portra_target_lab);
     if (!rec.portra_applied) {
-      log_warn("--skin portra: no cell at least half skin to read the Portra field on, or skin with no colour; "
+      negicc::log_warn("--skin portra: no cell at least half skin to read the Portra field on, or skin with no colour; "
                "the setting moves nothing\n");
     } else {
       // The sum of the setting's move and the given one stays within the settings' own ranges.
       const float hue = std::min(std::max(rec.applied.hue, -kSkinHueMax), kSkinHueMax);
       const float sat = std::min(std::max(rec.applied.saturation, -kSkinSaturationMax), kSkinSaturationMax);
       if (hue != rec.applied.hue || sat != rec.applied.saturation) {
-        log_warn("--skin portra: its move with the given ones (hue %+.1f degrees, saturation %+.0f %%) is held to the "
+        negicc::log_warn("--skin portra: its move with the given ones (hue %+.1f degrees, saturation %+.0f %%) is held to the "
                  "settings' ranges (hue %+.1f, saturation %+.0f %%)\n", rec.applied.hue,
                  100.0 * rec.applied.saturation, hue, 100.0 * sat);
       }
       rec.applied.hue = hue;
       rec.applied.saturation = sat;
       const double* t = rec.portra_target_lab;
-      log_info("Skin stage, Portra: the field's skin is a* %.1f b* %.1f (chroma %.1f, hue %.1f deg), the picture's "
+      negicc::log_info("Skin stage, Portra: the field's skin is a* %.1f b* %.1f (chroma %.1f, hue %.1f deg), the picture's "
                "a* %.1f b* %.1f (chroma %.1f, hue %.1f deg); strength %.2f\n", t[1], t[2], std::hypot(t[1], t[2]),
                std::atan2(t[2], t[1]) * 180.0 / M_PI, rec.skin_lab[1], rec.skin_lab[2],
                std::hypot(rec.skin_lab[1], rec.skin_lab[2]),
@@ -4958,11 +4969,11 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
   rec.ms = (omp_get_wtime() - t0) * 1000.0;
   const double px = (double)rec.counts.pixels;
   if (mask.empty()) {
-    log_warn("--skin: no skin found in this picture (%d of %d cells at least half skin, %d closer looks%s); it is "
+    negicc::log_warn("--skin: no skin found in this picture (%d of %d cells at least half skin, %d closer looks%s); it is "
              "written unchanged\n", rec.cells_half, res.num_patches, rec.half_tiles + rec.quarter_tiles,
              rec.cells_half > 0 && !mask.colours.valid ? ", none of a skin hue" : "");
   } else {
-    log_info("Skin stage: at white %.4f%% -> %.4f%%, at black %.4f%% -> %.4f%% of the picture; lightness %+.2f stops, "
+    negicc::log_info("Skin stage: at white %.4f%% -> %.4f%%, at black %.4f%% -> %.4f%% of the picture; lightness %+.2f stops, "
              "saturation %+.0f %%, hue %+.1f degrees through a mask of %.2f%% of the picture (%d of %d cells at "
              "least half skin, %d + %d closer looks; skin L* %.1f a* %.1f b* %.1f before); %.2f%% of the pixels "
              "changed; %.0f ms\n",
@@ -4983,11 +4994,11 @@ int skin(const Options& o, Setup& s, Scan& scan, Conversion& c) {
 // goes to density_json for the sidecar, the print to prints; opened is set once the density file is opened for
 // writing. Returns 0, or nonzero when a print or a file cannot be made.
 static int write_density(const Options& o, const Setup& s, Scan& scan, Conversion& c, std::string& density_json,
-                         DensityPrints& prints, OutputSet& outs, bool& opened) {
+                         negicc::DensityPrints& prints, OutputSet& outs, bool& opened) {
   LibRaw* proc = scan.proc.get();
   int ret;
   // The density file and its metadata (the print part of negicc.h): the same record in the file and in the sidecar.
-  DensityRecord rec;
+  negicc::DensityRecord rec;
   rec.measure = o.density_measure;
   rec.encoding = c.density.encoding;
   rec.container = o.output_dpx ? "dpx" : "tiff";
@@ -5009,11 +5020,11 @@ static int write_density(const Options& o, const Setup& s, Scan& scan, Conversio
   rec.tool_version = std::string("neg_process ") + neg_process_version();
   // The print of the file (the print part of negicc.h), for the print material --print names: how the frame prints on
   // it, recorded in the metadata, and the CLF that goes beside it. Without --print there is none.
-  prints = density_prints(rec, o.output, o.print);
+  prints = negicc::density_prints(rec, o.output, o.print);
   // A print asked for and not made fails the run, as on a picture output (and writes nothing, below).
-  if (!prints.error.empty()) log_error("--print: %s\n", prints.error.c_str());
+  if (!prints.error.empty()) negicc::log_error("--print: %s\n", prints.error.c_str());
   rec.print_json = prints.metadata_json;
-  density_json = density_metadata_json(rec);
+  density_json = negicc::density_metadata_json(rec);
   DensityFileInfo info;
   info.make = proc->imgdata.idata.make;
   info.model = proc->imgdata.idata.model;
@@ -5033,7 +5044,7 @@ static int write_density(const Options& o, const Setup& s, Scan& scan, Conversio
   if (out_tmp.empty()) return 1;
   ret = write_print_clf(rec, prints, clf_tmp);
   if (ret == 0) {
-    log_info("Writing %s '%s'\n", o.output_dpx ? "DPX" : "TIFF", control_escaped(o.output).c_str());
+    negicc::log_info("Writing %s '%s'\n", o.output_dpx ? "DPX" : "TIFF", negicc::control_escaped(o.output).c_str());
     ret = o.output_dpx ? write_density_dpx(out_tmp, img.pixels, img.width, img.height, img.channels, density_json,
                                            c.density.encoding, o.density_measure, info, &opened)
                        : write_density_tiff(out_tmp, img.pixels, img.width, img.height, img.channels, density_json,
@@ -5043,21 +5054,21 @@ static int write_density(const Options& o, const Setup& s, Scan& scan, Conversio
 }
 
 // The output's colour space as the sidecar names it, from its encoding and the profile attached.
-static std::string colorspace_name(const Options& o, OutputEncoding encoding, const std::string& attach_profile) {
+static std::string colorspace_name(const Options& o, negicc::OutputEncoding encoding, const std::string& attach_profile) {
   std::string cs_name = "camera-linear";
-  if (encoding == ENCODE_SRGB) {
+  if (encoding == negicc::ENCODE_SRGB) {
     cs_name = "srgb";
-  } else if (encoding == ENCODE_SRGB_LINEAR) {
+  } else if (encoding == negicc::ENCODE_SRGB_LINEAR) {
     cs_name = "srgb-linear";
-  } else if (encoding == ENCODE_CUSTOM) {
+  } else if (encoding == negicc::ENCODE_CUSTOM) {
     cs_name = attach_profile;
-  } else if (encoding == ENCODE_NONE) {
+  } else if (encoding == negicc::ENCODE_NONE) {
     cs_name = attach_profile.empty() ? "camera-linear" : attach_profile;
-  } else if (encoding == ENCODE_DENSITY) {
+  } else if (encoding == negicc::ENCODE_DENSITY) {
     cs_name = o.colorspace;
-  } else if (encoding == ENCODE_CLAY) {
+  } else if (encoding == negicc::ENCODE_CLAY) {
     cs_name = "clay";
-  } else if (encoding == ENCODE_LARGE) {
+  } else if (encoding == negicc::ENCODE_LARGE) {
     cs_name = "large";
   }
   return cs_name;
@@ -5067,7 +5078,7 @@ static std::string colorspace_name(const Options& o, OutputEncoding encoding, co
 static std::string roi_source_name(const Options& o, const Scan& scan) {
   std::string roi_source = "none";
   if (o.roi_auto) {
-    roi_source = (scan.frame_det.conf < kLowFrameConfidence) ? "auto_fallback" : "auto";
+    roi_source = (scan.frame_det.conf < negicc::kLowFrameConfidence) ? "auto_fallback" : "auto";
   } else if (scan.has_roi) {
     roi_source = "cli";
   }
@@ -5080,7 +5091,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
                          const nlohmann::ordered_json& used, const std::string& density_json,
                          const std::string& cs_name, const std::string& roi_source, bool film_base_applied) {
   LibRaw* proc = scan.proc.get();
-  const OutputEncoding encoding = c.out.encoding;
+  const negicc::OutputEncoding encoding = c.out.encoding;
   const int out_w = proc->imgdata.sizes.iwidth, out_h = proc->imgdata.sizes.iheight;
   sc.output_path = o.output;
   sc.argc = o.argc;
@@ -5096,7 +5107,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.frame_det = o.roi_auto ? &scan.frame_det : nullptr;
   // The format the base detection used, given or --roi auto's default, as the frame (--roi) is recorded given or found:
   // the replay reads the base around the same format, and its own replay command is the same.
-  if (scan.base_det_format != FILM_FORMAT_AUTO) sc.film_format = film_format_name(scan.base_det_format);
+  if (scan.base_det_format != negicc::FILM_FORMAT_AUTO) sc.film_format = negicc::film_format_name(scan.base_det_format);
   sc.rot_cw = scan.rot_cw;
   sc.hflip = scan.hflip;
   sc.vflip = scan.vflip;
@@ -5138,7 +5149,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.scene_fit_off = s.scene_picture && s.white_light && o.fit_curves == Options::kFitCurvesOff;
   sc.scene_at_print = scan.cand.auto_res.print_exposure != nullptr || s.cached_sidecar.print_exposure != nullptr;
   {
-    const PrintExposure* px = scan.cand.auto_res.print_exposure ? scan.cand.auto_res.print_exposure.get()
+    const negicc::PrintExposure* px = scan.cand.auto_res.print_exposure ? scan.cand.auto_res.print_exposure.get()
                                                                  : s.cached_sidecar.print_exposure.get();
     sc.scene_print_target = px && px->bracket_given ? (int)std::lround(px->t) - 1 : -1;
   }
@@ -5146,8 +5157,8 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.scene_print_base_k = scan.scene_print_base_k;
   sc.scene_tone_arg = o.tone_stage == Options::kToneStageOff                ? "off"
                       : o.tone_stage == Options::kToneStageOn               ? "on"
-                      : o.tone_fallback == kToneFallbackHighlightsFirst     ? "highlights_first"
-                      : o.tone_fallback == kToneFallbackLeastTotal          ? "least_total"
+                      : o.tone_fallback == negicc::kToneFallbackHighlightsFirst     ? "highlights_first"
+                      : o.tone_fallback == negicc::kToneFallbackLeastTotal          ? "least_total"
                                                                             : nullptr;
   sc.print_value = s.print_value;
   sc.print_settings = s.print_settings;
@@ -5175,13 +5186,13 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
     // The recorded bracket and its A_mid: the one nearest the final A (after the knobs, their moved A), as the search
     // names the one nearest its own. The picture renders through the search's bracket's print ICC either way.
     if (c.bundle_target_idx >= 0 && !s.print.continuum.a_mid.empty() && !s.bundle.targets.empty()) {
-      const int nearest = nearest_bracket(s.print.continuum.a_mid, s.print_a);
+      const int nearest = negicc::nearest_bracket(s.print.continuum.a_mid, s.print_a);
       if (nearest >= 0 && (size_t)nearest < s.bundle.targets.size()) {
         sc.print_bracket_a_mid = s.print.continuum.a_mid[nearest];
         print_bracket_name = s.bundle.targets[nearest].name;
       }
     }
-    print_tilt_at(s.bundle, s.print_a, sc.print_tilt);   // a picture print always has its search's A (solve)
+    negicc::print_tilt_at(s.bundle, s.print_a, sc.print_tilt);   // a picture print always has its search's A (solve)
     if (s.print_searched) {
       sc.print_searched = true;
       sc.print_a0 = s.print_res.a0;
@@ -5220,15 +5231,15 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   }
   sc.knee = c.knee;
   sc.shoulder = c.shoulder;
-  if (encoding != ENCODE_SRGB && !is_wide_encoding(encoding) && sc.shoulder.active()) {
+  if (encoding != negicc::ENCODE_SRGB && !is_wide_encoding(encoding) && sc.shoulder.active()) {
     // Only the sRGB output applies the roll-off: record it as off (keeping the measured 99.5% point).
     sc.shoulder.x_hi = 1.0f;
     sc.shoulder.source = "off";
     sc.shoulder.has_knee = false;
   }
   sc.dino = s.use_dino && !scan.has_auto_res && !s.has_cached_sidecar ? &c.dino_res : nullptr;
-  sc.search_renderer = dynamic_cast<const GpuRenderer*>(s.renderer.get())       ? "gpu"
-                       : dynamic_cast<const CompareRenderer*>(s.renderer.get()) ? "cpu, compared with the gpu"
+  sc.search_renderer = dynamic_cast<const negicc::GpuRenderer*>(s.renderer.get())       ? "gpu"
+                       : dynamic_cast<const negicc::CompareRenderer*>(s.renderer.get()) ? "cpu, compared with the gpu"
                                                                                 : "cpu";
   sc.dino_model = s.dino_path;
   sc.dino_backend = s.has_cached_sidecar ? s.cached_sidecar.dino_backend
@@ -5295,8 +5306,8 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   sc.tone_shadow_share = scan.tone_shadow_share;
   // The rule that chose the curve where no share of the moves held both ends (Options::tone_fallback).
   if (scan.tone_fell_back)
-    sc.tone_fallback = o.tone_fallback == kToneFallbackShadowsFirst      ? "shadows_first"
-                       : o.tone_fallback == kToneFallbackHighlightsFirst ? "highlights_first"
+    sc.tone_fallback = o.tone_fallback == negicc::kToneFallbackShadowsFirst      ? "shadows_first"
+                       : o.tone_fallback == negicc::kToneFallbackHighlightsFirst ? "highlights_first"
                                                                          : "least_total";
   sc.tone_applied = scan.tone_applied;
   sc.tone_clip = &scan.tone_clip;
@@ -5326,14 +5337,14 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
 int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   LibRaw* proc = scan.proc.get();
   const std::string& attach_profile = c.out.attach_profile;
-  const OutputEncoding encoding = c.out.encoding;
+  const negicc::OutputEncoding encoding = c.out.encoding;
 
   const nlohmann::ordered_json used = conversion_used(o, s, scan, c);
 
   const double t_tiff_0 = omp_get_wtime();
   int ret = 0;
   std::string density_json;
-  DensityPrints prints;
+  negicc::DensityPrints prints;
   bool opened = false;
   // Every output goes to a temporary file beside it and is renamed into place only when all are written: a run that
   // fails leaves each file that was there as it was (OutputSet).
@@ -5345,7 +5356,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
     if (out_tmp.empty()) {
       ret = 1;
     } else {
-      log_info("Writing TIFF '%s'\n", control_escaped(o.output).c_str());
+      negicc::log_info("Writing TIFF '%s'\n", negicc::control_escaped(o.output).c_str());
       ret = write_tiff(proc, attach_profile, out_tmp, s.is_bundle ? c.embedded_icc : std::vector<uint8_t>{},
                        scan.rgb3.empty() ? nullptr : scan.rgb3.data(), &opened);
     }
@@ -5355,7 +5366,7 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
       if (mask_tmp.empty()) {
         ret = 1;
       } else {
-        log_info("Writing the skin mask's overlay '%s'\n", control_escaped(o.skin_mask_out).c_str());
+        negicc::log_info("Writing the skin mask's overlay '%s'\n", negicc::control_escaped(o.skin_mask_out).c_str());
         const int mw = scan.skin.mask_w, mh = scan.skin.mask_h;
         ret = skin_overlay_is_jpeg(o.skin_mask_out)
                   ? write_rgb8_jpeg(mask_tmp, scan.skin_overlay.data(), mw, mh)
@@ -5391,8 +5402,8 @@ int write(const Options& o, const Setup& s, Scan& scan, Conversion& c) {
   fill_sidecar(sc, o, s, scan, c, used, density_json, cs_name, roi_source, film_base_applied);
   // A density file's print, as its replay gives it.
   if (s.density && !prints.path.empty()) {
-    sc.print_value = print_settings_value(o.print, prints.material);
-    sc.print_settings = print_settings_record(prints.material);
+    sc.print_value = negicc::print_settings_value(o.print, prints.material);
+    sc.print_settings = negicc::print_settings_record(prints.material);
   }
   // The sidecar last: staged and written, then every output renamed into place, the sidecar after the files it
   // describes. A sidecar that cannot be written fails the run, which replaces nothing.
@@ -5443,36 +5454,36 @@ int run_virtual(const Options& o) {
   if (key.empty()) {
     if (negicc::is_film_stock_file(o.film_stock) || negicc::is_generic_c41_stock(o.film_stock) ||
         negicc::find_builtin_film_stock(o.film_stock) != nullptr) {
-      log_error("--material virtual with --film_stock '%s': unprofiled / datasheet film stocks have no layer_response "
+      negicc::log_error("--material virtual with --film_stock '%s': unprofiled / datasheet film stocks have no layer_response "
                 "table (requires a profiled bundle: portra400, portra160 or ektar100)\n",
-                control_escaped(o.film_stock).c_str());
+                negicc::control_escaped(o.film_stock).c_str());
       return 1;
     }
-    log_error("%s (--list_profiles lists them)\n", err.c_str());
+    negicc::log_error("%s (--list_profiles lists them)\n", err.c_str());
     return 1;
   }
-  ProfileBundle bundle;
+  negicc::ProfileBundle bundle;
   try {
-    if (!load_embedded_bundle(key, bundle)) {
-      log_error("Cannot load built-in profile bundle %s\n", key.c_str());
+    if (!negicc::load_embedded_bundle(key, bundle)) {
+      negicc::log_error("Cannot load built-in profile bundle %s\n", key.c_str());
       return 1;
     }
   } catch (const std::exception& e) {
-    log_error("%s\n", control_escaped(e.what()).c_str());
+    negicc::log_error("%s\n", negicc::control_escaped(e.what()).c_str());
     return 1;
   }
   negicc::VirtualFilm film;
   if (!negicc::make_virtual_film(bundle, film, err)) {
-    log_error("--material virtual with --film_stock %s: %s\n", control_escaped(o.film_stock).c_str(), err.c_str());
+    negicc::log_error("--material virtual with --film_stock %s: %s\n", negicc::control_escaped(o.film_stock).c_str(), err.c_str());
     return 1;
   }
   negicc::PrintProfile pp;
   if (!negicc::print_profile(bundle, o.print, pp, err)) {
-    log_error("--print %s: %s\n", control_escaped(o.print.material).c_str(), err.c_str());
+    negicc::log_error("--print %s: %s\n", negicc::control_escaped(o.print.material).c_str(), err.c_str());
     return 1;
   }
-  log_info("Virtual negative: %s (%s), printed on %s\n", control_escaped(bundle.key).c_str(),
-           control_escaped(bundle.path).c_str(), control_escaped(pp.name.empty() ? pp.id : pp.name).c_str());
+  negicc::log_info("Virtual negative: %s (%s), printed on %s\n", negicc::control_escaped(bundle.key).c_str(),
+           negicc::control_escaped(bundle.path).c_str(), negicc::control_escaped(pp.name.empty() ? pp.id : pp.name).c_str());
 
   OutputSpec out;
   if (!choose_output_space(o, Setup(), out)) return 1;
@@ -5485,10 +5496,10 @@ int run_virtual(const Options& o) {
   const int w = proc->imgdata.sizes.iwidth, h = proc->imgdata.sizes.iheight;
   const negicc::CameraAnchor anchor = scene_anchor(*proc, jpeg_luminance, jpeg_why);
   if (anchor.from_jpeg)
-    log_info("Camera's anchor: %.2f stops below the sensor's clip, from the RAW's own JPEG (%d tones, mean |L*| "
+    negicc::log_info("Camera's anchor: %.2f stops below the sensor's clip, from the RAW's own JPEG (%d tones, mean |L*| "
              "%.2f from the cameras' typical curve)\n", -anchor.stops, anchor.tones, anchor.residual);
   else
-    log_warn("Camera's anchor: %.2f stops below the sensor's clip, the fixed level (%s): the picture's brightness is "
+    negicc::log_warn("Camera's anchor: %.2f stops below the sensor's clip, the fixed level (%s): the picture's brightness is "
              "not the camera's own\n", -anchor.stops, anchor.why);
 
   // The print's exposure: the film's grey at the exposure the scene's mid grey gets shows at L* 50, gains 1.
@@ -5498,9 +5509,9 @@ int run_virtual(const Options& o) {
   bool a_at_end = false;
   const double print_a = negicc::print_a_showing(pp, grey_density, kVirtualGreyY, &shown_y, &a_at_end);
   if (a_at_end)
-    log_warn("The print cannot show the film's mid grey at L* 50 at this --film_exposure: it shows at L* %.1f\n",
+    negicc::log_warn("The print cannot show the film's mid grey at L* 50 at this --film_exposure: it shows at L* %.1f\n",
              negicc::anchor_lstar(shown_y));
-  log_info("Print: A %.4f (the film's mid grey, %.3f %.3f %.3f above the base, at L* %.1f), gains 1\n", print_a,
+  negicc::log_info("Print: A %.4f (the film's mid grey, %.3f %.3f %.3f above the base, at L* %.1f), gains 1\n", print_a,
            grey_density[0], grey_density[1], grey_density[2], negicc::anchor_lstar(shown_y));
 
   // The exposure: every pixel's colour on the film, written over it as a scan's film RGB (the base at n0).
@@ -5525,14 +5536,14 @@ int run_virtual(const Options& o) {
   const double t_expose_1 = omp_get_wtime();
   const double clipped_share = (double)clipped / ((double)w * h);
   if (clipped_share > 0.005)
-    log_warn("%.2f%% of the pixels are at the sensor's clip in a channel: their colour is not the scene's\n",
+    negicc::log_warn("%.2f%% of the pixels are at the sensor's clip in a channel: their colour is not the scene's\n",
              100.0 * clipped_share);
 
   // The print, as a scan's: the knee, the print profile at A, the output's encoding. No highlight shoulder and no
   // tone stage, as on every print.
   static const float kIdentity[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  const negicc::PipelineConfig pc = make_pipeline_config(
-      pp.prof.data, negicc::kKnee, 1.0f, is_wide_encoding(out.encoding) ? ENCODE_SRGB : out.encoding);
+  const negicc::PipelineConfig pc = negicc::make_pipeline_config(
+      pp.prof.data, negicc::kKnee, 1.0f, is_wide_encoding(out.encoding) ? negicc::ENCODE_SRGB : out.encoding);
   CpuBackend backend;
   backend.convert(out, pc, kIdentity, RgbInput{&image[0][0], w, h, 4});
   const double t_print_1 = omp_get_wtime();
@@ -5548,7 +5559,7 @@ int run_virtual(const Options& o) {
     }
   }
   const double px = (double)w * h;
-  log_info("Output: %.3f%% of the pixels at white in a channel, %.3f%% at black; exposing the film %.0f ms, "
+  negicc::log_info("Output: %.3f%% of the pixels at white in a channel, %.3f%% at black; exposing the film %.0f ms, "
            "printing %.0f ms\n", 100.0 * at_white / px, 100.0 * at_black / px, 1000.0 * (t_expose_1 - t_expose_0),
            1000.0 * (t_print_1 - t_expose_1));
 
@@ -5558,7 +5569,7 @@ int run_virtual(const Options& o) {
   const std::string out_tmp = outs.stage(o.output);
   int ret = out_tmp.empty() ? 1 : 0;
   if (ret == 0) {
-    log_info("Writing TIFF '%s'\n", control_escaped(o.output).c_str());
+    negicc::log_info("Writing TIFF '%s'\n", negicc::control_escaped(o.output).c_str());
     ret = write_tiff(proc.get(), out.attach_profile, out_tmp, {}, nullptr, &opened);
   }
   if (ret != 0) {
@@ -5621,14 +5632,14 @@ int run_virtual(const Options& o) {
   if (json_tmp.empty()) return 1;
   FILE* fp = fopen(json_tmp.c_str(), "w");
   if (!fp) {
-    log_error("Cannot open sidecar file %s for writing\n", control_escaped(json_path).c_str());
+    negicc::log_error("Cannot open sidecar file %s for writing\n", negicc::control_escaped(json_path).c_str());
     return 1;
   }
   const std::string text = j.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace) + "\n";
   const bool write_ok = fwrite(text.data(), 1, text.size(), fp) == text.size();
   const bool close_ok = fclose(fp) == 0;
   if (!write_ok || !close_ok) {
-    log_error("Failed to flush/close sidecar %s\n", control_escaped(json_path).c_str());
+    negicc::log_error("Failed to flush/close sidecar %s\n", negicc::control_escaped(json_path).c_str());
     return 1;
   }
   return outs.commit() ? 0 : 1;

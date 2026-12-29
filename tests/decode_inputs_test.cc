@@ -79,7 +79,7 @@ static void test_curve_shape_numbers() {
 static void test_joint_fit_field_indices() {
   ProfileBundle b;
   load_profile_bundle(g_bundle, b);
-  const ::ProfileData& pd = b.targets[3].film_prof.data;
+  const ProfileData& pd = b.targets[3].film_prof.data;
   PipelineConfig cfg{};
   cfg.profile = pd;
   cfg.knee = 0.95f;
@@ -151,7 +151,7 @@ static void test_pre_mul_not_finite() {
 static void test_search_entry_arguments() {
   ProfileBundle b;
   load_profile_bundle(g_bundle, b);
-  const ::ProfileData& pd = b.targets[3].film_prof.data;
+  const ProfileData& pd = b.targets[3].film_prof.data;
   KnobSolveResult r;
   assert(solve_grey_knobs(pd, 1.0f, 1.0f, 1.0f, 0.3f, 0.0f, 0.0f, r));
   assert(!solve_grey_knobs(pd, 1.0f, 1.0f, 1.0f, NAN, 0.0f, 0.0f, r));

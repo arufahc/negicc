@@ -392,15 +392,15 @@ DINOV3_CXXFLAGS = -std=c++17 -O3 -fPIC $(OPENMP_CFLAGS) -ffp-contract=off -fsign
                   $(LCMS2_INC) $(LIBRAW_INC) $(ZLIB_INC) $(JSON_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
 
 # The headers, for the rules' prerequisites: the stage headers that need only the standard library (CORE_HDRS), and
-# include/negicc.h and include/negicc_compat.h with the rest of the library's (NEGICC_HDRS) and neg_process's own
-# (NP_HDRS, below).
+# include/negicc.h with the rest of the library's (NEGICC_HDRS) and neg_process's own (NP_HDRS, below).
 # debayer.cu and render_gpu.cu include only the headers of their passes (GPU_PASSES_HDRS).
 GPU_PASSES_HDRS = src/convert/color_chain.h src/common.h src/preprocess/debayer.h src/preprocess/flat_field.h \
                   src/preprocess/frame_detector.h src/preprocess/gpu_common.h src/convert/render_cpu.h \
                   src/convert/render_gpu.h src/preprocess/rgb_view.h
-CORE_HDRS = $(GPU_PASSES_HDRS) src/convert/row_kernel.h src/search/fit_curves.h src/search/fit_clut.h \
-            src/search/tone_stage.h src/preprocess/film_base.h src/profiles/embedded_data.h src/input/camera_anchor.h
-NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
+CORE_HDRS = $(GPU_PASSES_HDRS) src/convert/row_kernel.h src/convert/clut_fit.h src/profiles/input_curves.h \
+            src/search/fit_curves.h src/search/fit_clut.h src/search/tone_stage.h src/preprocess/film_base.h \
+            src/profiles/embedded_data.h src/input/camera_anchor.h
+NEGICC_HDRS = include/negicc.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
               src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
               src/search/search_common.h src/search/scene_search.h src/search/print_search.h src/print/density.h \
               src/print/print_material.h src/print/grey_balance.h src/print/film_stock.h src/print/print_clf.h \
@@ -410,8 +410,8 @@ NEGICC_HDRS = include/negicc.h include/negicc_compat.h $(CORE_HDRS) src/input/ra
 # The library the companion application links (NEGICC_LIB): the DINOv3 engine and solver, and the conversion code
 # shared with neg_process (profile bundles, cropping, flat field, zero-copy CFA pipeline, the conversion parameter
 # search, the preview renderers, the print materials and the print, with the print materials' data).
-DINOV3_OBJS = bin_out/dinov3_engine.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/render_cpu.o bin_out/debayer.o \
-              bin_out/preview_renderer.o bin_out/frame_detector.o \
+DINOV3_OBJS = bin_out/dinov3_engine.o bin_out/flat_field.o bin_out/rgb_view.o bin_out/render_cpu.o bin_out/clut_fit.o \
+              bin_out/debayer.o bin_out/preview_renderer.o bin_out/frame_detector.o \
               bin_out/film_base.o bin_out/tone_stage.o bin_out/skin_stage.o bin_out/profile_bundle.o \
               bin_out/search_common.o bin_out/scene_search.o bin_out/fit_curves.o bin_out/fit_clut.o \
               bin_out/print_search.o bin_out/density.o bin_out/print_material.o bin_out/grey_balance.o \
@@ -456,6 +456,10 @@ bin_out/debayer.o: src/preprocess/debayer.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 bin_out/render_cpu.o: src/convert/render_cpu.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -c src/convert/render_cpu.cc -o $@
+
+bin_out/clut_fit.o: src/convert/clut_fit.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/convert/clut_fit.cc -o $@
 
 bin_out/preview_renderer.o: src/convert/preview_renderer.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
@@ -873,7 +877,7 @@ $(TEST_OUT)/%_test: tests/%_test.cc $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
 # all stopped as well by a float converted to an int out of its range (float-cast-overflow is not in the sanitizer's
 # undefined set).
 TEST_DECODE_SRCS = src/search/dinov3_engine.cc src/search/search_common.cc src/search/scene_search.cc \
-                   src/search/fit_curves.cc src/search/fit_clut.cc src/search/print_search.cc \
+                   src/search/fit_curves.cc src/convert/clut_fit.cc src/search/fit_clut.cc src/search/print_search.cc \
                    src/profiles/profile_bundle.cc src/convert/preview_renderer.cc src/search/tone_stage.cc
 $(TEST_OUT)/decode_inputs_test: tests/decode_inputs_test.cc $(TEST_DECODE_SRCS) $(TEST_LIB) $(TEST_LIBS) $(NP_HDRS)
 	$(CXX) $(TEST_CXXFLAGS) $(TIFF_INC) $(JPEG_INC) $< $(TEST_DECODE_SRCS) $(TEST_LIB) \

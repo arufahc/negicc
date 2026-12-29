@@ -68,36 +68,36 @@ static std::string num_str(double val, const char* fmt) {
 }
 
 // A tone curve in full (17 digits): the curve the image went through, exactly.
-static ordered_json tone_curve_json(const ToneCurve& q) {
+static ordered_json tone_curve_json(const negicc::ToneCurve& q) {
   return {{"black", num(q.black, "%.17g")}, {"white", num(q.white, "%.17g")}, {"gamma", num(q.gamma, "%.17g")},
           {"contrast", num(q.contrast, "%.17g")}};
 }
 
-static ordered_json rect_json(const FilmRect& r) {
+static ordered_json rect_json(const negicc::FilmRect& r) {
   return {{"cx", num(r.cx, "%.1f")}, {"cy", num(r.cy, "%.1f")}, {"w", num(r.w, "%.1f")}, {"h", num(r.h, "%.1f")},
           {"angle_deg", num(r.angle_deg, "%.3f")}};
 }
 
-static ordered_json frame_detection_json(const FrameDetection& fd) {
+static ordered_json frame_detection_json(const negicc::FrameDetection& fd) {
   // Sensor pixel coordinates throughout (the detector ran on the RAW before the decode). aspect and format describe
   // the frame as the previous detector did ("3:2", ...); film_format is the format the detection used. axis is "h" or
   // "v", or null when the detector left it undecided (a single square frame with nothing to orient it).
-  const FilmRect& pr = fd.primary.rect;
+  const negicc::FilmRect& pr = fd.primary.rect;
   const float aspect = std::max(pr.w, pr.h) / std::max(1.0f, std::min(pr.w, pr.h));
   const char* ratio = "-";
   switch (fd.format) {
-    case FILM_35MM: ratio = "3:2"; break;
-    case FILM_645: ratio = "4:3"; break;
-    case FILM_6X6: ratio = "1:1"; break;
-    case FILM_6X7: ratio = "7:6"; break;
-    case FILM_6X9: ratio = "3:2"; break;
+    case negicc::FILM_35MM: ratio = "3:2"; break;
+    case negicc::FILM_645: ratio = "4:3"; break;
+    case negicc::FILM_6X6: ratio = "1:1"; break;
+    case negicc::FILM_6X7: ratio = "7:6"; break;
+    case negicc::FILM_6X9: ratio = "3:2"; break;
     default: break;
   }
   ordered_json j;
   j["ok"] = fd.ok;
   j["axis"] = fd.axis == 'h' ? ordered_json("h") : fd.axis == 'v' ? ordered_json("v") : ordered_json(nullptr);
   j["confidence"] = num(fd.conf, "%.2f");
-  j["low_confidence"] = fd.conf < kLowFrameConfidence;
+  j["low_confidence"] = fd.conf < negicc::kLowFrameConfidence;
   j["reason"] = fd.reason;
   ordered_json gaps = ordered_json::array();
   for (int g = 0; g < 2; ++g)
@@ -106,13 +106,13 @@ static ordered_json frame_detection_json(const FrameDetection& fd) {
   // segments: the frames on the strip, in strip order (secondaries are sorted by index, negative before the primary);
   // selected: the primary's position among them.
   int selected = 0;
-  for (const FilmFrame& f : fd.secondaries) selected += f.index < 0 ? 1 : 0;
+  for (const negicc::FilmFrame& f : fd.secondaries) selected += f.index < 0 ? 1 : 0;
   j["segments"] = 1 + (int)fd.secondaries.size();
   j["n_gaps"] = fd.n_gaps;
   j["selected"] = selected;
   j["aspect"] = num(aspect, "%.4g");
   j["format"] = ratio;
-  j["film_format"] = film_format_name(fd.format);
+  j["film_format"] = negicc::film_format_name(fd.format);
   j["orientation"] = fd.orientation;
   j["rotation_deg"] = num(fd.rotation_deg, "%.3f");
   j["px_per_mm"] = num(fd.px_per_mm, "%.2f");
@@ -120,7 +120,7 @@ static ordered_json frame_detection_json(const FrameDetection& fd) {
   j["crop"] = {fd.crop[0], fd.crop[1], fd.crop[2], fd.crop[3]};
   j["primary"] = rect_json(pr);
   ordered_json sec = ordered_json::array();
-  for (const FilmFrame& f : fd.secondaries)
+  for (const negicc::FilmFrame& f : fd.secondaries)
     sec.push_back({{"index", f.index}, {"rect", rect_json(f.rect)},
                    {"visible", {f.visible[0], f.visible[1], f.visible[2], f.visible[3]}},
                    {"visible_fraction", num(f.visible_fraction, "%.3f")}});
@@ -134,7 +134,7 @@ static ordered_json frame_detection_json(const FrameDetection& fd) {
 // The search's own result: e, g, b and residual are its values before any curve fit, which a run with fitted curves
 // converts at other values (input_curves.remeter's e, g and b, after the fit and the re-meter; the sidecar loader
 // reads those as the knobs' base when they are there, and auto's otherwise).
-static ordered_json auto_json(const ParamSearchResult& a, const int* frame_half, const Sidecar& sc) {
+static ordered_json auto_json(const negicc::ParamSearchResult& a, const int* frame_half, const Sidecar& sc) {
   ordered_json j;
   j["target"] = a.target_name;
   j["target_idx"] = a.target_idx;
@@ -154,9 +154,9 @@ static ordered_json auto_json(const ParamSearchResult& a, const int* frame_half,
   // The record keeps its historical keys and values: branch R is the clip fallback being tried or the highlight
   // pullback moving the result (the pullback used to report through the clip fallback's outcome), and changed is
   // either one moving the result.
-  j["rescue"] = {{"branch", a.clip_fallback == ClipFallbackOutcome::kNotNeeded && !a.highlight_pullback ? "N" : "R"},
+  j["rescue"] = {{"branch", a.clip_fallback == negicc::ClipFallbackOutcome::kNotNeeded && !a.highlight_pullback ? "N" : "R"},
                  {"white_clip", num(a.clip_fallback_white_clip, "%.6g")},
-                 {"changed", a.clip_fallback == ClipFallbackOutcome::kTaken || a.highlight_pullback}};
+                 {"changed", a.clip_fallback == negicc::ClipFallbackOutcome::kTaken || a.highlight_pullback}};
   ordered_json screening = ordered_json::array();
   for (const auto& r : a.screening)
     screening.push_back({{"target_idx", r.target_idx}, {"e", num(r.params.e)}, {"g", num(r.params.g)},
@@ -179,7 +179,7 @@ static ordered_json auto_json(const ParamSearchResult& a, const int* frame_half,
     // brackets (target_idx the bracket nearest it, whose profile is the one at t), E (1 inside the brackets' range;
     // past it the density offset 10^(A - A_mid of the end bracket)), and the factor the print's base was raised by.
     // g and b are the block's own, the scene's search's.
-    const PrintExposure& p = *a.print_exposure;
+    const negicc::PrintExposure& p = *a.print_exposure;
     j["print_exposure"] = {{"print", sc.scene_print_id},
                            {"a", num(p.a, "%.17g")},
                            {"t", num(p.t, "%.17g")},
@@ -206,7 +206,7 @@ static ordered_json dino_step_json(const It& it, bool with_residual) {
   return j;
 }
 
-static ordered_json dino_json(const DinoSolveResult& d, const Sidecar& sc) {
+static ordered_json dino_json(const negicc::DinoSolveResult& d, const Sidecar& sc) {
   ordered_json j;
   j["model"] = sc.dino_model;
   j["backend"] = sc.dino_backend;
@@ -305,13 +305,13 @@ static ordered_json input_curves_json(const Sidecar& sc) {
   // intent_lightness, clip_guard, loss or intent_ab, as remeter.fallback): the bracket's own tables, so no channels
   // and no hold.
   const bool applied = c.active();
-  const CurveFitResult* fr = sc.curve_fit;
+  const negicc::CurveFitResult* fr = sc.curve_fit;
   j["applied"] = applied;
   j["fallback"] = fr && fr->fallback ? ordered_json(fr->fallback) : ordered_json(nullptr);
   j["channels"] = applied ? ch : ordered_json(nullptr);
   // below u_lo the curve keeps its offset (InputCurves::hold); replay needs u_lo then
   j["hold"] = applied ? ordered_json(c.hold) : ordered_json(nullptr);
-  if (const CurveFitResult* f = sc.curve_fit) {
+  if (const negicc::CurveFitResult* f = sc.curve_fit) {
     // The options the fit ran with, all of them.
     const negicc::CurveFitOptions& op = f->options;
     j["bound"] = n9(op.curve_bound);
@@ -341,7 +341,7 @@ static ordered_json input_curves_json(const Sidecar& sc) {
     j["max_dev_stops"] = n9(op.max_dev_stops);
     // Measured on the export's render: its encoding and the roll-off it measures (x_hi_auto at Auto's parameters,
     // which the first fit ran with; x_hi_fit, which the last fit ran with; x_hi at the result, which the export uses).
-    j["render"] = {{"encoding", f->encoding == ENCODE_SRGB ? "srgb" : f->encoding == ENCODE_SRGB_LINEAR ? "srgb-linear"
+    j["render"] = {{"encoding", f->encoding == negicc::ENCODE_SRGB ? "srgb" : f->encoding == negicc::ENCODE_SRGB_LINEAR ? "srgb-linear"
                                                                                                        : "custom"},
                    {"x_hi_auto", n9(f->x_hi_auto)}, {"x_hi_fit", n9(f->x_hi_fit)}};
     j["remeter"] = {{"e", n9(f->params.e)}, {"g", n9(f->params.g)}, {"b", n9(f->params.b)},
@@ -462,16 +462,16 @@ static ordered_json option_files_json(int argc, char** argv, const std::vector<s
   ordered_json out = ordered_json::array();
   std::vector<std::string> seen;
   auto consider = [&](const std::string& p) {
-    if (p.empty() || !is_regular_file(p) || paths_match(output, p)) return;
+    if (p.empty() || !negicc::is_regular_file(p) || negicc::paths_match(output, p)) return;
     for (const std::string& f : inputs)
-      if (paths_match(f, p)) return;
+      if (negicc::paths_match(f, p)) return;
     for (const std::string& q : seen)
       if (q == p) return;
     seen.push_back(p);
     uintmax_t size = 0;
     uint32_t crc = 0;
     const bool ok = file_fingerprint(p, size, crc);
-    out.push_back({{"arg", utf8_replaced(p)}, {"size", ok ? ordered_json(size) : ordered_json(nullptr)},
+    out.push_back({{"arg", negicc::utf8_replaced(p)}, {"size", ok ? ordered_json(size) : ordered_json(nullptr)},
                    {"crc32", ok ? ordered_json(crc) : ordered_json(nullptr)}});
   };
   const std::vector<std::string> args = argv ? result_args(std::vector<std::string>(argv, argv + argc))
@@ -482,9 +482,9 @@ static ordered_json option_files_json(int argc, char** argv, const std::vector<s
     if (a.compare(0, 2, "--") == 0) {
       flag = a;
     } else if (flag == "--print") {
-      PrintChoice choice;
+      negicc::PrintChoice choice;
       std::string err;
-      if (split_print_value(a, choice, err) && is_print_file(choice.material)) consider(choice.material);
+      if (negicc::split_print_value(a, choice, err) && negicc::is_print_file(choice.material)) consider(choice.material);
     } else if (flag == "--film_stock") {
       if (negicc::is_film_stock_file(a)) consider(a);
     } else if (flag == "--dino") {
@@ -514,11 +514,11 @@ static ordered_json option_files_json(int argc, char** argv, const std::vector<s
 
 // The ICC files beside a bundle given as a file (a split bundle's brackets), as paths; none for a built-in
 // bundle or one that holds its profiles inline.
-std::vector<std::string> bundle_side_files(const ProfileBundle& b) {
+std::vector<std::string> bundle_side_files(const negicc::ProfileBundle& b) {
   std::vector<std::string> out;
-  if (!is_regular_file(b.path)) return out;
+  if (!negicc::is_regular_file(b.path)) return out;
   const std::filesystem::path dir = std::filesystem::path(b.path).parent_path();
-  for (const BundleTarget& t : b.targets)
+  for (const negicc::BundleTarget& t : b.targets)
     if (!t.icc_file.empty()) out.push_back((dir / t.icc_file).string());
   return out;
 }
@@ -531,11 +531,11 @@ std::vector<std::string> bundle_side_files(const ProfileBundle& b) {
 // byte that is not UTF-8 as U+FFFD (utf8_replaced). The bundle's own strings are read as JSON and are UTF-8.
 nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const Scan& scan, const Conversion& c) {
   using nlohmann::ordered_json;
-  const ProfileBundle& bundle = s.bundle;
+  const negicc::ProfileBundle& bundle = s.bundle;
   ordered_json u;
-  log_info("Used:\n");
-  const std::string camera_make = utf8_replaced(scan.camera_make), camera_model = utf8_replaced(scan.camera_model);
-  const std::string bundle_key = utf8_replaced(bundle.key), bundle_path = utf8_replaced(bundle.path);
+  negicc::log_info("Used:\n");
+  const std::string camera_make = negicc::utf8_replaced(scan.camera_make), camera_model = negicc::utf8_replaced(scan.camera_model);
+  const std::string bundle_key = negicc::utf8_replaced(bundle.key), bundle_path = negicc::utf8_replaced(bundle.path);
 
   // The camera: the one the bundle records (camera_name, as stored) and this scan's (make and model); a narrow-band
   // bundle also lists the models its crosstalk matrix holds for, compared with the scan's model (decode). A bundle
@@ -553,48 +553,48 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
                            {"built_in", built_in},
                            {"camera_models", bundle.has_camera_models ? ordered_json(bundle.camera_models)
                                                                       : ordered_json(nullptr)}};
-    log_info("  Profile bundle: %s, %s\n", control_escaped(bundle_key).c_str(),
-             built_in ? "built in" : ("from " + control_escaped(bundle_path)).c_str());
+    negicc::log_info("  Profile bundle: %s, %s\n", negicc::control_escaped(bundle_key).c_str(),
+             built_in ? "built in" : ("from " + negicc::control_escaped(bundle_path)).c_str());
   } else {
     u["profile_bundle"] = nullptr;
-    log_info("  Profile bundle: none%s\n", s.film_prof_arg.empty() ? "" : " (an ICC profile)");
+    negicc::log_info("  Profile bundle: none%s\n", s.film_prof_arg.empty() ? "" : " (an ICC profile)");
   }
-  log_info("  Camera: %s%s\n",
-           scan_camera.empty() ? "the scan states none" : ("this scan's " + control_escaped(scan_camera)).c_str(),
-           s.is_bundle ? ("; the bundle records " + control_escaped(bundle.camera_name)).c_str() : "");
+  negicc::log_info("  Camera: %s%s\n",
+           scan_camera.empty() ? "the scan states none" : ("this scan's " + negicc::control_escaped(scan_camera)).c_str(),
+           s.is_bundle ? ("; the bundle records " + negicc::control_escaped(bundle.camera_name)).c_str() : "");
   if (s.is_bundle && !s.white_light) {
     std::string models;
     for (const std::string& m : bundle.camera_models) models += (models.empty() ? "" : ", ") + m;
     u["camera"]["compared"] = scan.camera_compared;
     u["camera"]["listed"] = scan.camera_compared ? ordered_json(scan.camera_listed) : ordered_json(nullptr);
-    log_info("  Camera models the crosstalk matrix holds for: %s; %s\n",
+    negicc::log_info("  Camera models the crosstalk matrix holds for: %s; %s\n",
              !bundle.has_camera_models ? "no list (a bundle from before camera_models)"
              : models.empty()          ? "none"
-                                       : control_escaped(models).c_str(),
+                                       : negicc::control_escaped(models).c_str(),
              !bundle.has_camera_models    ? "not compared, the bundle's correction applies"
              : camera_model.empty()       ? "the scan states no camera model"
              : scan.camera_listed
-                 ? ("this scan's model " + control_escaped(camera_model) + " is on the list").c_str()
-                 : ("this scan's model " + control_escaped(camera_model) + " is not on the list").c_str());
+                 ? ("this scan's model " + negicc::control_escaped(camera_model) + " is on the list").c_str()
+                 : ("this scan's model " + negicc::control_escaped(camera_model) + " is not on the list").c_str());
   } else {
     u["camera"]["compared"] = false;
     u["camera"]["listed"] = nullptr;
   }
 
   std::string decode, decode_text;
-  if (o.input_mode == InputMode::kRgbFile) {
+  if (o.input_mode == negicc::InputMode::kRgbFile) {
     decode = s.camera_rgb_input ? "camera_rgb" : "rec2020";
     decode_text = s.camera_rgb_input ? "a TIFF of linear camera RGB" : "an RGB file converted to linear Rec.2020";
-  } else if (o.input_mode == InputMode::kThreeShot) {
+  } else if (o.input_mode == negicc::InputMode::kThreeShot) {
     decode = "camera_rgb";
     decode_text = "camera RGB of three captures, one channel from each";
   } else if (o.files.size() == 4) {
     decode = "camera_rgb";
     decode_text = "camera RGB of the pixel shift's four captures, merged";
-  } else if (s.raw_decode == RawDecode::kCameraRgb) {
+  } else if (s.raw_decode == negicc::RawDecode::kCameraRgb) {
     decode = "camera_rgb";
     decode_text = "camera RGB (black subtracted, no white balance)";
-  } else if (s.raw_decode == RawDecode::kWhiteLight) {
+  } else if (s.raw_decode == negicc::RawDecode::kWhiteLight) {
     decode = "white_light_rec2020";
     decode_text = "LibRaw's white-light decode to linear Rec.2020";
   } else {
@@ -602,22 +602,22 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
     decode_text = "LibRaw's decode to linear Rec.2020";
   }
   u["decode"] = {{"space", decode}, {"input", scan.input_source}};
-  log_info("  Decode: %s; input %s\n", decode_text.c_str(), scan.input_source.c_str());
+  negicc::log_info("  Decode: %s; input %s\n", decode_text.c_str(), scan.input_source.c_str());
   // Where the full-size steps ran: on the device where make_backend allows it and one runs this build's kernels.
   u["full_size"] = {{"decode", scan.full_size_decode}, {"conversion", scan.full_size_conversion}};
-  log_info("  Full-size steps: decode on the %s, conversion on the %s\n", scan.full_size_decode,
+  negicc::log_info("  Full-size steps: decode on the %s, conversion on the %s\n", scan.full_size_decode,
            scan.full_size_conversion);
 
   if (o.flat.empty()) {
     u["flat_field"] = nullptr;
-    log_info("  Flat field: none\n");
+    negicc::log_info("  Flat field: none\n");
   } else {
     // The id is the flat field's record's, else its folder's name; for an image of the empty gate, the image's file
     // name.
-    const std::string flat = utf8_replaced(o.flat), id = utf8_replaced(s.flat_field ? s.flat_field->id() : "");
+    const std::string flat = negicc::utf8_replaced(o.flat), id = negicc::utf8_replaced(s.flat_field ? s.flat_field->id() : "");
     u["flat_field"] = {{"path", flat}, {"id", id}};
-    log_info("  Flat field: %s (id %s)\n", control_escaped(flat).c_str(),
-             id.empty() ? "none recorded" : control_escaped(id).c_str());
+    negicc::log_info("  Flat field: %s (id %s)\n", negicc::control_escaped(flat).c_str(),
+             id.empty() ? "none recorded" : negicc::control_escaped(id).c_str());
     if (const auto& m = s.flat_measured) {
       // Measured from an image of the empty gate (a .npz's record has neither key): what was measured in it, in
       // half-size sensor pixels ([x0, x1, y0, y1]).
@@ -639,12 +639,12 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
   int crop[4] = {0, 0, scan.orig_w, scan.orig_h};
   std::string crop_source = "whole image";
   const bool inset_applies = !o.no_crop && scan.has_inset &&
-                             (o.input_mode == InputMode::kThreeShot ||
+                             (o.input_mode == negicc::InputMode::kThreeShot ||
                               (o.files.size() == 1 &&
-                               (o.input_mode == InputMode::kRaw || o.input_mode == InputMode::kLinearDng)));
+                               (o.input_mode == negicc::InputMode::kRaw || o.input_mode == negicc::InputMode::kLinearDng)));
   if (scan.has_roi) {
     std::copy(scan.roi, scan.roi + 4, crop);
-    crop_source = !o.roi_auto ? "given" : scan.frame_det.conf < kLowFrameConfidence ? "whole image (--roi auto found "
+    crop_source = !o.roi_auto ? "given" : scan.frame_det.conf < negicc::kLowFrameConfidence ? "whole image (--roi auto found "
                                                                                       "no frame)"
                                                                                     : "detected";
   } else if (inset_applies) {
@@ -654,13 +654,13 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
   crop[2] = std::min(crop[2], scan.orig_w - crop[0]);
   crop[3] = std::min(crop[3], scan.orig_h - crop[1]);
   u["crop"] = {{"region", {crop[0], crop[1], crop[2], crop[3]}}, {"source", crop_source}};
-  log_info("  Crop: x %d y %d, %dx%d sensor pixels, %s\n", crop[0], crop[1], crop[2], crop[3], crop_source.c_str());
+  negicc::log_info("  Crop: x %d y %d, %dx%d sensor pixels, %s\n", crop[0], crop[1], crop[2], crop[3], crop_source.c_str());
 
   if (!s.has_crosstalk) {
     const char* why = s.white_light ? "not applicable (white-light decode to linear Rec.2020)"
                                     : "none (no TriLED bundle and no -r, -g or -b)";
     u["crosstalk"] = {{"matrix", nullptr}, {"rows", nullptr}, {"off", why}};
-    log_info("  Crosstalk correction: %s\n", why);
+    negicc::log_info("  Crosstalk correction: %s\n", why);
   } else {
     double m[9];
     const std::vector<float>* rows[3] = {&s.r_coeff, &s.g_coeff, &s.b_coeff};
@@ -668,8 +668,8 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
     ordered_json mj = ordered_json::array(), rj = ordered_json::array();
     for (int i = 0; i < 9; ++i) mj.push_back(m[i]);
     for (int r = 0; r < 3; ++r) rj.push_back(s.crosstalk_row_source[r]);
-    std::string off = utf8_replaced(s.crosstalk_off);   // it can name the scan's camera
-    if (off.empty() && o.input_mode == InputMode::kThreeShot && s.is_bundle)
+    std::string off = negicc::utf8_replaced(s.crosstalk_off);   // it can name the scan's camera
+    if (off.empty() && o.input_mode == negicc::InputMode::kThreeShot && s.is_bundle)
       off = "three captures, one per light, have no crosstalk between the lights";
     u["crosstalk"] = {{"matrix", mj}, {"rows", rj}, {"off", off.empty() ? ordered_json(nullptr) : ordered_json(off)}};
     const std::string* src = s.crosstalk_row_source;
@@ -680,8 +680,8 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
       from = "R " + src[0] + ", G " + src[1] + ", B " + src[2];
     }
     if (!off.empty()) from += (s.crosstalk_off.empty() ? ": " : "; the bundle's is off: ") + off;
-    log_info("  Crosstalk correction: %s\n    [%.9g %.9g %.9g; %.9g %.9g %.9g; %.9g %.9g %.9g]\n",
-             control_escaped(from).c_str(), m[0],
+    negicc::log_info("  Crosstalk correction: %s\n    [%.9g %.9g %.9g; %.9g %.9g %.9g; %.9g %.9g %.9g]\n",
+             negicc::control_escaped(from).c_str(), m[0],
              m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
   }
 
@@ -705,7 +705,7 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
                                 "light, row-major; the scan's pixels are converted with it before the film base is "
                                 "read"},
                        {"note", a.note.empty() ? ordered_json(nullptr) : ordered_json(a.note)}};
-    log_info("  Scanning light: %s (LEDs at %.4g, %.4g, %.4g nm; the profile's at %.4g, %.4g, %.4g nm)%s\n",
+    negicc::log_info("  Scanning light: %s (LEDs at %.4g, %.4g, %.4g nm; the profile's at %.4g, %.4g, %.4g nm)%s\n",
              value.c_str(), a.peak_nm[0], a.peak_nm[1], a.peak_nm[2], a.profile_peak_nm[0], a.profile_peak_nm[1],
              a.profile_peak_nm[2],
              a.identity ? ": the profile's light" : ", its densities converted to the profile's light's");
@@ -713,58 +713,58 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
 
   if (!s.is_bundle) {
     u["film_base"] = nullptr;
-    log_info("  Film base: none (no profile bundle)\n");
+    negicc::log_info("  Film base: none (no profile bundle)\n");
   } else {
     const bool found = scan.film_base.found;
     const double* fb = found ? scan.film_base.rgb : bundle.film_base_avg_d;
     const std::string src = found ? scan.film_base.source : "bundle";
     u["film_base"] = {{"rgb", {fb[0], fb[1], fb[2]}}, {"source", src}};
-    log_info("  Film base: R=%.1f G=%.1f B=%.1f (%s%s)\n", fb[0], fb[1], fb[2], src.c_str(),
+    negicc::log_info("  Film base: R=%.1f G=%.1f B=%.1f (%s%s)\n", fb[0], fb[1], fb[2], src.c_str(),
              found ? "" : ", at the bundle's own exposure");
   }
 
   ordered_json bracket = nullptr, print = nullptr;
   if (s.is_bundle && !bundle.donor_bundle_key.empty()) {
     u["donor_bundle"] = bundle.donor_bundle_key;
-    log_info("  Donor bundle: %s (camera/light setup)\n", control_escaped(bundle.donor_bundle_key).c_str());
+    negicc::log_info("  Donor bundle: %s (camera/light setup)\n", negicc::control_escaped(bundle.donor_bundle_key).c_str());
   }
   const bool has_target = s.is_bundle && c.bundle_target_idx >= 0 && c.bundle_target_idx < (int)bundle.targets.size();
   if (!s.has_profile) {
-    log_info("  Profile: none\n");
+    negicc::log_info("  Profile: none\n");
   } else if (!s.is_bundle) {
-    const std::string icc = utf8_replaced(s.film_prof_arg);
+    const std::string icc = negicc::utf8_replaced(s.film_prof_arg);
     bracket = {{"icc", icc}};
-    log_info("  ICC profile: %s\n", control_escaped(icc).c_str());
+    negicc::log_info("  ICC profile: %s\n", negicc::control_escaped(icc).c_str());
   } else if (s.density) {
-    log_info("  Bracket ICC: none (a density output, -P %s, through the bundle's density matrix)\n",
-             control_escaped(utf8_replaced(o.colorspace)).c_str());
+    negicc::log_info("  Bracket ICC: none (a density output, -P %s, through the bundle's density matrix)\n",
+             negicc::control_escaped(negicc::utf8_replaced(o.colorspace)).c_str());
     if (!o.print.material.empty()) {
-      const std::string material = utf8_replaced(o.print.material);
+      const std::string material = negicc::utf8_replaced(o.print.material);
       print = {{"clf", material}};
-      log_info("  Print: a CLF for %s\n", control_escaped(material).c_str());
+      negicc::log_info("  Print: a CLF for %s\n", negicc::control_escaped(material).c_str());
     }
   } else if (has_target) {
-    const BundleTarget& t = bundle.targets[c.bundle_target_idx];
+    const negicc::BundleTarget& t = bundle.targets[c.bundle_target_idx];
     const std::string file = t.icc_file.empty() ? "inline in the bundle" : t.icc_file;
     if (s.print_id.empty()) {
       bracket = {{"target", t.name}, {"icc", file}};
-      log_info("  Bracket: %s, ICC %s\n", control_escaped(t.name).c_str(), control_escaped(file).c_str());
+      negicc::log_info("  Bracket: %s, ICC %s\n", negicc::control_escaped(t.name).c_str(), negicc::control_escaped(file).c_str());
     } else {
       bracket = {{"target", t.name}, {"icc", nullptr}};
-      log_info("  Bracket: %s (the print's; its chart ICC %s is not used)\n", control_escaped(t.name).c_str(),
-               control_escaped(file).c_str());
+      negicc::log_info("  Bracket: %s (the print's; its chart ICC %s is not used)\n", negicc::control_escaped(t.name).c_str(),
+               negicc::control_escaped(file).c_str());
     }
   } else if (!s.print_id.empty()) {
-    log_info("  Bracket: none (unprofiled print-only stock; zero tilt)\n");
+    negicc::log_info("  Bracket: none (unprofiled print-only stock; zero tilt)\n");
   }
   if (!s.print_id.empty() && !s.density) {
     // The print ICC is computed here from the material given as a file, else from the built-in file its kind names
     // (PrintProfile::computed_from).
-    const std::string id = utf8_replaced(s.print_id);
-    const std::string file = utf8_replaced(s.print.computed_from);
+    const std::string id = negicc::utf8_replaced(s.print_id);
+    const std::string file = negicc::utf8_replaced(s.print.computed_from);
     print = {{"id", id}, {"computed_from", file}};
-    log_info("  Print ICC: %s (%s), computed by neg_process from %s\n", control_escaped(id).c_str(),
-             control_escaped(utf8_replaced(s.print_name)).c_str(), control_escaped(file).c_str());
+    negicc::log_info("  Print ICC: %s (%s), computed by neg_process from %s\n", negicc::control_escaped(id).c_str(),
+             negicc::control_escaped(negicc::utf8_replaced(s.print_name)).c_str(), negicc::control_escaped(file).c_str());
   }
   u["bracket"] = bracket;
   u["print"] = print;
@@ -774,9 +774,9 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
 // The search's shadow alternative (ParamSearchResult::shadow) and the choice (solve): each screened bracket's
 // shares in the clip pass, the bracket it chose and why there was none, and the two candidates' shares on the tone
 // stage's clip check sample.
-nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, const ShadowChoice& ch) {
+nlohmann::ordered_json shadow_alternative_json(const negicc::ShadowAlternative& sa, const ShadowChoice& ch) {
   nlohmann::ordered_json j, rows = nlohmann::ordered_json::array();
-  for (const ShadowBracketRow& r : sa.rows)
+  for (const negicc::ShadowBracketRow& r : sa.rows)
     rows.push_back({{"target_idx", r.target_idx}, {"white_pct", (double)(r.white)},
                     {"black_pct", (double)(r.black)}});
   j["clip_pass"] = rows;
@@ -786,7 +786,7 @@ nlohmann::ordered_json shadow_alternative_json(const ShadowAlternative& sa, cons
   j["none"] = sa.none ? nlohmann::ordered_json(sa.none) : nlohmann::ordered_json(nullptr);
   j["chosen_within_allowance"] = sa.chosen_within_allowance;
   if (sa.result) {
-    const ParamSearchResult& b = *sa.result;
+    const negicc::ParamSearchResult& b = *sa.result;
     j["alternative"] = {{"target_idx", b.target_idx}, {"e", (double)(b.params.e)}, {"g", (double)(b.params.g)},
                         {"b", (double)(b.params.b)}, {"residual", (double)(b.residual)},
                         {"reused_tournament_run", sa.reused_run}};
@@ -1015,7 +1015,7 @@ static void put_profile(ordered_json& j, const Sidecar& sc) {
             {"at_white_pct", three(sc.print_at_white, 100.0)},
             {"a0_at_range_end", sc.print_a0_at_end},
             {"last_move", three(sc.print_last_move, 1.0)}};
-        if (sc.print_gains_held) j["profile"]["print"]["search"]["gains"] = kPrintGainsHeld;
+        if (sc.print_gains_held) j["profile"]["print"]["search"]["gains"] = negicc::kPrintGainsHeld;
       } else if (!sc.cached_print_search_json_str.empty()) {
         // A run that reused <output>.json (the knobs) starts from that run's A (knobs.base.a): its search's record
         // carries over.
@@ -1035,8 +1035,8 @@ static void put_matrix(ordered_json& j, const Sidecar& sc) {
                  {"exposure_comp", num(sc.exposure_comp, "%.9g")},
                  {"gain_g", num(sc.gain_g, "%.9g")},
                  {"gain_b", num(sc.gain_b, "%.9g")},
-                 {"pins", {{"e", (sc.pin_mask & PIN_E) != 0}, {"g", (sc.pin_mask & PIN_G) != 0},
-                           {"b", (sc.pin_mask & PIN_B) != 0}}}};
+                 {"pins", {{"e", (sc.pin_mask & negicc::PIN_E) != 0}, {"g", (sc.pin_mask & negicc::PIN_G) != 0},
+                           {"b", (sc.pin_mask & negicc::PIN_B) != 0}}}};
 }
 
 // The frame of a replay: --roi with its turn and flips, or, where the whole image was converted, the turn and the
@@ -1079,7 +1079,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
     cli.push_back(v8);
   }
   if (sc.tone_curve && sc.tone_applied) {
-    const ToneCurve& q = *sc.tone_curve;
+    const negicc::ToneCurve& q = *sc.tone_curve;
     std::string v = "curve:";
     for (double x : {q.black, q.white, q.gamma, q.contrast})
       v += (v.size() > 6 ? "," : "") + num_str(x, "%.17g");
@@ -1091,7 +1091,7 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // and recorded nothing is turned off there, each on its own: --fit_curves off on white light (the fit's light) where
   // no curves are recorded, and --tone_stage off where no tone curve is recorded (nor already turned off above).
   if (sc.is_bundle && cli.size() >= 2) {
-    if (sc.input_space == InputSpace::kRec2020Linear &&
+    if (sc.input_space == negicc::InputSpace::kRec2020Linear &&
         std::find(cli.begin(), cli.end(), "--fit_curves") == cli.end())
       cli.insert(cli.end(), {"--fit_curves", "off"});
     if (std::find(cli.begin(), cli.end(), "--tone_stage") == cli.end()) cli.insert(cli.end(), {"--tone_stage", "off"});
@@ -1115,9 +1115,9 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
     if (rerun_scene) {
       if (sc.pin_target >= 0 && !(sc.scene_at_print && sc.scene_print_target >= 0))
         cli.insert(cli.end(), {"--target", std::to_string(sc.pin_target)});
-      if (sc.pin_mask & PIN_E) cli.insert(cli.end(), {"-E", num_str(sc.pin_values[0], "%.9g")});
-      if (sc.pin_mask & PIN_G) cli.insert(cli.end(), {"--gain_g", num_str(sc.pin_values[1], "%.9g")});
-      if (sc.pin_mask & PIN_B) cli.insert(cli.end(), {"--gain_b", num_str(sc.pin_values[2], "%.9g")});
+      if (sc.pin_mask & negicc::PIN_E) cli.insert(cli.end(), {"-E", num_str(sc.pin_values[0], "%.9g")});
+      if (sc.pin_mask & negicc::PIN_G) cli.insert(cli.end(), {"--gain_g", num_str(sc.pin_values[1], "%.9g")});
+      if (sc.pin_mask & negicc::PIN_B) cli.insert(cli.end(), {"--gain_b", num_str(sc.pin_values[2], "%.9g")});
     }
     if (!sc.dino_arg.empty()) cli.insert(cli.end(), {"--dino", sc.dino_arg});
     if (sc.dino_iters_given) cli.insert(cli.end(), {"--dino_iters", std::to_string(sc.dino_iters)});
@@ -1214,7 +1214,7 @@ static void put_search_records(ordered_json& j, const Sidecar& sc) {
   else if (sc.auto_res)
     j["intent_field"] = intent_field_json(sc.auto_res->intent_mu, sc.auto_res->intent_sigma,
                                           sc.auto_res->intent_grid_w, sc.auto_res->intent_grid_h,
-                                          sc.auto_res->target_idx, "auto", ParamSearchOptions{}.crop_ratio, sc);
+                                          sc.auto_res->target_idx, "auto", negicc::ParamSearchOptions{}.crop_ratio, sc);
   else if (sc.dino)
     j["intent_field"] = intent_field_json(sc.dino->best_mu, sc.dino->best_sigma, sc.dino->grid_w, sc.dino->grid_h,
                                           sc.bundle_target_idx, "dino", 1.0f, sc);
@@ -1265,7 +1265,7 @@ static void put_fit_clut(ordered_json& j, const Sidecar& sc) {
       {"q_sum", num(sc.clut_fit->q_sum, "%.4g")},
       {"composed_for",
        sc.clut_fit_scene ? ordered_json{{"roll_off_x_hi", num(sc.clut_fit_x_hi, "%.9g")},
-                                        {"encoding", sc.clut_fit_encoding == ENCODE_SRGB ? "srgb" : "srgb-linear"},
+                                        {"encoding", sc.clut_fit_encoding == negicc::ENCODE_SRGB ? "srgb" : "srgb-linear"},
                                         {"keeps_outside_srgb", sc.clut_fit_keeps_outside}}
                          : ordered_json(nullptr)},
       {"cells_n", c.n},
@@ -1310,7 +1310,7 @@ static void put_knobs(ordered_json& j, const Sidecar& sc) {
 
 // The knee and the shoulder (tone), and the tone stage's plan or replayed curve (tone_stage).
 static void put_tone(ordered_json& j, const Sidecar& sc) {
-  const ShoulderInfo& sh = sc.shoulder;
+  const negicc::ShoulderInfo& sh = sc.shoulder;
   j["tone"] = {{"knee", num(sc.knee, "%.9g")},
                {"shoulder", num(sh.x_hi, "%.9g")},
                {"shoulder_source", sh.source},
@@ -1321,28 +1321,28 @@ static void put_tone(ordered_json& j, const Sidecar& sc) {
   // curve, and the clipping before (the clip check's sample) and after (the whole export).
   auto clip_json = [&]() {
     if (!(sc.tone_applied || sc.tone_moved_nothing) || !sc.tone_clip) return ordered_json(nullptr);
-    const ToneClip& k = *sc.tone_clip;
+    const negicc::ToneClip& k = *sc.tone_clip;
     return ordered_json{{"white_before", num(k.white_before, "%.6f")}, {"white_after", num(k.white_after, "%.6f")},
                         {"black_before", num(k.black_before, "%.6f")}, {"black_after", num(k.black_after, "%.6f")}};
   };
   if (sc.tone_stage_plan) {
     auto n9 = [](double v) { return num(v, "%.9g"); };
-    const ToneStagePlan& tp = *sc.tone_stage_plan;
+    const negicc::ToneStagePlan& tp = *sc.tone_stage_plan;
     if (tp.planned && sc.tone_plan) {
-      const TonePlanCurve& pl = *sc.tone_plan;
+      const negicc::TonePlanCurve& pl = *sc.tone_plan;
       ordered_json pred, pred_sd;
-      for (int t = 0; t < ToneHead::kTargets; ++t) {
-        pred[ToneHead::target_name(t)] = n9((float)tp.pred_mean[t]);
-        pred_sd[ToneHead::target_name(t)] = n9((float)tp.pred_sd[t]);
+      for (int t = 0; t < negicc::ToneHead::kTargets; ++t) {
+        pred[negicc::ToneHead::target_name(t)] = n9((float)tp.pred_mean[t]);
+        pred_sd[negicc::ToneHead::target_name(t)] = n9((float)tp.pred_sd[t]);
       }
-      auto desc = [&](const ToneDescriptors& d) {
+      auto desc = [&](const negicc::ToneDescriptors& d) {
         return ordered_json{{"L2", n9((float)d.L2)},   {"L10", n9((float)d.L10)}, {"L25", n9((float)d.L25)},
                             {"L50", n9((float)d.L50)}, {"L75", n9((float)d.L75)}, {"L90", n9((float)d.L90)},
                             {"L98", n9((float)d.L98)}, {"R9010", n9((float)d.range())}};
       };
       // As applied (capped on the final image), else as planned.
-      const ToneTargets& tt = sc.tone_targets ? *sc.tone_targets : pl.targets;
-      const ToneCurve& tc = sc.tone_applied && sc.tone_curve ? *sc.tone_curve : pl.curve;
+      const negicc::ToneTargets& tt = sc.tone_targets ? *sc.tone_targets : pl.targets;
+      const negicc::ToneCurve& tc = sc.tone_applied && sc.tone_curve ? *sc.tone_curve : pl.curve;
       j["tone_stage"] = {
           {"applied", sc.tone_applied},
           {"source", "plan"},
@@ -1354,8 +1354,8 @@ static void put_tone(ordered_json& j, const Sidecar& sc) {
                        {"R9010", n9((float)tt.range)}}},
           // The share of the highlight and range moves kept, and of the shadow move: 1, or less where they would clip
           // the final image.
-          {"moves", {{"shadow", n9((float)kToneShadowMove)}, {"highlight", n9((float)kToneHighlightMove)},
-                     {"range", n9((float)kToneRangeMove)}, {"highlight_share", n9(sc.tone_share)},
+          {"moves", {{"shadow", n9((float)negicc::kToneShadowMove)}, {"highlight", n9((float)negicc::kToneHighlightMove)},
+                     {"range", n9((float)negicc::kToneRangeMove)}, {"highlight_share", n9(sc.tone_share)},
                      {"shadow_share", n9(sc.tone_shadow_share)}}},
           // Where no share held both ends, the rule that chose the curve (--tone_stage); null where one held.
           {"fallback", sc.tone_fallback ? ordered_json(sc.tone_fallback) : ordered_json(nullptr)},
@@ -1365,7 +1365,7 @@ static void put_tone(ordered_json& j, const Sidecar& sc) {
     } else {
       j["tone_stage"] = {{"applied", false}, {"skipped", tp.skipped ? tp.skipped : ""}};
     }
-  } else if (const ToneCurve* q = sc.tone_curve) {
+  } else if (const negicc::ToneCurve* q = sc.tone_curve) {
     // A replayed curve (a previous run's, or given): the curve and the clipping on this image.
     j["tone_stage"] = {
         {"applied", sc.tone_applied},
@@ -1519,7 +1519,7 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   // partial sidecar.
   FILE* fp = fopen(path.c_str(), "w");
   if (!fp) {
-    log_error("Cannot open sidecar file %s for writing\n", control_escaped(path).c_str());
+    negicc::log_error("Cannot open sidecar file %s for writing\n", negicc::control_escaped(path).c_str());
     return false;
   }
   // Paths and arguments need not be UTF-8; invalid bytes are written as U+FFFD rather than failing.
@@ -1527,7 +1527,7 @@ bool write_json_sidecar(const Sidecar& sc, const std::string& path) {
   const bool write_ok = fwrite(text.data(), 1, text.size(), fp) == text.size();
   const bool close_ok = fclose(fp) == 0;
   if (!write_ok || !close_ok) {
-    log_error("Failed to flush/close sidecar %s\n", control_escaped(path).c_str());
+    negicc::log_error("Failed to flush/close sidecar %s\n", negicc::control_escaped(path).c_str());
     return false;
   }
   return true;
@@ -1587,8 +1587,8 @@ static bool value_is_one_file(const std::vector<std::string>& args, size_t i) {
   if (flag == "--film_profile" || flag == "--flat") return true;
   if (flag == "--colorspace") {
     if (v == "srgb" || v == "srgb-g10" || v == "srgb-linear" || v == "clay" || v == "large") return false;
-    for (int m = 0; m < kDensityMeasures; ++m)
-      if (v == density_measure_name((DensityMeasure)m)) return false;
+    for (int m = 0; m < negicc::kDensityMeasures; ++m)
+      if (v == negicc::density_measure_name((negicc::DensityMeasure)m)) return false;
     return true;
   }
   if (flag == "--film_base") {
@@ -1628,7 +1628,7 @@ static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, c
     prev.push_back(a.get<std::string>());
   }
   // This run's arguments as the sidecar would record them (utf8_replaced), as the previous run's were.
-  for (int i = 0; i < o.argc; ++i) cur.push_back(utf8_replaced(o.argv[i]));
+  for (int i = 0; i < o.argc; ++i) cur.push_back(negicc::utf8_replaced(o.argv[i]));
   const std::vector<std::string> pa = result_args(prev), ca = result_args(cur);
   if (pa.size() != ca.size()) {
     why = "it was given other arguments";
@@ -1636,9 +1636,9 @@ static bool argv_matches_except_knobs(const nlohmann::ordered_json& argv_json, c
   }
   for (size_t i = 0; i < pa.size(); ++i) {
     if (pa[i] != ca[i] && !same_number(pa[i], ca[i]) &&
-        !(value_is_one_file(pa, i) && value_is_one_file(ca, i) && is_regular_file(pa[i]) && is_regular_file(ca[i]) &&
-          paths_match(pa[i], ca[i])) &&
-        !(i > 0 && pa[i - 1] == "--print" && ca[i - 1] == "--print" && same_print_value(pa[i], ca[i]))) {
+        !(value_is_one_file(pa, i) && value_is_one_file(ca, i) && negicc::is_regular_file(pa[i]) && negicc::is_regular_file(ca[i]) &&
+          negicc::paths_match(pa[i], ca[i])) &&
+        !(i > 0 && pa[i - 1] == "--print" && ca[i - 1] == "--print" && negicc::same_print_value(pa[i], ca[i]))) {
       why = "it was given " + pa[i] + " where this run has " + ca[i];
       return false;
     }
@@ -1709,7 +1709,7 @@ static void read_cached_clut_fit(const nlohmann::ordered_json& j, CachedSidecar&
     }
   }
   c.clut_fit_x_hi = 1.0f;
-  c.clut_fit_encoding = ENCODE_SRGB;
+  c.clut_fit_encoding = negicc::ENCODE_SRGB;
   c.clut_fit_keeps_outside = false;
   if (f.contains("composed_for") && f["composed_for"].is_object()) {
     const auto& cf = f["composed_for"];
@@ -1717,7 +1717,7 @@ static void read_cached_clut_fit(const nlohmann::ordered_json& j, CachedSidecar&
         !cf["encoding"].is_string())
       return;
     c.clut_fit_x_hi = (float)cf["roll_off_x_hi"].get<double>();
-    c.clut_fit_encoding = cf["encoding"].get<std::string>() == "srgb" ? ENCODE_SRGB : ENCODE_SRGB_LINEAR;
+    c.clut_fit_encoding = cf["encoding"].get<std::string>() == "srgb" ? negicc::ENCODE_SRGB : negicc::ENCODE_SRGB_LINEAR;
     // Absent (a record made before it was written): composed for an output held to sRGB's range, as then.
     if (cf.contains("keeps_outside_srgb")) {
       if (!cf["keeps_outside_srgb"].is_boolean()) return;
@@ -1750,7 +1750,7 @@ static void read_cached_print(const nlohmann::ordered_json& j, CachedSidecar& c)
 // the base TRC over the whole input table, curve_shape_ok). Numbers typed by hand, or edited, could step the table at
 // ref, fold it over or move it arbitrarily far from the bracket's TRC; a fit's own numbers (written to 9 significant
 // digits, which round-trip a float) pass. -1 when both pass, else the channel that does not (0 G, 1 B).
-int recorded_curve_off_shape(const negicc::InputCurves& c, const ProfileData& pd) {
+int recorded_curve_off_shape(const negicc::InputCurves& c, const negicc::ProfileData& pd) {
   const float dev = negicc::CurveFitOptions().max_dev_stops;
   for (int i = 0; i < 2; ++i) {
     if (!negicc::curve_shape_ok(c.a[i], c.k[i], c.u_med[i], c.ref[i], pd.in_trc_size[i + 1], dev, c.u_hold(i))) {
@@ -1795,7 +1795,7 @@ static bool same_inputs(const nlohmann::ordered_json& j, const Options& o, Setup
   const auto& raw_files = j["inputs"]["raw_files"];
   if (raw_files.size() != o.files.size()) return why = "it converted another number of files", false;
   for (size_t i = 0; i < o.files.size(); ++i) {
-    if (!raw_files[i].is_string() || !paths_match(raw_files[i].get<std::string>(), o.files[i])) {
+    if (!raw_files[i].is_string() || !negicc::paths_match(raw_files[i].get<std::string>(), o.files[i])) {
       return why = "it converted other files", false;
     }
   }
@@ -1834,7 +1834,7 @@ static bool same_option_files(const nlohmann::ordered_json& j, const Options& o,
     bool same = was.size() == now.size();
     for (size_t i = 0; same && i < now.size(); ++i) {
       same = was[i].is_object() && was[i].value("arg", nlohmann::ordered_json()).is_string() &&
-             paths_match(was[i]["arg"].get<std::string>(), now[i]["arg"].get<std::string>()) &&
+             negicc::paths_match(was[i]["arg"].get<std::string>(), now[i]["arg"].get<std::string>()) &&
              was[i].value("size", nlohmann::ordered_json()) == now[i]["size"] && !now[i]["size"].is_null() &&
              was[i].value("crc32", nlohmann::ordered_json()) == now[i]["crc32"];
       if (!same) return why = now[i]["arg"].get<std::string>() + " is not the file it converted with", false;
@@ -1870,11 +1870,11 @@ static bool same_profile(const nlohmann::ordered_json& j, Setup& s) {
   const std::string prof_path = prof.value("path", "");
   if (s.is_bundle) {
     if (prof_type != "bundle") return false;
-    if (!paths_match(prof_path, s.bundle.path)) return false;
+    if (!negicc::paths_match(prof_path, s.bundle.path)) return false;
     if (prof.value("input_space", "") != std::string(to_string(s.bundle.input_space))) return false;
   } else {
     if (prof_type != "icc") return false;
-    if (!paths_match(prof_path, s.film_prof_arg) && !paths_match(prof_path, resolve_profile_path(s.film_prof_arg))) {
+    if (!negicc::paths_match(prof_path, s.film_prof_arg) && !negicc::paths_match(prof_path, negicc::resolve_profile_path(s.film_prof_arg))) {
       return false;
     }
   }
@@ -1895,8 +1895,8 @@ static bool same_geometry(const nlohmann::ordered_json& j, const Options& o) {
     if (roi_source != "auto" && roi_source != "auto_fallback") return false;
     if (j.contains("frame_detection") && j["frame_detection"].is_object()) {
       // The format the detector found (with --film_format auto it records what it found, not "auto").
-      if (o.film_format != FILM_FORMAT_AUTO &&
-          j["frame_detection"].value("film_format", "") != std::string(film_format_name(o.film_format))) {
+      if (o.film_format != negicc::FILM_FORMAT_AUTO &&
+          j["frame_detection"].value("film_format", "") != std::string(negicc::film_format_name(o.film_format))) {
         return false;
       }
     }
@@ -1924,7 +1924,7 @@ static bool same_pins(const nlohmann::ordered_json& j, Setup& s) {
   return true;
 }
 
-bool read_print_exposure(const nlohmann::ordered_json& p, int n_brackets, PrintExposure& px, std::string& why) {
+bool read_print_exposure(const nlohmann::ordered_json& p, int n_brackets, negicc::PrintExposure& px, std::string& why) {
   auto number = [&](const char* k) { return p.is_object() && p.contains(k) && p[k].is_number(); };
   if (!number("a") || !number("t") || !number("e")) return why = "its print_exposure is not valid", false;
   // A print's gains or curves: the scene takes neither, so the record is not this conversion's.
@@ -1968,9 +1968,9 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
 
   // A scene held at the print's exposure (print_exposure) is reused by a run that would hold it there, and only by
   // one: its bracket's slot is the profile at its t.
-  std::shared_ptr<PrintExposure> px;
+  std::shared_ptr<negicc::PrintExposure> px;
   if (a.contains("print_exposure") && !a["print_exposure"].is_null()) {
-    px = std::make_shared<PrintExposure>();
+    px = std::make_shared<negicc::PrintExposure>();
     if (!read_print_exposure(a["print_exposure"], (int)s.bundle.targets.size(), *px, why)) return false;
   }
   if ((px != nullptr) != s.scene_at_print) return false;
@@ -2042,11 +2042,11 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
     }
     if (!ok || !positive(c.ref[0]) || !positive(c.ref[1])) return why = "its input curves are not valid", false;
     // Held at the print's exposure, the bracket's slot holds the profile at the recorded t.
-    ParsedFilmProfile at_t;
+    negicc::ParsedFilmProfile at_t;
     if (s.cached_sidecar.print_exposure &&
-        !bracket_profile_at(s.bundle, s.cached_sidecar.print_exposure->t, at_t))
+        !negicc::bracket_profile_at(s.bundle, s.cached_sidecar.print_exposure->t, at_t))
       return why = "its profile between the brackets cannot be made", false;
-    const ProfileData& curve_prof = !s.print_id.empty()               ? s.print.prof.data
+    const negicc::ProfileData& curve_prof = !s.print_id.empty()               ? s.print.prof.data
                                     : s.cached_sidecar.print_exposure ? at_t.data
                                                                       : s.bundle.targets[tgt_idx].film_prof.data;
     if (recorded_curve_off_shape(c, curve_prof) >= 0) {
@@ -2074,12 +2074,12 @@ static bool read_cached_auto(const nlohmann::ordered_json& j, const Options& o, 
       if (ok) q[i] = cv[keys[i]].get<double>();
     }
     if (!ok) return why = "its tone curve is not valid", false;
-    ToneCurve& tc = s.cached_sidecar.tone_curve;
+    negicc::ToneCurve& tc = s.cached_sidecar.tone_curve;
     tc.black = q[0];
     tc.white = q[1];
     tc.gamma = q[2];
     tc.contrast = q[3];
-    if (!tone_curve_ok(tc)) return why = "its tone curve is not one the tone stage makes", false;
+    if (!negicc::tone_curve_ok(tc)) return why = "its tone curve is not one the tone stage makes", false;
     s.cached_sidecar.has_tone = true;
   }
   return true;
@@ -2168,7 +2168,7 @@ static bool load_cached_sidecar(const nlohmann::ordered_json& j, const Options& 
 // Anything unreadable or different refuses the reuse, says why, and leaves s as it was.
 bool try_load_cached_sidecar(const Options& o, Setup& s) {
   const std::string sidecar_path = o.output + ".json";
-  if (!is_regular_file(sidecar_path)) return false;
+  if (!negicc::is_regular_file(sidecar_path)) return false;
   std::ifstream ifs(sidecar_path);
   if (!ifs.is_open()) return false;
   const nlohmann::ordered_json j = nlohmann::ordered_json::parse(ifs, nullptr, false);
@@ -2191,7 +2191,7 @@ bool try_load_cached_sidecar(const Options& o, Setup& s) {
     }
     // A print's knobs move the print's A: a sidecar without it, or with one outside this print's range (another
     // bundle's curve), has no print result to move.
-    const PrintContinuum& pc = s.print.continuum;
+    const negicc::PrintContinuum& pc = s.print.continuum;
     if (ok && !s.print_id.empty() &&
         !(s.cached_sidecar.print_a >= pc.a_lo() && s.cached_sidecar.print_a <= pc.a_hi())) {
       why = "it records no print mid grey A (profile.print.a) within this print's range";
@@ -2209,8 +2209,8 @@ bool try_load_cached_sidecar(const Options& o, Setup& s) {
     s.bundle_search = had_search;
     s.cached_sidecar = had_cache;
     s.dino_path = had_dino_path;
-    log_info("Not reusing %s: %s; converting from scratch\n", control_escaped(sidecar_path).c_str(),
-             control_escaped(why).c_str());
+    negicc::log_info("Not reusing %s: %s; converting from scratch\n", negicc::control_escaped(sidecar_path).c_str(),
+             negicc::control_escaped(why).c_str());
   }
   return ok;
 }

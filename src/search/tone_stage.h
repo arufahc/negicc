@@ -23,8 +23,6 @@
 
 #include "convert/color_chain.h"
 
-struct ProfileData;   // profile_bundle.h
-
 namespace negicc {
 
 // The types the plans on a search's result take, from the headers that include this one (search_common.h,
@@ -216,7 +214,7 @@ struct ToneStagePlan {
 // The tone stage's plan on the render the conversion exports: the preview of profile pd at params (the search's units)
 // at DINOv3's size, one inference on it for the tone heads' input, and the heads' predictions. features holds the
 // search's own tone features on entry (read only if that inference fails) and the ones the heads read on return.
-void plan_tone_on_render(SearchFrame& fr, const ::ProfileData& pd, const ConversionParams& params,
+void plan_tone_on_render(SearchFrame& fr, const ProfileData& pd, const ConversionParams& params,
                          const ToneHead* tone_head, int encoding, std::vector<float>& features, ToneStagePlan& tp);
 
 // The tone stage's plan after a search with no curve fit (TriLED bundles, and white light with --fit_curves off): the

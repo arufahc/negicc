@@ -47,7 +47,7 @@ Rgb render_print_exact(const PrintProfile& print, double a, const double gains[3
   double t[3];
   print.continuum.tilt_at(a, t);
   const float ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  const PipelineConfig base = make_pipeline_config(print.prof.data, kKnee, 1.0f, ::ENCODE_SRGB);
+  const PipelineConfig base = make_pipeline_config(print.prof.data, kKnee, 1.0f, ENCODE_SRGB);
   const Rgb corr = convert_pixel_corrected(base, ident, px);
   const float corr_c[3] = {corr.r, corr.g, corr.b};
   float mapped[3];
@@ -55,14 +55,14 @@ Rgb render_print_exact(const PrintProfile& print, double a, const double gains[3
     const double v = print.continuum.value_at(a, t, gains ? gains[c] : 1.0, c, (double)corr_c[c], nullptr);
     mapped[c] = (float)std::clamp(v, 0.0, 1.0);
   }
-  ::ProfileData no_in = print.prof.data;
+  ProfileData no_in = print.prof.data;
   for (int c = 0; c < 3; ++c) {
     no_in.in_trc[c] = nullptr;
     no_in.in_trc_size[c] = 0;
   }
   const Rgb pcs = apply_profile(no_in, Rgb{mapped[0], mapped[1], mapped[2]});
   const Rgb disp = pcs_to_linear_srgb(pcs);
-  const Rgb enc = encode_output(disp, ::ENCODE_SRGB);
+  const Rgb enc = encode_output(disp, ENCODE_SRGB);
   out_u16[0] = quantize_u16(enc.r);
   out_u16[1] = quantize_u16(enc.g);
   out_u16[2] = quantize_u16(enc.b);
@@ -72,9 +72,9 @@ Rgb render_print_exact(const PrintProfile& print, double a, const double gains[3
 // Render one pixel through a ParsedFilmProfile's input TRC table + cLUT to 16-bit sRGB.
 Rgb render_print_table(const ParsedFilmProfile& prof, const uint16_t px[3], uint16_t out_u16[3]) {
   const float ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  const PipelineConfig cfg = make_pipeline_config(prof.data, kKnee, 1.0f, ::ENCODE_SRGB);
+  const PipelineConfig cfg = make_pipeline_config(prof.data, kKnee, 1.0f, ENCODE_SRGB);
   const Rgb disp = convert_pixel_display(cfg, ident, px);
-  const Rgb enc = encode_output(disp, ::ENCODE_SRGB);
+  const Rgb enc = encode_output(disp, ENCODE_SRGB);
   out_u16[0] = quantize_u16(enc.r);
   out_u16[1] = quantize_u16(enc.g);
   out_u16[2] = quantize_u16(enc.b);
@@ -283,7 +283,7 @@ int main() {
     args.width = W;
     args.height = H;
     args.matrix = ident;
-    args.cfg = make_pipeline_config(print.prof.data, kKnee, 1.0f, ::ENCODE_SRGB);
+    args.cfg = make_pipeline_config(print.prof.data, kKnee, 1.0f, ENCODE_SRGB);
     args.out_type = 0;
     args.out = dst.data();
     cpu_render(args);

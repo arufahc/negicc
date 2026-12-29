@@ -223,7 +223,7 @@ bool meter_print_exposure(PrintSearchState& ps) {
   }
   double a0;
   {
-    ::ProfileData no_in = ps.prof.data;
+    ProfileData no_in = ps.prof.data;
     for (int c = 0; c < 3; ++c) {
       no_in.in_trc[c] = nullptr;
       no_in.in_trc_size[c] = 0;
@@ -583,13 +583,13 @@ bool fit_print_at_kept(PrintSearchState& ps) {
 
 // The grid's cells (those of kept) through the print's real tables at A, the gains (1, g, b) and the curves of pc, the
 // matrix m: L*, a*, b* per cell as the conversion renders it (n x 3; NaN in a cell not kept).
-std::vector<double> print_cells_lab(const PrintContinuum& pc, const ::ProfileData& prof, const float m[9],
+std::vector<double> print_cells_lab(const PrintContinuum& pc, const ProfileData& prof, const float m[9],
                                     const std::vector<uint16_t>& grid, const std::vector<size_t>& kept, double a,
                                     float g, float b) {
   std::vector<float> trc[3];
   const double gains[3] = {1.0, g, b};
   pc.trc_at(a, gains, trc);
-  ::ProfileData p = prof;
+  ProfileData p = prof;
   for (int c = 0; c < 3; ++c) {
     p.in_trc[c] = trc[c].data();
     p.in_trc_size[c] = (int)trc[c].size();

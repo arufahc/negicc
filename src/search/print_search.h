@@ -156,7 +156,7 @@ constexpr float kPrintAtWhiteLin = 0.999f;
 // its intent field and the neutral head's p on that step's render, all held. Every pointer is the caller's.
 struct PrintCurveFitData {
   const PrintContinuum* continuum = nullptr;  // the print, its curves rewritten at each A (its own curves unused)
-  const ::ProfileData* prof = nullptr;        // the print profile: its table and output curves
+  const ProfileData* prof = nullptr;        // the print profile: its table and output curves
   const float* merged = nullptr;              // the search's matrix (white light: M_frame, E = 1)
   const uint16_t* grid = nullptr;             // n cells of 16-bit camera-linear RGB (the frame's statistics grid)
   int n = 0, grid_w = 0;

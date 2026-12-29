@@ -1397,7 +1397,7 @@ negicc::PipelineConfig candidate_config(const SolverConfig& cfg, const float* me
     return make_pipeline_config(*cfg.prof, cfg.knee, cfg.shoulder);
   }
   (*cfg.gain_curves)(cand.g, cand.b, trc);
-  ::ProfileData prof = *cfg.prof;
+  ProfileData prof = *cfg.prof;
   for (int c = 0; c < 3; ++c) {
     prof.in_trc[c] = trc[c].data();
     prof.in_trc_size[c] = (int)trc[c].size();
@@ -1411,7 +1411,7 @@ void intent_cells(const SolverConfig& cfg, const float* merged, const uint16_t* 
   float m[9];
   if (cfg.gain_trc_eval && cfg.prof && cfg.prof->has_profile) {
     negicc::candidate_matrix(merged, cand.e, 1.0f, 1.0f, m);
-    ::ProfileData no_in = *cfg.prof;
+    ProfileData no_in = *cfg.prof;
     for (int c = 0; c < 3; ++c) {
       no_in.in_trc[c] = nullptr;
       no_in.in_trc_size[c] = 0;
@@ -1444,7 +1444,7 @@ void intent_loss(const SolverConfig& cfg, const float* merged, const uint16_t* g
                  const IntentGains* cand, int n_cand, const float* mu, const float* sigma, IntentLoss* out) {
   const negicc::PipelineConfig pc_matrix = make_pipeline_config(*cfg.prof, cfg.knee, cfg.shoulder);
   const bool fast_trc = cfg.gain_trc_eval && cfg.prof && cfg.prof->has_profile;
-  ::ProfileData no_in{};
+  ProfileData no_in{};
   negicc::PipelineConfig pc_no_in{};
   if (fast_trc) {
     no_in = *cfg.prof;

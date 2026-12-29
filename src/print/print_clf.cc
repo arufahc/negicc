@@ -26,10 +26,10 @@
 #include <vector>
 
 #include "common.h"
+#include "convert/clut_fit.h"
 #include "nlohmann/json.hpp"
 #include "print/grey_balance.h"
 #include "print/print_icc.h"
-#include "search/fit_clut.h"
 
 namespace negicc {
 

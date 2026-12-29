@@ -345,17 +345,6 @@ void multiply3(const double a[9], const double b[9], double out[9]) {
 
 }  // namespace
 
-bool invert3(const double m[9], double out[9]) {
-  const double det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
-                     m[2] * (m[3] * m[7] - m[4] * m[6]);
-  if (!std::isfinite(det) || std::fabs(det) < 1e-12) return false;
-  const double r[9] = {m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
-                       m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
-                       m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3]};
-  for (int k = 0; k < 9; ++k) out[k] = r[k] / det;
-  return true;
-}
-
 // xyz_to_srgb: XYZ D65 -> linear sRGB as Bruce Lindbloom tabulates it (brucelindbloom.com, computed with ASTM E308-01's
 // D65 white 0.95047, 1, 1.08883).
 void viewing_to_srgb(const double white[3], double to_srgb[9]) {
