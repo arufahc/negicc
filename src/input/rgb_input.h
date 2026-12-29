@@ -17,6 +17,7 @@
 #define NEGICC_RGB_INPUT_H
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,66 @@ enum class InputMode {
 bool libraw_opens(const std::string& path);
 // True when the file is a DNG with no CFA (its pixels already demosaiced; the header only).
 bool is_linear_dng(const std::string& path);
+
+// Explicit two-phase RGB / three-shot decode session: opens the file(s) and resolves ROI/frame detection, optionally
+// prepares a half-size view so analysis and transform synthesis run directly in the caller's control flow without
+// callback inversion, releases the half-size buffer before cropping, and yields the full-resolution LibRaw image.
+class RgbInputSession {
+ public:
+  RgbInputSession() = default;
+  ~RgbInputSession();
+  RgbInputSession(const RgbInputSession&) = delete;
+  RgbInputSession& operator=(const RgbInputSession&) = delete;
+  RgbInputSession(RgbInputSession&&) noexcept = default;
+  RgbInputSession& operator=(RgbInputSession&&) noexcept = default;
+
+  // Opens an RGB TIFF/JPEG or three-shot capture sequence. Pass |want_half_size| = true when prepare_half_size() will
+  // be called (for three-shot RAW inputs, captures each channel's own half-size readout during open, and validates
+  // dimensions >= 2x2).
+  bool open(const std::vector<std::string>& files, InputMode mode, bool camera_rgb, int qual, bool crop,
+            bool want_half_size, std::string& source);
+
+  bool is_open() const { return proc_ != nullptr; }
+  int width() const { return w_; }
+  int height() const { return h_; }
+
+  // Resolves the frame crop: auto-detects into |frame_det| when non-null, else validates and clamps |roi| or the first
+  // three-shot RAW capture's inset crop.
+  bool resolve_region(const int* roi, FrameDetection* frame_det, const FrameDetectionParams& det_params);
+
+  // For InputMode::kRgbFile: runs detect_film_frame on the full RGB image with |base_det_params| (or defaults) so
+  // uncropped RGB scans with a visible rebate border can read their film base from the rebate patch.
+  void detect_base_frame(FrameDetection& base_det, const FrameDetectionParams* base_det_params = nullptr) const;
+
+  // Builds the half-size LibRaw view (using captured three-shot RAW half-size planes when available, else 2x2 box
+  // downsampling). Call before reading half_size().
+  bool prepare_half_size();
+
+  const LibRaw& half_size() const { return *half_; }
+  bool has_half_size() const { return half_ != nullptr; }
+
+  // Frees the half-size buffer before full-resolution cropping. Also called automatically by take_full().
+  void release_half_size();
+
+  // Crops to the resolved region (when smaller than the full image) and transfers ownership of the full-resolution
+  // LibRaw image. Returns null on failure.
+  std::unique_ptr<LibRaw> take_full();
+
+ private:
+  std::unique_ptr<LibRaw> proc_;
+  std::unique_ptr<LibRaw> half_;
+  InputMode mode_ = InputMode::kRgbFile;
+  int w_ = 0;
+  int h_ = 0;
+  float white_ = 65535.0f;
+  std::vector<uint16_t> half_planes_[3];
+  int half_w_[3] = {0, 0, 0};
+  int half_h_[3] = {0, 0, 0};
+  int inset_[4] = {0, 0, 0, 0};
+  int region_[4] = {0, 0, 0, 0};
+  bool roi_given_ = false;
+  bool frame_det_given_ = false;
+};
 
 // The non-RAW inputs (InputMode): an RGB TIFF or JPEG through its ICC profile to linear Rec.2020 (to_linear_rec2020),
 // or with |camera_rgb| a TIFF's values as the linear camera RGB a tri bundle converts, or three captures, each giving

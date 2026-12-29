@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -265,6 +266,76 @@ bool film_image_from_raw(LibRaw& proc, FilmImage& img);
 // Step 1 of the zero-copy CFA path: subtracts each channel's black in place on the unpacked CFA mosaic, and gives the
 // white level above black.
 bool subtract_cfa_black_in_place(LibRaw* proc, float& out_white_level);
+
+// Explicit two-phase RAW decode session: opens and unpacks the RAW, lets the caller inspect the unpacked mosaic
+// (frame detection) and set the ROI, optionally prepares a half-size view (with white-light channel balancing) so
+// analysis and transform synthesis run directly in the caller's control flow without callback inversion, and releases
+// the half-size buffer before full-resolution demosaicing to keep peak RSS bounded.
+class RawInputSession {
+ public:
+  RawInputSession() = default;
+  ~RawInputSession();
+  RawInputSession(const RawInputSession&) = delete;
+  RawInputSession& operator=(const RawInputSession&) = delete;
+  RawInputSession(RawInputSession&&) noexcept = default;
+  RawInputSession& operator=(RawInputSession&&) noexcept = default;
+
+  // Opens and unpacks |fn| (or takes ownership of an already-unpacked |unpacked_proc|). Returns false on error
+  // (destroying any owned LibRaw, including |unpacked_proc|).
+  bool open(const std::string& fn, bool debayer, RawDecode decode = RawDecode::kRec2020,
+            const negicc::FlatField* flat = nullptr, LibRaw* unpacked_proc = nullptr);
+
+  bool is_open() const { return proc_ != nullptr; }
+  bool is_white_light() const { return white_light_; }
+
+  // The unpacked LibRaw instance (valid between open() and decode_full()). Use for frame detection before set_roi().
+  LibRaw& raw() { return *proc_; }
+  const LibRaw& raw() const { return *proc_; }
+
+  // Sets and clamps the decode ROI (or resolves the RAW's inset crop when |roi| is null, debayer is true, and |crop|
+  // is true). Fails immediately when the region falls outside sensor boundaries.
+  bool set_roi(const int* roi, bool crop);
+
+  // Prepares the half-size view of the unpacked RAW (white-light half-size decode, or CFA half-size readout with
+  // flat-field coordination). Call before reading half_size().
+  bool prepare_half_size();
+
+  // For white-light sessions with an active half-size view: scales the mosaic by |k| and re-decodes the half-size view
+  // when any channel gain differs from 1. No-op (returns true) when k is {1, 1, 1} or not white light.
+  bool apply_white_light_balance(const float k[3]);
+
+  // The prepared half-size LibRaw image (valid between prepare_half_size() and release_half_size()/decode_full()).
+  const LibRaw& half_size() const { return *proc_; }
+  bool has_half_size() const { return half_size_active_; }
+
+  // Releases the half-size image buffer (restoring sensor state and applying any deferred flat field) before full
+  // demosaicing. Also called automatically by decode_full().
+  bool release_half_size();
+
+  // Completes full-resolution demosaicing/cropping and transfers ownership of the decoded LibRaw. Returns null on
+  // failure.
+  std::unique_ptr<LibRaw> decode_full(int qual);
+
+ private:
+  bool apply_cfa_flat();
+  void free_white_light_half();
+
+  std::unique_ptr<LibRaw> proc_;
+  std::string fn_;
+  bool debayer_ = false;
+  RawDecode decode_ = RawDecode::kRec2020;
+  bool white_light_ = false;
+  const negicc::FlatField* flat_ = nullptr;
+  bool has_roi_ = false;
+  int roi_box_[4] = {0, 0, 0, 0};
+  bool white_light_prepared_ = false;
+  bool cfa_prepared_ = false;
+  bool half_before_flat_ = false;
+  bool half_size_active_ = false;
+  bool maximum_overridden_ = false;
+  float flat_white_ = 0.0f;
+  unsigned recorded_maximum_ = 0;
+};
 
 // Load a RAW file and decode it into linear values.
 //
