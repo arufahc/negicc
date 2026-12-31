@@ -140,6 +140,9 @@ public:
     virtual const void* device_tokens() const { return nullptr; }
     // Device-to-host copies of the tokens made so far (tests: a GPU backbone paired with a GPU adapter makes none).
     virtual int token_downloads() const { return 0; }
+    // Whether this runner accepts the given preview dimensions (pixel_values [1, 3, height, width], and pool_weights
+    // [1, patches, 3] when used). Always true for ONNX Runtime; TensorRT engines check their optimisation profile.
+    virtual bool accepts_shape(int /*height*/, int /*width*/, int /*patches*/) const { return true; }
 
     // Multi-head forward pass with selectable destination buffers.
     virtual void run(const float* pixel_values, int height, int width, const float* pool_weights, int patches,
@@ -156,6 +159,9 @@ public:
     virtual bool on_device() const { return false; }
     // Tokens in device memory (DinoV3Runner::device_tokens of a TensorRT backbone); mu and sigma land on the host.
     virtual void run_device(const void* /*device_tokens*/, int /*patches*/, float* /*mu*/, float* /*sigma*/);
+    // Whether this adapter accepts the given patch count (tokens [1, patches, 768]). Always true for ONNX Runtime;
+    // TensorRT adapter engines check their optimisation profile.
+    virtual bool accepts_patches(int /*patches*/) const { return true; }
     virtual size_t memory_bytes() const { return 0; }
 };
 
@@ -449,7 +455,10 @@ public:
     // (model.onnx, model.engine); the backbone wins when both are present. A backbone needs an adapter
     // (set_adapter) before infer().
     // backend: "cpu" (ONNX Runtime), "gpu" (TensorRT, USE_CUDA=1 builds) or "auto" ("gpu" when this build has
-    // a CUDA device and the model has a TensorRT engine, as intent_model.resolve_intent_backend).
+    // a CUDA device and the model has a TensorRT engine, as intent_model.resolve_intent_backend). Under "auto",
+    // if a preview's shape falls outside the TensorRT engine's optimisation profile (for example a crop thinner than
+    // 4.27:1 giving fewer than 8 patches on its short side), infer() falls back per call to CPU ONNX Runtime loaded
+    // lazily once from the accompanying .onnx; under "gpu" such a shape throws a clear error.
     // num_threads: ONNX Runtime's threads for the backbone on the CPU; 0 takes the program's thread count (see
     // make_ort_runner).
     // max_size, patch_size: patch_size at least 1, max_size at least patch_size, and the largest preview's values
@@ -461,8 +470,9 @@ public:
 
     // The backbone built into neg_process, held in memory: its TensorRT engine (USE_CUDA=1 builds) and its .onnx,
     // each null when not built in. backend picks between them as load() does: "auto" runs the engine when this build
-    // has a CUDA device and falls back to the .onnx when the engine is missing or fails to load. Throws as load()
-    // does.
+    // has a CUDA device and falls back to the .onnx when the engine is missing, fails to load, or rejects an
+    // extreme-aspect preview shape at inference time (so onnx_data must remain valid while the model is loaded under
+    // "auto"). Throws as load() does.
     void load_memory(const void* engine_data, size_t engine_size, const void* onnx_data, size_t onnx_size,
                      const std::string& backend = "auto", int num_threads = 0, int max_size = 512,
                      int patch_size = 16);
@@ -470,10 +480,11 @@ public:
     // Adapter for a backbone model, after load(): its adapter.onnx and its TensorRT adapter.engine (make
     // dinov3_engine), held in memory (embedded in neg_process) or read from files. The adapter runs where the
     // backbone runs: a TensorRT backbone needs the engine (there is no CPU adapter behind a GPU backbone), an ONNX
-    // Runtime backbone uses the .onnx. name is reported by adapter_name(). Ignored by fused models, which carry their
-    // own adapter. num_threads: ONNX Runtime's threads for the adapter on the CPU; 0 takes the program's thread
-    // count (see make_ort_runner). Throws std::runtime_error when the adapter the backbone needs is missing or cannot
-    // be loaded.
+    // Runtime backbone uses the .onnx; under "auto", onnx_data is also retained for per-call CPU fallback on
+    // out-of-profile preview shapes and must remain valid while this adapter is set. name is reported by
+    // adapter_name(). Ignored by fused models, which carry their own adapter. num_threads: ONNX Runtime's threads for
+    // the adapter on the CPU; 0 takes the program's thread count (see make_ort_runner). Throws std::runtime_error when
+    // the adapter the backbone needs is missing or cannot be loaded.
     void set_adapter(const void* onnx_data, size_t onnx_size, const std::string& name, int num_threads = 1,
                      const void* engine_data = nullptr, size_t engine_size = 0);
     // path: adapter.onnx or adapter.engine (or a directory holding them); the other file is taken from beside it. Only
@@ -525,8 +536,26 @@ public:
     DinoV3InferenceResult infer(const uint8_t* srgb_data, int width, int height, int stride);
 
 private:
+    friend struct DinoV3EngineTestAccess;
+    void reset_fallback_state();
+    void reset_adapter_fallback_state();
+    void ensure_cpu_fallback(const DinoV3InferenceResult& res);
+
     std::unique_ptr<DinoV3Runner> runner_;
     std::unique_ptr<DinoV3AdapterRunner> adapter_;
+    std::vector<uint8_t> fallback_adapter_file_;  // kept alive before fallback_adapter_ is destroyed
+    std::unique_ptr<DinoV3Runner> fallback_runner_;
+    std::unique_ptr<DinoV3AdapterRunner> fallback_adapter_;
+    bool allow_cpu_fallback_ = false;
+    bool warned_shape_fallback_ = false;
+    std::string fallback_onnx_path_;
+    const void* fallback_onnx_data_ = nullptr;
+    size_t fallback_onnx_size_ = 0;
+    int fallback_threads_ = 0;
+    std::string fallback_adapter_path_;
+    const void* fallback_adapter_data_ = nullptr;
+    size_t fallback_adapter_size_ = 0;
+    int fallback_adapter_threads_ = 1;
     std::unique_ptr<NeutralHead> neutral_head_;
     std::unique_ptr<SkinHead> skin_head_;
     bool skin_pass_ = false;
