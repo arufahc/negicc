@@ -164,7 +164,8 @@ static void test_grain_aware_debayer_and_pixel_shift() {
         cpu_pixel_shift_merge(psa);
         assert(out[0] > 0);
 
-        // Empty destination / empty ROI must return cleanly without touching a null output buffer.
+        // Empty destination (both dimensions zero, or one dimension zero with non-zero other dimension) must return
+        // cleanly without touching null buffers across all three CPU mosaic passes.
         PixelShiftMergeArgs empty_dst = psa;
         empty_dst.rw = 0;
         empty_dst.rh = 0;
@@ -172,6 +173,49 @@ static void test_grain_aware_debayer_and_pixel_shift() {
         empty_dst.dst_h = 0;
         empty_dst.rgb_out = nullptr;
         cpu_pixel_shift_merge(empty_dst);
+
+        PixelShiftMergeArgs one_zero_ps = psa;
+        one_zero_ps.dst_w = 0;
+        one_zero_ps.dst_h = 4;
+        one_zero_ps.rgb_out = nullptr;
+        cpu_pixel_shift_merge(one_zero_ps);
+
+        GrainAwareDebayerArgs one_zero_ga{};
+        one_zero_ga.cfa_bayer = nullptr;
+        one_zero_ga.src_w = W;
+        one_zero_ga.src_h = H;
+        one_zero_ga.rw = W;
+        one_zero_ga.rh = H;
+        one_zero_ga.dst_w = 0;
+        one_zero_ga.dst_h = 4;
+        one_zero_ga.filters = 0x94949494u;
+        one_zero_ga.white_level = 65535.0f;
+        one_zero_ga.rgb_out = nullptr;
+        cpu_grain_aware_debayer(one_zero_ga);
+
+        PreviewDebayerArgs one_zero_pv{};
+        one_zero_pv.cfa_bayer = nullptr;
+        one_zero_pv.src_w = W;
+        one_zero_pv.src_h = H;
+        one_zero_pv.rw = W;
+        one_zero_pv.rh = H;
+        one_zero_pv.dst_w = 0;
+        one_zero_pv.dst_h = 4;
+        one_zero_pv.filters = 0x94949494u;
+        one_zero_pv.rgb_out = nullptr;
+        cpu_preview_debayer(one_zero_pv);
+
+        // Non-empty destination with empty ROI (rw == 0, rh == 0) must bypass pixel_shift_rows_cpu and run the
+        // reflected per-pixel fallback cleanly.
+        std::vector<uint16_t> empty_roi_out(4 * 4 * 3, 0);
+        PixelShiftMergeArgs empty_roi = psa;
+        empty_roi.rw = 0;
+        empty_roi.rh = 0;
+        empty_roi.dst_w = 4;
+        empty_roi.dst_h = 4;
+        empty_roi.rgb_out = empty_roi_out.data();
+        cpu_pixel_shift_merge(empty_roi);
+        assert(empty_roi_out[0] > 0);
     }
 }
 

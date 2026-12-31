@@ -126,6 +126,7 @@ void cpu_preview_debayer(const PreviewDebayerArgs& a) {
         throw std::invalid_argument("cpu_preview_debayer: rot_cw must be a multiple of 90");
     }
     check_mosaic_args("cpu_preview_debayer", a.dst_w > 0 && a.dst_h > 0, a.src_w, a.src_h, a.rgb_out, {a.cfa_bayer});
+    if (a.dst_w <= 0 || a.dst_h <= 0) return;
     const int half_rw = a.rw / 2;
     const int half_rh = a.rh / 2;
     const size_t pitch = a.cfa_pitch > 0 ? a.cfa_pitch : (size_t)a.src_w;

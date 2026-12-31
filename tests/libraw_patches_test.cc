@@ -168,22 +168,10 @@ void test_unpacked_load_raw() {
 // and auto-brightness consumption of the histogram, verifying exact histogram counts and byte-identical pixels across
 // 1, 2, 4 and 8 threads.
 void test_convert_to_rgb_loop() {
-    const uint16_t W = 160;
-    const uint16_t H = 120;
-    const size_t npix = (size_t)W * H;
-
-    // Non-uniform 14-bit RGGB synthetic image spanning dark, mid, and near-clip values with distinct G1/G2.
-    std::vector<uint16_t> bayer(npix);
-    for (int r = 0; r < H; ++r) {
-        for (int c = 0; c < W; ++c) {
-            const int phase = ((r & 1) << 1) | (c & 1);
-            const uint32_t ramp = (uint32_t)((r * 97 + c * 61) % 15000);
-            const uint32_t bias = (phase == 0) ? 1200u : (phase == 1 ? 600u : (phase == 2 ? 900u : 300u));
-            const uint32_t v = (ramp + bias) > 16383u ? 16383u : (ramp + bias);
-            bayer[(size_t)r * W + c] = (uint16_t)v;
-        }
-    }
-    const std::vector<uint8_t> buf = pack_u16(bayer, false);
+    const struct { uint16_t w, h; } sizes[] = {
+        {160, 122},  // not divisible by 4 or 8 (61 rows when half_size == 1): uneven static-schedule slices
+        {24,  22},   // open_bayer minimum height (22 < 32 threads, and 11 rows when half_size == 1): idle threads
+    };
     const unsigned otherflags = (2u << 4);  // 14-bit, little-endian, shift = 0
 
     struct Mode {
@@ -200,87 +188,108 @@ void test_convert_to_rgb_loop() {
         {"raw_color",        0, 0, 0, 1, 3},
         {"colors4_srgb",     1, 1, 1, 1, 4},
     };
-    const int thread_counts[] = {1, 2, 4, 8};
+    const int thread_counts[] = {1, 2, 4, 8, 32};
 
-    for (const Mode& mode : modes) {
-        std::vector<uint16_t> ref_img;
-        std::vector<int> ref_hist;
-        std::vector<uint8_t> ref_mem;
+    for (const auto& sz : sizes) {
+        const uint16_t W = sz.w;
+        const uint16_t H = sz.h;
+        const size_t npix = (size_t)W * H;
 
-        for (int tc : thread_counts) {
-            omp_set_num_threads(tc);
-            LibRaw lr;
-            assert(lr.open_bayer(buf.data(), (unsigned)buf.size(), W, H, 0, 0, 0, 0, 0, LIBRAW_OPENBAYER_RGGB, 0,
-                                 otherflags, 64) == LIBRAW_SUCCESS);
-
-            // Non-trivial camera-to-sRGB matrix (including a 4th column for four_color_rgb = 1) so
-            // convert_to_rgb_loop performs real cross-channel multiplies and clipping.
-            const float rgb_cam[3][4] = {
-                {1.35f, -0.20f, -0.05f, -0.10f},
-                {-0.12f, 0.85f, -0.10f,  0.37f},
-                {0.02f, -0.18f,  1.28f, -0.12f},
-            };
-            std::memcpy(lr.imgdata.color.rgb_cam, rgb_cam, sizeof(rgb_cam));
-            lr.imgdata.params.output_color = mode.output_color;
-            lr.imgdata.params.four_color_rgb = mode.four_color_rgb;
-            lr.imgdata.params.half_size = mode.half_size;
-            lr.imgdata.params.no_auto_bright = mode.no_auto_bright;
-            lr.imgdata.params.output_bps = 16;
-            lr.imgdata.params.user_qual = 0;  // fast linear demosaic
-            lr.imgdata.params.user_flip = 0;
-            lr.imgdata.params.use_fuji_rotate = 0;
-            lr.imgdata.params.gamm[0] = 1.0;
-            lr.imgdata.params.gamm[1] = 1.0;
-
-            assert(lr.unpack() == LIBRAW_SUCCESS);
-            assert(lr.dcraw_process() == LIBRAW_SUCCESS);
-
-            const int ow = lr.imgdata.sizes.width;
-            const int oh = lr.imgdata.sizes.height;
-            assert(ow == (mode.half_size ? W / 2 : W) && oh == (mode.half_size ? H / 2 : H));
-            assert(lr.imgdata.image != nullptr);
-
-            const size_t img_u16s = (size_t)ow * oh * 4;
-            std::vector<uint16_t> got_img(img_u16s);
-            std::memcpy(got_img.data(), lr.imgdata.image, img_u16s * sizeof(uint16_t));
-
-            const libraw_internal_data_t* idata = lr.get_internal_data_pointer();
-            assert(idata != nullptr && idata->output_data.histogram != nullptr);
-            const size_t hist_ints = (size_t)4 * LIBRAW_HISTOGRAM_SIZE;
-            std::vector<int> got_hist(hist_ints);
-            std::memcpy(got_hist.data(), idata->output_data.histogram, hist_ints * sizeof(int));
-
-            // Recompute histogram directly from imgdata.image and verify exact match against convert_to_rgb_loop.
-            std::vector<int> expect_hist(hist_ints, 0);
-            for (size_t i = 0; i < (size_t)ow * oh; ++i) {
-                for (int c = 0; c < mode.active_hist_channels; ++c) {
-                    expect_hist[(size_t)c * LIBRAW_HISTOGRAM_SIZE + (got_img[i * 4 + c] >> 3)]++;
-                }
-            }
-            assert(got_hist == expect_hist);
-            for (int c = 0; c < mode.active_hist_channels; ++c) {
-                long long sum = 0;
-                for (int b = 0; b < LIBRAW_HISTOGRAM_SIZE; ++b) sum += got_hist[(size_t)c * LIBRAW_HISTOGRAM_SIZE + b];
-                assert(sum == (long long)ow * oh);
-            }
-
-            int mem_err = 0;
-            libraw_processed_image_t* mem = lr.dcraw_make_mem_image(&mem_err);
-            assert(mem != nullptr && mem_err == LIBRAW_SUCCESS && mem->data_size > 0);
-            std::vector<uint8_t> got_mem(mem->data, mem->data + mem->data_size);
-            LibRaw::dcraw_clear_mem(mem);
-
-            if (tc == 1) {
-                ref_img = std::move(got_img);
-                ref_hist = std::move(got_hist);
-                ref_mem = std::move(got_mem);
-            } else {
-                assert(got_img == ref_img);
-                assert(got_hist == ref_hist);
-                assert(got_mem == ref_mem);
+        // Non-uniform 14-bit RGGB synthetic image spanning dark, mid, and near-clip values with distinct G1/G2.
+        std::vector<uint16_t> bayer(npix);
+        for (int r = 0; r < H; ++r) {
+            for (int c = 0; c < W; ++c) {
+                const int phase = ((r & 1) << 1) | (c & 1);
+                const uint32_t ramp = (uint32_t)((r * 97 + c * 61) % 15000);
+                const uint32_t bias = (phase == 0) ? 1200u : (phase == 1 ? 600u : (phase == 2 ? 900u : 300u));
+                const uint32_t v = (ramp + bias) > 16383u ? 16383u : (ramp + bias);
+                bayer[(size_t)r * W + c] = (uint16_t)v;
             }
         }
-        std::printf("libraw_patches_test convert_to_rgb_loop (%s): ok across 1/2/4/8 threads.\n", mode.name);
+        const std::vector<uint8_t> buf = pack_u16(bayer, false);
+
+        for (const Mode& mode : modes) {
+            std::vector<uint16_t> ref_img;
+            std::vector<int> ref_hist;
+            std::vector<uint8_t> ref_mem;
+
+            for (int tc : thread_counts) {
+                omp_set_num_threads(tc);
+                LibRaw lr;
+                assert(lr.open_bayer(buf.data(), (unsigned)buf.size(), W, H, 0, 0, 0, 0, 0, LIBRAW_OPENBAYER_RGGB, 0,
+                                     otherflags, 64) == LIBRAW_SUCCESS);
+
+                // Non-trivial camera-to-sRGB matrix (including a 4th column for four_color_rgb = 1) so
+                // convert_to_rgb_loop performs real cross-channel multiplies and clipping.
+                const float rgb_cam[3][4] = {
+                    {1.35f, -0.20f, -0.05f, -0.10f},
+                    {-0.12f, 0.85f, -0.10f,  0.37f},
+                    {0.02f, -0.18f,  1.28f, -0.12f},
+                };
+                std::memcpy(lr.imgdata.color.rgb_cam, rgb_cam, sizeof(rgb_cam));
+                lr.imgdata.params.output_color = mode.output_color;
+                lr.imgdata.params.four_color_rgb = mode.four_color_rgb;
+                lr.imgdata.params.half_size = mode.half_size;
+                lr.imgdata.params.no_auto_bright = mode.no_auto_bright;
+                lr.imgdata.params.output_bps = 16;
+                lr.imgdata.params.user_qual = 0;  // fast linear demosaic
+                lr.imgdata.params.user_flip = 0;
+                lr.imgdata.params.use_fuji_rotate = 0;
+                lr.imgdata.params.gamm[0] = 1.0;
+                lr.imgdata.params.gamm[1] = 1.0;
+
+                assert(lr.unpack() == LIBRAW_SUCCESS);
+                assert(lr.dcraw_process() == LIBRAW_SUCCESS);
+
+                const int ow = lr.imgdata.sizes.width;
+                const int oh = lr.imgdata.sizes.height;
+                assert(ow == (mode.half_size ? W / 2 : W) && oh == (mode.half_size ? H / 2 : H));
+                assert(lr.imgdata.image != nullptr);
+
+                const size_t img_u16s = (size_t)ow * oh * 4;
+                std::vector<uint16_t> got_img(img_u16s);
+                std::memcpy(got_img.data(), lr.imgdata.image, img_u16s * sizeof(uint16_t));
+
+                const libraw_internal_data_t* idata = lr.get_internal_data_pointer();
+                assert(idata != nullptr && idata->output_data.histogram != nullptr);
+                const size_t hist_ints = (size_t)4 * LIBRAW_HISTOGRAM_SIZE;
+                std::vector<int> got_hist(hist_ints);
+                std::memcpy(got_hist.data(), idata->output_data.histogram, hist_ints * sizeof(int));
+
+                // Recompute histogram directly from imgdata.image and verify exact match against convert_to_rgb_loop.
+                std::vector<int> expect_hist(hist_ints, 0);
+                for (size_t i = 0; i < (size_t)ow * oh; ++i) {
+                    for (int c = 0; c < mode.active_hist_channels; ++c) {
+                        expect_hist[(size_t)c * LIBRAW_HISTOGRAM_SIZE + (got_img[i * 4 + c] >> 3)]++;
+                    }
+                }
+                assert(got_hist == expect_hist);
+                for (int c = 0; c < mode.active_hist_channels; ++c) {
+                    long long sum = 0;
+                    for (int b = 0; b < LIBRAW_HISTOGRAM_SIZE; ++b)
+                        sum += got_hist[(size_t)c * LIBRAW_HISTOGRAM_SIZE + b];
+                    assert(sum == (long long)ow * oh);
+                }
+
+                int mem_err = 0;
+                libraw_processed_image_t* mem = lr.dcraw_make_mem_image(&mem_err);
+                assert(mem != nullptr && mem_err == LIBRAW_SUCCESS && mem->data_size > 0);
+                std::vector<uint8_t> got_mem(mem->data, mem->data + mem->data_size);
+                LibRaw::dcraw_clear_mem(mem);
+
+                if (tc == 1) {
+                    ref_img = std::move(got_img);
+                    ref_hist = std::move(got_hist);
+                    ref_mem = std::move(got_mem);
+                } else {
+                    assert(got_img == ref_img);
+                    assert(got_hist == ref_hist);
+                    assert(got_mem == ref_mem);
+                }
+            }
+            std::printf("libraw_patches_test convert_to_rgb_loop (%s, %ux%u): ok across 1/2/4/8/32 threads.\n",
+                        mode.name, (unsigned)W, (unsigned)H);
+        }
     }
 }
 

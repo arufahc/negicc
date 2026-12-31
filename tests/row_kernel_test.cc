@@ -1071,6 +1071,33 @@ void test_exhaustive() {
                     we.name, (unsigned long long)pwr_tot, (unsigned long long)pwr_bad, pwr_max_err,
                     100.0 * (double)pwr_hits / (double)pwr_tot);
         assert(pwr_bad == 0);
+
+        // Mixed out-of-table + in-table chunk (covers in_rng == false miss paths in both chunk encoders).
+        alignas(32) float edge_xs[kRowChunk];
+        const float special[] = {
+            -1.0f, -0.0f, 0.0f, 1e-8f, 1e-6f, PowerCodes::kMinX, nextafterf(PowerCodes::kMinX, 1.0f),
+            0.001f, 0.0031308f, nextafterf(0.0031308f, 1.0f), 0.25f, 0.5f, 0.9999f,
+            nextafterf(1.0f, 0.0f), 1.0f, nextafterf(1.0f, 2.0f), 2.0f,
+        };
+        constexpr int kNumSpecial = (int)(sizeof(special) / sizeof(special[0]));
+        for (int i = 0; i < kRowChunk; ++i) edge_xs[i] = special[i % kNumSpecial];
+        alignas(32) uint8_t e8[kRowChunk], elin8[kRowChunk];
+        alignas(32) uint16_t e16[kRowChunk], elin16[kRowChunk], epwr16[kRowChunk];
+        row_encode_channel_codes<uint8_t>(edge_xs, kRowChunk, ENCODE_SRGB, e8);
+        row_encode_channel_codes<uint16_t>(edge_xs, kRowChunk, ENCODE_SRGB, e16);
+        row_encode_channel_codes<uint8_t>(edge_xs, kRowChunk, ENCODE_SRGB_LINEAR, elin8);
+        row_encode_channel_codes<uint16_t>(edge_xs, kRowChunk, ENCODE_SRGB_LINEAR, elin16);
+        row_encode_power_channel(edge_xs, kRowChunk, *pwr, epwr16);
+        for (int i = 0; i < kRowChunk; ++i) {
+            const float x = clamp01(edge_xs[i]);
+            const float sf = clamp01(srgb_encode(x));
+            assert(e8[i] == quantize_u8(sf));
+            assert(e16[i] == quantize_u16(sf));
+            assert(elin8[i] == quantize_u8(x));
+            assert(elin16[i] == quantize_u16(x));
+            const uint16_t want_p = (x <= 0.0f) ? 0 : (x >= 1.0f ? 65535 : quantize_u16(powf(x, we.inv_gamma)));
+            assert(epwr16[i] == want_p);
+        }
     }
 }
 
@@ -1145,6 +1172,18 @@ void test_time() {
         row_kernel_avx2_override() = true;
         measure("cpu_render u16 (avx2):", [&] { cpu_render(a); });
     }
+
+    a.stats = &stats;
+    a.stats_crop = InnerCrop{64, 32, W - 128, H - 64};
+    measure("ref_render u16 + stats:", [&] { ref_render(a); });
+    row_kernel_avx2_override() = false;
+    measure("cpu_render u16 + stats (base):", [&] { cpu_render(a); });
+    if (have_avx2) {
+        row_kernel_avx2_override() = true;
+        measure("cpu_render u16 + stats (avx2):", [&] { cpu_render(a); });
+    }
+    a.stats = nullptr;
+    a.stats_crop = InnerCrop{};
 
     float clip_out[5] = {};
     HighlightClipArgs ha{};
