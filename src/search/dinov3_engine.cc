@@ -398,9 +398,30 @@ void DinoV3AdapterRunner::run_device(const void*, int, float*, float*) {
     throw std::runtime_error("this intent adapter runs on the CPU and takes host tokens");
 }
 
+void DinoV3Engine::reset_adapter_fallback_state() {
+    fallback_adapter_.reset();
+    fallback_adapter_file_.clear();
+    fallback_adapter_path_.clear();
+    fallback_adapter_data_ = nullptr;
+    fallback_adapter_size_ = 0;
+    fallback_adapter_threads_ = 1;
+}
+
+void DinoV3Engine::reset_fallback_state() {
+    reset_adapter_fallback_state();
+    fallback_runner_.reset();
+    allow_cpu_fallback_ = false;
+    warned_shape_fallback_ = false;
+    fallback_onnx_path_.clear();
+    fallback_onnx_data_ = nullptr;
+    fallback_onnx_size_ = 0;
+    fallback_threads_ = 0;
+}
+
 void DinoV3Engine::set_adapter(const void* onnx_data, size_t onnx_size, const std::string& name, int num_threads,
                                const void* engine_data, size_t engine_size) {
     adapter_path_.clear();
+    reset_adapter_fallback_state();
     if (runner_ && !runner_->has_tokens()) {  // a fused model carries its own adapter
         adapter_.reset();
         adapter_name_ = name;
@@ -416,6 +437,11 @@ void DinoV3Engine::set_adapter(const void* onnx_data, size_t onnx_size, const st
                                      "does not run on the CPU behind a GPU backbone");
         }
         a = make_trt_adapter(engine_data, engine_size);
+        if (allow_cpu_fallback_ && onnx_data && onnx_size > 0) {
+            fallback_adapter_data_ = onnx_data;
+            fallback_adapter_size_ = onnx_size;
+            fallback_adapter_threads_ = num_threads;
+        }
     } else {
         if (!onnx_data || onnx_size == 0) {
             throw std::runtime_error("DinoV3Engine: intent adapter " + control_escaped(name) +
@@ -457,6 +483,7 @@ void DinoV3Engine::load_adapter_file(const std::string& path, int num_threads) {
     else engine_p.replace_extension(".engine");
     adapter_path_.clear();
     adapter_file_.clear();
+    reset_adapter_fallback_state();
     // A fused model carries its own adapter: no file is read.
     if (runner_ && !runner_->has_tokens()) {
         set_adapter(nullptr, 0, path, num_threads);
@@ -481,6 +508,10 @@ void DinoV3Engine::load_adapter_file(const std::string& path, int num_threads) {
         const std::vector<uint8_t> engine = read_file(engine_p.string(), "intent adapter engine");
         set_adapter(nullptr, 0, path, num_threads, engine.data(), engine.size());
         adapter_path_ = engine_p.string();
+        if (allow_cpu_fallback_ && file_exists(onnx_p.string())) {
+            fallback_adapter_path_ = onnx_p.string();
+            fallback_adapter_threads_ = num_threads;
+        }
     } else {
         if (!file_exists(onnx_p.string()))
             throw std::runtime_error("DinoV3Engine: intent adapter " + control_escaped(path) +
@@ -501,7 +532,60 @@ bool DinoV3Engine::has_pooled() const { return runner_ ? runner_->has_pooled() :
 bool DinoV3Engine::has_pooled_tone() const { return runner_ ? runner_->has_pooled_tone() : false; }
 bool DinoV3Engine::has_pool_weights() const { return runner_ ? runner_->has_pool_weights() : false; }
 size_t DinoV3Engine::memory_bytes() const {
-    return (runner_ ? runner_->memory_bytes() : 0) + (adapter_ ? adapter_->memory_bytes() : 0);
+    return (runner_ ? runner_->memory_bytes() : 0) + (adapter_ ? adapter_->memory_bytes() : 0) +
+           (fallback_runner_ ? fallback_runner_->memory_bytes() : 0) +
+           (fallback_adapter_ ? fallback_adapter_->memory_bytes() : 0);
+}
+
+void DinoV3Engine::ensure_cpu_fallback(const DinoV3InferenceResult& res) {
+    const std::string shape_desc = std::to_string(res.target_w) + "x" + std::to_string(res.target_h) + " (" +
+                                   std::to_string(res.grid_w) + "x" + std::to_string(res.grid_h) + " patches, " +
+                                   std::to_string(res.num_patches) + " total)";
+    if (!allow_cpu_fallback_) {
+        throw std::runtime_error("DinoV3Engine: preview shape " + shape_desc + " is outside the " +
+                                 std::string(runner_->name()) +
+                                 " optimisation profile (backend 'gpu' disables CPU fallback; use --dino_backend auto "
+                                 "or --dino_backend cpu)");
+    }
+    if (!fallback_runner_) {
+        std::unique_ptr<DinoV3Runner> r;
+        if (fallback_onnx_data_ && fallback_onnx_size_ > 0) {
+            r = make_ort_runner(fallback_onnx_data_, fallback_onnx_size_, fallback_threads_);
+        } else if (!fallback_onnx_path_.empty() && file_exists(fallback_onnx_path_)) {
+            r = make_ort_runner(fallback_onnx_path_, fallback_threads_);
+        } else {
+            throw std::runtime_error("DinoV3Engine: preview shape " + shape_desc + " is outside the " +
+                                     std::string(runner_->name()) +
+                                     " optimisation profile and no CPU ONNX model is available for fallback (use "
+                                     "--dino_backend cpu or supply the .onnx alongside the .engine)");
+        }
+        if (r->has_tokens() != runner_->has_tokens()) {
+            throw std::runtime_error("DinoV3Engine: CPU fallback ONNX model does not match the primary engine's "
+                                     "backbone/fused type");
+        }
+        fallback_runner_ = std::move(r);
+    }
+    if (fallback_runner_->has_tokens() && !fallback_adapter_) {
+        if (fallback_adapter_data_ && fallback_adapter_size_ > 0) {
+            fallback_adapter_ =
+                make_ort_adapter(fallback_adapter_data_, fallback_adapter_size_, fallback_adapter_threads_);
+        } else if (!fallback_adapter_path_.empty() && file_exists(fallback_adapter_path_)) {
+            std::vector<uint8_t> bytes = read_file(fallback_adapter_path_, "intent adapter");
+            auto a = make_ort_adapter(bytes.data(), bytes.size(), fallback_adapter_threads_);
+            fallback_adapter_file_ = std::move(bytes);
+            fallback_adapter_ = std::move(a);
+        } else {
+            throw std::runtime_error("DinoV3Engine: preview shape " + shape_desc + " is outside the " +
+                                     std::string(runner_->name()) +
+                                     " optimisation profile and no CPU ONNX intent adapter is available for fallback "
+                                     "(use --dino_backend cpu or supply adapter.onnx alongside adapter.engine)");
+        }
+    }
+    if (!warned_shape_fallback_) {
+        std::cerr << "Warning: DinoV3Engine: preview shape " << shape_desc << " is outside the " << runner_->name()
+                  << " optimisation profile; falling back to CPU ONNX Runtime for out-of-range crops" << std::endl;
+        warned_shape_fallback_ = true;
+    }
 }
 
 void DinoV3Engine::load(const std::string& model_spec, const std::string& backend, int num_threads,
@@ -509,6 +593,7 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
     require_network_sizes(max_size, patch_size);
     // A new model: nothing of the earlier one stays (its adapter and the neutral and skin heads that read its
     // tokens).
+    reset_fallback_state();
     runner_.reset();
     adapter_.reset();
     neutral_head_.reset();
@@ -524,7 +609,7 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
     }
 
     // Resolve the ONNX model and the TensorRT engine of the model spec
-    std::string onnx_path, engine_path;
+    std::string onnx_path, engine_path, sibling_onnx;
     if (dir_exists(model_spec)) {
         // The backbone alone (adapters supplied separately) wins over a fused model in the same directory.
         const std::string stem =
@@ -537,6 +622,8 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
         if (!file_exists(model_spec))
             throw std::runtime_error("DinoV3Engine: TensorRT engine " + control_escaped(model_spec) + " is not a file");
         engine_path = model_spec;
+        const std::string candidate = model_spec.substr(0, model_spec.size() - 7) + ".onnx";
+        if (file_exists(candidate)) sibling_onnx = candidate;
     } else {
         onnx_path = model_spec;
         const std::string stem = model_spec.substr(0, model_spec.size() - (ends_with(model_spec, ".onnx") ? 5 : 0));
@@ -548,6 +635,11 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
         if (has_gpu && !engine_path.empty()) {
             try {
                 runner_ = make_trt_runner(engine_path);
+                if (backend == "auto") {
+                    allow_cpu_fallback_ = true;
+                    fallback_onnx_path_ = !onnx_path.empty() ? onnx_path : sibling_onnx;
+                    fallback_threads_ = num_threads;
+                }
                 return;
             } catch (const std::exception& e) {
                 if (backend == "gpu") throw;
@@ -575,6 +667,7 @@ void DinoV3Engine::load_memory(const void* engine_data, size_t engine_size, cons
     require_network_sizes(max_size, patch_size);
     // A new model: nothing of the earlier one stays (its adapter and the neutral and skin heads that read its
     // tokens).
+    reset_fallback_state();
     runner_.reset();
     adapter_.reset();
     neutral_head_.reset();
@@ -594,6 +687,12 @@ void DinoV3Engine::load_memory(const void* engine_data, size_t engine_size, cons
         if (has_gpu && engine_data) {
             try {
                 runner_ = make_trt_runner(engine_data, engine_size);
+                if (backend == "auto") {
+                    allow_cpu_fallback_ = true;
+                    fallback_onnx_data_ = onnx_data;
+                    fallback_onnx_size_ = onnx_size;
+                    fallback_threads_ = num_threads;
+                }
                 return;
             } catch (const std::exception& e) {
                 if (backend == "gpu" || !onnx_data) throw;
@@ -632,6 +731,20 @@ DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, i
                                   res.target_w, res.target_h, res.grid_w, res.grid_h);
     res.num_patches = res.grid_w * res.grid_h;
 
+    if (runner_->has_tokens() && !adapter_) {
+        throw std::runtime_error("DinoV3Engine::infer: the backbone model needs an adapter");
+    }
+
+    DinoV3Runner* active_runner = runner_.get();
+    DinoV3AdapterRunner* active_adapter = adapter_.get();
+    const bool shape_ok = runner_->accepts_shape(res.target_h, res.target_w, res.num_patches);
+    const bool adapter_ok = !runner_->has_tokens() || adapter_->accepts_patches(res.num_patches);
+    if (!shape_ok || !adapter_ok) {
+        ensure_cpu_fallback(res);
+        active_runner = fallback_runner_.get();
+        active_adapter = fallback_adapter_.get();
+    }
+
     // 1. Antialiased bilinear resize to (target_w, target_h)
     std::vector<uint8_t> resized_u8((size_t)res.target_w * res.target_h * 3);
     antialiased_bilinear_resize_rgb(srgb_data, width, height, stride,
@@ -663,9 +776,9 @@ DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, i
 
     DinoV3RunnerOutputs outs;
     std::vector<float> tokens;
-    const bool device_adapter = runner_->has_tokens() && adapter_ && adapter_->on_device();
-    if (runner_->has_tokens()) {
-        if (!adapter_) throw std::runtime_error("DinoV3Engine::infer: the backbone model needs an adapter");
+    const bool device_adapter = active_runner->has_tokens() && active_adapter && active_adapter->on_device();
+    if (active_runner->has_tokens()) {
+        if (!active_adapter) throw std::runtime_error("DinoV3Engine::infer: the backbone model needs an adapter");
         // A TensorRT backbone with a TensorRT adapter: the tokens stay on the device, unless the neutral head, the skin
         // head's pass or the token spread reads them (one device-to-host copy per inference).
         if (!device_adapter || (skin_head_ && skin_pass_) || (!skin_pass_ && (neutral_head_ || token_spread_))) {
@@ -677,24 +790,24 @@ DinoV3InferenceResult DinoV3Engine::infer(const uint8_t* srgb_data, int width, i
         outs.sigma = res.sigma.data();
     }
 
-    const bool want_ranker = runner_->has_pooled() || runner_->has_pooled_tone();
+    const bool want_ranker = active_runner->has_pooled() || active_runner->has_pooled_tone();
     if (want_ranker) {
         res.features_3459.assign(1152 + 3 * 768 + 3, 0.0f);
-        if (runner_->has_pooled()) {
+        if (active_runner->has_pooled()) {
             outs.pooled = res.features_3459.data();
             res.has_pooled = true;
         }
-        if (runner_->has_pooled_tone()) {
+        if (active_runner->has_pooled_tone()) {
             outs.pooled_tone = res.features_3459.data() + 1152;
             res.has_pooled_tone = true;
         }
     }
 
-    runner_->run(pixel_values.data(), res.target_h, res.target_w, pool_weights.data(), res.num_patches, outs);
+    active_runner->run(pixel_values.data(), res.target_h, res.target_w, pool_weights.data(), res.num_patches, outs);
     if (device_adapter) {
-        adapter_->run_device(runner_->device_tokens(), res.num_patches, res.mu.data(), res.sigma.data());
+        active_adapter->run_device(active_runner->device_tokens(), res.num_patches, res.mu.data(), res.sigma.data());
     } else if (!tokens.empty()) {
-        adapter_->run(tokens.data(), res.num_patches, res.mu.data(), res.sigma.data());
+        active_adapter->run(tokens.data(), res.num_patches, res.mu.data(), res.sigma.data());
     }
 
     // The skin pass reads the skin head's cells and the field; the search's own heads do not run on its pictures.
@@ -1143,12 +1256,38 @@ public:
         context_.reset(engine_->createExecutionContext());
         if (!context_) throw std::runtime_error("createExecutionContext failed");
 
+        bool has_pixel_values = false;
         for (int i = 0; i < engine_->getNbIOTensors(); ++i) {
             const char* name = engine_->getIOTensorName(i);
+            if (std::strcmp(name, "pixel_values") == 0) has_pixel_values = true;
             if (std::strcmp(name, "pool_weights") == 0) has_pool_weights_ = true;
             if (std::strcmp(name, "tokens") == 0) has_tokens_ = true;
             if (std::strcmp(name, "pooled") == 0) has_pooled_ = true;
             if (std::strcmp(name, "pooled_tone") == 0) has_pooled_tone_ = true;
+        }
+        if (engine_->getNbOptimizationProfiles() > 0) {
+            if (has_pixel_values) {
+                const nvinfer1::Dims pv_min =
+                    engine_->getProfileShape("pixel_values", 0, nvinfer1::OptProfileSelector::kMIN);
+                const nvinfer1::Dims pv_max =
+                    engine_->getProfileShape("pixel_values", 0, nvinfer1::OptProfileSelector::kMAX);
+                if (pv_min.nbDims == 4 && pv_max.nbDims == 4) {
+                    min_h_ = pv_min.d[2];
+                    max_h_ = pv_max.d[2];
+                    min_w_ = pv_min.d[3];
+                    max_w_ = pv_max.d[3];
+                }
+            }
+            if (has_pool_weights_) {
+                const nvinfer1::Dims pw_min =
+                    engine_->getProfileShape("pool_weights", 0, nvinfer1::OptProfileSelector::kMIN);
+                const nvinfer1::Dims pw_max =
+                    engine_->getProfileShape("pool_weights", 0, nvinfer1::OptProfileSelector::kMAX);
+                if (pw_min.nbDims == 3 && pw_max.nbDims == 3) {
+                    min_pw_patches_ = pw_min.d[1];
+                    max_pw_patches_ = pw_max.d[1];
+                }
+            }
         }
         check_cuda(cudaStreamCreate(&stream_), "cudaStreamCreate");
     }
@@ -1165,6 +1304,15 @@ public:
     const void* device_tokens() const override { return has_tokens_ ? tok_.ptr : nullptr; }
     int token_downloads() const override { return token_downloads_; }
 
+    bool accepts_shape(int height, int width, int patches) const override {
+        if (min_h_ > 0 && (height < min_h_ || height > max_h_)) return false;
+        if (min_w_ > 0 && (width < min_w_ || width > max_w_)) return false;
+        if (has_pool_weights_ && min_pw_patches_ > 0 && (patches < min_pw_patches_ || patches > max_pw_patches_)) {
+            return false;
+        }
+        return true;
+    }
+
     size_t memory_bytes() const override {
         return engine_bytes_ + pv_.bytes + pw_.bytes + tok_.bytes + mu_.bytes + sigma_.bytes +
                pooled_.bytes + pooled_tone_.bytes;
@@ -1177,13 +1325,15 @@ public:
 
         // Input shapes must be set before output shapes.
         if (!context_->setInputShape("pixel_values", nvinfer1::Dims4{1, 3, height, width}))
-            throw std::runtime_error("TensorRT engine rejects input shape (profile range)");
+            throw std::runtime_error("TensorRT engine rejects input shape 1x3x" + std::to_string(height) + "x" +
+                                     std::to_string(width) + " (profile range)");
         context_->setTensorAddress("pixel_values", pv_.reserve(pv_bytes));
         check_cuda(cudaMemcpyAsync(pv_.ptr, pixel_values, pv_bytes, cudaMemcpyHostToDevice, stream_), "H2D");
         if (has_pool_weights_) {
             if (!pool_weights) throw std::runtime_error("TensorRT engine takes pool_weights, and none were given");
             if (!context_->setInputShape("pool_weights", nvinfer1::Dims3{1, patches, 3}))
-                throw std::runtime_error("TensorRT engine rejects the pool_weights shape (profile range)");
+                throw std::runtime_error("TensorRT engine rejects pool_weights shape 1x" + std::to_string(patches) +
+                                         "x3 (profile range)");
             context_->setTensorAddress("pool_weights", pw_.reserve(field_bytes));
             check_cuda(cudaMemcpyAsync(pw_.ptr, pool_weights, field_bytes, cudaMemcpyHostToDevice, stream_), "H2D");
         }
@@ -1226,6 +1376,8 @@ private:
     cudaStream_t stream_ = nullptr;
     size_t engine_bytes_ = 0;
     bool has_pool_weights_ = false, has_tokens_ = false, has_pooled_ = false, has_pooled_tone_ = false;
+    int64_t min_h_ = 0, max_h_ = 0, min_w_ = 0, max_w_ = 0;
+    int64_t min_pw_patches_ = 0, max_pw_patches_ = 0;
     int token_downloads_ = 0;
     DeviceBuffer pv_, pw_, tok_, mu_, sigma_, pooled_, pooled_tone_;
 };
@@ -1252,6 +1404,16 @@ public:
         }
         if (!tokens || !mu || !sigma)
             throw std::runtime_error("TensorRT adapter engine lacks tokens, mu or sigma (not an adapter.engine)");
+        if (engine_->getNbOptimizationProfiles() > 0) {
+            const nvinfer1::Dims tok_min =
+                engine_->getProfileShape("tokens", 0, nvinfer1::OptProfileSelector::kMIN);
+            const nvinfer1::Dims tok_max =
+                engine_->getProfileShape("tokens", 0, nvinfer1::OptProfileSelector::kMAX);
+            if (tok_min.nbDims == 3 && tok_max.nbDims == 3) {
+                min_patches_ = tok_min.d[1];
+                max_patches_ = tok_max.d[1];
+            }
+        }
         extra_.resize(extra_outputs_.size());
         check_cuda(cudaStreamCreate(&stream_), "cudaStreamCreate");
     }
@@ -1261,6 +1423,10 @@ public:
     }
 
     bool on_device() const override { return true; }
+
+    bool accepts_patches(int patches) const override {
+        return min_patches_ <= 0 || (patches >= min_patches_ && patches <= max_patches_);
+    }
 
     size_t memory_bytes() const override {
         size_t n = engine_bytes_ + tok_in_.bytes + mu_.bytes + sigma_.bytes;
@@ -1279,7 +1445,8 @@ public:
         if (!device_tokens) throw std::runtime_error("TensorRT adapter: null device tokens");
         const size_t field_bytes = (size_t)patches * 3 * sizeof(float);
         if (!context_->setInputShape("tokens", nvinfer1::Dims3{1, patches, 768}))
-            throw std::runtime_error("TensorRT adapter engine rejects the token shape (profile range)");
+            throw std::runtime_error("TensorRT adapter engine rejects token shape 1x" + std::to_string(patches) +
+                                     "x768 (profile range)");
         context_->setTensorAddress("tokens", const_cast<void*>(device_tokens));
         context_->setTensorAddress("mu", mu_.reserve(field_bytes));
         context_->setTensorAddress("sigma", sigma_.reserve(field_bytes));
@@ -1317,6 +1484,7 @@ private:
     std::unique_ptr<nvinfer1::IExecutionContext> context_;
     cudaStream_t stream_ = nullptr;
     size_t engine_bytes_ = 0;
+    int64_t min_patches_ = 0, max_patches_ = 0;
     std::vector<std::string> extra_outputs_;
     std::vector<DeviceBuffer> extra_;
     DeviceBuffer tok_in_, mu_, sigma_;
