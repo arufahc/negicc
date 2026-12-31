@@ -45,9 +45,10 @@ bool synthesize_apd_density_matrix(const FilmModel& film, const std::vector<doub
 
 // Synthesises strictly rising, finite GreyBalanceCurves (with out.synthesized = true) on [-0.50, +4.50] (step 0.01,
 // 501 points) from film's neutral scale, the scanning light's spectral response, and film_to_apd (3x3 dye amounts ->
-// APD / neutral density), treating the film as opaque beyond film.measured_to_nm and extrapolating linearly past flat
-// toe or shoulder ends. When mid_light_out is non-null, writes the three channels' mid-grey light densities above base
-// at log_exposure = 0 (clamped to film.log_exposure).
+// APD / neutral density), treating the film as opaque beyond film.measured_to_nm (or reading across the whole
+// 380-780 nm grid when measured_to_nm is infinite) and extrapolating linearly past flat toe or shoulder ends. When
+// mid_light_out is non-null, writes the three channels' mid-grey light densities above base at log_exposure = 0
+// (clamped to film.log_exposure).
 bool synthesize_grey_balance_curves(const FilmModel& film, const std::vector<double> response[3],
                                     const double film_to_apd[9], GreyBalanceCurves& out, std::string& err,
                                     double* mid_light_out = nullptr);
