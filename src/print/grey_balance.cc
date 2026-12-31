@@ -241,7 +241,7 @@ bool check_film_model_whole(const FilmModel& film, std::string& err) {
       return err = "film_model.neutral_dye_amounts does not match log_exposure", false;
     }
   }
-  if (!std::isfinite(film.measured_to_nm) || film.measured_to_nm <= kSpectralFirstNm) {
+  if (std::isnan(film.measured_to_nm) || film.measured_to_nm <= kSpectralFirstNm) {
     return err = "film_model has no measured wavelengths above 380 nm", false;
   }
   // Check that the three dye spectra are linearly independent over the measured wavelength span.

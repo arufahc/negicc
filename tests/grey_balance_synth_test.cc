@@ -324,6 +324,82 @@ int main() {
     }
   }
 
+  // 3b. Unbounded measured_to_nm (+INFINITY, when a bundle omits density_matrices.fit.film_data_measured_nm) reads the
+  // full 380-780 nm grid identically to 780 nm; NaN, -INFINITY, and <= 380 nm remain refused.
+  {
+    ProfileBundle base_p160;
+    check(load_embedded_bundle("Portra160-A7R4-D65", base_p160), "load Portra160-A7R4-D65 for unbounded test");
+
+    ProfileBundle inf_b = base_p160;
+    inf_b.grey_balance = GreyBalanceCurves{};
+    inf_b.film_model.measured_to_nm = INFINITY;
+
+    ProfileBundle full_b = base_p160;
+    full_b.grey_balance = GreyBalanceCurves{};
+    full_b.film_model.measured_to_nm = 780.0;
+
+    std::string err;
+    check(synthesize_bundle_grey_balance(inf_b, err), "unbounded measured_to_nm (+INF) synthesis: " + err);
+    check(synthesize_bundle_grey_balance(full_b, err), "780 nm measured_to_nm synthesis: " + err);
+    check(inf_b.grey_balance.present && inf_b.grey_balance.synthesized, "unbounded synthesis sets grey_balance");
+    bool exact_match = true;
+    for (int c = 0; c < 3; ++c) {
+      if (inf_b.grey_balance.apd[c] != full_b.grey_balance.apd[c]) exact_match = false;
+    }
+    check(exact_match, "unbounded measured_to_nm (+INF) matches 780 nm bit-for-bit");
+
+    PrintProfile pp;
+    check(print_profile(inf_b, PrintChoice{"kodak_portra_endura", {}}, pp, err),
+          "print_profile on unbounded-range synthesised bundle: " + err);
+
+    for (const double bad_nm : {380.0, 379.0, -(double)INFINITY, (double)NAN}) {
+      ProfileBundle bad_b = base_p160;
+      bad_b.grey_balance = GreyBalanceCurves{};
+      bad_b.film_model.measured_to_nm = bad_nm;
+      std::string bad_err;
+      const bool ok = synthesize_bundle_grey_balance(bad_b, bad_err);
+      check(!ok && bad_err.find("no measured wavelengths above 380 nm") != std::string::npos,
+            "invalid measured_to_nm refused with expected reason");
+      check(!bad_b.grey_balance.present, "failed synthesis leaves bundle unchanged");
+    }
+
+    // End-to-end on-disk bundle.json with both grey_balance_curves and film_data_measured_nm removed.
+    const fs::path src_dir = "profiles/Portra160-A7R4-D65";
+    if (fs::exists(src_dir / "bundle.json")) {
+      const fs::path tmp_bundle =
+          fs::temp_directory_path() / ("grey_balance_no_range_" + std::to_string(::getpid()));
+      std::error_code ec;
+      fs::remove_all(tmp_bundle, ec);
+      fs::copy(src_dir, tmp_bundle, fs::copy_options::recursive, ec);
+      check(!ec, "copy Portra160-A7R4-D65 fixture to temp dir");
+      const fs::path json_path = tmp_bundle / "bundle.json";
+      nlohmann::json j;
+      {
+        std::ifstream ifs(json_path);
+        ifs >> j;
+      }
+      j["density_matrices"].erase("grey_balance_curves");
+      j["density_matrices"]["fit"].erase("film_data_measured_nm");
+      {
+        std::ofstream ofs(json_path);
+        ofs << j.dump();
+      }
+      ProfileBundle disk_b;
+      load_profile_bundle(json_path.string(), disk_b);
+      check(disk_b.film_model.present && !disk_b.grey_balance.present,
+            "on-disk bundle without curves/range loads film_model without grey_balance");
+      check(std::isinf(disk_b.film_model.measured_to_nm) && disk_b.film_model.measured_to_nm > 0.0,
+            "on-disk bundle without film_data_measured_nm defaults measured_to_nm to +INFINITY");
+      std::string disk_err;
+      check(synthesize_bundle_grey_balance(disk_b, disk_err),
+            "on-disk bundle without curves/range synthesises grey_balance: " + disk_err);
+      PrintProfile disk_pp;
+      check(print_profile(disk_b, PrintChoice{"kodak_portra_endura", {}}, disk_pp, disk_err),
+            "on-disk bundle without curves/range builds print_profile: " + disk_err);
+      fs::remove_all(tmp_bundle, ec);
+    }
+  }
+
   // 4. Generic C-41 no-JSON fallback.
   {
     check(is_generic_c41_stock("c41") && is_generic_c41_stock("C41") && is_generic_c41_stock("generic_c41") &&
