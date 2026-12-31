@@ -171,11 +171,13 @@ namespace {
 // Simulates the Jetson Orin Nano TensorRT backbone (min 128x128, max 512x512).
 class MockTrtBackbone : public DinoV3Runner {
 public:
-    MockTrtBackbone(int min_side, int max_side) : min_side_(min_side), max_side_(max_side) {}
+    MockTrtBackbone(int min_side, int max_side, bool pooled_tone = true)
+        : min_side_(min_side), max_side_(max_side), pooled_tone_(pooled_tone) {}
     const char* name() const override { return "gpu (TensorRT)"; }
-    bool has_pool_weights() const override { return false; }
+    bool has_pool_weights() const override { return pooled_tone_; }
     bool has_tokens() const override { return true; }
     bool has_pooled() const override { return true; }
+    bool has_pooled_tone() const override { return pooled_tone_; }
     const void* device_tokens() const override { return &dummy_device_tok_; }
     size_t memory_bytes() const override { return 1024; }
     bool accepts_shape(int height, int width, int /*patches*/) const override {
@@ -187,11 +189,13 @@ public:
         ++calls;
         if (outputs.tokens) std::fill(outputs.tokens, outputs.tokens + (size_t)patches * 768, 0.25f);
         if (outputs.pooled) std::fill(outputs.pooled, outputs.pooled + 1152, 0.5f);
+        if (outputs.pooled_tone) std::fill(outputs.pooled_tone, outputs.pooled_tone + 3 * 768, 0.75f);
     }
     int calls = 0;
 
 private:
     int min_side_, max_side_;
+    bool pooled_tone_ = true;
     int dummy_device_tok_ = 0;
 };
 
@@ -253,14 +257,15 @@ void extreme_aspect_fallback_tests() {
         }
     }
 
-    const std::string backbone_onnx = kModels + "/dinov3-small/backbone.onnx";
+    const std::string backbone_stem = kModels + "/dinov3-small/backbone";
+    const std::string backbone_onnx = backbone_stem + ".onnx";
     const std::string adapter_onnx = kModels + "/dinov3-small_portra400/adapter.onnx";
     const std::vector<char> head = read_bytes(kModels + "/neutral_head/neutral_head.bin");
     assert(!head.empty());
 
-    // Reference pure-CPU engine to check bit-exact fallback predictions.
+    // Reference pure-CPU engine loaded via extensionless stem to verify stem resolution + bit-exact fallback outputs.
     DinoV3Engine cpu_ref;
-    cpu_ref.load(backbone_onnx, "cpu", 1);
+    cpu_ref.load(backbone_stem, "cpu", 1);
     cpu_ref.load_adapter_file(adapter_onnx, 1);
     cpu_ref.set_neutral_head(head.data(), head.size());
     cpu_ref.set_token_spread(true);
@@ -297,10 +302,30 @@ void extreme_aspect_fallback_tests() {
         assert(r_fb1.grid_w == 32 && r_fb1.grid_h == 7 && r_fb1.num_patches == 224);
         assert(r_fb1.mu == r_ref1.mu && r_fb1.sigma == r_ref1.sigma);
         assert(r_fb1.neutral_p == r_ref1.neutral_p && r_fb1.token_sd == r_ref1.token_sd);
-        assert(r_fb1.pooled == r_ref1.pooled);
+        assert(r_fb1.pooled == r_ref1.pooled && r_fb1.pooled_tone == r_ref1.pooled_tone);
+        assert(r_fb1.tone_mass == r_ref1.tone_mass && r_fb1.features_3459 == r_ref1.features_3459);
+
+        // Failed replacement set_adapter / load_adapter_file must NOT wipe existing primary or fallback adapter state.
+        bool failed_set = false;
+        try {
+            e.set_adapter(nullptr, 0, "missing_engine_adapter", 1, nullptr, 0);
+        } catch (const std::runtime_error&) {
+            failed_set = true;
+        }
+        assert(failed_set);
+        assert(DinoV3EngineTestAccess::fallback_adapter(e) == fb_a);
+
+        bool failed_load_file = false;
+        try {
+            e.load_adapter_file(kModels + "/dinov3-small_ektar100", 1);  // no adapter.engine on disk -> throws
+        } catch (const std::runtime_error&) {
+            failed_load_file = true;
+        }
+        assert(failed_load_file);
+        assert(DinoV3EngineTestAccess::fallback_adapter(e) == fb_a);
 
         // Extreme upright aspect 6x32 (96x512) and ultra-thin 32x1 (512x16, 32 patches < adapter min 64):
-        // reuses the same lazily created CPU fallback runners.
+        // reuses the same lazily created CPU fallback runners even after failed adapter replacement attempts.
         const std::vector<uint8_t> img_6x32 = make_gradient_rgb(96, 512);
         const DinoV3InferenceResult r_fb2 = e.infer(img_6x32.data(), 96, 512, 96 * 3);
         const DinoV3InferenceResult r_ref2 = cpu_ref.infer(img_6x32.data(), 96, 512, 96 * 3);
@@ -350,7 +375,8 @@ void extreme_aspect_fallback_tests() {
         for (float v : r_fb.mu) assert(std::isfinite(v));
     }
 
-    // 4. Explicit "gpu" mode (allow_fallback = false) and missing-ONNX "auto" mode throw clear, actionable errors.
+    // 4. Explicit "gpu" mode (allow_fallback = false), missing-ONNX "auto" mode, and mismatched fallback outputs
+    //    throw clear, actionable errors.
     {
         const std::vector<uint8_t> img_32x7 = make_gradient_rgb(512, 112);
 
@@ -384,6 +410,19 @@ void extreme_aspect_fallback_tests() {
                              msg.find("no CPU ONNX model") != std::string::npos;
         }
         assert(caught_no_onnx);
+
+        DinoV3Engine mismatched_outputs;
+        DinoV3EngineTestAccess::install_bounded_gpu(mismatched_outputs,
+                                                    std::make_unique<MockTrtBackbone>(128, 512, /*pooled_tone=*/false),
+                                                    std::make_unique<MockTrtAdapter>(64, 1024),
+                                                    /*allow_fallback=*/true, backbone_onnx, adapter_onnx);
+        bool caught_mismatch = false;
+        try {
+            (void)mismatched_outputs.infer(img_32x7.data(), 512, 112, 512 * 3);
+        } catch (const std::runtime_error& ex) {
+            caught_mismatch = std::string(ex.what()).find("outputs do not match") != std::string::npos;
+        }
+        assert(caught_mismatch);
     }
 }
 

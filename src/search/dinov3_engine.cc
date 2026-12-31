@@ -420,9 +420,9 @@ void DinoV3Engine::reset_fallback_state() {
 
 void DinoV3Engine::set_adapter(const void* onnx_data, size_t onnx_size, const std::string& name, int num_threads,
                                const void* engine_data, size_t engine_size) {
-    adapter_path_.clear();
-    reset_adapter_fallback_state();
     if (runner_ && !runner_->has_tokens()) {  // a fused model carries its own adapter
+        adapter_path_.clear();
+        reset_adapter_fallback_state();
         adapter_.reset();
         adapter_name_ = name;
         return;
@@ -437,17 +437,19 @@ void DinoV3Engine::set_adapter(const void* onnx_data, size_t onnx_size, const st
                                      "does not run on the CPU behind a GPU backbone");
         }
         a = make_trt_adapter(engine_data, engine_size);
-        if (allow_cpu_fallback_ && onnx_data && onnx_size > 0) {
-            fallback_adapter_data_ = onnx_data;
-            fallback_adapter_size_ = onnx_size;
-            fallback_adapter_threads_ = num_threads;
-        }
     } else {
         if (!onnx_data || onnx_size == 0) {
             throw std::runtime_error("DinoV3Engine: intent adapter " + control_escaped(name) +
                                      " has no adapter.onnx for the CPU backbone");
         }
         a = make_ort_adapter(onnx_data, onnx_size, num_threads);
+    }
+    adapter_path_.clear();
+    reset_adapter_fallback_state();
+    if (gpu && allow_cpu_fallback_ && onnx_data && onnx_size > 0) {
+        fallback_adapter_data_ = onnx_data;
+        fallback_adapter_size_ = onnx_size;
+        fallback_adapter_threads_ = num_threads;
     }
     adapter_ = std::move(a);
     adapter_name_ = name;
@@ -481,12 +483,10 @@ void DinoV3Engine::load_adapter_file(const std::string& path, int num_threads) {
     std::filesystem::path onnx_p = p, engine_p = p;
     if (p.extension() == ".engine") onnx_p.replace_extension(".onnx");
     else engine_p.replace_extension(".engine");
-    adapter_path_.clear();
-    adapter_file_.clear();
-    reset_adapter_fallback_state();
     // A fused model carries its own adapter: no file is read.
     if (runner_ && !runner_->has_tokens()) {
         set_adapter(nullptr, 0, path, num_threads);
+        adapter_file_.clear();
         return;
     }
     // Only the file the backbone's runtime takes is read: the engine behind a TensorRT backbone, the .onnx behind ONNX
@@ -507,6 +507,7 @@ void DinoV3Engine::load_adapter_file(const std::string& path, int num_threads) {
         }
         const std::vector<uint8_t> engine = read_file(engine_p.string(), "intent adapter engine");
         set_adapter(nullptr, 0, path, num_threads, engine.data(), engine.size());
+        adapter_file_.clear();
         adapter_path_ = engine_p.string();
         if (allow_cpu_fallback_ && file_exists(onnx_p.string())) {
             fallback_adapter_path_ = onnx_p.string();
@@ -517,8 +518,9 @@ void DinoV3Engine::load_adapter_file(const std::string& path, int num_threads) {
             throw std::runtime_error("DinoV3Engine: intent adapter " + control_escaped(path) +
                                      " has no adapter.onnx for the CPU backbone");
         // ONNX Runtime copies what it needs while building the session, but keep the bytes alive with the session.
-        adapter_file_ = read_file(onnx_p.string(), "intent adapter");
-        set_adapter(adapter_file_.data(), adapter_file_.size(), path, num_threads);
+        std::vector<uint8_t> bytes = read_file(onnx_p.string(), "intent adapter");
+        set_adapter(bytes.data(), bytes.size(), path, num_threads);
+        adapter_file_ = std::move(bytes);
         adapter_path_ = onnx_p.string();
     }
 }
@@ -559,9 +561,9 @@ void DinoV3Engine::ensure_cpu_fallback(const DinoV3InferenceResult& res) {
                                      " optimisation profile and no CPU ONNX model is available for fallback (use "
                                      "--dino_backend cpu or supply the .onnx alongside the .engine)");
         }
-        if (r->has_tokens() != runner_->has_tokens()) {
-            throw std::runtime_error("DinoV3Engine: CPU fallback ONNX model does not match the primary engine's "
-                                     "backbone/fused type");
+        if (r->has_tokens() != runner_->has_tokens() || r->has_pooled() != runner_->has_pooled() ||
+            r->has_pooled_tone() != runner_->has_pooled_tone()) {
+            throw std::runtime_error("DinoV3Engine: CPU fallback ONNX model outputs do not match the primary engine");
         }
         fallback_runner_ = std::move(r);
     }
@@ -627,6 +629,9 @@ void DinoV3Engine::load(const std::string& model_spec, const std::string& backen
     } else {
         onnx_path = model_spec;
         const std::string stem = model_spec.substr(0, model_spec.size() - (ends_with(model_spec, ".onnx") ? 5 : 0));
+        if (!ends_with(model_spec, ".onnx") && !file_exists(onnx_path) && file_exists(stem + ".onnx")) {
+            onnx_path = stem + ".onnx";
+        }
         if (file_exists(stem + ".engine")) engine_path = stem + ".engine";
     }
 
