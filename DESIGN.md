@@ -1083,7 +1083,10 @@ Ultra Endura's dark base reflects the upstream profile data as published.*
 
 When a print uses an estimated (non-captured) film base that is darker than the frame's thinnest film (brightest
 `0.5 %`), negicc raises the base uniformly—keeping its colour—so thin film does not push past the soft knee and crush
-shadows. A captured `--film_base` is used unchanged.
+shadows. Pixels a stop or more (`>= 2x`) brighter than the estimated base cannot be film (bare light beside the strip
+in a manual `--roi`, sprocket holes, or holder gaps); when a majority of the inner crop is film below that level,
+those pixels are excluded from the floor and a warning is logged so bare light does not drag the print's base up and
+darken `--scene`. A captured `--film_base` is used unchanged.
 
 Code: `src/search/print_search.cc` (`print_floor_factor`).
 

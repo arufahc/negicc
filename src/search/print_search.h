@@ -50,21 +50,38 @@ inline const double kStopDensity = std::log10(2.0);
 // light with ContinuousPrint::fit_curves the print's own curve fit follows at the step kept (fit_print_curves), and
 // the result is the fitted print.
 // ParamSearchResult::target_idx is the bracket whose A_mid is nearest A.
+// Pixels a stop or more brighter than the estimated film base cannot be film (bare light beside the strip,
+// sprocket holes, or a base read far too dark). When a majority of the inner crop is film below this level,
+// print_floor_factor leaves those pixels out so bare light in a manual --roi does not raise the print's base.
+inline constexpr float kPrintFloorBareLight = 2.0f;
+
+// Diagnostics optionally returned by print_floor_factor and raise_base_to_print_floor.
+struct PrintFloorInfo {
+  float raw_factor = 1.0f;          // kBasePercentile factor before excluding bare-light pixels
+  float bare_light_share = 0.0f;    // share of sampled inner-crop pixels >= kPrintFloorBareLight (0..1)
+  bool bare_light_excluded = false; // true when bare-light pixels were left out of the returned factor
+};
+
 // The print's film base held no darker than the picture's thinnest film, for a base that is not a capture (the
 // scan's rebate or statistics, or the bundle's): a base darker than the thinnest film would push thin film past the
 // knee and cut the print's shadows. The factor β = max(1, the largest over the three channels of the inner crop's
-// kBasePercentile point of (X v)_c / fb_c) (DESIGN.md 5.8, "The film base of a print"), v a pixel of the frame, X
+// kBasePercentile point of (X v)_c / fb_c) (DESIGN.md 5.8, "Film base floor for prints"), v a pixel of the frame, X
 // the bundle's crosstalk matrix and fb the base in the conversion's film base space (fb_c reads n0 at the print's
-// E). The base the print takes is fb β, its colour kept; on a base already raised β is 1. Every 4th pixel each way.
+// E). When β >= kPrintFloorBareLight and more than half of the sampled pixels lie below kPrintFloorBareLight in every
+// positive-base channel, pixels at or above kPrintFloorBareLight are excluded as bare light and β is taken over the
+// film pixels alone. The base the print takes is fb β, its colour kept; on a base already raised β is 1. Every 4th
+// pixel each way.
 float print_floor_factor(const ProfileBundle& bundle, const negicc::RgbView& frame, float crop_ratio,
-                         const double fb[3]);
+                         const double fb[3], PrintFloorInfo* info = nullptr);
 // The base a print takes when the film base is not a capture: found (the scan's rebate or statistics), or null for none
 // found, when the bundle's base is taken, scaled once by the exposures (the scan's over its base capture's) as the
-// conversion takes it. Writes the base before the floor (base_in) and after it (base_out, base_in times β) at the
-// scan's exposure, in the conversion's film base space, and returns β.
+// conversion takes it. Bare-light exclusion applies only when found is non-null (a base measured from this scan); when
+// found is null, the unfiltered kBasePercentile floor is kept so brighter-exposed scans on the bundle's nominal base
+// never clip thin-film shadows. Writes the base before the floor (base_in) and after it (base_out, base_in times β) at
+// the scan's exposure, in the conversion's film base space, and returns β.
 float raise_base_to_print_floor(const ProfileBundle& bundle, const negicc::RgbView& frame, float crop_ratio,
                                 const double* found, double scan_shutter_s, double scan_iso, double base_in[3],
-                                double base_out[3]);
+                                double base_out[3], PrintFloorInfo* info = nullptr);
 
 struct ContinuousPrint {
   // The print's input tables at A with the gains (r, g, b) in them, after the knee (null: none), as the conversion

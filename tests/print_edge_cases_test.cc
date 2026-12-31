@@ -20,6 +20,7 @@
 //    Andrea Volpato.
 #include "negicc.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -326,6 +327,157 @@ int main() {
       std::vector<uint8_t> icc2 = pp.icc;
       check(!set_print_icc_curves(icc2, bad_curves), "set_print_icc_curves rejects mismatched channel lengths");
       check(icc2 == pp.icc, "set_print_icc_curves leaves icc untouched on failure");
+    }
+  }
+  // 5. Film base floor bare-light exclusion (#626): bare light (>= 2x estimated base) in a manual --roi must not raise
+  //    the print's base when a majority of the inner crop is film below 2x base, while normal raises (< 2x) and
+  //    whole-frame exposure mismatches (>= 50% of crop >= 2x base) remain unchanged.
+  {
+    ProfileBundle d65_bundle;
+    check(load_embedded_bundle("Portra400-A7R4-D65", d65_bundle), "load Portra400-A7R4-D65 for #626 test");
+
+    // 5a. Exact #626 scenario: 792x971 manual --roi with leftmost 48 columns (~6%) of clipped bare light beside film,
+    //     base R=18374.0 G=12496.5 B=8985.5 (bare light is 7.2934x in B). Film pixels span shadows up to 1.04x base.
+    const int W = 792, H = 971, bare_cols = 48;
+    const double fb[3] = {18374.0, 12496.5, 8985.5};
+    std::vector<uint16_t> img((size_t)W * H * 3);
+    for (int y = 0; y < H; ++y) {
+      for (int x = 0; x < W; ++x) {
+        uint16_t* p = &img[((size_t)y * W + x) * 3];
+        if (x < bare_cols) {
+          p[0] = 65535;
+          p[1] = 65535;
+          p[2] = 65535;
+        } else if (x < bare_cols + 4) {
+          // Edge flare beside bare light: R < 2x (1.7x), G >= 2x (2.4x), B >= 2x (3.5x).
+          // Whole pixel must be excluded across all 3 channels so its 1.7x red does not pull k up.
+          p[0] = (uint16_t)std::lround(fb[0] * 1.70);
+          p[1] = (uint16_t)std::lround(fb[1] * 2.40);
+          p[2] = (uint16_t)std::lround(fb[2] * 3.50);
+        } else {
+          // Realistic negative film transmission: mostly 0.15x..0.85x base, thinnest film at 1.04x base.
+          const double t = ((x + y) % 100 == 0) ? 1.04 : (0.15 + 0.70 * ((double)((x * 7 + y * 13) % 100) / 99.0));
+          p[0] = (uint16_t)std::lround(fb[0] * t);
+          p[1] = (uint16_t)std::lround(fb[1] * t);
+          p[2] = (uint16_t)std::lround(fb[2] * t);
+        }
+      }
+    }
+    const RgbView with_bare = RgbView::from_interleaved_rgb(img.data(), W, H, 3);
+    const RgbView film_only = with_bare.crop_and_orient(bare_cols + 4, 0, W - bare_cols - 4, H, 0, false, false);
+    const float crop_ratio = ParamSearchOptions{}.crop_ratio;
+
+    PrintFloorInfo info_bare{}, info_film{};
+    double base_in[3], base_out_bare[3], base_out_film[3];
+    const float k_bare = raise_base_to_print_floor(d65_bundle, with_bare, crop_ratio, fb, 0.125, 100.0, base_in,
+                                                   base_out_bare, &info_bare);
+    const float k_film = raise_base_to_print_floor(d65_bundle, film_only, crop_ratio, fb, 0.125, 100.0, base_in,
+                                                   base_out_film, &info_film);
+    check(info_bare.bare_light_excluded, "#626: bare-light strip flagged as excluded");
+    check(std::fabs(info_bare.raw_factor - (float)(65535.0 / fb[2])) < 0.02f,
+          "#626: raw_factor records unfiltered 7.29x bare-light ratio");
+    check(info_bare.bare_light_share > 0.005f && info_bare.bare_light_share < 0.10f,
+          "#626: bare_light_share reflects strip fraction inside inner crop");
+    check(!info_film.bare_light_excluded, "#626: film-only crop has no bare light excluded");
+    check(std::fabs(k_bare - k_film) < 0.01f && k_bare < 1.06f,
+          "#626: crop with bare light matches film-only floor factor (got " + std::to_string(k_bare) + " vs " +
+              std::to_string(k_film) + ")");
+
+    // 5b. Normal frame with base ~1.35x too dark (< 2x): bit-exact unchanged, bare_light_excluded == false.
+    {
+      const int NW = 160, NH = 160;
+      std::vector<uint16_t> norm((size_t)NW * NH * 3);
+      for (int i = 0; i < NW * NH; ++i) {
+        const double t = (i % 50 == 0) ? 1.35 : 0.60;
+        norm[(size_t)i * 3 + 0] = (uint16_t)std::lround(fb[0] * t);
+        norm[(size_t)i * 3 + 1] = (uint16_t)std::lround(fb[1] * t);
+        norm[(size_t)i * 3 + 2] = (uint16_t)std::lround(fb[2] * t);
+      }
+      PrintFloorInfo info_norm{};
+      const float k_norm = print_floor_factor(d65_bundle, RgbView::from_interleaved_rgb(norm.data(), NW, NH, 3),
+                                              crop_ratio, fb, &info_norm);
+      check(!info_norm.bare_light_excluded && std::fabs(k_norm - 1.35f) < 0.005f && k_norm == info_norm.raw_factor,
+            "#626: normal <2x raise unchanged");
+    }
+
+    // 5c. Whole-frame base mismatch (>= 50% of inner crop at 3.5x base): must NOT exclude; keeps 3.5x to protect
+    //     shadows.
+    {
+      const int MW = 160, MH = 160;
+      std::vector<uint16_t> bright((size_t)MW * MH * 3);
+      for (int i = 0; i < MW * MH; ++i) {
+        const double t = (i % 3 == 0) ? 1.20 : 3.50;  // 66.7% >= 2x base
+        bright[(size_t)i * 3 + 0] = (uint16_t)std::lround(fb[0] * t);
+        bright[(size_t)i * 3 + 1] = (uint16_t)std::lround(fb[1] * t);
+        bright[(size_t)i * 3 + 2] = (uint16_t)std::lround(fb[2] * t);
+      }
+      PrintFloorInfo info_bright{};
+      const float k_bright = print_floor_factor(d65_bundle, RgbView::from_interleaved_rgb(bright.data(), MW, MH, 3),
+                                                crop_ratio, fb, &info_bright);
+      check(!info_bright.bare_light_excluded && std::fabs(k_bright - 3.50f) < 0.01f,
+            "#626: whole-frame >=50% bright keeps raw raise");
+    }
+
+    // 5d. RGB-LED bundle with non-identity crosstalk matrix and bare-light strip.
+    {
+      const double* x = bundle.crosstalk_matrix_d;
+      const double base_raw[3] = {16000.0, 12000.0, 9000.0};
+      double base_ct[3];
+      for (int r = 0; r < 3; ++r)
+        base_ct[r] = x[r * 3] * base_raw[0] + x[r * 3 + 1] * base_raw[1] + x[r * 3 + 2] * base_raw[2];
+      const int RW = 200, RH = 200;
+      std::vector<uint16_t> tri((size_t)RW * RH * 3);
+      for (int y = 0; y < RH; ++y) {
+        for (int xx = 0; xx < RW; ++xx) {
+          uint16_t* p = &tri[((size_t)y * RW + xx) * 3];
+          const double s = (xx < 20) ? 4.0 : 0.85;  // 10% strip (inside inner crop) of bare light
+          for (int c = 0; c < 3; ++c) p[c] = (uint16_t)std::min<long>(65535L, std::lround(base_raw[c] * s));
+        }
+      }
+      PrintFloorInfo info_tri{};
+      const float k_tri = print_floor_factor(bundle, RgbView::from_interleaved_rgb(tri.data(), RW, RH, 3), crop_ratio,
+                                             base_ct, &info_tri);
+      check(info_tri.bare_light_excluded && info_tri.raw_factor >= 3.5f && k_tri == 1.0f,
+            "#626: RGB-LED crosstalk bundle excludes bare-light strip and keeps k == 1.0");
+    }
+
+    // 5e. Bundle fallback base (found == nullptr): when no base was read from the scan and the scan was exposed 2.4x
+    //     brighter than the bundle's reference base, thin-film shadows (< 50% of the frame, >= 2x of base_in) must NOT
+    //     be excluded as bare light so shadow detail is protected.
+    {
+      const double* b_avg = d65_bundle.film_base_avg_d;
+      const int BW = 160, BH = 160;
+      std::vector<uint16_t> bright_scan((size_t)BW * BH * 3);
+      for (int i = 0; i < BW * BH; ++i) {
+        // 20% thin-film shadows at 2.4x bundle base, 80% denser midtones/highlights at 0.9x bundle base.
+        const double t = (i % 5 == 0) ? 2.40 : 0.90;
+        for (int c = 0; c < 3; ++c) {
+          bright_scan[(size_t)i * 3 + c] =
+              (uint16_t)std::clamp<long>(std::lround(b_avg[c] * t), 0L, 65535L);
+        }
+      }
+      const double fb_t = d65_bundle.film_base_shutter.empty() ? 0.125 : shutter_to_seconds_d(d65_bundle.film_base_shutter);
+      PrintFloorInfo info_unfound{};
+      double bin[3], bout[3];
+      const float k_unfound = raise_base_to_print_floor(
+          d65_bundle, RgbView::from_interleaved_rgb(bright_scan.data(), BW, BH, 3), crop_ratio, /*found=*/nullptr,
+          fb_t, d65_bundle.film_base_iso, bin, bout, &info_unfound);
+      check(!info_unfound.bare_light_excluded && k_unfound > 2.30f,
+            "#626: found == nullptr keeps unfiltered floor to protect shadows on brighter-exposed bundle-base scans");
+    }
+
+    // 5f. Invalid RgbView and non-finite fb entries return 1.0f cleanly.
+    {
+      PrintFloorInfo info_inv{};
+      check(print_floor_factor(d65_bundle, RgbView{}, crop_ratio, fb, &info_inv) == 1.0f &&
+                !info_inv.bare_light_excluded,
+            "#626: invalid RgbView returns 1.0");
+      const double nonfinite_fb[3] = {INFINITY, NAN, -1.0};
+      check(print_floor_factor(d65_bundle, with_bare, crop_ratio, nonfinite_fb, &info_inv) == 1.0f &&
+                !info_inv.bare_light_excluded,
+            "#626: non-finite / non-positive fb returns 1.0");
+      check(print_floor_factor(d65_bundle, with_bare, crop_ratio, nullptr, &info_inv) == 1.0f,
+            "#626: null fb returns 1.0");
     }
   }
   std::printf(g_fail ? "print_edge_cases_test: FAIL\n" : "print_edge_cases_test: PASS\n");
