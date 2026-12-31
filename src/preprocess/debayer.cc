@@ -126,6 +126,7 @@ void cpu_preview_debayer(const PreviewDebayerArgs& a) {
         throw std::invalid_argument("cpu_preview_debayer: rot_cw must be a multiple of 90");
     }
     check_mosaic_args("cpu_preview_debayer", a.dst_w > 0 && a.dst_h > 0, a.src_w, a.src_h, a.rgb_out, {a.cfa_bayer});
+    if (a.dst_w <= 0 || a.dst_h <= 0) return;
     const int half_rw = a.rw / 2;
     const int half_rh = a.rh / 2;
     const size_t pitch = a.cfa_pitch > 0 ? a.cfa_pitch : (size_t)a.src_w;
@@ -832,13 +833,14 @@ void cpu_pixel_shift_merge(const PixelShiftMergeArgs& a) {
     }
     check_mosaic_args("cpu_pixel_shift_merge", a.dst_w > 0 && a.dst_h > 0, a.src_w, a.src_h, a.rgb_out,
                       {a.bayer_f0, a.bayer_f1, a.bayer_f2, a.bayer_f3});
+    if (a.dst_w <= 0 || a.dst_h <= 0) return;
     const size_t pitch = a.cfa_pitch > 0 ? a.cfa_pitch : (size_t)a.src_w;
     int rot_cw = a.rot_cw;
     bool hflip = a.hflip, vflip = a.vflip;
     normalize_rot_flips(rot_cw, hflip, vflip);
     const bool whole = (rot_cw == 0 && a.dst_w == a.rw && a.dst_h == a.rh) ||
                        ((rot_cw == 90 || rot_cw == 270) && a.dst_w == a.rh && a.dst_h == a.rw);
-    if (whole) {
+    if (whole && a.rw > 0 && a.rh > 0) {
         pixel_shift_rows_cpu(a, pitch, rot_cw, hflip, vflip);
         return;
     }
