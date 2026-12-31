@@ -956,28 +956,44 @@ void test_exhaustive() {
     const SrgbCodes& srgb = srgb_codes();
     const LabBins& lab = lab_bins();
 
-    // 1. SrgbCodes over every float in (0.0031308f, 1.0f).
+    // 1. SrgbCodes and row_encode_channel_codes<uint8_t/uint16_t> over every float in (0.0031308f, 1.0f).
     const uint32_t srgb_lo = float_to_bits(0.0031308f) + 1;
     const uint32_t srgb_hi = float_to_bits(1.0f);
+    const uint64_t srgb_tot = (uint64_t)(srgb_hi - srgb_lo);
+    const uint64_t srgb_chunks = (srgb_tot + kRowChunk - 1) / kRowChunk;
     uint64_t srgb_bad = 0, u8_hits = 0, u16_hits = 0;
     double srgb_max_err = 0.0;
     #pragma omp parallel for schedule(static) reduction(+:srgb_bad,u8_hits,u16_hits) reduction(max:srgb_max_err)
-    for (uint32_t u = srgb_lo; u < srgb_hi; ++u) {
-        const float x = bits_to_float(u);
-        const float ref_f = clamp01(srgb_encode(x));
-        const uint8_t w8 = quantize_u8(ref_f);
-        const uint16_t w16 = quantize_u16(ref_f);
-        const int l8 = srgb.lookup_u8(x);
-        const int l16 = srgb.lookup_u16(x);
-        if (l8 >= 0) ++u8_hits;
-        if (l16 >= 0) ++u16_hits;
-        if (srgb.code_u8(x) != w8 || srgb.code_u16(x) != w16) ++srgb_bad;
-        if (x < 0.999f && (w16 == 0 || w16 == 65535)) ++srgb_bad;
-        const double err = std::fabs(srgb.table.eval_double(x, u) - (double)ref_f);
-        if (err > srgb_max_err) srgb_max_err = err;
+    for (uint64_t ci = 0; ci < srgb_chunks; ++ci) {
+        const uint32_t u0 = srgb_lo + (uint32_t)(ci * kRowChunk);
+        const int len = (int)std::min<uint64_t>(kRowChunk, (uint64_t)(srgb_hi - u0));
+        alignas(32) float xs[kRowChunk];
+        alignas(32) uint8_t c8[kRowChunk], lin8[kRowChunk];
+        alignas(32) uint16_t c16[kRowChunk], lin16[kRowChunk];
+        for (int i = 0; i < len; ++i) xs[i] = bits_to_float(u0 + (uint32_t)i);
+        row_encode_channel_codes<uint8_t>(xs, len, ENCODE_SRGB, c8);
+        row_encode_channel_codes<uint16_t>(xs, len, ENCODE_SRGB, c16);
+        row_encode_channel_codes<uint8_t>(xs, len, ENCODE_SRGB_LINEAR, lin8);
+        row_encode_channel_codes<uint16_t>(xs, len, ENCODE_SRGB_LINEAR, lin16);
+        for (int i = 0; i < len; ++i) {
+            const uint32_t u = u0 + (uint32_t)i;
+            const float x = xs[i];
+            const float ref_f = clamp01(srgb_encode(x));
+            const uint8_t w8 = quantize_u8(ref_f);
+            const uint16_t w16 = quantize_u16(ref_f);
+            const int l8 = srgb.lookup_u8(x);
+            const int l16 = srgb.lookup_u16(x);
+            if (l8 >= 0) ++u8_hits;
+            if (l16 >= 0) ++u16_hits;
+            if (srgb.code_u8(x) != w8 || srgb.code_u16(x) != w16) ++srgb_bad;
+            if (c8[i] != w8 || c16[i] != w16) ++srgb_bad;
+            if (lin8[i] != quantize_u8(x) || lin16[i] != quantize_u16(x)) ++srgb_bad;
+            if (x < 0.999f && (w16 == 0 || w16 == 65535)) ++srgb_bad;
+            const double err = std::fabs(srgb.table.eval_double(x, u) - (double)ref_f);
+            if (err > srgb_max_err) srgb_max_err = err;
+        }
     }
-    const uint64_t srgb_tot = (uint64_t)(srgb_hi - srgb_lo);
-    std::printf("exhaustive SrgbCodes: %llu floats, mismatches %llu, max_err %.3e, u8_hit %.4f%%, u16_hit %.2f%%\n",
+    std::printf("exhaustive SrgbCodes + row_encode_channel_codes: %llu floats, mismatches %llu, max_err %.3e, u8_hit %.4f%%, u16_hit %.2f%%\n",
                 (unsigned long long)srgb_tot, (unsigned long long)srgb_bad, srgb_max_err,
                 100.0 * (double)u8_hits / (double)srgb_tot, 100.0 * (double)u16_hits / (double)srgb_tot);
     assert(srgb_bad == 0);
@@ -1018,7 +1034,8 @@ void test_exhaustive() {
                 (unsigned long long)rnd_tot, (unsigned long long)rnd_bad);
     assert(rnd_bad == 0);
 
-    // 4. PowerCodes over every float in (PowerCodes::kMinX, 1.0f) for every built-in wide output exponent.
+    // 4. PowerCodes and row_encode_power_channel over every float in (PowerCodes::kMinX, 1.0f) for every built-in
+    // wide output exponent.
     const struct { const char* name; float inv_gamma; } wide_exps[] = {
         {"LargeRGB 256/461", (float)(256.0 / 461.0)},
         {"ClayRGB 256/563",  (float)(256.0 / 563.0)},
@@ -1026,21 +1043,31 @@ void test_exhaustive() {
     const uint32_t pwr_lo = float_to_bits(PowerCodes::kMinX) + 1;
     const uint32_t pwr_hi = float_to_bits(1.0f);
     const uint64_t pwr_tot = (uint64_t)(pwr_hi - pwr_lo);
+    const uint64_t pwr_chunks = (pwr_tot + kRowChunk - 1) / kRowChunk;
     for (const auto& we : wide_exps) {
         const auto pwr = power_codes(we.inv_gamma);
         uint64_t pwr_bad = 0, pwr_hits = 0;
         double pwr_max_err = 0.0;
         #pragma omp parallel for schedule(static) reduction(+:pwr_bad,pwr_hits) reduction(max:pwr_max_err)
-        for (uint32_t u = pwr_lo; u < pwr_hi; ++u) {
-            const float x = bits_to_float(u);
-            const float ref_f = powf(x, we.inv_gamma);
-            const uint16_t w16 = quantize_u16(ref_f);
-            if (pwr->lookup_u16(x) >= 0) ++pwr_hits;
-            if (pwr->code_u16(x) != w16) ++pwr_bad;
-            const double err = std::fabs(pwr->table.eval_double(x, u) - (double)ref_f);
-            if (err > pwr_max_err) pwr_max_err = err;
+        for (uint64_t ci = 0; ci < pwr_chunks; ++ci) {
+            const uint32_t u0 = pwr_lo + (uint32_t)(ci * kRowChunk);
+            const int len = (int)std::min<uint64_t>(kRowChunk, (uint64_t)(pwr_hi - u0));
+            alignas(32) float xs[kRowChunk];
+            alignas(32) uint16_t c16[kRowChunk];
+            for (int i = 0; i < len; ++i) xs[i] = bits_to_float(u0 + (uint32_t)i);
+            row_encode_power_channel(xs, len, *pwr, c16);
+            for (int i = 0; i < len; ++i) {
+                const uint32_t u = u0 + (uint32_t)i;
+                const float x = xs[i];
+                const float ref_f = powf(x, we.inv_gamma);
+                const uint16_t w16 = quantize_u16(ref_f);
+                if (pwr->lookup_u16(x) >= 0) ++pwr_hits;
+                if (pwr->code_u16(x) != w16 || c16[i] != w16) ++pwr_bad;
+                const double err = std::fabs(pwr->table.eval_double(x, u) - (double)ref_f);
+                if (err > pwr_max_err) pwr_max_err = err;
+            }
         }
-        std::printf("exhaustive PowerCodes (%s): %llu floats, mismatches %llu, max_err %.3e, hit %.2f%%\n",
+        std::printf("exhaustive PowerCodes + row_encode_power_channel (%s): %llu floats, mismatches %llu, max_err %.3e, hit %.2f%%\n",
                     we.name, (unsigned long long)pwr_tot, (unsigned long long)pwr_bad, pwr_max_err,
                     100.0 * (double)pwr_hits / (double)pwr_tot);
         assert(pwr_bad == 0);
@@ -1085,7 +1112,7 @@ void test_time() {
         const auto t0 = std::chrono::steady_clock::now();
         fn();
         const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
-        std::printf("%-28s %.2f ns/px\n", label, ns / (double)N);
+        std::printf("%-32s %.2f ns/px\n", label, ns / (double)N);
     };
 
     measure("ref_render u8:", [&] { ref_render(a); });
@@ -1095,6 +1122,19 @@ void test_time() {
         row_kernel_avx2_override() = true;
         measure("cpu_render u8 (avx2):", [&] { cpu_render(a); });
     }
+
+    PositiveStats stats{};
+    a.stats = &stats;
+    a.stats_crop = InnerCrop{64, 32, W - 128, H - 64};
+    measure("ref_render u8 + stats:", [&] { ref_render(a); });
+    row_kernel_avx2_override() = false;
+    measure("cpu_render u8 + stats (base):", [&] { cpu_render(a); });
+    if (have_avx2) {
+        row_kernel_avx2_override() = true;
+        measure("cpu_render u8 + stats (avx2):", [&] { cpu_render(a); });
+    }
+    a.stats = nullptr;
+    a.stats_crop = InnerCrop{};
 
     a.out_type = 0;
     a.out = out16.data();

@@ -163,6 +163,15 @@ static void test_grain_aware_debayer_and_pixel_shift() {
         psa.rgb_out = out.data();
         cpu_pixel_shift_merge(psa);
         assert(out[0] > 0);
+
+        // Empty destination / empty ROI must return cleanly without touching a null output buffer.
+        PixelShiftMergeArgs empty_dst = psa;
+        empty_dst.rw = 0;
+        empty_dst.rh = 0;
+        empty_dst.dst_w = 0;
+        empty_dst.dst_h = 0;
+        empty_dst.rgb_out = nullptr;
+        cpu_pixel_shift_merge(empty_dst);
     }
 }
 
