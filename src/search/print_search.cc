@@ -40,31 +40,76 @@ using negicc::compute_inner_crop;
 }  // namespace
 
 float print_floor_factor(const ProfileBundle& bundle, const negicc::RgbView& frame, float crop_ratio,
-                         const double fb[3]) {
+                         const double fb[3], PrintFloorInfo* info) {
+  if (info) *info = PrintFloorInfo{};
   const InnerCrop c = compute_inner_crop(frame.width, frame.height, crop_ratio);
   const double* x = bundle.crosstalk_matrix_d;
+  const bool pos[3] = {fb[0] > 0.0, fb[1] > 0.0, fb[2] > 0.0};
+  const bool any_pos = pos[0] || pos[1] || pos[2];
   std::vector<float> v[3];
   uint16_t px[3];
+  size_t n_samples = 0, n_bare = 0;
   for (int y = c.y0; y < c.y0 + c.h; y += 4)
     for (int xx = c.x0; xx < c.x0 + c.w; xx += 4) {
       frame.sample(xx, y, px);
+      bool bare = false;
       for (int r = 0; r < 3; ++r)
-        if (fb[r] > 0.0)
-          v[r].push_back((float)((x[r * 3] * px[0] + x[r * 3 + 1] * px[1] + x[r * 3 + 2] * px[2]) / fb[r]));
+        if (pos[r]) {
+          const float ratio = (float)((x[r * 3] * px[0] + x[r * 3 + 1] * px[1] + x[r * 3 + 2] * px[2]) / fb[r]);
+          v[r].push_back(ratio);
+          if (!(ratio < kPrintFloorBareLight)) bare = true;
+        }
+      if (any_pos) {
+        ++n_samples;
+        if (bare) ++n_bare;
+      }
     }
-  float k = 1.0f;
-  for (int r = 0; r < 3; ++r) {
-    if (v[r].empty()) continue;   // also a channel without a positive base
-    const size_t q = std::min(v[r].size() - 1, (size_t)(negicc::kBasePercentile / 100.0 * v[r].size()));
-    std::nth_element(v[r].begin(), v[r].begin() + q, v[r].end());
-    k = std::max(k, v[r][q]);
+  auto percentile_max = [](std::vector<float> ch[3]) {
+    float k = 1.0f;
+    for (int r = 0; r < 3; ++r) {
+      if (ch[r].empty()) continue;  // also a channel without a positive base
+      const size_t q = std::min(ch[r].size() - 1, (size_t)(negicc::kBasePercentile / 100.0 * ch[r].size()));
+      std::nth_element(ch[r].begin(), ch[r].begin() + q, ch[r].end());
+      k = std::max(k, ch[r][q]);
+    }
+    return k;
+  };
+  const float k_raw = percentile_max(v);
+  const float bare_share = n_samples > 0 ? (float)((double)n_bare / (double)n_samples) : 0.0f;
+  if (info) {
+    info->raw_factor = k_raw;
+    info->bare_light_share = bare_share;
   }
-  return k;
+  // If the 99.5th percentile landed on bare light (>= 1 stop brighter than the film base) while more than half of the
+  // inner crop is film below that level, exclude all channels of those bare-light pixels so bare light beside the film
+  // in a manual --roi does not raise the print's base. When half or more of the crop is >= 2x base, the base itself
+  // was read far too dark across the frame, so keep k_raw to protect shadows.
+  if (k_raw >= kPrintFloorBareLight && n_samples > 0 && n_bare * 2 < n_samples) {
+    std::vector<float> film_v[3];
+    for (int y = c.y0; y < c.y0 + c.h; y += 4)
+      for (int xx = c.x0; xx < c.x0 + c.w; xx += 4) {
+        frame.sample(xx, y, px);
+        float ratios[3] = {0.0f, 0.0f, 0.0f};
+        bool bare = false;
+        for (int r = 0; r < 3; ++r)
+          if (pos[r]) {
+            ratios[r] = (float)((x[r * 3] * px[0] + x[r * 3 + 1] * px[1] + x[r * 3 + 2] * px[2]) / fb[r]);
+            if (!(ratios[r] < kPrintFloorBareLight)) bare = true;
+          }
+        if (!bare) {
+          for (int r = 0; r < 3; ++r)
+            if (pos[r]) film_v[r].push_back(ratios[r]);
+        }
+      }
+    if (info) info->bare_light_excluded = true;
+    return percentile_max(film_v);
+  }
+  return k_raw;
 }
 
 float raise_base_to_print_floor(const ProfileBundle& bundle, const negicc::RgbView& frame, float crop_ratio,
                                 const double* found, double scan_shutter_s, double scan_iso, double base_in[3],
-                                double base_out[3]) {
+                                double base_out[3], PrintFloorInfo* info) {
   if (found) {
     for (int c = 0; c < 3; ++c) base_in[c] = found[c];
   } else {
@@ -72,7 +117,7 @@ float raise_base_to_print_floor(const ProfileBundle& bundle, const negicc::RgbVi
     const double ratio = (scan_shutter_s * (scan_iso / 100.0)) / (fb_t * (bundle.film_base_iso / 100.0));
     for (int c = 0; c < 3; ++c) base_in[c] = bundle.film_base_avg_d[c] * ratio;
   }
-  const float k = print_floor_factor(bundle, frame, crop_ratio, base_in);
+  const float k = print_floor_factor(bundle, frame, crop_ratio, base_in, info);
   for (int c = 0; c < 3; ++c) base_out[c] = base_in[c] * k;
   return k;
 }

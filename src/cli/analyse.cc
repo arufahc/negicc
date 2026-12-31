@@ -851,9 +851,17 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
   float conf = -1.0f;
   const negicc::RgbView floor_frame = print_floor_view(o, scan, frame, half, det, sensor_w, sensor_h, name, conf);
   double fb[3], raised_rgb[3];
+  negicc::PrintFloorInfo floor_info;
   const float k = negicc::raise_base_to_print_floor(s.bundle, floor_frame, negicc::ParamSearchOptions{}.crop_ratio,
                                             scan.film_base.found ? scan.film_base.rgb : nullptr, scan_shutter_s,
-                                            scan_iso, fb, raised_rgb);
+                                            scan_iso, fb, raised_rgb, &floor_info);
+  if (floor_info.bare_light_excluded) {
+    negicc::log_warn("the %s holds light %.1fx brighter than the film base (%s; %.1f%% of the inner crop): excluding "
+             "bare light from the print's film-base floor (kept %.4fx); keep bare light out of the crop (--roi)\n",
+             scan.has_roi ? "crop" : "frame", (double)floor_info.raw_factor,
+             scan.film_base.found ? scan.film_base.source.c_str() : "the profile bundle's own",
+             (double)floor_info.bare_light_share * 100.0, (double)k);
+  }
   if (k > 1.0f) {
     scan.scene_print_base_k = k;
     scan.has_scene_print_base = true;
@@ -861,12 +869,11 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
     negicc::log_info("Film base for the print's search the scene takes its exposure from: %s, raised %.4fx to be no darker "
              "than the picture's thinnest film (the scene keeps its own)\n",
              scan.film_base.found ? scan.film_base.source.c_str() : "bundle", k);
-    // Film is no thinner than its base, so a base raised by a stop or more was raised to something that is not film:
-    // bare light beside the film inside the crop, or a base read far too dark. The print's A is then a density above
-    // that light, and the scene, held at that A on its own base, is darker than the print by log10(k) of film
-    // density: by k 7 a picture with nothing in it. The print says its base was raised; the scene says this.
-    constexpr float kNotFilmRaise = 2.0f;
-    if (k >= kNotFilmRaise) {
+    // Film is no thinner than its base, so a base still raised by a stop or more (when half or more of the crop sits
+    // at or above 2x base, so bare-light exclusion did not apply) means the base was read far too dark across the
+    // whole frame. The print's A is then above that raised base while the scene keeps its own, darkening the scene by
+    // log10(k) of film density.
+    if (k >= negicc::kPrintFloorBareLight) {
       negicc::log_warn("the %s holds light %.1fx brighter than the film base (%s): bare light beside the film, or a base read "
                "too dark. The scene takes its exposure from a print's search on a base raised to that light and keeps "
                "its own base, so it comes out darker than that print, by %.2f of film density; keep bare light out of "
@@ -888,11 +895,11 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
 // detector's crop of the half-size image |half| when the detection ran and is at or above kBaseMinFrameConf (the
 // level the film base takes the detector's patch at), else the search's frame: the RAW's inset crop, or the whole
 // scan. Without a frame the scan's bare light
-// (perforations, the holder's gaps, the strip's edges) lies in the floor's crop and reads as the thinnest film, which
-// can raise the factor by up to 2.5 times.
-// Light inside the frame is not masked; the record's factor and frame show what was read. The print's search itself
-// reads the search frame (without --roi, the RAW's inset crop or the whole scan). A caller that gains a print
-// (the companion application) chooses the frame here, as this does.
+// (perforations, the holder's gaps, the strip's edges) lies in the floor's crop; print_floor_factor excludes pixels
+// at or above kPrintFloorBareLight when a majority of the inner crop is film below that level, and the record's
+// factor and frame show what was read. The print's search itself reads the search frame (without --roi, the RAW's
+// inset crop or the whole scan). A caller that gains a print (the companion application) chooses the frame here, as
+// this does.
 // |det| the detection the base read (its boxes in the pixels of a sensor_w x sensor_h mosaic), mapped onto |half| by
 // the two scales when they agree within 2 % (the base patch's own test, film_base.cc: a decode turned
 // against the sensor does not map). A --roi auto that fell back to the whole image is the whole scan. frame_conf is
@@ -913,9 +920,16 @@ static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negi
                                                        scan.print_floor_frame, scan.print_floor_frame_conf);
   double fb[3], raised_rgb[3];
   const std::string src = scan.film_base.found ? scan.film_base.source : "bundle";
+  negicc::PrintFloorInfo floor_info;
   const float k = negicc::raise_base_to_print_floor(s.bundle, floor_frame, negicc::ParamSearchOptions{}.crop_ratio,
                                             scan.film_base.found ? scan.film_base.rgb : nullptr, scan_shutter_s,
-                                            scan_iso, fb, raised_rgb);
+                                            scan_iso, fb, raised_rgb, &floor_info);
+  if (floor_info.bare_light_excluded) {
+    negicc::log_warn("the %s holds light %.1fx brighter than the film base (%s; %.1f%% of the inner crop): excluding "
+             "bare light from the print's film-base floor (kept %.4fx); keep bare light out of the crop (--roi)\n",
+             scan.has_roi ? "crop" : "frame", (double)floor_info.raw_factor, src.c_str(),
+             (double)floor_info.bare_light_share * 100.0, (double)k);
+  }
   scan.print_floor_applied = true;
   scan.print_floor_found_source = src;
   scan.print_floor_k = k;
