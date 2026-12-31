@@ -209,6 +209,7 @@ bool invert3_checked(const double a[9], double inv[9]) {
 }
 
 int measured_spectral_end(const FilmModel& film) {
+  if (std::isnan(film.measured_to_nm)) return 0;
   int end = kSpectralSamples;
   while (end > 0 && kSpectralFirstNm + kSpectralStepNm * (double)(end - 1) > film.measured_to_nm) --end;
   return end;
@@ -241,11 +242,11 @@ bool check_film_model_whole(const FilmModel& film, std::string& err) {
       return err = "film_model.neutral_dye_amounts does not match log_exposure", false;
     }
   }
-  if (std::isnan(film.measured_to_nm) || film.measured_to_nm <= kSpectralFirstNm) {
+  const int end = measured_spectral_end(film);
+  if (end < 2) {
     return err = "film_model has no measured wavelengths above 380 nm", false;
   }
   // Check that the three dye spectra are linearly independent over the measured wavelength span.
-  const int end = measured_spectral_end(film);
   double norms[3] = {0.0, 0.0, 0.0};
   for (int c = 0; c < 3; ++c) {
     for (int w = 0; w < end; ++w) {
