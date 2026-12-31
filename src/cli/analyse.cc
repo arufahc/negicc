@@ -838,6 +838,15 @@ static negicc::RgbView print_floor_view(const Options& o, const Scan& scan, cons
   return floor_frame;
 }
 
+static void warn_print_floor_bare_light(const Scan& scan, const negicc::PrintFloorInfo& info, float kept_k) {
+  if (!info.bare_light_excluded) return;
+  negicc::log_warn("the %s holds light %.1fx brighter than the film base (%s; %.1f%% of the inner crop): excluding "
+           "bare light from the print's film-base floor (kept %.4fx); keep bare light out of the crop (--roi)\n",
+           scan.has_roi ? "crop" : "frame", (double)info.raw_factor,
+           scan.film_base.found ? scan.film_base.source.c_str() : "the profile bundle's own",
+           (double)info.bare_light_share * 100.0, (double)kept_k);
+}
+
 // The scene at the print's exposure (Setup::scene_at_print): the base the print's search there takes, raised as a
 // print's is (apply_print_floor, on the same frame) but kept apart, since the scene converts on its own base.
 static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, const negicc::RgbView& frame,
@@ -855,13 +864,7 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
   const float k = negicc::raise_base_to_print_floor(s.bundle, floor_frame, negicc::ParamSearchOptions{}.crop_ratio,
                                             scan.film_base.found ? scan.film_base.rgb : nullptr, scan_shutter_s,
                                             scan_iso, fb, raised_rgb, &floor_info);
-  if (floor_info.bare_light_excluded) {
-    negicc::log_warn("the %s holds light %.1fx brighter than the film base (%s; %.1f%% of the inner crop): excluding "
-             "bare light from the print's film-base floor (kept %.4fx); keep bare light out of the crop (--roi)\n",
-             scan.has_roi ? "crop" : "frame", (double)floor_info.raw_factor,
-             scan.film_base.found ? scan.film_base.source.c_str() : "the profile bundle's own",
-             (double)floor_info.bare_light_share * 100.0, (double)k);
-  }
+  warn_print_floor_bare_light(scan, floor_info, k);
   if (k > 1.0f) {
     scan.scene_print_base_k = k;
     scan.has_scene_print_base = true;
@@ -870,8 +873,8 @@ static void scene_print_floor(const Options& o, const Setup& s, Scan& scan, cons
              "than the picture's thinnest film (the scene keeps its own)\n",
              scan.film_base.found ? scan.film_base.source.c_str() : "bundle", k);
     // Film is no thinner than its base, so a base still raised by a stop or more (when half or more of the crop sits
-    // at or above 2x base, so bare-light exclusion did not apply) means the base was read far too dark across the
-    // whole frame. The print's A is then above that raised base while the scene keeps its own, darkening the scene by
+    // at or above 2x base, or when no scan base was found) means the base was read far too dark across the whole
+    // frame. The print's A is then above that raised base while the scene keeps its own, darkening the scene by
     // log10(k) of film density.
     if (k >= negicc::kPrintFloorBareLight) {
       negicc::log_warn("the %s holds light %.1fx brighter than the film base (%s): bare light beside the film, or a base read "
@@ -924,12 +927,7 @@ static void apply_print_floor(const Options& o, Setup& s, Scan& scan, const negi
   const float k = negicc::raise_base_to_print_floor(s.bundle, floor_frame, negicc::ParamSearchOptions{}.crop_ratio,
                                             scan.film_base.found ? scan.film_base.rgb : nullptr, scan_shutter_s,
                                             scan_iso, fb, raised_rgb, &floor_info);
-  if (floor_info.bare_light_excluded) {
-    negicc::log_warn("the %s holds light %.1fx brighter than the film base (%s; %.1f%% of the inner crop): excluding "
-             "bare light from the print's film-base floor (kept %.4fx); keep bare light out of the crop (--roi)\n",
-             scan.has_roi ? "crop" : "frame", (double)floor_info.raw_factor, src.c_str(),
-             (double)floor_info.bare_light_share * 100.0, (double)k);
-  }
+  warn_print_floor_bare_light(scan, floor_info, k);
   scan.print_floor_applied = true;
   scan.print_floor_found_source = src;
   scan.print_floor_k = k;

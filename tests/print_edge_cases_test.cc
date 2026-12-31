@@ -440,6 +440,45 @@ int main() {
       check(info_tri.bare_light_excluded && info_tri.raw_factor >= 3.5f && k_tri == 1.0f,
             "#626: RGB-LED crosstalk bundle excludes bare-light strip and keeps k == 1.0");
     }
+
+    // 5e. Bundle fallback base (found == nullptr): when no base was read from the scan and the scan was exposed 2.4x
+    //     brighter than the bundle's reference base, thin-film shadows (< 50% of the frame, >= 2x of base_in) must NOT
+    //     be excluded as bare light so shadow detail is protected.
+    {
+      const double* b_avg = d65_bundle.film_base_avg_d;
+      const int BW = 160, BH = 160;
+      std::vector<uint16_t> bright_scan((size_t)BW * BH * 3);
+      for (int i = 0; i < BW * BH; ++i) {
+        // 20% thin-film shadows at 2.4x bundle base, 80% denser midtones/highlights at 0.9x bundle base.
+        const double t = (i % 5 == 0) ? 2.40 : 0.90;
+        for (int c = 0; c < 3; ++c) {
+          bright_scan[(size_t)i * 3 + c] =
+              (uint16_t)std::clamp<long>(std::lround(b_avg[c] * t), 0L, 65535L);
+        }
+      }
+      const double fb_t = d65_bundle.film_base_shutter.empty() ? 0.125 : shutter_to_seconds_d(d65_bundle.film_base_shutter);
+      PrintFloorInfo info_unfound{};
+      double bin[3], bout[3];
+      const float k_unfound = raise_base_to_print_floor(
+          d65_bundle, RgbView::from_interleaved_rgb(bright_scan.data(), BW, BH, 3), crop_ratio, /*found=*/nullptr,
+          fb_t, d65_bundle.film_base_iso, bin, bout, &info_unfound);
+      check(!info_unfound.bare_light_excluded && k_unfound > 2.30f,
+            "#626: found == nullptr keeps unfiltered floor to protect shadows on brighter-exposed bundle-base scans");
+    }
+
+    // 5f. Invalid RgbView and non-finite fb entries return 1.0f cleanly.
+    {
+      PrintFloorInfo info_inv{};
+      check(print_floor_factor(d65_bundle, RgbView{}, crop_ratio, fb, &info_inv) == 1.0f &&
+                !info_inv.bare_light_excluded,
+            "#626: invalid RgbView returns 1.0");
+      const double nonfinite_fb[3] = {INFINITY, NAN, -1.0};
+      check(print_floor_factor(d65_bundle, with_bare, crop_ratio, nonfinite_fb, &info_inv) == 1.0f &&
+                !info_inv.bare_light_excluded,
+            "#626: non-finite / non-positive fb returns 1.0");
+      check(print_floor_factor(d65_bundle, with_bare, crop_ratio, nullptr, &info_inv) == 1.0f,
+            "#626: null fb returns 1.0");
+    }
   }
   std::printf(g_fail ? "print_edge_cases_test: FAIL\n" : "print_edge_cases_test: PASS\n");
   return g_fail;

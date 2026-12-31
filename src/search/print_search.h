@@ -75,8 +75,10 @@ float print_floor_factor(const ProfileBundle& bundle, const negicc::RgbView& fra
                          const double fb[3], PrintFloorInfo* info = nullptr);
 // The base a print takes when the film base is not a capture: found (the scan's rebate or statistics), or null for none
 // found, when the bundle's base is taken, scaled once by the exposures (the scan's over its base capture's) as the
-// conversion takes it. Writes the base before the floor (base_in) and after it (base_out, base_in times β) at the
-// scan's exposure, in the conversion's film base space, and returns β.
+// conversion takes it. Bare-light exclusion applies only when found is non-null (a base measured from this scan); when
+// found is null, the unfiltered kBasePercentile floor is kept so brighter-exposed scans on the bundle's nominal base
+// never clip thin-film shadows. Writes the base before the floor (base_in) and after it (base_out, base_in times β) at
+// the scan's exposure, in the conversion's film base space, and returns β.
 float raise_base_to_print_floor(const ProfileBundle& bundle, const negicc::RgbView& frame, float crop_ratio,
                                 const double* found, double scan_shutter_s, double scan_iso, double base_in[3],
                                 double base_out[3], PrintFloorInfo* info = nullptr);
