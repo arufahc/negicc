@@ -32,6 +32,7 @@
 //   input/virtual_negative.h      a scene's colours as a film stock records them (--material virtual)
 //   ---- the parts that need a third-party header (LittleCMS's lcms2.h, LibRaw's libraw/libraw.h) ----
 //   input/raw_input.h             the white-light balance, geometry, RAW decoding, RawInputSession and film base capture
+//   input/acr_linearize.h         XMP-driven Adobe Camera Raw tone-curve inspection and linearization
 //   input/rgb_input.h             TIFF and JPEG files, RgbInputSession and three-shot inputs
 //   profiles/profile_bundle.h     the film profile as the host holds it, the bundles and their brackets, the profiles,
 //                                 the input matrix and the shoulder
@@ -103,6 +104,7 @@
 #include "input/camera_anchor.h"
 #include "input/virtual_negative.h"
 #include "input/raw_input.h"
+#include "input/acr_linearize.h"
 #include "input/rgb_input.h"
 #include "profiles/profile_bundle.h"
 #include "print/print_material.h"

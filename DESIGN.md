@@ -224,13 +224,16 @@ Comparison of single-shot RGB-LED demosaics against a 4-shot Sony RGGB pixel-shi
 
 Under **white light**, LibRaw decodes RAWs and linear DNGs (`d65` only) to linear Rec.2020 after mosaic-level film-base
 balancing (2.3). TIFF and JPEG inputs convert through their embedded profile, or default to sRGB (8-bit) or linear
-Rec.2020 (16-bit); XMP metadata indicating a baked-in non-linear tone curve triggers a warning.
+Rec.2020 (16-bit). When a colour-managed TIFF carries Adobe Camera Raw XMP (`crs:AlreadyApplied="True"`) with
+invertible tone curves (`Adobe Standard` base curve and/or monotonic `<crs:Look>` or user `ToneCurvePV2012*` splines),
+those curves are inverted automatically in float32 linear ProPhoto RGB before converting to linear Rec.2020; any
+remaining non-invertible sliders or unrecognised profiles still trigger a warning.
 
 Under the **RGB LED**, untagged 16-bit TIFFs are accepted as linear camera RGB. **Three separate captures** (RAW, DNG,
 or untagged 16-bit TIFF)—one per LED—are also accepted and exposure-scaled to the first capture when shutter and ISO are
 present.
 
-Code: `src/input/raw_input.cc`, `src/input/rgb_input.cc`, `src/preprocess/debayer.h`.
+Code: `src/input/raw_input.cc`, `src/input/acr_linearize.cc`, `src/input/rgb_input.cc`, `src/preprocess/debayer.h`.
 
 ## 2.2 Flat field
 

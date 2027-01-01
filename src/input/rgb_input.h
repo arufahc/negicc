@@ -66,7 +66,10 @@ bool jpeg_inner_luminance(const unsigned char* data, size_t size, std::vector<fl
 
 // Converts an RGB image in place to linear Rec.2020 (D65 white), relative colorimetric, through its embedded ICC
 // profile; without one, 8-bit data is taken as sRGB and 16-bit data as already linear Rec.2020 (left as it is).
-// Returns how the image was taken ("icc", "srgb" or "linear") in `source`.
+// When the image's XMP metadata indicates invertible Adobe Camera Raw tone curves baked in (crs:AlreadyApplied="True",
+// e.g. Adobe Standard / Adobe Color), those curves are inverted in float32 linear ProPhoto RGB before converting to
+// linear Rec.2020 (see input/acr_linearize.h). Returns how the image was taken ("icc", "icc+acr", "srgb", "srgb+acr",
+// or "linear") in `source`.
 bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err);
 
 // --------------------------------------------------------------------------------------------------------------------

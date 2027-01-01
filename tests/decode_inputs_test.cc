@@ -11,7 +11,7 @@
 // - the decode of an ROI: the same pixels whatever ROI around them is asked for, and an X-Trans ROI under 512 pixels
 // - the decode of an X-Trans RAW: the same picture at one thread and at four, on every run
 // - the warning on a TIFF's baked-in Adobe Camera Raw look: no look read from an empty <crs:Look/> or from a tag whose
-//   name only begins with crs:Look (#608; rgb_input.cc is compiled in for it, describe_nonlinear_xmp being file-local)
+//   name only begins with crs:Look (#608)
 // Each test fails on negicc before these checks: a wrong return, or the sanitizer stops at undefined behaviour.
 
 #include "input/raw_input.cc"
