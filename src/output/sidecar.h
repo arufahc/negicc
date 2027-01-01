@@ -158,6 +158,7 @@ struct Sidecar {
   float knob_searched[3] = {1.0f, 1.0f, 1.0f};
   float knob_searched_residual = 0.0f;
   std::string colorspace;
+  std::string input_profile;             // --input_profile when given, empty otherwise
   double t_raw_decode_ms = 0.0, t_frame_det_ms = 0.0, t_full_conversion_ms = 0.0, t_tiff_write_ms = 0.0;
   double t_auto_ms = 0.0;
   double t_analysis_ms = 0.0;  // Scan::t_analysis_ms

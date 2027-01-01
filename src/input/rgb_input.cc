@@ -432,13 +432,146 @@ bool read_jpeg(const std::string& path, RgbImage& out, std::string& err) {
   return true;
 }
 
-bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err) {
+namespace {
+
+#include "elle_icc_profiles/ClayRGB_elle_V2_g22.h"
+#include "elle_icc_profiles/LargeRGB_elle_V2_g18.h"
+#include "elle_icc_profiles/sRGB_elle_V2_g10.h"
+#include "elle_icc_profiles/sRGB_elle_V2_srgbtrc.h"
+
+// ITU-R BT.2020-2 Table 3 primaries and D65 white point.
+constexpr cmsCIExyY kRec2020D65 = {0.3127, 0.3290, 1.0};
+constexpr cmsCIExyYTRIPLE kRec2020Primaries = {{0.708, 0.292, 1.0}, {0.170, 0.797, 1.0}, {0.131, 0.046, 1.0}};
+
+cmsHPROFILE create_linear_rec2020_profile() {
+  cmsToneCurve* linear = cmsBuildGamma(nullptr, 1.0);
+  if (!linear) return nullptr;
+  cmsToneCurve* curves[3] = {linear, linear, linear};
+  cmsHPROFILE prof = cmsCreateRGBProfile(&kRec2020D65, &kRec2020Primaries, curves);
+  cmsFreeToneCurve(linear);
+  return prof;
+}
+
+// ITU-R BT.2020-2 non-linear RGB (D65 white, Table 4 12-bit precision OETF inverted to signal -> linear light):
+//   E = E' / 4.5                                 for E' < 4.5 * beta
+//   E = ((E' + (alpha - 1)) / alpha)^(1 / 0.45)  otherwise
+cmsHPROFILE create_bt2020_profile() {
+  constexpr double kAlpha = 1.09929682680944;
+  constexpr double kBeta = 0.018053968510807;
+  const cmsFloat64Number params[5] = {1.0 / 0.45, 1.0 / kAlpha, (kAlpha - 1.0) / kAlpha, 1.0 / 4.5, 4.5 * kBeta};
+  cmsToneCurve* trc = cmsBuildParametricToneCurve(nullptr, 4, params);
+  if (!trc) return nullptr;
+  cmsToneCurve* curves[3] = {trc, trc, trc};
+  cmsHPROFILE prof = cmsCreateRGBProfile(&kRec2020D65, &kRec2020Primaries, curves);
+  cmsFreeToneCurve(trc);
+  return prof;
+}
+
+const char* canonical_builtin_input_profile(const std::string& name) {
+  if (name == "srgb") return "srgb";
+  if (name == "srgb-g10" || name == "srgb-linear") return "srgb-g10";
+  if (name == "rec2020") return "rec2020";
+  if (name == "rec2020-g10" || name == "rec2020-linear") return "rec2020-g10";
+  if (name == "clay") return "clay";
+  if (name == "large") return "large";
+  return nullptr;
+}
+
+bool open_input_profile(const std::string& input_profile, cmsHPROFILE& out_prof, bool& is_identity,
+                        std::string& source, std::string& err) {
+  out_prof = nullptr;
+  is_identity = false;
+  if (const char* canon = canonical_builtin_input_profile(input_profile)) {
+    if (std::strcmp(canon, "rec2020-g10") == 0) {
+      is_identity = true;
+      source = "input_profile:rec2020-g10";
+      return true;
+    }
+    if (std::strcmp(canon, "rec2020") == 0) {
+      out_prof = create_bt2020_profile();
+    } else if (std::strcmp(canon, "srgb") == 0) {
+      out_prof = cmsOpenProfileFromMem(sRGB_elle_V2_srgbtrc_icc, sRGB_elle_V2_srgbtrc_icc_len);
+    } else if (std::strcmp(canon, "srgb-g10") == 0) {
+      out_prof = cmsOpenProfileFromMem(sRGB_elle_V2_g10_icc, sRGB_elle_V2_g10_icc_len);
+    } else if (std::strcmp(canon, "clay") == 0) {
+      out_prof = cmsOpenProfileFromMem(ClayRGB_elle_V2_g22_icc, ClayRGB_elle_V2_g22_icc_len);
+    } else if (std::strcmp(canon, "large") == 0) {
+      out_prof = cmsOpenProfileFromMem(LargeRGB_elle_V2_g18_icc, LargeRGB_elle_V2_g18_icc_len);
+    }
+    if (!out_prof) {
+      err = std::string("cannot open built-in input profile ") + canon;
+      return false;
+    }
+    source = std::string("input_profile:") + canon;
+    return true;
+  }
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(input_profile, ec) || ec) {
+    ec.clear();
+    if (std::filesystem::exists(input_profile, ec) && !ec) {
+      err = "input profile \"" + control_escaped(input_profile) + "\" is not a regular file";
+    } else {
+      err = "unknown input profile \"" + control_escaped(input_profile) +
+            "\" (expected srgb, srgb-g10, rec2020, rec2020-g10, clay, large, or an RGB ICC file path)";
+    }
+    return false;
+  }
+  out_prof = cmsOpenProfileFromFile(input_profile.c_str(), "r");
+  if (!out_prof) {
+    err = "cannot read input ICC profile \"" + control_escaped(input_profile) + "\"";
+    return false;
+  }
+  if (cmsGetColorSpace(out_prof) != cmsSigRgbData) {
+    cmsCloseProfile(out_prof);
+    out_prof = nullptr;
+    err = "input ICC profile \"" + control_escaped(input_profile) + "\" is not an RGB profile";
+    return false;
+  }
+  source = "input_profile:icc";
+  return true;
+}
+
+}  // namespace
+
+bool is_builtin_input_profile(const std::string& name) {
+  return canonical_builtin_input_profile(name) != nullptr;
+}
+
+bool validate_input_profile(const std::string& input_profile, std::string& err) {
+  if (input_profile.empty()) return true;
+  cmsHPROFILE in = nullptr;
+  bool is_identity = false;
+  std::string source;
+  if (!open_input_profile(input_profile, in, is_identity, source, err)) return false;
+  if (is_identity) return true;
+  cmsHPROFILE outp = create_linear_rec2020_profile();
+  cmsHTRANSFORM xf = outp ? cmsCreateTransform(in, TYPE_RGB_16, outp, TYPE_RGB_16, INTENT_RELATIVE_COLORIMETRIC, 0)
+                          : nullptr;
+  cmsCloseProfile(in);
+  if (outp) cmsCloseProfile(outp);
+  if (!xf) {
+    err = "input ICC profile \"" + control_escaped(input_profile) + "\" cannot be converted to linear Rec.2020";
+    return false;
+  }
+  cmsDeleteTransform(xf);
+  return true;
+}
+
+bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err, const std::string& input_profile) {
   if (img.channels != 3) {
     err = "a grey image has no colour to convert to Rec.2020";
     return false;
   }
   cmsHPROFILE in = nullptr;
-  if (!img.icc.empty()) {
+  if (!input_profile.empty()) {
+    if (!img.icc.empty()) {
+      err = "the file already has an embedded ICC profile; omit --input_profile to use it";
+      return false;
+    }
+    bool is_identity = false;
+    if (!open_input_profile(input_profile, in, is_identity, source, err)) return false;
+    if (is_identity) return true;
+  } else if (!img.icc.empty()) {
     in = cmsOpenProfileFromMem(img.icc.data(), (cmsUInt32Number)img.icc.size());
     if (!in) {
       err = "the embedded ICC profile cannot be read";
@@ -454,16 +587,12 @@ bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err) {
     in = cmsCreate_sRGBProfile();
     source = "srgb";
   } else {
-    source = "linear";
-    return true;
+    err = "untagged 16-bit RGB TIFF has an unknown colour space under --light_source d65; specify its colour space "
+          "with --input_profile <srgb|srgb-g10|rec2020|rec2020-g10|clay|large|path.icc>, or use --light_source tri "
+          "(e.g. tri,light=coolscan) if the file is unmanaged linear camera/scanner RGB";
+    return false;
   }
-  // Linear Rec.2020: ITU-R BT.2020 primaries, D65 white, a gamma of 1 (the chromaticities of ITU-R BT.2020-2 Table 3).
-  const cmsCIExyY d65 = {0.3127, 0.3290, 1.0};
-  const cmsCIExyYTRIPLE primaries = {{0.708, 0.292, 1.0}, {0.170, 0.797, 1.0}, {0.131, 0.046, 1.0}};
-  cmsToneCurve* linear = cmsBuildGamma(nullptr, 1.0);
-  cmsToneCurve* curves[3] = {linear, linear, linear};
-  cmsHPROFILE outp = cmsCreateRGBProfile(&d65, &primaries, curves);
-  cmsFreeToneCurve(linear);
+  cmsHPROFILE outp = create_linear_rec2020_profile();
   cmsHTRANSFORM xf = outp ? cmsCreateTransform(in, TYPE_RGB_16, outp, TYPE_RGB_16, INTENT_RELATIVE_COLORIMETRIC, 0)
                           : nullptr;
   cmsCloseProfile(in);
@@ -662,7 +791,7 @@ static std::string describe_nonlinear_xmp(const std::string& xmp) {
 
 // One RGB file (TIFF or JPEG), in camera RGB or converted to linear Rec.2020.
 static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_rgb, int& w, int& h,
-                             std::string& source) {
+                             std::string& source, const std::string& input_profile) {
   LibRaw* proc = nullptr;
   std::string err;
   negicc::RgbImage img;
@@ -688,6 +817,11 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
   }
   // Camera RGB (a tri bundle) is linear and unmanaged: a TIFF with an ICC profile or 8-bit samples is
   // colour-managed RGB, converted to linear Rec.2020 (a d65 bundle).
+  if (camera_rgb && !input_profile.empty()) {
+    log_error("%s: --input_profile converts colour-managed RGB to linear Rec.2020 (--light_source d65), not the "
+              "unmanaged linear camera RGB a tri bundle converts\n", control_escaped(files[0]).c_str());
+    return nullptr;
+  }
   if (camera_rgb && (!img.icc.empty() || img.bits != 16)) {
     log_error("%s is colour-managed RGB (%s), not the linear camera RGB a tri bundle converts: give "
               "--light_source d65\n", control_escaped(files[0]).c_str(),
@@ -695,14 +829,26 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
     return nullptr;
   }
   std::string how = "camera";
-  if (!camera_rgb && !negicc::to_linear_rec2020(img, how, err)) {
+  if (!camera_rgb && !negicc::to_linear_rec2020(img, how, err, input_profile)) {
     log_error("%s: %s\n", control_escaped(files[0]).c_str(), err.c_str());
     return nullptr;
   }
   source = std::string(jpeg ? "jpeg" : "tiff") + ":" + how;
-  log_info("Image size: %dx%d, %d-bit, taken as %s\n", img.width, img.height, img.bits,
-         how == "icc" ? "its ICC profile" : how == "srgb" ? "sRGB" : how == "camera" ? "linear camera RGB"
-                                                                                     : "linear Rec.2020");
+  std::string taken;
+  if (how == "icc") {
+    taken = "its ICC profile";
+  } else if (how == "srgb") {
+    taken = "sRGB";
+  } else if (how == "camera") {
+    taken = "linear camera RGB";
+  } else if (how == "input_profile:icc") {
+    taken = "--input_profile (" + control_escaped(input_profile) + ")";
+  } else if (how.rfind("input_profile:", 0) == 0) {
+    taken = "--input_profile " + how.substr(14);
+  } else {
+    taken = how;
+  }
+  log_info("Image size: %dx%d, %d-bit, taken as %s\n", img.width, img.height, img.bits, taken.c_str());
   w = img.width;
   h = img.height;
   if (!(proc = new_image_proc(w, h))) {
@@ -859,7 +1005,7 @@ static bool frame_region(LibRaw* proc, int w, int h, float white, const int* roi
 RgbInputSession::~RgbInputSession() = default;
 
 bool RgbInputSession::open(const std::vector<std::string>& files, InputMode mode, bool camera_rgb, int qual, bool crop,
-                           bool want_half_size, std::string& source) {
+                           bool want_half_size, std::string& source, const std::string& input_profile) {
   proc_.reset();
   half_.reset();
   mode_ = mode;
@@ -876,8 +1022,12 @@ bool RgbInputSession::open(const std::vector<std::string>& files, InputMode mode
   roi_given_ = false;
   frame_det_given_ = false;
 
+  if (mode != InputMode::kRgbFile && !input_profile.empty()) {
+    log_error("--input_profile applies only to an RGB TIFF or JPEG\n");
+    return false;
+  }
   LibRaw* proc = mode == InputMode::kRgbFile
-                     ? read_rgb_file(files, camera_rgb, w_, h_, source)
+                     ? read_rgb_file(files, camera_rgb, w_, h_, source, input_profile)
                      : read_three_captures(files, qual, crop, want_half_size, w_, h_, white_, half_planes_, half_w_,
                                            half_h_, inset_, source);
   if (!proc) return false;
@@ -984,9 +1134,11 @@ LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bo
                        bool crop, const int* roi,
                        const HalfSizeAnalysis& analyse, FrameDetection* frame_det,
                        const FrameDetectionParams& det_params, std::string& source,
-                       FrameDetection* base_det, const FrameDetectionParams* base_det_params) {
+                       FrameDetection* base_det, const FrameDetectionParams* base_det_params,
+                       const std::string& input_profile) {
   RgbInputSession session;
-  if (!session.open(files, mode, camera_rgb, qual, crop, static_cast<bool>(analyse), source)) return nullptr;
+  if (!session.open(files, mode, camera_rgb, qual, crop, static_cast<bool>(analyse), source, input_profile))
+    return nullptr;
   if (!session.resolve_region(roi, frame_det, det_params)) return nullptr;
   if (mode == InputMode::kRgbFile && base_det) session.detect_base_frame(*base_det, base_det_params);
   // As load_raw: the analysis sees the whole image at half size (the film base's statistics read the rebate and the

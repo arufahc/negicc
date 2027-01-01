@@ -417,8 +417,9 @@ static const std::vector<OptionSpec>& option_specs() {
           "Scanning light of the built-in profile bundle: tri (narrowband red, green and blue LED; sensor RGB and its "
           "crosstalk correction) or d65 (white; LibRaw's white-light decode to linear Rec.2020). Required for a RAW; "
           "otherwise it follows the input: d65 for a linear DNG or a JPEG, tri for three captures. A TIFF takes "
-          "either: with d65 (the default) it is converted to linear Rec.2020 through its ICC profile (else 8 bits are "
-          "sRGB and 16 bits linear Rec.2020); with tri it is linear camera or scanner RGB under an RGB LED light "
+          "either: with d65 (the default) it is converted to linear Rec.2020 through its embedded ICC profile or "
+          "--input_profile (untagged 8-bit files default to sRGB; untagged 16-bit TIFFs require --input_profile); "
+          "with tri it is linear camera or scanner RGB under an RGB LED light "
           "(black subtracted, no white balance or colour matrix; uses the bundle's crosstalk correction only when the "
           "TIFF states a camera model the bundle lists, otherwise the identity). "
           "tri takes the scan's own RGB light when it is not the light the profile set was made on, as settings "
@@ -432,6 +433,12 @@ static const std::vector<OptionSpec>& option_specs() {
           "--light_source tri,... is taken without --film_stock). The crosstalk correction is the camera's under "
           "that light: three captures, one per LED, need none, and a single capture takes -r, -g and -b measured "
           "under it. The lights built in: ").help_tail(negicc::tri_light_names),
+      string_option({"--input_profile"},
+          "Input colour profile for an untagged RGB TIFF or JPEG under white light (--light_source d65): srgb, "
+          "srgb-g10 (alias srgb-linear), rec2020 (ITU-R BT.2020), rec2020-g10 (alias rec2020-linear), clay, large, "
+          "or a path to an RGB ICC profile file. Required for an untagged 16-bit RGB TIFF under d65 (untagged 8-bit "
+          "TIFFs and JPEGs default to sRGB). Refused if the file already carries an embedded ICC profile, or with "
+          "--light_source tri, a RAW, a linear DNG, or three captures."),
       string_option({"-p", "--film_profile"},
           "Profile in place of the built-in bundle: a profile bundle JSON with its ICC profiles inside (base64), or "
           "a split bundle's directory (a bundle.json with its ICC profiles beside it, as in profiles/), or a single "
@@ -791,6 +798,21 @@ static bool validate_inputs(const argparse::ArgumentParser& parser, Options& o) 
   if (o.input_mode != negicc::InputMode::kRaw && parser.is_used("--flat")) {
     negicc::log_error("--flat applies to a single CFA RAW or a pixel shift capture\n");
     return false;
+  }
+  if (parser.is_used("--input_profile")) {
+    o.input_profile = parser.get<std::string>("--input_profile");
+    if (o.input_profile.empty()) {
+      negicc::log_error("--input_profile requires a built-in name (srgb, srgb-g10, rec2020, rec2020-g10, clay, large) "
+                        "or an RGB ICC file path\n");
+      return false;
+    }
+    if (o.input_mode != negicc::InputMode::kRgbFile) {
+      negicc::log_error("--input_profile applies to an RGB TIFF or JPEG, not %s\n",
+                        o.input_mode == negicc::InputMode::kLinearDng   ? "a linear DNG"
+                        : o.input_mode == negicc::InputMode::kThreeShot ? "three captures"
+                                                                        : "a RAW");
+      return false;
+    }
   }
   if (files.size() == 4 && !check_pixel_shift_files(files)) return false;
   return true;
@@ -1456,8 +1478,8 @@ static bool same_file(const std::string& a, const std::string& b) {
 
 // The output is no file this run reads. The picture, its sidecar (<output>.json) and a density print's CLF
 // (<output>.clf) are written over whatever has their names, so -o naming the scan replaced the scan with its own
-// conversion, with exit 0. Refused: an input, the film base capture, the flat field, the profile, the output profile,
-// the print file, the film stock file, a model and the mask given back, under any of the three names.
+// conversion, with exit 0. Refused: an input, the film base capture, the flat field, the profile, the input profile,
+// the output profile, the print file, the film stock file, a model and the mask given back, under any of the three names.
 static bool validate_output_file(const Options& o) {
   std::vector<std::pair<std::string, std::string>> read;
   for (const std::string& f : o.files) read.emplace_back(f, "an input");
@@ -1468,6 +1490,7 @@ static bool validate_output_file(const Options& o) {
   add(o.flat, "the flat field (--flat)");
   add(o.film_profile, "the profile (-p)");
   add(o.colorspace, "the output profile (-P)");
+  if (!negicc::is_builtin_input_profile(o.input_profile)) add(o.input_profile, "the input profile (--input_profile)");
   if (negicc::is_print_file(o.print.material)) add(o.print.material, "the print file (--print)");
   if (negicc::is_film_stock_file(o.film_stock)) add(o.film_stock, "the film stock file (--film_stock)");
   add(o.dino_adapter, "a model (--dino)");

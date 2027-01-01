@@ -64,10 +64,22 @@ bool read_jpeg(const std::string& path, RgbImage& out, std::string& err);
 // JPEG, for the camera's anchor (load_scene_raw). False with why in err for data that is not a JPEG libjpeg decodes.
 bool jpeg_inner_luminance(const unsigned char* data, size_t size, std::vector<float>& luminance, std::string& err);
 
-// Converts an RGB image in place to linear Rec.2020 (D65 white), relative colorimetric, through its embedded ICC
-// profile; without one, 8-bit data is taken as sRGB and 16-bit data as already linear Rec.2020 (left as it is).
-// Returns how the image was taken ("icc", "srgb" or "linear") in `source`.
-bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err);
+// True when `name` names a built-in input colour profile for --input_profile: srgb, srgb-g10 (alias srgb-linear),
+// rec2020 (ITU-R BT.2020), rec2020-g10 (alias rec2020-linear), clay, or large.
+bool is_builtin_input_profile(const std::string& name);
+
+// Checks that `input_profile` (empty for none, a built-in name, or a path to an RGB ICC profile file) can be opened
+// and transformed to linear Rec.2020. False with why in `err` otherwise.
+bool validate_input_profile(const std::string& input_profile, std::string& err);
+
+// Converts an RGB image in place to linear Rec.2020 (D65 white), relative colorimetric.
+// When `input_profile` is non-empty (a built-in name or an RGB ICC file path), refuses files that already have an
+// embedded ICC profile and converts through `input_profile` (setting `source` to "input_profile:<name>" or
+// "input_profile:icc"). When `input_profile` is empty, converts through the embedded ICC profile ("icc"), or takes
+// untagged 8-bit data as sRGB ("srgb"); untagged 16-bit data fails with an error asking for --input_profile or
+// --light_source tri.
+bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err,
+                       const std::string& input_profile = {});
 
 // --------------------------------------------------------------------------------------------------------------------
 // Inputs besides one RAW
@@ -103,9 +115,10 @@ class RgbInputSession {
 
   // Opens an RGB TIFF/JPEG or three-shot capture sequence. Pass |want_half_size| = true when prepare_half_size() will
   // be called (for three-shot RAW inputs, captures each channel's own half-size readout during open, and validates
-  // dimensions >= 2x2).
+  // dimensions >= 2x2). |input_profile| gives the explicit input colour profile for an untagged RGB TIFF/JPEG under
+  // white light (empty when not given).
   bool open(const std::vector<std::string>& files, InputMode mode, bool camera_rgb, int qual, bool crop,
-            bool want_half_size, std::string& source);
+            bool want_half_size, std::string& source, const std::string& input_profile = {});
 
   bool is_open() const { return proc_ != nullptr; }
   int width() const { return w_; }
@@ -149,22 +162,24 @@ class RgbInputSession {
   bool frame_det_given_ = false;
 };
 
-// The non-RAW inputs (InputMode): an RGB TIFF or JPEG through its ICC profile to linear Rec.2020 (to_linear_rec2020),
-// or with |camera_rgb| a TIFF's values as the linear camera RGB a tri bundle converts, or three captures, each giving
-// the channel of its light: R of the first, G of the second, B of the third, in camera units (a RAW or DNG decoded to
-// camera RGB as load_raw decodes it, a TIFF's samples as they are; a grey TIFF gives its one channel), each scaled to
-// the first capture's exposure when all three record theirs. Returns a LibRaw holding the image as load_raw returns a
-// decoded RAW: |analyse| runs on the whole image at half size (three RAW captures: their own half-size readouts), as
-// load_raw does, and the image is then cropped to |roi|, with |frame_det| to the frame the detector finds on the
-// image (as --roi auto), or with |crop| to the first RAW capture's inset crop. For InputMode::kRgbFile, when
-// |base_det| is given, runs detect_film_frame on the full RGB image with |base_det_params| (or defaults) before
-// |analyse|, so uncropped RGB scans with a visible rebate border can read their film base from the rebate patch.
+// The non-RAW inputs (InputMode): an RGB TIFF or JPEG through its ICC profile (or |input_profile|) to linear Rec.2020
+// (to_linear_rec2020), or with |camera_rgb| a TIFF's values as the linear camera RGB a tri bundle converts, or three
+// captures, each giving the channel of its light: R of the first, G of the second, B of the third, in camera units (a
+// RAW or DNG decoded to camera RGB as load_raw decodes it, a TIFF's samples as they are; a grey TIFF gives its one
+// channel), each scaled to the first capture's exposure when all three record theirs. Returns a LibRaw holding the
+// image as load_raw returns a decoded RAW: |analyse| runs on the whole image at half size (three RAW captures: their
+// own half-size readouts), as load_raw does, and the image is then cropped to |roi|, with |frame_det| to the frame the
+// detector finds on the image (as --roi auto), or with |crop| to the first RAW capture's inset crop. For
+// InputMode::kRgbFile, when |base_det| is given, runs detect_film_frame on the full RGB image with |base_det_params|
+// (or defaults) before |analyse|, so uncropped RGB scans with a visible rebate border can read their film base from
+// the rebate patch.
 LibRaw* load_rgb_input(const std::vector<std::string>& files, InputMode mode, bool camera_rgb, int qual,
                        bool crop, const int* roi,
                        const HalfSizeAnalysis& analyse, FrameDetection* frame_det,
                        const FrameDetectionParams& det_params, std::string& source,
                        FrameDetection* base_det = nullptr,
-                       const FrameDetectionParams* base_det_params = nullptr);
+                       const FrameDetectionParams* base_det_params = nullptr,
+                       const std::string& input_profile = {});
 
 }  // namespace negicc
 
