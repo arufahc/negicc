@@ -470,31 +470,57 @@ static void test_rgb_tiff_rebate_and_classification() {
     }
   }
 
-  // 2b. Cropped untagged & pre-neutralized 16-bit RGB TIFF (no ICC profile, R/B ~ 1.0): verify uncalibrated_rgb
-  // classification and sidecar serialization (including input_curves.options & guard keys).
+  // 2b. Cropped untagged & pre-neutralized 16-bit RGB TIFF (no ICC profile, R/B ~ 1.0): refused under d65 without
+  // --input_profile (#677); with --input_profile rec2020-g10, untagged_linear is false (profile explicitly declared)
+  // while pre_neutralized (R/B < 1.6) still activates uncalibrated_rgb and sidecar serialization.
   {
     const uint16_t neutral_base[3] = {15000, 14800, 14500};
     const std::string preneut_path = (tmp / "cropped_preneut.tif").string();
     check(write_u16_rgb_tiff(preneut_path, 900, 600, make_cropped_walls(900, 600, neutral_base)),
           "write cropped pre-neutralized untagged TIFF");
 
+    {
+      Options o_fail;
+      Setup s_fail;
+      Scan scan_fail;
+      const bool ok_no_prof =
+          run_decode({"neg_process", "--film_stock", "portra160", "--light_source", "d65", "--scene", "--target", "0",
+                      "-E", "1", "--gain_g", "1", "--gain_b", "1", "--fit_curves", "off", "--fit_clut", "off",
+                      "--tone_stage", "off", "-P", "srgb", "-o", (tmp / "out_crop_fail.tif").string(), preneut_path},
+                     s_fail, scan_fail, o_fail);
+      check(!ok_no_prof, "untagged 16-bit TIFF under d65 without --input_profile is refused");
+    }
+
     Options o;
     Setup s;
     Scan scan;
     const std::string out_crop = (tmp / "out_crop.tif").string();
-    const bool ok = run_decode({"neg_process", "--film_stock", "portra160", "--light_source", "d65", "--scene",
-                                "--target", "0", "-E", "1", "--gain_g", "1", "--gain_b", "1", "--fit_curves", "off",
-                                "--fit_clut", "off", "--tone_stage", "off", "-P", "srgb", "-o", out_crop, preneut_path},
-                               s, scan, o);
-    check(ok, "decode cropped pre-neutralized untagged TIFF");
+    const bool ok =
+        run_decode({"neg_process", "--film_stock", "portra160", "--light_source", "d65", "--input_profile",
+                    "rec2020-g10", "--scene", "--target", "0", "-E", "1", "--gain_g", "1", "--gain_b", "1",
+                    "--fit_curves", "off", "--fit_clut", "off", "--tone_stage", "off", "-P", "srgb", "-o", out_crop,
+                    preneut_path},
+                   s, scan, o);
+    check(ok, "decode cropped pre-neutralized untagged TIFF with --input_profile rec2020-g10");
+    check(scan.input_source == "tiff:input_profile:rec2020-g10",
+          "input_source records tiff:input_profile:rec2020-g10 (got " + scan.input_source + ")");
     check(scan.film_base.found && scan.film_base.source == "statistics",
           "pre-neutralized cropped RGB TIFF stays on statistics (got " + scan.film_base.source + ")");
-    check(scan.uncalibrated_rgb.active, "cropped untagged pre-neutralized TIFF is marked uncalibrated");
-    check(scan.uncalibrated_rgb.untagged_linear, "untagged_linear is true for tiff:linear");
+    check(scan.uncalibrated_rgb.active, "cropped pre-neutralized TIFF is marked uncalibrated");
+    check(!scan.uncalibrated_rgb.untagged_linear,
+          "untagged_linear is false when --input_profile explicitly declares the colour space");
     check(scan.uncalibrated_rgb.pre_neutralized, "pre_neutralized is true when R/B < 1.6");
     check(scan.uncalibrated_rgb.no_rebate, "no_rebate is true when film_base.source == statistics");
     check(scan.uncalibrated_rgb.base_rb < 1.6 && scan.uncalibrated_rgb.bundle_rb > 2.0,
           "base vs bundle R/B ratios recorded");
+
+    // Direct library check: classify_uncalibrated_rgb still sets untagged_linear for legacy "tiff:linear" callers.
+    {
+      const UncalibratedRgbInfo legacy =
+          classify_uncalibrated_rgb("tiff:linear", scan.film_base, s.bundle.profile_film_base_rgb);
+      check(legacy.active && legacy.untagged_linear && legacy.pre_neutralized,
+            "classify_uncalibrated_rgb preserves untagged_linear for direct tiff:linear source");
+    }
 
     // Verify sidecar JSON emits film_base.uncalibrated_rgb and active input_curves guard options when active, and
     // omits all of them for calibrated scans.
@@ -517,6 +543,7 @@ static void test_rgb_tiff_rebate_and_classification() {
     sc.uncalibrated_rgb = &scan.uncalibrated_rgb;
     sc.profile_film_base_rgb = {1, 1, 1};
     sc.colorspace = "srgb";
+    sc.input_profile = o.input_profile;
     sc.input_curves = &ic;
     sc.input_curves_source = "fit";
     sc.curve_fit = &cfr_on;
@@ -525,7 +552,7 @@ static void test_rgb_tiff_rebate_and_classification() {
     nlohmann::json jo;
     std::ifstream(j_on) >> jo;
     check(jo["film_base"].contains("uncalibrated_rgb") &&
-              jo["film_base"]["uncalibrated_rgb"]["untagged_linear"] == true &&
+              jo["film_base"]["uncalibrated_rgb"]["untagged_linear"] == false &&
               jo["film_base"]["uncalibrated_rgb"]["pre_neutralized"] == true &&
               jo["film_base"]["uncalibrated_rgb"]["no_rebate"] == true,
           "sidecar contains film_base.uncalibrated_rgb flags");
@@ -1276,12 +1303,13 @@ static void test_span_preconditioning() {
     Options o;
     Setup s;
     Scan scan;
-    const bool ok = run_decode({"neg_process", "--film_stock", "portra160", "--light_source", "d65", "--scene",
-                                "--target", "4", "-E", "1", "--gain_g", "1", "--gain_b", "1", "--fit_curves", "off",
-                                "--fit_clut", "off", "--tone_stage", "off", "-P", "srgb", "-o",
-                                (tmp / "out.tif").string(), tiff_path},
-                               s, scan, o);
-    check(ok, "decode untagged gamma_red TIFF succeeds");
+    const bool ok =
+        run_decode({"neg_process", "--film_stock", "portra160", "--light_source", "d65", "--input_profile",
+                    "rec2020-g10", "--scene", "--target", "4", "-E", "1", "--gain_g", "1", "--gain_b", "1",
+                    "--fit_curves", "off", "--fit_clut", "off", "--tone_stage", "off", "-P", "srgb", "-o",
+                    (tmp / "out.tif").string(), tiff_path},
+                   s, scan, o);
+    check(ok, "decode untagged gamma_red TIFF with --input_profile rec2020-g10 succeeds");
     check(scan.uncalibrated_rgb.active && scan.uncalibrated_rgb.no_rebate, "untagged gamma_red classified active");
     check(scan.span_precond.applied && scan.span_precond.alpha[0] < 0.98 && scan.span_precond.alpha[2] > 1.02,
           "decode() applies span pre-conditioning to untagged statistical-base RGB TIFF");

@@ -223,11 +223,14 @@ Comparison of single-shot RGB-LED demosaics against a 4-shot Sony RGGB pixel-shi
 *Two Portra 160 crops at 4× zoom for each demosaic; insets show the difference from the 4-shot reference at 6×.*
 
 Under **white light**, LibRaw decodes RAWs and linear DNGs (`d65` only) to linear Rec.2020 after mosaic-level film-base
-balancing (2.3). TIFF and JPEG inputs convert through their embedded profile, or default to sRGB (8-bit) or linear
-Rec.2020 (16-bit). When a colour-managed TIFF carries Adobe Camera Raw XMP (`crs:AlreadyApplied="True"`) with
-invertible tone curves (`Adobe Standard` base curve and/or monotonic `<crs:Look>` or user `ToneCurvePV2012*` splines),
-those curves are inverted automatically in float32 linear ProPhoto RGB before converting to linear Rec.2020; any
-remaining non-invertible sliders or unrecognised profiles still trigger a warning.
+balancing (2.3). ICC-tagged TIFF and JPEG inputs convert through their embedded profile, and untagged 8-bit inputs
+default to sRGB; untagged 16-bit RGB TIFFs are refused unless `--input_profile` (`srgb`, `srgb-g10`/`srgb-linear`,
+`rec2020`, `rec2020-g10`/`rec2020-linear`, `clay`, `large`, or an RGB ICC file path) explicitly declares their colour
+space (giving `--input_profile` on a file that already carries an embedded ICC profile is also refused). When a
+colour-managed RGB input carries Adobe Camera Raw XMP (`crs:AlreadyApplied="True"`) with invertible tone curves (`Adobe
+Standard` base curve and/or monotonic `<crs:Look>` or user `ToneCurvePV2012*` splines), those curves are inverted
+automatically in float32 linear ProPhoto RGB before converting to linear Rec.2020; any remaining non-invertible sliders
+or unrecognised profiles still trigger a warning.
 
 Under the **RGB LED**, untagged 16-bit TIFFs are accepted as linear camera RGB. **Three separate captures** (RAW, DNG,
 or untagged 16-bit TIFF)—one per LED—are also accepted and exposure-scaled to the first capture when shutter and ISO are
@@ -291,8 +294,8 @@ available source:
 Channels are scaled so the base reads `55000 / 65535` (about `0.839`). On white-light RAWs and linear DNGs, the base is
 also used before demosaic as per-channel mosaic gains matching the profile set's base colour, preventing dense regions
 from clipping negative through the camera matrix when the lamp colour differs. On white-light C-41 bundles (`R/B > 2.0`),
-an RGB file without an embedded ICC profile decoded as 16-bit linear (`tiff:linear`) or with a pre-neutralized base
-(`R/B < 1.6`) is logged with a warning and recorded under `film_base.uncalibrated_rgb` in the sidecar. When such a file
+an RGB file with a pre-neutralized base (`R/B < 1.6`)—or a direct library `tiff:linear` input without an explicit input
+profile—is logged with a warning and recorded under `film_base.uncalibrated_rgb` in the sidecar. When such a file
 also has no trusted bare film rebate (`no_rebate: true`), damped log-density span pre-conditioning
 (`estimate_rgb_span_precondition` / `apply_rgb_span_precondition`, recorded under
 `film_base.uncalibrated_rgb.span_precondition`) aligns differential per-channel `P5–P95` optical density spans partway
@@ -697,8 +700,8 @@ pulling neutral anchors toward grey by `evidence / (evidence + 12)`. The search'
 check on overall green–magenta balance with a slight lean toward magenta. A guard avoids ending more than `0.5` `a*`
 units greener than the search result (except in deep shadows, where magenta casts can still shift greener).
 
-When a white-light C-41 RGB file is classified as uncalibrated (`film_base.uncalibrated_rgb`: untagged 16-bit
-`tiff:linear` or pre-neutralized base `R/B < 1.6`), `uncalibrated_rgb_curve_fit_options()` enables opt-in safety guards
+When a white-light C-41 RGB file is classified as uncalibrated (`film_base.uncalibrated_rgb`: pre-neutralized base
+`R/B < 1.6`, or a direct library `tiff:linear` input), `uncalibrated_rgb_curve_fit_options()` enables opt-in safety guards
 on both scene and print curve fits (default `0` = off on all calibrated RAWs, linear DNGs, and ICC-tagged orange-mask
 scans): a redward hinge bounding the guard's means at `max(auto_a, 0) + 4.0` (so strong green casts can still neutralize
 unimpeded while excess redward blowups are capped), and post-fit fallbacks to Auto's gains with no curves if

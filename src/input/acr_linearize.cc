@@ -207,17 +207,31 @@ bool xmp_crs_curve_points(const std::string& xml, const char* tag, std::vector<A
     size_t lp = 0;
     while ((lp = body.find(kLiOpen, lp)) != std::string::npos) {
       const size_t la = lp + sizeof(kLiOpen) - 1;
-      if (la >= body.size()) break;
+      if (la >= body.size()) {
+        parse_ok = false;
+        return true;
+      }
       const char lc = body[la];
-      if (lc != '>' && lc != ' ' && lc != '\t' && lc != '\r' && lc != '\n') {
+      if (lc != '>' && lc != '/' && lc != ' ' && lc != '\t' && lc != '\r' && lc != '\n') {
         lp = la;
         continue;
       }
       const size_t lgt = body.find('>', la);
-      if (lgt == std::string::npos) break;
+      if (lgt == std::string::npos || body[lgt - 1] == '/') {
+        parse_ok = false;
+        return true;
+      }
       const size_t lclose = body.find(kLiClose, lgt + 1);
-      if (lclose == std::string::npos) break;
-      const std::string item = trim_ascii(body.substr(lgt + 1, lclose - (lgt + 1)));
+      if (lclose == std::string::npos) {
+        parse_ok = false;
+        return true;
+      }
+      const std::string item_raw = body.substr(lgt + 1, lclose - (lgt + 1));
+      if (item_raw.find(kLiOpen) != std::string::npos) {
+        parse_ok = false;
+        return true;
+      }
+      const std::string item = trim_ascii(item_raw);
       const size_t comma = item.find(',');
       double x = 0.0, y = 0.0;
       if (comma == std::string::npos || !parse_finite_double(trim_ascii(item.substr(0, comma)), x) ||
@@ -510,7 +524,9 @@ struct MatrixShaperToPro {
       if (!curves[c]) return false;
       trc[c].resize(65536);
       for (int v = 0; v < 65536; ++v) {
-        trc[c][v] = cmsEvalToneCurveFloat(curves[c], (cmsFloat32Number)((double)v / 65535.0));
+        const float y = cmsEvalToneCurveFloat(curves[c], (cmsFloat32Number)((double)v / 65535.0));
+        if (!std::isfinite(y)) return false;
+        trc[c][v] = y;
       }
     }
     // Locate 16-bit codes near linear 0.35, 0.50, 0.65 per channel so central differences stay strictly interior.
@@ -562,8 +578,8 @@ struct MatrixShaperToPro {
       const float p0 = mat[0] * lr + mat[1] * lg + mat[2] * lb;
       const float p1 = mat[3] * lr + mat[4] * lg + mat[5] * lb;
       const float p2 = mat[6] * lr + mat[7] * lg + mat[8] * lb;
-      if (std::fabs(p0 - ref[i][0]) > 1e-4f || std::fabs(p1 - ref[i][1]) > 1e-4f ||
-          std::fabs(p2 - ref[i][2]) > 1e-4f) {
+      if (!(std::fabs(p0 - ref[i][0]) <= 1e-4f && std::fabs(p1 - ref[i][1]) <= 1e-4f &&
+            std::fabs(p2 - ref[i][2]) <= 1e-4f)) {
         return false;
       }
     }
@@ -571,6 +587,21 @@ struct MatrixShaperToPro {
     return true;
   }
 };
+
+bool has_nonidentity_curves(const std::string& xml, double amount, bool amount_valid = true) {
+  if (xml.empty()) return false;
+  static const char* const kCurveTags[4] = {
+      "ToneCurvePV2012", "ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"};
+  for (const char* tag : kCurveTags) {
+    std::vector<AcrCurvePoint> pts;
+    bool parse_ok = true;
+    if (xmp_crs_curve_points(xml, tag, pts, parse_ok)) {
+      const CurveStatus st = amount_valid ? classify_curve_points(pts, parse_ok, amount) : CurveStatus::kNonMonotonic;
+      if (st != CurveStatus::kAbsent && st != CurveStatus::kIdentity) return true;
+    }
+  }
+  return false;
+}
 
 }  // namespace
 
@@ -598,21 +629,46 @@ double acr_base_curve_inverse(double y) {
 
 std::string describe_nonlinear_xmp(const std::string& xmp) {
   if (!ascii_ieq(xmp_crs_value(xmp, "AlreadyApplied"), "true")) return {};
+  const std::string look_xml = xmp_look_block(xmp);
+  const std::string outer_xml = xmp_without_look_block(xmp);
+
+  const std::string outer_profile = xmp_crs_value(outer_xml, "CameraProfile");
+  const std::string look_profile = xmp_crs_value(look_xml, "CameraProfile");
+  const std::string profile = !look_profile.empty() ? look_profile : outer_profile;
+
+  const bool supports_amount = ascii_ieq(xmp_crs_value(look_xml, "SupportsAmount"), "true");
+  double look_amount = 1.0;
+  bool look_amount_valid = true;
+  if (supports_amount) {
+    const std::string amt_str = xmp_crs_value(look_xml, "Amount");
+    if (!amt_str.empty()) {
+      double parsed = 1.0;
+      if (parse_finite_double(amt_str, parsed) && parsed >= 0.0 && parsed <= 2.0) {
+        look_amount = parsed;
+      } else {
+        look_amount_valid = false;
+      }
+    }
+  }
+  const bool look_amount_zero = supports_amount && look_amount_valid && look_amount == 0.0;
+
   std::vector<std::string> reasons;
-  const std::string profile = xmp_crs_value(xmp, "CameraProfile");
   if (!profile.empty() && !ascii_icontains(profile, "linear")) {
     reasons.push_back("camera profile \"" + control_escaped(profile) + "\"");
   }
-  const std::string look_name = xmp_crs_value(xmp_look_block(xmp), "Name");
-  if (!look_name.empty() && !ascii_icontains(look_name, "linear")) {
-    reasons.push_back("look \"" + control_escaped(look_name) + "\"");
+  const std::string look_name = xmp_crs_value(look_xml, "Name");
+  const bool look_has_curve = has_nonidentity_curves(look_xml, look_amount, look_amount_valid);
+  if (!look_amount_zero && ((!look_name.empty() && !ascii_icontains(look_name, "linear")) || look_has_curve)) {
+    reasons.push_back("look \"" + control_escaped(look_name.empty() ? "unnamed" : look_name) + "\"");
   }
-  std::string curve = xmp_crs_value(xmp, "ToneCurveName2012");
-  if (curve.empty()) curve = xmp_crs_value(xmp, "ToneCurveName");
-  if (!curve.empty() && !ascii_ieq(curve, "linear")) {
-    reasons.push_back("tone curve \"" + control_escaped(curve) + "\"");
+  std::string curve = xmp_crs_value(outer_xml, "ToneCurveName2012");
+  if (curve.empty()) curve = xmp_crs_value(outer_xml, "ToneCurveName");
+  const bool outer_has_curve = has_nonidentity_curves(outer_xml, 1.0, true);
+  if ((!curve.empty() && !ascii_ieq(curve, "linear")) || outer_has_curve) {
+    reasons.push_back("tone curve \"" +
+                      control_escaped((!curve.empty() && !ascii_ieq(curve, "linear")) ? curve : "Custom") + "\"");
   }
-  if (has_nonzero_sliders(xmp, false)) {
+  if (has_nonzero_sliders(outer_xml, true) || (!look_amount_zero && has_nonzero_sliders(look_xml, true))) {
     reasons.push_back("tone adjustments");
   }
   return join_reasons(reasons);
@@ -721,9 +777,11 @@ AcrXmpPlan analyze_acr_xmp(const std::string& xmp) {
     }
   }
 
-  // Safety guard: any descending curve (such as Negative Lab Pro's RGB inversion curves) indicates an already-inverted
-  // positive or custom non-negative render; do not linearize any stage.
-  if (plan.has_descending_curve) {
+  // Safety guard: any descending curve (such as Negative Lab Pro's RGB inversion curves) or non-monotonic / malformed
+  // curve means the composed curve chain y = (f_user o f_look o f_base)(x) cannot be inverted reliably (inverting an
+  // inner curve across an un-inverted outer curve, or inverting only a subset of RGB channels, would corrupt tones and
+  // introduce colour crossover). Abort linearization across all stages and report the baked-in nonlinearities.
+  if (plan.has_descending_curve || look_curve_noninvertible || user_curve_noninvertible) {
     plan.look_master.clear();
     plan.user_master.clear();
     for (int c = 0; c < 3; ++c) {
@@ -779,7 +837,8 @@ AcrXmpPlan analyze_acr_xmp(const std::string& xmp) {
   }
 
   // 4. Non-invertible global/parametric tone sliders (outer or nested inside <crs:Look>).
-  if (has_nonzero_sliders(outer_xml, true) || has_nonzero_sliders(look_xml, true)) {
+  if (has_nonzero_sliders(outer_xml, true) ||
+      (!(supports_amount && look_amount == 0.0) && has_nonzero_sliders(look_xml, true))) {
     remaining.push_back("tone adjustments");
   }
 
@@ -791,7 +850,9 @@ AcrXmpPlan analyze_acr_xmp(const std::string& xmp) {
 
 bool linearize_acr_to_rec2020(uint16_t* pixels, int width, int height, cmsHPROFILE in_profile,
                               const AcrXmpPlan& plan, std::string& err) {
-  if (!pixels || width <= 0 || height <= 0 || !in_profile) {
+  if (!pixels || width <= 0 || height <= 0 ||
+      (size_t)width > std::numeric_limits<size_t>::max() / 3 / (size_t)height ||
+      !in_profile || cmsGetColorSpace(in_profile) != cmsSigRgbData) {
     err = "invalid image or profile for ACR linearization";
     return false;
   }

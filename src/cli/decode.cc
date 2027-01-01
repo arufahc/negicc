@@ -812,7 +812,7 @@ static int decode_rgb_file(const Options& o, Setup& s, Scan& scan, DecodeShared&
   }
   negicc::RgbInputSession session;
   if (!session.open(o.files, o.input_mode, s.camera_rgb_input, o.quality,
-                    !o.no_crop && !scan.has_roi && !o.roi_auto, s.is_bundle, scan.input_source) ||
+                    !o.no_crop && !scan.has_roi && !o.roi_auto, s.is_bundle, scan.input_source, o.input_profile) ||
       !session.resolve_region((!o.roi_auto && scan.has_roi) ? scan.roi : nullptr,
                               o.roi_auto ? &scan.frame_det : nullptr, d.det_params)) {
     negicc::log_error("Cannot open %s\n", negicc::control_escaped(o.files[0]).c_str());

@@ -308,7 +308,8 @@ void test_xmp_parsing_and_guards() {
     assert(p.remaining_nonlinear.empty());
   }
 
-  // 11. Look overrides top-level CameraProfile with a linear profile -> apply_base_curve stays false.
+  // 11. Look overrides top-level CameraProfile with a linear profile -> apply_base_curve stays false, and
+  //     describe_nonlinear_xmp agrees there is nothing non-linear to warn about.
   const std::string look_linear_override = R"(
     <rdf:Description crs:AlreadyApplied="True" crs:CameraProfile="Adobe Standard" crs:ToneCurveName2012="Linear">
       <crs:Look crs:Name="Linear Look">
@@ -320,9 +321,10 @@ void test_xmp_parsing_and_guards() {
     assert(!p.apply_base_curve);
     assert(!p.can_linearize);
     assert(p.remaining_nonlinear.empty());
+    assert(describe_nonlinear_xmp(look_linear_override).empty());
   }
 
-  // 12. Malformed / non-monotonic curve is rejected safely.
+  // 12. Malformed / non-monotonic curve is rejected safely on a linear profile.
   const std::string bad_curve = R"(
     <rdf:Description crs:AlreadyApplied="True" crs:CameraProfile="Linear Profile" crs:ToneCurveName2012="Custom">
       <crs:ToneCurvePV2012><rdf:Seq>
@@ -335,6 +337,62 @@ void test_xmp_parsing_and_guards() {
     assert(p.user_master.empty());
     assert(p.remaining_nonlinear.find("Custom") != std::string::npos);
   }
+
+  // 13. Non-monotonic or malformed outer ToneCurvePV2012* on Adobe Standard aborts ALL linearization stages (never
+  //     inverting the inner base curve across an un-inverted outer curve, nor inverting a subset of RGB channels).
+  const std::string bad_outer_on_adobe_std = R"(
+    <rdf:Description crs:AlreadyApplied="True" crs:CameraProfile="Adobe Standard" crs:ToneCurveName2012="Linear">
+      <crs:ToneCurvePV2012Red><rdf:Seq>
+        <rdf:li>0, 0</rdf:li><rdf:li>128, 150</rdf:li><rdf:li>255, 255</rdf:li>
+      </rdf:Seq></crs:ToneCurvePV2012Red>
+      <crs:ToneCurvePV2012Green><rdf:Seq>
+        <rdf:li>0, 0</rdf:li><rdf:li>100, 180</rdf:li><rdf:li>120, 90</rdf:li><rdf:li>255, 255</rdf:li>
+      </crs:ToneCurvePV2012Green>
+    </rdf:Description>)";
+  {
+    const AcrXmpPlan p = analyze_acr_xmp(bad_outer_on_adobe_std);
+    assert(!p.can_linearize);
+    assert(!p.apply_base_curve);
+    assert(p.user_rgb[0].empty() && p.user_rgb[1].empty() && p.user_rgb[2].empty());
+    assert(p.remaining_nonlinear.find("Adobe Standard") != std::string::npos);
+    assert(p.remaining_nonlinear.find("Custom") != std::string::npos);
+    assert(describe_nonlinear_xmp(bad_outer_on_adobe_std) == p.remaining_nonlinear);
+  }
+
+  // 14. Self-closing or unclosed <rdf:li> inside ToneCurvePV2012 fails parse_ok and aborts linearization.
+  const std::string truncated_li = R"(
+    <rdf:Description crs:AlreadyApplied="True" crs:CameraProfile="Adobe Standard" crs:ToneCurveName2012="Custom">
+      <crs:ToneCurvePV2012><rdf:Seq>
+        <rdf:li>0, 0</rdf:li><rdf:li/><rdf:li>255, 255</rdf:li>
+      </rdf:Seq></crs:ToneCurvePV2012>
+    </rdf:Description>)";
+  {
+    const AcrXmpPlan p = analyze_acr_xmp(truncated_li);
+    assert(!p.can_linearize);
+    assert(!p.apply_base_curve);
+    assert(p.user_master.empty());
+    assert(!p.remaining_nonlinear.empty());
+  }
+  const std::string unclosed_li = R"(
+    <rdf:Description crs:AlreadyApplied="True" crs:CameraProfile="Adobe Standard" crs:ToneCurveName2012="Custom">
+      <crs:ToneCurvePV2012><rdf:Seq>
+        <rdf:li>0, 0</rdf:li><rdf:li>128, 160<rdf:li>255, 255</rdf:li>
+      </rdf:Seq></crs:ToneCurvePV2012>
+    </rdf:Description>)";
+  {
+    const AcrXmpPlan p = analyze_acr_xmp(unclosed_li);
+    assert(!p.can_linearize);
+    assert(!p.apply_base_curve);
+    assert(p.user_master.empty());
+    assert(!p.remaining_nonlinear.empty());
+  }
+
+  // 15. describe_nonlinear_xmp reports parametric sliders on linear profiles and ignores Amount="0" Looks.
+  const std::string linear_with_param =
+      "<rdf:Description crs:AlreadyApplied=\"True\" crs:CameraProfile=\"Sony Linear\" "
+      "crs:ToneCurveName2012=\"Linear\" crs:ParametricLights=\"+20\"/>";
+  assert(describe_nonlinear_xmp(linear_with_param) == "tone adjustments");
+  assert(describe_nonlinear_xmp(amt_zero) == "camera profile \"Adobe Standard\"");
 }
 
 void test_roundtrip_and_determinism() {
@@ -464,18 +522,44 @@ void test_roundtrip_and_determinism() {
   assert(to_linear_rec2020(img8, src8, err8));
   assert(src8 == "srgb+acr");
 
-  // Verify untagged 16-bit TIFF with ACR XMP is left untouched ("linear").
+  // Verify untagged 16-bit TIFF with ACR XMP is refused without --input_profile, and linearized when --input_profile
+  // (including identity rec2020-g10) declares its colour space.
   RgbImage untagged16;
   untagged16.width = 4;
   untagged16.height = 4;
   untagged16.channels = 3;
   untagged16.bits = 16;
-  untagged16.pixels.assign(4 * 4 * 3, 12345);
-  untagged16.xmp = xmp;
+  untagged16.pixels.assign(4 * 4 * 3, 24000);
+  untagged16.xmp = "<rdf:Description crs:AlreadyApplied=\"True\" crs:CameraProfile=\"Adobe Standard\"/>";
   std::string src_u, err_u;
-  assert(to_linear_rec2020(untagged16, src_u, err_u));
-  assert(src_u == "linear");
-  for (uint16_t v : untagged16.pixels) assert(v == 12345);
+  assert(!to_linear_rec2020(untagged16, src_u, err_u));
+  for (uint16_t v : untagged16.pixels) assert(v == 24000);
+
+  RgbImage ip_srgb = untagged16;
+  std::string src_ips, err_ips;
+  assert(to_linear_rec2020(ip_srgb, src_ips, err_ips, "srgb"));
+  assert(src_ips == "input_profile:srgb+acr");
+
+  RgbImage ip_lin = untagged16;
+  std::string src_ipl, err_ipl;
+  assert(to_linear_rec2020(ip_lin, src_ipl, err_ipl, "rec2020-g10"));
+  assert(src_ipl == "input_profile:rec2020-g10+acr");
+  assert(ip_lin.pixels != untagged16.pixels);
+
+  // Verify linearize_acr_to_rec2020 rejects a non-RGB (Gray) LittleCMS profile handle.
+  {
+    const cmsCIExyY d50 = {0.3457, 0.3585, 1.0};
+    cmsToneCurve* g10 = cmsBuildGamma(nullptr, 1.0);
+    cmsHPROFILE gray = cmsCreateGrayProfile(&d50, g10);
+    cmsFreeToneCurve(g10);
+    assert(gray != nullptr);
+    const AcrXmpPlan gplan = analyze_acr_xmp(untagged16.xmp);
+    assert(gplan.can_linearize);
+    std::vector<uint16_t> px(4 * 3, 24000);
+    std::string gerr;
+    assert(!linearize_acr_to_rec2020(px.data(), 2, 2, gray, gplan, gerr));
+    cmsCloseProfile(gray);
+  }
 
   // Verify non-ACR ICC TIFF stays "icc" and matches baseline.
   RgbImage plain;

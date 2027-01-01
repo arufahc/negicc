@@ -507,6 +507,7 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 | :--- | :--- |
 | `--film_stock`, `--light_source tri\|d65` | Built-in profile set or datasheet film stock (`--list_profiles`), `c41` (generic C-41 print fallback), or a spektrafilm colour-negative `.json` file (datasheet stocks, JSON files and `c41` are print emulation only). |
 | `--light_source tri,<key>=<value>,...` | Adapt another RGB scanning light (`light=scanlight` or `light=coolscan`, or `r_nm=`, `g_nm=`, `b_nm=`, `r_width=`, `g_width=`, `b_width=`; [details](#adapting-another-rgb-light---light_source-tri)). |
+| `--input_profile srgb\|srgb-g10\|rec2020\|rec2020-g10\|clay\|large\|<icc>` | Explicit input colour profile for an untagged RGB TIFF or JPEG under `--light_source d65` (required for untagged 16-bit RGB TIFFs under `d65`; refused if the file already has an embedded ICC profile). |
 | `--material c41\|virtual` | `c41` (default) for a negative scan; `virtual` to expose a scene RAW onto a virtual negative ([examples](#virtual-negative---material-virtual)). |
 | `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops). |
 | `-p`, `--film_profile` | Path to a profile set JSON/directory, or a single ICC profile. |

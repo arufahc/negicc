@@ -50,6 +50,7 @@ struct Options {
   int quality = -1;                            // --quality
   bool no_crop = false;                        // --no_crop
   std::string flat;                            // --flat, empty when not given
+  std::string input_profile;                   // --input_profile, empty when not given
 
   // Profile
   std::string film_stock, light_source, film_profile;  // --film_stock, --light_source, -p (empty when not given)
