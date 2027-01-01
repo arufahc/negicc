@@ -284,7 +284,7 @@ static int prepare_light(const Options& o, Setup& s) {
   s.white_light = s.is_bundle && bundle.input_space == negicc::InputSpace::kRec2020Linear;
   s.camera_rgb_input = o.tiff_input && s.is_bundle && !s.white_light;
   if (!o.input_profile.empty()) {
-    if (s.camera_rgb_input) {
+    if (s.is_bundle && !s.white_light) {
       negicc::log_error("--input_profile converts a colour-managed TIFF or JPEG to linear Rec.2020 (--light_source "
                         "d65), not the unmanaged linear camera RGB a tri bundle converts\n");
       return 1;

@@ -293,6 +293,30 @@ void test_builtin_and_validation(const fs::path& tmp) {
 }
 
 void test_to_linear_rec2020(const fs::path& tmp) {
+  // 0. Invalid dimensions, undersized pixel buffers, and unsupported sample depths must fail cleanly (including on
+  //    rec2020-g10 identity).
+  {
+    RgbImage bad = make_ramp_image(4, 4, 16);
+    std::string src, err;
+    bad.width = 0;
+    check(!to_linear_rec2020(bad, src, err, "rec2020-g10"), "width == 0 rejected even on rec2020-g10");
+    bad = make_ramp_image(4, 4, 16);
+    bad.height = -1;
+    check(!to_linear_rec2020(bad, src, err, "srgb"), "negative height rejected");
+    bad = make_ramp_image(4, 4, 16);
+    bad.pixels.pop_back();
+    check(!to_linear_rec2020(bad, src, err, "rec2020-g10") && !to_linear_rec2020(bad, src, err, "srgb"),
+          "undersized pixel buffer rejected on both identity and Little-CMS paths");
+    for (int bad_bits : {0, 12}) {
+      RgbImage b = make_ramp_image(4, 4, 16);
+      b.bits = bad_bits;
+      check(!to_linear_rec2020(b, src, err) && err.find("8 or 16 bits") != std::string::npos,
+            "unsupported bits=" + std::to_string(bad_bits) + " rejected without input_profile");
+      check(!to_linear_rec2020(b, src, err, "rec2020-g10") && !to_linear_rec2020(b, src, err, "srgb"),
+            "unsupported bits=" + std::to_string(bad_bits) + " rejected with input_profile");
+    }
+  }
+
   // 1. Untagged 16-bit RGB image without input_profile must fail with clear guidance.
   {
     RgbImage img = make_ramp_image(16, 16, 16);
@@ -510,7 +534,8 @@ void test_cli_pipeline_and_sidecar(const fs::path& tmp) {
           "-o matching external --input_profile file refused");
   }
 
-  // prepare() refuses --input_profile with --light_source tri and bogus profile names.
+  // prepare() refuses --input_profile with --light_source tri, with a JPEG + crosstalk-free camera_raw_rgb bundle,
+  // and with bogus profile names.
   {
     Options o;
     Setup s;
@@ -519,6 +544,43 @@ void test_cli_pipeline_and_sidecar(const fs::path& tmp) {
                      "--tone_stage", "off", "-P", "srgb", "-o", out_tif, untagged16}, o) == 0,
           "parse tri + --input_profile before prepare check");
     check(prepare(o, s) != 0, "prepare refuses --input_profile with --light_source tri");
+  }
+  {
+    // Build a crosstalk-free camera_raw_rgb split bundle directory and a minimal JPEG signature file to verify
+    // prepare_light rejects --input_profile even when o.tiff_input == false and has_crosstalk == false.
+    const fs::path noxt_dir = tmp / "tri_noxt";
+    fs::create_directories(noxt_dir);
+    nlohmann::json jb;
+    {
+      std::ifstream bf("profiles/Portra400-A7R4-TriLED/bundle.json");
+      check(bf.good(), "open Portra400-A7R4-TriLED/bundle.json");
+      bf >> jb;
+    }
+    jb.erase("crosstalk_profile");
+    jb.erase("crosstalk_correction_matrix");
+    for (const auto& t : jb["targets"]) {
+      if (t.contains("icc_profile") && t["icc_profile"].is_string()) {
+        const std::string icc_name = t["icc_profile"].get<std::string>();
+        fs::copy_file(fs::path("profiles/Portra400-A7R4-TriLED") / icc_name, noxt_dir / icc_name,
+                      fs::copy_options::overwrite_existing);
+      }
+    }
+    {
+      std::ofstream out_b(noxt_dir / "bundle.json");
+      out_b << jb.dump();
+    }
+    const std::string fake_jpg = (tmp / "fake.jpg").string();
+    const uint8_t jpg_sig[4] = {0xFF, 0xD8, 0xFF, 0xD9};
+    check(write_bytes(fake_jpg, jpg_sig, sizeof(jpg_sig)), "write minimal JPEG signature");
+    Options o;
+    Setup s;
+    check(run_parse({"neg_process", "-p", noxt_dir.string(), "--input_profile", "srgb", "--scene", "--target", "0",
+                     "-E", "1", "--gain_g", "1", "--gain_b", "1", "--tone_stage", "off", "-P", "srgb", "-o", out_tif,
+                     fake_jpg}, o) == 0 &&
+              !o.tiff_input,
+          "parse JPEG + crosstalk-free camera_raw_rgb bundle + --input_profile");
+    check(prepare(o, s) != 0,
+          "prepare refuses --input_profile on JPEG paired with crosstalk-free camera_raw_rgb bundle");
   }
   {
     Options o;
@@ -646,13 +708,19 @@ void test_cli_pipeline_and_sidecar(const fs::path& tmp) {
   }
 
   // f) External ICC file: decodes identically to embedded ICC, fingerprints into inputs.option_files,
-  //    and result_args canonicalizes --input_profile=<val> to --input_profile <val>.
+  //    and result_args canonicalizes --input_profile=<val> and built-in aliases.
   {
     const std::vector<std::string> a1 = result_args({"neg_process", "--input_profile=rec2020", "-o", "out.tif", "in.tif"});
     const std::vector<std::string> a2 = result_args({"neg_process", "--input_profile", "rec2020", "-o", "other.tif", "in.tif"});
     const std::vector<std::string> a3 = result_args({"neg_process", "--input_profile", "srgb", "-o", "out.tif", "in.tif"});
     check(a1 == a2, "result_args normalizes --input_profile=<val> identically to --input_profile <val>");
     check(a1 != a3, "result_args distinguishes different --input_profile values");
+    check(result_args({"neg_process", "--input_profile", "srgb-linear", "in.tif"}) ==
+              result_args({"neg_process", "--input_profile=srgb-g10", "in.tif"}),
+          "result_args canonicalizes srgb-linear to srgb-g10");
+    check(result_args({"neg_process", "--input_profile=rec2020-linear", "in.tif"}) ==
+              result_args({"neg_process", "--input_profile", "rec2020-g10", "in.tif"}),
+          "result_args canonicalizes rec2020-linear to rec2020-g10");
 
     std::vector<std::string> args = {"neg_process", "--film_stock", "portra400", "--light_source", "d65",
                                      "--input_profile", ext_icc, "--scene", "--target", "0", "-E", "1", "--gain_g", "1",
@@ -746,8 +814,8 @@ void test_cli_pipeline_and_sidecar(const fs::path& tmp) {
       check(found, "density sidecar cli_equivalent contains --input_profile");
     }
 
-    // Verify try_load_cached_sidecar: reuses on equivalent external ICC path, invalidates on in-place ICC edit and
-    // on switching --input_profile.
+    // Verify try_load_cached_sidecar: reuses on equivalent external ICC path and across built-in aliases, and
+    // invalidates on in-place ICC edit and on switching --input_profile.
     {
       const std::string cache_out = (tmp / "cache_out.tif").string();
       const std::string cache_json = cache_out + ".json";
@@ -811,6 +879,19 @@ void test_cli_pipeline_and_sidecar(const fs::path& tmp) {
       check(write_bytes(ext_icc, ClayRGB_elle_V2_g22_icc, ClayRGB_elle_V2_g22_icc_len),
             "overwrite ext_srgb.icc with ClayRGB bytes");
       check(!try_reuse(ext_icc), "sidecar invalidates when external --input_profile ICC file changes in place");
+
+      // Built-in alias reuse: sidecar recorded with rec2020-linear reuses under rec2020-g10 (and vice versa).
+      std::vector<std::string> alias_args = {"neg_process", "--film_stock", "portra400", "--light_source", "d65",
+                                             "--input_profile", "rec2020-linear", "--scene", "--target", "0",
+                                             "--fit_curves", "off", "--fit_clut", "off", "--tone_stage", "off", "-P",
+                                             "srgb", "-o", cache_out, untagged16};
+      std::vector<char*> alias_argv;
+      for (auto& a : alias_args) alias_argv.push_back(a.data());
+      sc_c.argc = (int)alias_argv.size();
+      sc_c.argv = alias_argv.data();
+      sc_c.input_profile = "rec2020-linear";
+      check(write_json_sidecar(sc_c, cache_json), "write cache_out.tif.json for built-in alias reuse check");
+      check(try_reuse("rec2020-g10"), "sidecar reuses across rec2020-linear and rec2020-g10 aliases");
     }
   }
 }

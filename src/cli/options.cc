@@ -1645,6 +1645,10 @@ std::vector<std::string> result_args(const std::vector<std::string>& argv) {
     };
     if (g[0] == "--rot_cw" && g.size() == 2) turn(g[1]);
     if (g[0] == "--roi" && g.size() >= 6 && g[1] != "auto") turn(g[5]);
+    if (g[0] == "--input_profile" && g.size() == 2) {
+      if (g[1] == "srgb-linear") g[1] = "srgb-g10";
+      else if (g[1] == "rec2020-linear") g[1] = "rec2020-g10";
+    }
     groups.push_back(g);
   }
   std::stable_sort(groups.begin(), groups.end(),

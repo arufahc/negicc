@@ -562,6 +562,16 @@ bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err, con
     err = "a grey image has no colour to convert to Rec.2020";
     return false;
   }
+  if (img.width <= 0 || img.height <= 0 ||
+      (size_t)img.width > std::numeric_limits<size_t>::max() / 3 / (size_t)img.height ||
+      img.pixels.size() < (size_t)img.width * (size_t)img.height * 3) {
+    err = "invalid RGB image dimensions or pixel buffer size";
+    return false;
+  }
+  if (img.bits != 8 && img.bits != 16) {
+    err = "unsupported RGB sample depth (expected 8 or 16 bits)";
+    return false;
+  }
   cmsHPROFILE in = nullptr;
   if (!input_profile.empty()) {
     if (!img.icc.empty()) {
