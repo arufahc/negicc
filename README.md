@@ -140,7 +140,8 @@ bin_out/neg_process --film_stock portra400 --light_source tri --print sp3000_neg
 
 Under white light (`--light_source d65`), scans from any camera and white lamp work: the lamp's colour is removed via
 the film base in the scan, and `--fit_curves` and `--fit_clut` (both on by default) compensate for lamp and camera
-differences.
+differences. If you export 16-bit TIFFs through Photoshop CC or Adobe Camera Raw instead of passing the RAW directly,
+see [Adobe Camera Raw and Photoshop CC TIFFs](#adobe-camera-raw-and-photoshop-cc-tiffs).
 
 ## A photograph on a virtual negative
 
@@ -471,6 +472,31 @@ bin_out/neg_process --material virtual --film_stock portra400 --film_exposure 1 
 # Printed with enlarger yellow and magenta filters in the lamp.
 bin_out/neg_process --material virtual --film_stock portra400 \
     --print kodak_portra_endura,filter_y=52.53,filter_m=51.57 -o print_filters.tif photo.ARW
+```
+
+### Adobe Camera Raw and Photoshop CC TIFFs
+
+Converting the camera RAW directly is still preferred, but if you export a 16-bit RGB TIFF through Adobe Camera Raw,
+Photoshop CC or Lightroom Classic (for example, to keep ACR's demosaic, chroma noise reduction or lens profile):
+
+1. **Set White Balance to `Daylight`** (~5500 K, Tint 0) rather than `As Shot` or eyedropper/auto white balance on the
+   orange rebate. Leaving `As Shot` on an orange-masked negative pushes ACR near 2800 K, which neutralises the orange
+   mask and switches ACR from the camera's D65 matrix onto its tungsten matrix—shifting colours (especially greens in
+   `--scene`) and triggering the uncalibrated white-light warning.
+2. **Leave tone sliders at zero** (`Contrast`, `Highlights`, `Shadows`, `Whites`, `Blacks`, `Clarity`, `Dehaze` and
+   parametric curves all `0`) and **do not invert the negative**.
+3. **Keep the embedded ICC profile and XMP metadata** on export (16-bit ProPhoto RGB, Display P3, Adobe RGB or sRGB; do
+   not strip metadata). When `crs:AlreadyApplied="True"` is present, `neg_process` automatically linearises baked-in
+   `Adobe Standard` / `Adobe Color` base curves and monotonic `ToneCurvePV2012*` curves before conversion
+   ([DESIGN.md](DESIGN.md#21-reading-the-scan)), so default exports work without building a custom linear camera
+   profile. To minimise colour-twist differences relative to direct RAW, select **`Adobe Neutral`** (or a linear camera
+   profile with a `Linear` tone curve).
+4. **Keep the film border (rebate) visible** if you want `--roi auto` and automatic rebate film-base detection, then
+   convert under `--light_source d65`:
+
+```bash
+bin_out/neg_process --film_stock portra400 --light_source d65 --roi auto --film_format 6x6 \
+    -P srgb -o out.tif acr_export.tif
 ```
 
 ## Options
