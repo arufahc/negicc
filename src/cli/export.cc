@@ -1340,6 +1340,7 @@ static void fill_sidecar(Sidecar& sc, const Options& o, const Setup& s, Scan& sc
   }
   sc.auto_frame_half = scan.auto_frame_half;
   sc.colorspace = cs_name;
+  sc.input_profile = o.input_profile;
   sc.t_raw_decode_ms = scan.t_raw_decode_ms;
   sc.t_frame_det_ms = scan.t_frame_det_ms;
   sc.t_full_conversion_ms = scan.t_full_conversion_ms;

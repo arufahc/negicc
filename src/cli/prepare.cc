@@ -283,6 +283,18 @@ static int prepare_light(const Options& o, Setup& s) {
   // the companion application, decodes single-shot captures only.
   s.white_light = s.is_bundle && bundle.input_space == negicc::InputSpace::kRec2020Linear;
   s.camera_rgb_input = o.tiff_input && s.is_bundle && !s.white_light;
+  if (!o.input_profile.empty()) {
+    if (s.is_bundle && !s.white_light) {
+      negicc::log_error("--input_profile converts a colour-managed TIFF or JPEG to linear Rec.2020 (--light_source "
+                        "d65), not the unmanaged linear camera RGB a tri bundle converts\n");
+      return 1;
+    }
+    std::string ip_err;
+    if (!negicc::validate_input_profile(o.input_profile, ip_err)) {
+      negicc::log_error("--input_profile: %s\n", ip_err.c_str());
+      return 1;
+    }
+  }
   // A film base capture is read as the bundle's scan is: on TriLED as its mosaic, camera RGB through the bundle's
   // crosstalk correction; on white light through the white-light decode (read_white_light_film_base_capture).
   if (!o.film_base_file.empty() && !s.is_bundle) {

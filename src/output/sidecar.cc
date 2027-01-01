@@ -447,8 +447,9 @@ bool file_fingerprint(const std::string& path, uintmax_t& size, uint32_t& crc) {
 static bool value_is_one_file(const std::vector<std::string>& args, size_t i);
 
 // The files the options name, as the sidecar records them (inputs.option_files): each value an option reads as a file
-// (the arguments as result_args gives them, so "--flag=value" as "--flag value"): --film_profile's, --flat's and -P's
-// by value_is_one_file's rule, --film_base's (with or without its region :x,y,w,h), each path in --dino's entries
+// (the arguments as result_args gives them, so "--flag=value" as "--flag value"): --film_profile's, --flat's,
+// --input_profile's and -P's by value_is_one_file's rule, --film_base's (with or without its region :x,y,w,h), each
+// path in --dino's entries
 // (after a head's colon), --print's by the file split_print_value reads it as, if any, and --film_stock's when it
 // names a spektrafilm JSON file (is_film_stock_file); each when it names a regular file other than the inputs and the
 // output, in result_args' order, with its size and CRC-32. The values of other options (built-in --film_stock ids,
@@ -602,7 +603,14 @@ nlohmann::ordered_json conversion_used(const Options& o, const Setup& s, const S
     decode_text = "LibRaw's decode to linear Rec.2020";
   }
   u["decode"] = {{"space", decode}, {"input", scan.input_source}};
-  negicc::log_info("  Decode: %s; input %s\n", decode_text.c_str(), scan.input_source.c_str());
+  if (!o.input_profile.empty()) {
+    const std::string ip = negicc::utf8_replaced(o.input_profile);
+    u["decode"]["input_profile"] = ip;
+    negicc::log_info("  Decode: %s; input %s (--input_profile %s)\n", decode_text.c_str(), scan.input_source.c_str(),
+             negicc::control_escaped(ip).c_str());
+  } else {
+    negicc::log_info("  Decode: %s; input %s\n", decode_text.c_str(), scan.input_source.c_str());
+  }
   // Where the full-size steps ran: on the device where make_backend allows it and one runs this build's kernels.
   u["full_size"] = {{"decode", scan.full_size_decode}, {"conversion", scan.full_size_conversion}};
   negicc::log_info("  Full-size steps: decode on the %s, conversion on the %s\n", scan.full_size_decode,
@@ -1170,6 +1178,8 @@ static void put_cli_equivalent(ordered_json& j, const Sidecar& sc) {
   // without it looks for every format, which may place the base's patch elsewhere. None when the base's detection
   // looked for every format (the CFA path's, which runs again for the base), as its replay does.
   if (!sc.film_format.empty()) cli.insert(cli.end(), {"--film_format", sc.film_format});
+  // Explicit input colour profile for untagged RGB TIFF/JPEG under d65, so replays reproduce the decode.
+  if (!sc.input_profile.empty()) cli.insert(cli.end(), {"--input_profile", negicc::utf8_replaced(sc.input_profile)});
   // The skin stage, on the picture the arguments before it give.
   if (sc.skin) cli.insert(cli.end(), {"--skin", sc.skin->arg});
   j["cli_equivalent"] = cli;
@@ -1571,11 +1581,11 @@ static bool same_number(const std::string& a, const std::string& b) {
 }
 
 // Whether the token at i of result_args' list args is a value its option reads, whole, as one file, by that option's own
-// rule: an input; the value of --film_profile or --flat; -P's unless it is a built-in space (srgb, srgb-g10,
-// srgb-linear, clay, large) or a density measure; --film_base's unless it is auto or scan or ends in a region (:x,y,w,h);
-// --dino's when it is one entry without a head before a colon. Not a flag, and not --print's value (a print is compared
-// as a print, same_print_value) or any other option's: a file named like a word such as 645 or kodak_2383 is not what
-// the option reads.
+// rule: an input; the value of --film_profile or --flat; --input_profile's unless it is a built-in profile; -P's unless
+// it is a built-in space (srgb, srgb-g10, srgb-linear, clay, large) or a density measure; --film_base's unless it is
+// auto or scan or ends in a region (:x,y,w,h); --dino's when it is one entry without a head before a colon. Not a flag,
+// and not --print's value (a print is compared as a print, same_print_value) or any other option's: a file named like a
+// word such as 645 or kodak_2383 is not what the option reads.
 static bool value_is_one_file(const std::vector<std::string>& args, size_t i) {
   const std::string& v = args[i];
   size_t f = i;
@@ -1585,6 +1595,7 @@ static bool value_is_one_file(const std::vector<std::string>& args, size_t i) {
   if (f == i || args[f].compare(0, 2, "--") != 0) return false;
   const std::string& flag = args[f];
   if (flag == "--film_profile" || flag == "--flat") return true;
+  if (flag == "--input_profile") return !negicc::is_builtin_input_profile(v);
   if (flag == "--colorspace") {
     if (v == "srgb" || v == "srgb-g10" || v == "srgb-linear" || v == "clay" || v == "large") return false;
     for (int m = 0; m < negicc::kDensityMeasures; ++m)
