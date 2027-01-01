@@ -226,14 +226,17 @@ Under **white light**, LibRaw decodes RAWs and linear DNGs (`d65` only) to linea
 balancing (2.3). ICC-tagged TIFF and JPEG inputs convert through their embedded profile, and untagged 8-bit inputs
 default to sRGB; untagged 16-bit RGB TIFFs are refused unless `--input_profile` (`srgb`, `srgb-g10`/`srgb-linear`,
 `rec2020`, `rec2020-g10`/`rec2020-linear`, `clay`, `large`, or an RGB ICC file path) explicitly declares their colour
-space (giving `--input_profile` on a file that already carries an embedded ICC profile is also refused). XMP metadata
-indicating a baked-in non-linear tone curve triggers a warning.
+space (giving `--input_profile` on a file that already carries an embedded ICC profile is also refused). When a
+colour-managed RGB input carries Adobe Camera Raw XMP (`crs:AlreadyApplied="True"`) with invertible tone curves (`Adobe
+Standard` base curve and/or monotonic `<crs:Look>` or user `ToneCurvePV2012*` splines), those curves are inverted
+automatically in float32 linear ProPhoto RGB before converting to linear Rec.2020; any remaining non-invertible sliders
+or unrecognised profiles still trigger a warning.
 
 Under the **RGB LED**, untagged 16-bit TIFFs are accepted as linear camera RGB. **Three separate captures** (RAW, DNG,
 or untagged 16-bit TIFF)—one per LED—are also accepted and exposure-scaled to the first capture when shutter and ISO are
 present.
 
-Code: `src/input/raw_input.cc`, `src/input/rgb_input.cc`, `src/preprocess/debayer.h`.
+Code: `src/input/raw_input.cc`, `src/input/acr_linearize.cc`, `src/input/rgb_input.cc`, `src/preprocess/debayer.h`.
 
 ## 2.2 Flat field
 

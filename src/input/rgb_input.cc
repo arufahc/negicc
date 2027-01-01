@@ -37,6 +37,7 @@
 #include <jerror.h>   // the message codes (JWRN_JPEG_EOF, JWRN_HIT_MARKER)
 
 #include "common.h"
+#include "input/acr_linearize.h"
 
 namespace negicc {
 
@@ -580,7 +581,14 @@ bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err, con
     }
     bool is_identity = false;
     if (!open_input_profile(input_profile, in, is_identity, source, err)) return false;
-    if (is_identity) return true;
+    if (is_identity) {
+      if (img.xmp.empty() || !analyze_acr_xmp(img.xmp).can_linearize) return true;
+      in = create_linear_rec2020_profile();
+      if (!in) {
+        err = "cannot create the linear Rec.2020 profile";
+        return false;
+      }
+    }
   } else if (!img.icc.empty()) {
     in = cmsOpenProfileFromMem(img.icc.data(), (cmsUInt32Number)img.icc.size());
     if (!in) {
@@ -595,12 +603,26 @@ bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err, con
     source = "icc";
   } else if (img.bits == 8) {
     in = cmsCreate_sRGBProfile();
+    if (!in) {
+      err = "cannot create the sRGB profile";
+      return false;
+    }
     source = "srgb";
   } else {
     err = "untagged 16-bit RGB TIFF has an unknown colour space under --light_source d65; specify its colour space "
           "with --input_profile <srgb|srgb-g10|rec2020|rec2020-g10|clay|large|path.icc>, or use --light_source tri "
           "(e.g. tri,light=coolscan) if the file is unmanaged linear camera/scanner RGB";
     return false;
+  }
+  if (!img.xmp.empty()) {
+    const AcrXmpPlan plan = analyze_acr_xmp(img.xmp);
+    if (plan.can_linearize) {
+      const bool ok = linearize_acr_to_rec2020(img.pixels.data(), img.width, img.height, in, plan, err);
+      cmsCloseProfile(in);
+      if (!ok) return false;
+      source += "+acr";
+      return true;
+    }
   }
   cmsHPROFILE outp = create_linear_rec2020_profile();
   cmsHTRANSFORM xf = outp ? cmsCreateTransform(in, TYPE_RGB_16, outp, TYPE_RGB_16, INTENT_RELATIVE_COLORIMETRIC, 0)
@@ -666,139 +688,6 @@ static LibRaw* new_image_proc(int w, int h) {
 
 // load_rgb_input's steps, below: the image read (one RGB file, or three captures), the frame, and the analysis.
 
-// Extracts an Adobe Camera Raw (crs:) XMP value in either element form (<crs:Tag>val</crs:Tag>) or attribute form
-// (crs:Tag="val"), trimmed of surrounding ASCII whitespace. Returns empty when absent.
-static std::string xmp_crs_value(const std::string& xmp, const char* tag) {
-  auto trim = [](std::string s) {
-    const size_t a = s.find_first_not_of(" \t\r\n");
-    if (a == std::string::npos) return std::string();
-    const size_t b = s.find_last_not_of(" \t\r\n");
-    return s.substr(a, b - a + 1);
-  };
-  const std::string elem_open = std::string("<crs:") + tag + ">";
-  const std::string elem_close = std::string("</crs:") + tag + ">";
-  const size_t eo = xmp.find(elem_open);
-  if (eo != std::string::npos) {
-    const size_t start = eo + elem_open.size();
-    const size_t ec = xmp.find(elem_close, start);
-    if (ec != std::string::npos) return trim(xmp.substr(start, ec - start));
-  }
-  const std::string attr = std::string("crs:") + tag + "=\"";
-  size_t pos = 0;
-  while ((pos = xmp.find(attr, pos)) != std::string::npos) {
-    if (pos == 0 || xmp[pos - 1] == ' ' || xmp[pos - 1] == '\t' || xmp[pos - 1] == '\n' || xmp[pos - 1] == '\r') {
-      const size_t start = pos + attr.size();
-      const size_t end = xmp.find('"', start);
-      if (end != std::string::npos) return trim(xmp.substr(start, end - start));
-    }
-    pos += attr.size();
-  }
-  return {};
-}
-
-static bool ascii_ieq(const std::string& a, const char* b) {
-  const size_t n = std::strlen(b);
-  if (a.size() != n) return false;
-  for (size_t i = 0; i < n; ++i) {
-    const unsigned char ca = (unsigned char)a[i];
-    const unsigned char cb = (unsigned char)b[i];
-    const unsigned char la = (ca >= 'A' && ca <= 'Z') ? (unsigned char)(ca - 'A' + 'a') : ca;
-    const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? (unsigned char)(cb - 'A' + 'a') : cb;
-    if (la != lb) return false;
-  }
-  return true;
-}
-
-static bool ascii_icontains(const std::string& haystack, const char* needle) {
-  const size_t m = std::strlen(needle);
-  if (m == 0 || haystack.size() < m) return false;
-  for (size_t i = 0; i + m <= haystack.size(); ++i) {
-    bool ok = true;
-    for (size_t j = 0; j < m; ++j) {
-      const unsigned char ca = (unsigned char)haystack[i + j];
-      const unsigned char cb = (unsigned char)needle[j];
-      const unsigned char la = (ca >= 'A' && ca <= 'Z') ? (unsigned char)(ca - 'A' + 'a') : ca;
-      const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? (unsigned char)(cb - 'A' + 'a') : cb;
-      if (la != lb) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) return true;
-  }
-  return false;
-}
-
-// The <crs:Look> element of an XMP packet: from its start tag to its end tag, or its start tag alone when that closes
-// itself (<crs:Look/>, as written when no look is applied) or no end tag follows. Empty when the packet has none; a
-// tag whose name only begins with crs:Look (<crs:LookName>) is not it.
-static std::string xmp_look_block(const std::string& xmp) {
-  static const char kOpen[] = "<crs:Look";
-  const size_t n = sizeof(kOpen) - 1;
-  for (size_t pos = xmp.find(kOpen); pos != std::string::npos; pos = xmp.find(kOpen, pos + n)) {
-    if (pos + n >= xmp.size()) break;
-    const char c = xmp[pos + n];
-    if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '/' && c != '>') continue;
-    // The start tag's '>', outside quoted attribute values.
-    size_t gt = pos + n;
-    char quote = 0;
-    for (; gt < xmp.size(); ++gt) {
-      const char d = xmp[gt];
-      if (quote) {
-        if (d == quote) quote = 0;
-      } else if (d == '"' || d == '\'') {
-        quote = d;
-      } else if (d == '>') {
-        break;
-      }
-    }
-    if (gt == xmp.size()) return xmp.substr(pos);
-    if (xmp[gt - 1] == '/') return xmp.substr(pos, gt + 1 - pos);
-    const size_t end = xmp.find("</crs:Look>", gt);
-    return xmp.substr(pos, (end != std::string::npos ? end : gt + 1) - pos);
-  }
-  return {};
-}
-
-// Describes non-linear Adobe Camera Raw rendering baked into a TIFF according to its XMP packet, or returns empty
-// when no baked-in non-linear camera profile, look, tone curve or tone adjustment is indicated. A JPEG's XMP is not
-// read (read_jpeg leaves RgbImage::xmp empty), so a JPEG is never described.
-static std::string describe_nonlinear_xmp(const std::string& xmp) {
-  if (!ascii_ieq(xmp_crs_value(xmp, "AlreadyApplied"), "true")) return {};
-  std::vector<std::string> reasons;
-  const std::string profile = xmp_crs_value(xmp, "CameraProfile");
-  if (!profile.empty() && !ascii_icontains(profile, "linear")) {
-    reasons.push_back("camera profile \"" + control_escaped(profile) + "\"");
-  }
-  const std::string look_name = xmp_crs_value(xmp_look_block(xmp), "Name");
-  if (!look_name.empty() && !ascii_icontains(look_name, "linear")) {
-    reasons.push_back("look \"" + control_escaped(look_name) + "\"");
-  }
-  std::string curve = xmp_crs_value(xmp, "ToneCurveName2012");
-  if (curve.empty()) curve = xmp_crs_value(xmp, "ToneCurveName");
-  if (!curve.empty() && !ascii_ieq(curve, "linear")) {
-    reasons.push_back("tone curve \"" + control_escaped(curve) + "\"");
-  }
-  static const char* const kToneSliders[] = {
-      "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012", "Blacks2012", "Clarity2012", "Dehaze"};
-  for (const char* s : kToneSliders) {
-    const std::string v = xmp_crs_value(xmp, s);
-    if (v.empty()) continue;
-    char* end = nullptr;
-    const double d = std::strtod(v.c_str(), &end);
-    if (end && end != v.c_str() && std::isfinite(d) && d != 0.0) {
-      reasons.push_back("tone adjustments");
-      break;
-    }
-  }
-  std::string out;
-  for (size_t i = 0; i < reasons.size(); ++i) {
-    if (i) out += ", ";
-    out += reasons[i];
-  }
-  return out;
-}
-
 // One RGB file (TIFF or JPEG), in camera RGB or converted to linear Rec.2020.
 static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_rgb, int& w, int& h,
                              std::string& source, const std::string& input_profile) {
@@ -816,15 +705,6 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
             control_escaped(files[0]).c_str());
     return nullptr;
   }
-  if (!img.xmp.empty()) {
-    const std::string nl = describe_nonlinear_xmp(img.xmp);
-    if (!nl.empty()) {
-      log_warn("%s has a non-linear tone curve baked in by Adobe Camera Raw (%s); neg_process expects linear negative "
-               "data, so colour and contrast may be off (convert the RAW directly, or export with a linear camera "
-               "profile and Linear tone curve)\n",
-               control_escaped(files[0]).c_str(), nl.c_str());
-    }
-  }
   // Camera RGB (a tri bundle) is linear and unmanaged: a TIFF with an ICC profile or 8-bit samples is
   // colour-managed RGB, converted to linear Rec.2020 (a d65 bundle).
   if (camera_rgb && !input_profile.empty()) {
@@ -838,26 +718,47 @@ static LibRaw* read_rgb_file(const std::vector<std::string>& files, bool camera_
               !img.icc.empty() ? "it has an ICC profile" : "8 bits");
     return nullptr;
   }
+  const AcrXmpPlan acr_plan = !img.xmp.empty() ? analyze_acr_xmp(img.xmp) : AcrXmpPlan{};
   std::string how = "camera";
   if (!camera_rgb && !negicc::to_linear_rec2020(img, how, err, input_profile)) {
     log_error("%s: %s\n", control_escaped(files[0]).c_str(), err.c_str());
     return nullptr;
   }
-  source = std::string(jpeg ? "jpeg" : "tiff") + ":" + how;
-  std::string taken;
-  if (how == "icc") {
-    taken = "its ICC profile";
-  } else if (how == "srgb") {
-    taken = "sRGB";
-  } else if (how == "camera") {
-    taken = "linear camera RGB";
-  } else if (how == "input_profile:icc") {
-    taken = "--input_profile (" + control_escaped(input_profile) + ")";
-  } else if (how.rfind("input_profile:", 0) == 0) {
-    taken = "--input_profile " + how.substr(14);
-  } else {
-    taken = how;
+  const bool acr_linearized = how.size() >= 4 && how.compare(how.size() - 4, 4, "+acr") == 0;
+  if (acr_linearized) {
+    log_info("Linearized baked-in Adobe Camera Raw tone curve in %s (%s)\n", control_escaped(files[0]).c_str(),
+             acr_plan.linearized_summary.c_str());
+    if (!acr_plan.remaining_nonlinear.empty()) {
+      log_warn("%s still has non-invertible Adobe Camera Raw adjustments (%s); colour and contrast may be off "
+               "(convert the RAW directly, or export with zero tone adjustments)\n",
+               control_escaped(files[0]).c_str(), acr_plan.remaining_nonlinear.c_str());
+    }
+  } else if (!img.xmp.empty()) {
+    const std::string nl = describe_nonlinear_xmp(img.xmp);
+    if (!nl.empty()) {
+      log_warn("%s has a non-linear tone curve baked in by Adobe Camera Raw (%s); neg_process expects linear negative "
+               "data, so colour and contrast may be off (convert the RAW directly, or export with a linear camera "
+               "profile and Linear tone curve)\n",
+               control_escaped(files[0]).c_str(), nl.c_str());
+    }
   }
+  source = std::string(jpeg ? "jpeg" : "tiff") + ":" + how;
+  const std::string base_how = acr_linearized ? how.substr(0, how.size() - 4) : how;
+  std::string taken;
+  if (base_how == "icc") {
+    taken = "its ICC profile";
+  } else if (base_how == "srgb") {
+    taken = "sRGB";
+  } else if (base_how == "camera") {
+    taken = "linear camera RGB";
+  } else if (base_how == "input_profile:icc") {
+    taken = "--input_profile (" + control_escaped(input_profile) + ")";
+  } else if (base_how.rfind("input_profile:", 0) == 0) {
+    taken = "--input_profile " + base_how.substr(14);
+  } else {
+    taken = base_how;
+  }
+  if (acr_linearized) taken += " (ACR tone curve linearized)";
   log_info("Image size: %dx%d, %d-bit, taken as %s\n", img.width, img.height, img.bits, taken.c_str());
   w = img.width;
   h = img.height;

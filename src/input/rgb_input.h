@@ -77,7 +77,9 @@ bool validate_input_profile(const std::string& input_profile, std::string& err);
 // embedded ICC profile and converts through `input_profile` (setting `source` to "input_profile:<name>" or
 // "input_profile:icc"). When `input_profile` is empty, converts through the embedded ICC profile ("icc"), or takes
 // untagged 8-bit data as sRGB ("srgb"); untagged 16-bit data fails with an error asking for --input_profile or
-// --light_source tri.
+// --light_source tri. When the image's XMP metadata indicates invertible Adobe Camera Raw tone curves baked in
+// (crs:AlreadyApplied="True", e.g. Adobe Standard / Adobe Color), those curves are inverted in float32 linear ProPhoto
+// RGB before converting to linear Rec.2020 (see input/acr_linearize.h) and "+acr" is appended to `source`.
 bool to_linear_rec2020(RgbImage& img, std::string& source, std::string& err,
                        const std::string& input_profile = {});
 

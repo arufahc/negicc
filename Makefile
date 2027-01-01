@@ -400,7 +400,7 @@ GPU_PASSES_HDRS = src/convert/color_chain.h src/common.h src/preprocess/debayer.
 CORE_HDRS = $(GPU_PASSES_HDRS) src/convert/row_kernel.h src/convert/clut_fit.h src/profiles/input_curves.h \
             src/search/fit_curves.h src/search/fit_clut.h src/search/tone_stage.h src/preprocess/film_base.h \
             src/profiles/embedded_data.h src/input/camera_anchor.h
-NEGICC_HDRS = include/negicc.h $(CORE_HDRS) src/input/raw_input.h src/input/rgb_input.h \
+NEGICC_HDRS = include/negicc.h $(CORE_HDRS) src/input/raw_input.h src/input/acr_linearize.h src/input/rgb_input.h \
               src/profiles/profile_bundle.h src/search/dinov3_engine.h src/convert/preview_renderer.h \
               src/convert/full_converter.h src/search/search_common.h src/search/scene_search.h \
               src/search/print_search.h src/print/density.h src/print/print_material.h src/print/grey_balance.h \
@@ -417,7 +417,7 @@ DINOV3_OBJS = bin_out/dinov3_engine.o bin_out/flat_field.o bin_out/rgb_view.o bi
               bin_out/search_common.o bin_out/scene_search.o bin_out/fit_curves.o bin_out/fit_clut.o \
               bin_out/print_search.o bin_out/density.o bin_out/print_material.o bin_out/grey_balance.o \
               bin_out/film_stock.o bin_out/print_icc.o bin_out/print_clf.o \
-              bin_out/light_adapt.o bin_out/sp3000_looks.o bin_out/print_data_files.o
+              bin_out/light_adapt.o bin_out/sp3000_looks.o bin_out/acr_linearize.o bin_out/print_data_files.o
 
 # The bundle search's passes on the GPU with USE_CUDA=1 (CUDA_ARCH, above).
 ifeq ($(USE_CUDA),1)
@@ -536,6 +536,11 @@ bin_out/print_clf.o: src/print/print_clf.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 bin_out/sp3000_looks.o: src/print/sp3000_looks.cc $(NEGICC_HDRS) $(BUILD_STAMP)
 	mkdir -p bin_out
 	$(CXX) $(DINOV3_CXXFLAGS) -I3rd_party -c src/print/sp3000_looks.cc -o $@
+
+# Automatic XMP-driven Adobe Camera Raw tone-curve inspection and linearization.
+bin_out/acr_linearize.o: src/input/acr_linearize.cc $(NEGICC_HDRS) $(BUILD_STAMP)
+	mkdir -p bin_out
+	$(CXX) $(DINOV3_CXXFLAGS) -c src/input/acr_linearize.cc -o $@
 
 
 bin_out/libnegicc_dinov3.a: $(DINOV3_OBJS) $(BUILD_STAMP)
@@ -715,9 +720,9 @@ bin_out/embedded_data.o: src/profiles/embedded_data.cc $(NEGICC_HDRS) Makefile $
 # and the library, leaves its meaning as it was.
 NP_CXXFLAGS = -O3 -std=c++17 $(OPENMP_CFLAGS) -ffp-contract=off -fsigned-char -Wall -Wextra -Isrc -Iinclude -I3rd_party \
               $(LIBRAW_INC) $(LCMS2_INC) $(ZLIB_INC) $(JSON_INC) $(ARGPARSE_INC) $(ORT_INC) $(DINOV3_EXTRA_INC)
-NP_SRCS = src/input/raw_input.cc src/input/rgb_input.cc src/output/image_writer.cc src/output/sidecar.cc \
-          src/cli/options.cc src/cli/prepare.cc src/cli/analyse.cc src/cli/decode.cc src/cli/export.cc \
-          src/cli/virtual.cc
+NP_SRCS = src/input/raw_input.cc src/input/rgb_input.cc src/output/image_writer.cc \
+          src/output/sidecar.cc src/cli/options.cc src/cli/prepare.cc src/cli/analyse.cc src/cli/decode.cc \
+          src/cli/export.cc src/cli/virtual.cc
 NP_OBJS = $(patsubst %.cc,bin_out/%.o,$(notdir $(NP_SRCS)))
 NP_HDRS = $(NEGICC_HDRS) src/cli/options.h src/output/image_writer.h src/output/sidecar.h src/cli/pipeline.h \
           src/cli/cli_internal.h 3rd_party/tiff_head.h 3rd_party/picosha2/picosha2.h
