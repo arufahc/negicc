@@ -98,7 +98,7 @@ Papers and print films accept optional settings via `--print <material>,<key>=<v
 ![Two photographs printed from a virtual Portra 400 negative with a bare lamp and with the enlarger's filters](samples/print_filters.jpg)
 
 *Each pair: the bare lamp, then `filter_y=52.53,filter_m=51.57`. Two photographs on a virtual Portra 400 negative
-([below](#a-photograph-on-a-virtual-negative)), printed on Kodak Portra Endura ([credits](#sample-image-credits)).*
+([Virtual negative](#virtual-negative---material-virtual)), printed on Kodak Portra Endura ([credits](#sample-image-credits)).*
 
 For external grading, `-P statusm`, `-P rp180` or `-P apd` writes raw density above film base as 16-bit TIFF or 10-bit
 DPX, and adding `--print` writes a companion `.clf` for OpenColorIO ([Density output](#density-output--p-statusm-rp180-apd)).
@@ -142,35 +142,6 @@ Under white light (`--light_source d65`), scans from any camera and white lamp w
 the film base in the scan, and `--fit_curves` and `--fit_clut` (both on by default) compensate for lamp and camera
 differences. If you export 16-bit TIFFs through Photoshop CC or Adobe Camera Raw instead of passing the RAW directly,
 see [Adobe Camera Raw and Photoshop CC TIFFs](#adobe-camera-raw-and-photoshop-cc-tiffs).
-
-## A photograph on a virtual negative
-
-![A photograph as its camera rendered it, and printed by negicc from three virtual negatives and on two print materials](samples/virtual_negative.jpg)
-
-*Left to right: the camera's own JPEG; Portra 400, Portra 160 and Ektar 100, each printed on Kodak Portra Endura;
-Portra 400 printed on Kodak Vision 2383 ([credits](#sample-image-credits)).*
-
-`--material virtual` exposes a camera RAW of a real scene onto a virtual negative (`portra400`, `portra160` or
-`ektar100`, matched to the camera's exposure or shifted with `--film_exposure`) and prints it through the same print
-pipeline as a film scan (`-P srgb`, `clay`, `large` or `srgb-g10`). Grain, halation and glare are not modelled
-([DESIGN.md](DESIGN.md#7-the-virtual-negative)).
-
-![Four photographs as their cameras rendered them, and each printed by negicc from a virtual Portra 400 negative](samples/virtual_scenes.jpg)
-
-*Top: the cameras' own JPEGs. Bottom: the same RAWs on Portra 400, printed on Kodak Portra Endura ([credits](#sample-image-credits)).*
-
-```bash
-# Default Kodak Portra Endura print on Portra 400.
-bin_out/neg_process --material virtual --film_stock portra400 -o print.tif photo.ARW
-
-# One stop overexposed on film, printed on Kodak Vision 2383.
-bin_out/neg_process --material virtual --film_stock portra400 --film_exposure 1 \
-    --print kodak_2383 -o print_2383.tif photo.ARW
-
-# Printed with enlarger yellow and magenta filters in the lamp.
-bin_out/neg_process --material virtual --film_stock portra400 \
-    --print kodak_portra_endura,filter_y=52.53,filter_m=51.57 -o print_filters.tif photo.ARW
-```
 
 ## Skin adjustment
 
@@ -468,6 +439,35 @@ bin_out/neg_process --film_stock portra400 --light_source tri --film_base base.A
 oiiotool scan_apd.tif --ociofiletransform scan_apd.tif.clf -o print_2383_clf.tif
 ```
 
+### Virtual negative (`--material virtual`)
+
+`--material virtual` exposes a camera RAW of a real scene onto a virtual negative (`portra400`, `portra160` or
+`ektar100`, matched to the camera's exposure or shifted with `--film_exposure`) and prints it through the same print
+pipeline as a film scan (`-P srgb`, `clay`, `large` or `srgb-g10`). Grain, halation and glare are not modelled
+([DESIGN.md](DESIGN.md#7-the-virtual-negative)).
+
+![A photograph as its camera rendered it, and printed by negicc from three virtual negatives and on two print materials](samples/virtual_negative.jpg)
+
+*Left to right: the camera's own JPEG; Portra 400, Portra 160 and Ektar 100, each printed on Kodak Portra Endura;
+Portra 400 printed on Kodak Vision 2383 ([credits](#sample-image-credits)).*
+
+![Four photographs as their cameras rendered them, and each printed by negicc from a virtual Portra 400 negative](samples/virtual_scenes.jpg)
+
+*Top: the cameras' own JPEGs. Bottom: the same RAWs on Portra 400, printed on Kodak Portra Endura ([credits](#sample-image-credits)).*
+
+```bash
+# Default Kodak Portra Endura print on Portra 400.
+bin_out/neg_process --material virtual --film_stock portra400 -o print.tif photo.ARW
+
+# One stop overexposed on film, printed on Kodak Vision 2383.
+bin_out/neg_process --material virtual --film_stock portra400 --film_exposure 1 \
+    --print kodak_2383 -o print_2383.tif photo.ARW
+
+# Printed with enlarger yellow and magenta filters in the lamp.
+bin_out/neg_process --material virtual --film_stock portra400 \
+    --print kodak_portra_endura,filter_y=52.53,filter_m=51.57 -o print_filters.tif photo.ARW
+```
+
 ### Adobe Camera Raw and Photoshop CC TIFFs
 
 Converting the camera RAW directly is still preferred, but if you export a 16-bit RGB TIFF through Adobe Camera Raw,
@@ -502,7 +502,7 @@ Run `bin_out/neg_process --help` for the full list. Common options:
 | `--film_stock`, `--light_source tri\|d65` | Built-in profile set or datasheet film stock (`--list_profiles`), `c41` (generic C-41 print fallback), or a spektrafilm colour-negative `.json` file (datasheet stocks, JSON files and `c41` are print emulation only). |
 | `--light_source tri,<key>=<value>,...` | Adapt another RGB scanning light (`light=scanlight` or `light=coolscan`, or `r_nm=`, `g_nm=`, `b_nm=`, `r_width=`, `g_width=`, `b_width=`; [details](#adapting-another-rgb-light---light_source-tri)). |
 | `--input_profile srgb\|srgb-g10\|rec2020\|rec2020-g10\|clay\|large\|<icc>` | Explicit input colour profile for an untagged RGB TIFF or JPEG under `--light_source d65` (required for untagged 16-bit RGB TIFFs under `d65`; refused if the file already has an embedded ICC profile). |
-| `--material c41\|virtual` | `c41` (default) for a negative scan; `virtual` to expose a scene RAW onto a virtual negative ([examples](#a-photograph-on-a-virtual-negative)). |
+| `--material c41\|virtual` | `c41` (default) for a negative scan; `virtual` to expose a scene RAW onto a virtual negative ([examples](#virtual-negative---material-virtual)). |
 | `--film_exposure <stops>` | With `--material virtual`: over- or underexpose the film (−5 to 5 stops). |
 | `-p`, `--film_profile` | Path to a profile set JSON/directory, or a single ICC profile. |
 | `-P srgb\|clay\|large\|srgb-g10\|<icc>` | Output picture colour space (printed on Kodak Portra Endura unless `--print` or `--scene` is given). |
